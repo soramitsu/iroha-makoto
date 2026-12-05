@@ -23,47 +23,92 @@ pub fn run(buffer: &mut [u8]) -> u8 {
     let sl = os_arg(5, &mut signer_text);
     let mut digest = [0u8; 32];
     let decoded = hex::decode(&digest_text, &mut digest);
-    if size != 64 || tail != -2 || decoded != None { return 64; }
+    if size != 64 || tail != -2 || decoded != None {
+        return 64;
+    }
     let mut checkpoint_bytes = [0u8; 65535];
     let cp = evidence_io::file_arg(2, 0, &mut checkpoint_bytes);
-    let used = match cp { Some(v) => v, None => { return 1; } };
-    let root = match checkpoint::root(&checkpoint_bytes, used) { Some(v) => v, None => { return 2; } };
-    if root.tip.height != 1 { return 2; }
+    let used = match cp {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let root = match checkpoint::root(&checkpoint_bytes, used) {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    if root.tip.height != 1 {
+        return 2;
+    }
     let read = evidence_io::file_arg(3, 0, &mut buffer);
-    let length = match read { Some(v) => v, None => { return 1; } };
+    let length = match read {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
     let original = match if sl == -2 {
         genesis_roster::read(&buffer, length, digest)
     } else {
         let mut signer = [0u8; 32];
         let value = hex::decode(&signer_text, &mut signer);
-        if sl != 64 || value != None { return 64; }
+        if sl != 64 || value != None {
+            return 64;
+        }
         genesis_roster::read_issued(&buffer, length, digest, signer)
     } {
-        Some(v) => v, None => { return 3; }
+        Some(v) => v,
+        None => {
+            return 3;
+        }
     };
     if original.header_hash != root.iroha_block_hash || original.header_hash != root.network {
         return 3;
     }
     let anchor = match checkpoint::successor(&checkpoint_bytes, &root, &root.tip) {
-        Some(v) => v, None => { return 3; }
+        Some(v) => v,
+        None => {
+            return 3;
+        }
     };
     let policy = match genesis_consensus::initial(&buffer, length) {
-        Some(v) => v, None => { return 3; }
+        Some(v) => v,
+        None => {
+            return 3;
+        }
     };
     let initial = match genesis_epoch::global(&original, &policy) {
-        Some(v) => v, None => { return 3; }
+        Some(v) => v,
+        None => {
+            return 3;
+        }
     };
-    if initial.last_height != anchor.last_height || initial.context != anchor.context.epoch_context
-        || anchor.context.epoch != 0 || !matches_checkpoint_layout(&policy.handshake, anchor.layout) {
+    if initial.last_height != anchor.last_height
+        || initial.context != anchor.context.epoch_context
+        || anchor.context.epoch != 0
+        || !matches_checkpoint_layout(&policy.handshake, anchor.layout) {
         return 3;
     }
-    if anchor.seats != original.count || anchor.key_bytes != 4 + 50 * original.count { return 3; }
+    if anchor.seats != original.count || anchor.key_bytes != 4 + 50 * original.count {
+        return 3;
+    }
     let mut i: usize = 0;
-    while i < original.count decreases original.count - i {
+    while i < original.count
+        decreases original.count - i
+    {
         let mut j: usize = 0;
-        while j < 96 decreases 96 - j {
-            if original.proofs[96*i+j] != anchor.proofs[96*i+j] { return 3; }
-            if j < 48 && original.keys[48*i+j] != anchor.keys[6+50*i+j] { return 3; }
+        while j < 96
+            decreases 96 - j
+        {
+            if original.proofs[96 * i + j] != anchor.proofs[96 * i + j] {
+                return 3;
+            }
+            if j < 48 && original.keys[48 * i + j] != anchor.keys[6 + 50 * i + j] {
+                return 3;
+            }
             j += 1;
         }
         i += 1;
@@ -76,11 +121,24 @@ pub fn run(buffer: &mut [u8]) -> u8 {
 
 #[test]
 fn global_genesis_epoch_matches_its_signed_availability_layout() {
-    let layout = DaLayout { chunk_size: 262144, data_shards: 4, parity_shards: 2,
-        max_payload: 16777216, max_chunks: 1024 };
-    let mut meta = Metadata { npos: false, block_cadence_ms: 1000, wire_protocol_version: 1,
-        consensus_fingerprint: [1u8;32], layout: layout, nexus_amx_context_hash: [1u8;32],
-        execution_policy_hash: [1u8;32], dataspace_id: 0, parent_network: [0u8;32] };
+    let layout = DaLayout {
+        chunk_size: 262144,
+        data_shards: 4,
+        parity_shards: 2,
+        max_payload: 16777216,
+        max_chunks: 1024,
+    };
+    let mut meta = Metadata {
+        npos: false,
+        block_cadence_ms: 1000,
+        wire_protocol_version: 1,
+        consensus_fingerprint: [1u8; 32],
+        layout: layout,
+        nexus_amx_context_hash: [1u8; 32],
+        execution_policy_hash: [1u8; 32],
+        dataspace_id: 0,
+        parent_network: [0u8; 32],
+    };
     let matches = matches_checkpoint_layout(&meta, layout);
     meta.layout.parity_shards = 1;
     let changed_layout = matches_checkpoint_layout(&meta, layout);
@@ -88,65 +146,133 @@ fn global_genesis_epoch_matches_its_signed_availability_layout() {
 }
 
 pub fn create_anchor(buffer: &mut [u8]) -> u8 {
-    let sha = match evidence_io::hash_arg(3) { Some(v) => v, None => { return 64; } };
-    let result_pin = match evidence_io::hash_arg(4) { Some(v) => v, None => { return 64; } };
-    let signer = match evidence_io::hash_arg(7) { Some(v) => v, None => { return 64; } };
-    let mut label = [0u8;1024];
+    let sha = match evidence_io::hash_arg(3) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let result_pin = match evidence_io::hash_arg(4) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let signer = match evidence_io::hash_arg(7) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let mut label = [0u8; 1024];
     let n = os_arg(6, &mut label);
-    let mut tail = [0u8;1];
+    let mut tail = [0u8; 1];
     let extra = os_arg(9, &mut tail);
-    if n <= 0 || n > 1024 || extra != -2 { return 64; }
-    let mut text = [0u8;5];
+    if n <= 0 || n > 1024 || extra != -2 {
+        return 64;
+    }
+    let mut text = [0u8; 5];
     let width = os_arg(8, &mut text);
     let mut discriminant: u32 = 65536;
     if width != -2 {
-        if width <= 0 || width > 5 { return 64; }
-        let value = match operator_json::decimal(&text, Span {start: 0, end: width as usize}) {
-            Some(v) => v, None => { return 64; }
+        if width <= 0 || width > 5 {
+            return 64;
+        }
+        let value = match operator_json::decimal(&text, Span { start: 0, end: width as usize }) {
+            Some(v) => v,
+            None => {
+                return 64;
+            }
         };
-        if value > 65535 { return 64; }
+        if value > 65535 {
+            return 64;
+        }
         discriminant = value as u32;
     }
     let read = evidence_io::file_arg(2, 0, &mut buffer);
-    let size = match read { Some(v) => v, None => { return 1; } };
+    let size = match read {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
     let roster = match genesis_roster::read_issued(&buffer, size, sha, signer) {
-        Some(v) => v, None => { return 3; }
+        Some(v) => v,
+        None => {
+            return 3;
+        }
     };
     let policy = match genesis_consensus::initial(&buffer, size) {
-        Some(v) => v, None => { return 3; }
+        Some(v) => v,
+        None => {
+            return 3;
+        }
     };
     let epoch = match genesis_epoch::global(&roster, &policy) {
-        Some(v) => v, None => { return 3; }
+        Some(v) => v,
+        None => {
+            return 3;
+        }
     };
     let instance = match checkpoint::instance_for_label(&roster.header_hash, &label, n as usize) {
-        Some(v) => v, None => { return 64; }
+        Some(v) => v,
+        None => {
+            return 64;
+        }
     };
     let tip = Tip { height: 1, hash: roster.header_hash, result_hash: result_pin };
     let absent = Span { start: 0, end: 0 };
-    let root = Root { tip: tip, network: roster.header_hash, iroha_block_hash: roster.header_hash,
-        instance: instance, epochs: absent, chain_label: absent, chain_discriminant: discriminant };
-    let mut keys = [0u8;1554];
+    let root = Root {
+        tip: tip,
+        network: roster.header_hash,
+        iroha_block_hash: roster.header_hash,
+        instance: instance,
+        epochs: absent,
+        chain_label: absent,
+        chain_discriminant: discriminant,
+    };
+    let mut keys = [0u8; 1554];
     keys[3] = roster.count as u8;
     let mut i: usize = 0;
-    while i < roster.count decreases roster.count - i {
-        keys[5 + 50*i] = 48;
+    while i < roster.count
+        decreases roster.count - i
+    {
+        keys[5 + 50 * i] = 48;
         let mut j: usize = 0;
-        while j < 48 decreases 48 - j {
-            keys[6 + 50*i+j] = roster.keys[48*i+j];
+        while j < 48
+            decreases 48 - j
+        {
+            keys[6 + 50 * i + j] = roster.keys[48 * i + j];
             j += 1;
         }
         i += 1;
     }
     let context = Context { instance: instance, epoch: 0, epoch_context: epoch.context, height: 2 };
-    let admitted = match qc_wire::prepare_roster(context, &keys, 4 + 50*roster.count,
-                                                 &roster.proofs, 96*roster.count) {
-        Some(v) => v, None => { return 3; }
+    let admitted = match qc_wire::prepare_roster(
+        context,
+        &keys,
+        4 + 50 * roster.count,
+        &roster.proofs,
+        96 * roster.count,
+    ) {
+        Some(v) => v,
+        None => {
+            return 3;
+        }
     };
-    let authority = Anchor { last_height: epoch.last_height, context: context,
-        admitted: admitted, parent: tip.hash, previous: result_pin,
-        layout: policy.handshake.layout, seats: roster.count, keys: keys,
-        key_bytes: 4 + 50*roster.count, proofs: roster.proofs };
-    let empty = [0u8;0];
+    let authority = Anchor {
+        last_height: epoch.last_height,
+        context: context,
+        admitted: admitted,
+        parent: tip.hash,
+        previous: result_pin,
+        layout: policy.handshake.layout,
+        seats: roster.count,
+        keys: keys,
+        key_bytes: 4 + 50 * roster.count,
+        proofs: roster.proofs,
+    };
+    let empty = [0u8; 0];
     let written = checkpoint_export::publish(&root, &empty, &tip, &roster.header_hash, &authority);
     if written { 0 } else { 1 }
 }

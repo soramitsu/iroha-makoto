@@ -5,131 +5,280 @@ use profile_identity::Profiles;
 use profile_bootstrap::Policies;
 
 fn profiles(data: &[u8], array: Span) -> Option<Profiles> {
-    if array.start >= array.end || array.end > data.len()
-        || data[array.start] != 91 || data[array.end-1] != 93 { return None; }
+    if array.start >= array.end
+        || array.end > data.len()
+        || data[array.start] != 91
+        || data[array.end - 1] != 93 {
+        return None;
+    }
     let end = array.end - 1;
     let mut at = operator_json::skip(&data, array.start + 1, end);
     let mut set = profile_identity::empty_profiles();
-    while at < end decreases end - at {
+    while at < end
+        decreases end - at
+    {
         if set.count > 0 {
-            if data[at] != 44 { return None; }
+            if data[at] != 44 {
+                return None;
+            }
             at = operator_json::skip(&data, at + 1, end);
         }
         let item = match operator_json::value(&data, at, end) {
-            Some(v) => v, None => { return None; }
+            Some(v) => v,
+            None => {
+                return None;
+            }
         };
-        let mut id = [0u8;32];
+        let mut id = [0u8; 32];
         let valid = operator_json::unhex(&data, item, &mut id, 0, 32);
-        if !valid { return None; }
+        if !valid {
+            return None;
+        }
         let count = set.count;
         let inserted = profile_identity::insert(&mut set, &id);
-        if !inserted || count == set.count { return None; }
+        if !inserted || count == set.count {
+            return None;
+        }
         at = operator_json::skip(&data, item.end, end);
     }
     Some(set)
 }
 
 fn policies(data: &[u8], n: usize) -> Option<Policies> {
-    if n > data.len() { return None; }
-    let s = match operator_json::value(&data, 0, n) { Some(v) => v, None => { return None; } };
-    if operator_json::skip(&data, s.end, n) != n { return None; }
-    let f = match operator_json::object(&data, s, Schema::ProfilePolicies) {
-        Some(v) => v, None => { return None; }
+    if n > data.len() {
+        return None;
+    }
+    let s = match operator_json::value(&data, 0, n) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
-    let mut nexus = [0u8;32];
-    let mut confidential = [0u8;32];
+    if operator_json::skip(&data, s.end, n) != n {
+        return None;
+    }
+    let f = match operator_json::object(&data, s, Schema::ProfilePolicies) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut nexus = [0u8; 32];
+    let mut confidential = [0u8; 32];
     let first = operator_json::unhex(&data, operator_json::field(&f, 0), &mut nexus, 0, 32);
     let second = operator_json::unhex(&data, operator_json::field(&f, 1), &mut confidential, 0, 32);
     let hosts = match profiles(&data, operator_json::field(&f, 2)) {
-        Some(v) => v, None => { return None; }
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
     let rules = match operator_json::decimal(&data, operator_json::field(&f, 3)) {
-        Some(v) => v, None => { return None; }
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
     let yes = b"true";
     let no = b"false";
     let token = operator_json::field(&f, 4);
     let sm = operator_json::same(&data, token, &yes);
-    if !first || !second || rules > u32::MAX as u64 || (!sm && !operator_json::same(&data, token, &no)) {
+    if !first
+        || !second
+        || rules > u32::MAX as u64
+        || (!sm && !operator_json::same(&data, token, &no)) {
         return None;
     }
-    Some(Policies {nexus_policy: nexus, confidential_policy: confidential, profiles: hosts,
-        rules_version: rules as u32, sm_enabled: sm})
+    Some(Policies {
+        nexus_policy: nexus,
+        confidential_policy: confidential,
+        profiles: hosts,
+        rules_version: rules as u32,
+        sm_enabled: sm,
+    })
 }
 
 fn matches_release(
-    wire: &[u8], used: usize, network: u16, local: nexus_baseline::Policy,
-    claimed: &Policies, fee: &mut [u8],
+    wire: &[u8],
+    used: usize,
+    network: u16,
+    local: nexus_baseline::Policy,
+    claimed: &Policies,
+    fee: &mut [u8],
 ) -> bool {
     if claimed.rules_version != release_confidential::rules_version()
         || claimed.confidential_policy != release_confidential::genesis() {
         return false;
     }
     let source = match genesis_consensus::root_fee_json(&wire, used) {
-        Some(v) => v, None => { return false; }
+        Some(v) => v,
+        None => {
+            return false;
+        }
     };
     let money = genesis_fees::policy(&wire, source, network, &mut fee);
-    let framed = match money { Some(v) => v, None => { return false; } };
+    let framed = match money {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
     let digest = nexus_baseline::digest(&fee, framed.payload, local);
     digest == Some(claimed.nexus_policy)
 }
 
-fn known_policy(issue: operator_profile::PolicyIssue) -> bool uses io {
+fn known_policy(issue: operator_profile::PolicyIssue) -> bool
+    uses io
+{
     match issue {
-        PolicyIssue::Known => { return true; }
-        PolicyIssue::Catalog => { print_str("SORA Nexus policy requires the configured lane and data space catalogs"); }
-        PolicyIssue::Registry => { print_str("SORA Nexus policy requires the configured lane-manifest sources"); }
-        PolicyIssue::Compliance => { print_str("SORA Nexus policy requires the configured compliance policy set"); }
-        PolicyIssue::Crypto => { print_str("SORA Nexus policy requires the alternate genesis crypto selection"); }
-        PolicyIssue::Axt => { print_str("invalid SORA Nexus AXT timing or retention settings"); }
-        PolicyIssue::Address => { print_str("invalid chain discriminant for signed fee accounts"); }
-        PolicyIssue::Staking => { print_str("invalid or unsupported SORA Nexus staking setting"); }
-        PolicyIssue::Routing => { print_str("SORA Nexus policy projection does not yet support configured nexus.routing_policy"); }
-        PolicyIssue::Governance => { print_str("SORA Nexus policy projection does not yet support configured nexus.governance"); }
-        PolicyIssue::Fusion => { print_str("SORA Nexus policy projection does not yet support configured nexus.fusion"); }
-        PolicyIssue::Autoscale => { print_str("SORA Nexus policy projection does not yet support configured nexus.autoscale"); }
-        PolicyIssue::Commit => { print_str("invalid or unsupported SORA Nexus commit window"); }
-        PolicyIssue::Availability => { print_str("SORA Nexus policy projection does not yet support configured nexus.da"); }
-        PolicyIssue::Endorsement => { print_str("SORA Nexus policy projection does not yet support configured nexus.endorsement"); }
-        PolicyIssue::SharedLeases => { print_str("invalid or unsupported SORA Nexus shared lease setting"); }
-        PolicyIssue::Settings => { print_str("SORA Nexus consensus settings require an unsupported local policy projection"); }
+        PolicyIssue::Known => {
+            return true;
+        }
+        PolicyIssue::Catalog => {
+            print_str("SORA Nexus policy requires the configured lane and data space catalogs");
+        }
+        PolicyIssue::Registry => {
+            print_str("SORA Nexus policy requires the configured lane-manifest sources");
+        }
+        PolicyIssue::Compliance => {
+            print_str("SORA Nexus policy requires the configured compliance policy set");
+        }
+        PolicyIssue::Crypto => {
+            print_str("SORA Nexus policy requires the alternate genesis crypto selection");
+        }
+        PolicyIssue::Axt => {
+            print_str("invalid SORA Nexus AXT timing or retention settings");
+        }
+        PolicyIssue::Address => {
+            print_str("invalid chain discriminant for signed fee accounts");
+        }
+        PolicyIssue::Staking => {
+            print_str("invalid or unsupported SORA Nexus staking setting");
+        }
+        PolicyIssue::Routing => {
+            print_str(
+                "SORA Nexus policy projection does not yet support configured nexus.routing_policy",
+            );
+        }
+        PolicyIssue::Governance => {
+            print_str(
+                "SORA Nexus policy projection does not yet support configured nexus.governance",
+            );
+        }
+        PolicyIssue::Fusion => {
+            print_str("SORA Nexus policy projection does not yet support configured nexus.fusion");
+        }
+        PolicyIssue::Autoscale => {
+            print_str(
+                "SORA Nexus policy projection does not yet support configured nexus.autoscale",
+            );
+        }
+        PolicyIssue::Commit => {
+            print_str("invalid or unsupported SORA Nexus commit window");
+        }
+        PolicyIssue::Availability => {
+            print_str("SORA Nexus policy projection does not yet support configured nexus.da");
+        }
+        PolicyIssue::Endorsement => {
+            print_str(
+                "SORA Nexus policy projection does not yet support configured nexus.endorsement",
+            );
+        }
+        PolicyIssue::SharedLeases => {
+            print_str("invalid or unsupported SORA Nexus shared lease setting");
+        }
+        PolicyIssue::Settings => {
+            print_str(
+                "SORA Nexus consensus settings require an unsupported local policy projection",
+            );
+        }
     }
     println();
     false
 }
 
 pub fn run(wire: &mut [u8]) -> u8 {
-    let mut extra = [0u8;1];
+    let mut extra = [0u8; 1];
     let tail = os_arg(8, &mut extra);
-    let mut config = [0u8;1024];
+    let mut config = [0u8; 1024];
     let path = os_arg(2, &mut config);
-    let sha = match evidence_io::hash_arg(4) { Some(v) => v, None => { return 64; } };
-    let mut hex_key = [0u8;96];
+    let sha = match evidence_io::hash_arg(4) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let mut hex_key = [0u8; 96];
     let width = os_arg(5, &mut hex_key);
-    if tail != -2 || path <= 0 || path > 1024 || width != 96 { return 64; }
-    let mut key = [0u8;48];
+    if tail != -2 || path <= 0 || path > 1024 || width != 96 {
+        return 64;
+    }
+    let mut key = [0u8; 48];
     let decoded = hex::decode(&hex_key, &mut key);
-    if decoded != None { return 64; }
+    if decoded != None {
+        return 64;
+    }
     let operator = match operator_profile::read_policy(&config, path as usize, &key) {
-        Some(v) => v, None => { return 1; }
+        Some(v) => v,
+        None => {
+            return 1;
+        }
     };
     let selected = known_policy(operator.issue);
-    if !selected { return 3; }
-    let mut policy_json = [0u8;4096];
+    if !selected {
+        return 3;
+    }
+    let mut policy_json = [0u8; 4096];
     let loaded = evidence_io::file_arg(6, 0, &mut policy_json);
-    let policy_size = match loaded { Some(v) => v, None => { return 1; } };
-    let selection = match policies(&policy_json, policy_size) { Some(v) => v, None => { return 64; } };
+    let policy_size = match loaded {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let selection = match policies(&policy_json, policy_size) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
     let original = evidence_io::file_arg(3, 0, &mut wire);
-    let used = match original { Some(v) => v, None => { return 1; } };
-    let mut out = [0u8;8192];
+    let used = match original {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let mut out = [0u8; 8192];
     let observer = peer_profile::local_release();
-    let pub_profile = profile_bootstrap::encode(&wire, used, sha, &operator.node, &selection, &observer, &mut out);
-    let size = match pub_profile {Some(v) => v, None => { return 3; }};
+    let pub_profile = profile_bootstrap::encode(
+        &wire,
+        used,
+        sha,
+        &operator.node,
+        &selection,
+        &observer,
+        &mut out,
+    );
+    let size = match pub_profile {
+        Some(v) => v,
+        None => {
+            return 3;
+        }
+    };
     // The authenticated genesis, original fee span and epoch refer to the
     // same input. Check the deployment-wide commitments before publication.
-    let matched = matches_release(&wire, used, operator.discriminant, operator.policy,
-        &selection, &mut scratch_bytes(16777216));
-    if !matched { return 3; }
+    let matched = matches_release(
+        &wire,
+        used,
+        operator.discriminant,
+        operator.policy,
+        &selection,
+        &mut scratch_bytes(16777216),
+    );
+    if !matched {
+        return 3;
+    }
     let name = b"peer.profile";
     let written = evidence_io::publish_named(7, &name, &out, size);
     if written { 0 } else { 1 }
@@ -138,8 +287,8 @@ pub fn run(wire: &mut [u8]) -> u8 {
 #[test]
 fn policy_profile_list_requires_unique_exact_identities() {
     let empty = b" [ ] ";
-    let none = profiles(&empty, Span {start: 1, end: 4});
+    let none = profiles(&empty, Span { start: 1, end: 4 });
     let bad = b"[\"00\"]";
-    let invalid = profiles(&bad, Span {start: 0, end: bad.len()});
+    let invalid = profiles(&bad, Span { start: 0, end: bad.len() });
     assert none != None && invalid == None;
 }

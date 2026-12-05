@@ -40,8 +40,8 @@ fn empty() -> Ledger {
         previous_root: [0u8; 32],
         supply_cut: false,
         mint_targets: [false; 128],
-        capture_permissions:false,
-        grants:delegated_supply::empty(),
+        capture_permissions: false,
+        grants: delegated_supply::empty(),
         holdings: Holdings { present: [false; 128], magnitudes: [0u8; 8192], scales: [0u32; 128] },
     }
 }
@@ -292,12 +292,14 @@ pub fn opening(data: &[u8], used: usize) -> Option<Ledger> {
         }
     };
     let mut ledger = empty();
-    let delegated=operator_json::field(&f,6);
-    let yes=b"true";
-    let no=b"false";
-    if delegated.end!=0 {
-        ledger.capture_permissions=operator_json::same(&data,delegated,&yes);
-        if !ledger.capture_permissions && !operator_json::same(&data,delegated,&no){return None;}
+    let delegated = operator_json::field(&f, 6);
+    let yes = b"true";
+    let no = b"false";
+    if delegated.end != 0 {
+        ledger.capture_permissions = operator_json::same(&data, delegated, &yes);
+        if !ledger.capture_permissions && !operator_json::same(&data, delegated, &no) {
+            return None;
+        }
     }
     ledger.parent_height = match operator_json::decimal(&data, operator_json::field(&f, 0)) {
         Some(n) => n,
@@ -449,7 +451,8 @@ fn ordinary_authority(
     if leg.kind == Kind::Mint {
         ledger.owner_known && ledger.owner == signer
     } else {
-        leg.asset.holder == signer || (leg.kind==Kind::Burn && ledger.owner_known && ledger.owner==signer)
+        leg.asset.holder == signer
+            || (leg.kind == Kind::Burn && ledger.owner_known && ledger.owner == signer)
     }
 }
 
@@ -505,10 +508,24 @@ fn transaction(
             }
         };
         if !ordinary_authority(&ledger, batch.authority, leg) {
-            if leg.kind==Kind::Transfer || !ledger.capture_permissions{return None;}
-            let signer=match account(&ledger,batch.authority){Some(v)=>v,None=>{return None;}};
-            let added=delegated_supply::require(&mut ledger.grants,signer,from,leg.kind==Kind::Mint);
-            if !added{return None;}
+            if leg.kind == Kind::Transfer || !ledger.capture_permissions {
+                return None;
+            }
+            let signer = match account(&ledger, batch.authority) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let added = delegated_supply::require(
+                &mut ledger.grants,
+                signer,
+                from,
+                leg.kind == Kind::Mint,
+            );
+            if !added {
+                return None;
+            }
         }
         if leg.kind != Kind::Transfer {
             ledger.supply_cut = true;
@@ -602,7 +619,7 @@ fn apply(
     let mut staged = ledger.holdings;
     let mut total = ledger.selected_supply;
     ledger.mint_targets = [false; 128];
-    ledger.grants=delegated_supply::empty();
+    ledger.grants = delegated_supply::empty();
     ledger.supply_cut = false;
     let mut fee_holdings = ledger.fee_holdings;
     let mut fee_total = ledger.fee_supply;

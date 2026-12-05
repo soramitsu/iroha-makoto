@@ -30,7 +30,10 @@ pub struct Cut {
 /// Verify the successor's exact-quorum CommitQC and both parent links under the
 /// independent predecessor's PoP-admitted committee.
 pub fn certified(
-    wire: &[u8], used: usize, parent: &checkpoint::Root, authority: &checkpoint::Anchor,
+    wire: &[u8],
+    used: usize,
+    parent: &checkpoint::Root,
+    authority: &checkpoint::Anchor,
 ) -> Option<Cut>;
 
 /// Bind the executed wire and its one applied external input to the certified result.

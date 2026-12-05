@@ -3,27 +3,44 @@ use confidential_verify::Decision;
 use payload::Span;
 
 fn relation(bytes: &[u8], n: usize) -> Option<Relation> {
-    if n > bytes.len() { return None; }
+    if n > bytes.len() {
+        return None;
+    }
     let s = Span { start: 0, end: n };
     let transfer = b"transfer";
     let full = b"full";
     let change = b"change";
-    if operator_json::same(&bytes, s, &transfer) { return Some(Relation::Transfer); }
-    if operator_json::same(&bytes, s, &full) { return Some(Relation::Full); }
-    if operator_json::same(&bytes, s, &change) { return Some(Relation::Change); }
+    if operator_json::same(&bytes, s, &transfer) {
+        return Some(Relation::Transfer);
+    }
+    if operator_json::same(&bytes, s, &full) {
+        return Some(Relation::Full);
+    }
+    if operator_json::same(&bytes, s, &change) {
+        return Some(Relation::Change);
+    }
     let authorization = b"authorization";
     let usage = b"usage";
-    if operator_json::same(&bytes, s, &authorization) { return Some(Relation::KaigiAuthorization); }
-    if operator_json::same(&bytes, s, &usage) { return Some(Relation::KaigiUsage); }
+    if operator_json::same(&bytes, s, &authorization) {
+        return Some(Relation::KaigiAuthorization);
+    }
+    if operator_json::same(&bytes, s, &usage) {
+        return Some(Relation::KaigiUsage);
+    }
     None
 }
 
 pub fn run(envelope: &mut [u8], key: &mut [u8]) -> u8 {
     let mut method = [0u8; 16];
     let name_size = os_arg(2, &mut method);
-    if name_size <= 0 { return 2; }
+    if name_size <= 0 {
+        return 2;
+    }
     let required = match relation(&method, name_size as usize) {
-        Some(x) => x, None => { return 2; }
+        Some(x) => x,
+        None => {
+            return 2;
+        }
     };
     if required == Relation::KaigiAuthorization || required == Relation::KaigiUsage {
         let status = check_files(required, &mut envelope, &mut key, &mut scratch_bytes(262212));
@@ -43,32 +60,76 @@ fn check_files(required: Relation, envelope: &mut [u8], key: &mut [u8], paramete
     let backend_size = os_arg(3, &mut proof_backend);
     let key_backend_size = os_arg(5, &mut key_backend);
     let excess = os_arg(9, &mut extra);
-    if backend_size <= 0 || key_backend_size <= 0 || excess != -2 { return 2; }
+    if backend_size <= 0 || key_backend_size <= 0 || excess != -2 {
+        return 2;
+    }
     let envelope_file = evidence_io::file_arg(4, 0, &mut envelope);
     let envelope_size = match envelope_file {
-        Some(x) => x, None => { return 2; }
+        Some(x) => x,
+        None => {
+            return 2;
+        }
     };
     let key_file = evidence_io::file_arg(6, 0, &mut key);
     let key_size = match key_file {
-        Some(x) => x, None => { return 2; }
+        Some(x) => x,
+        None => {
+            return 2;
+        }
     };
     let statement_file = evidence_io::file_arg(7, 0, &mut statement);
     let statement_size = match statement_file {
-        Some(x) => x, None => { return 2; }
+        Some(x) => x,
+        None => {
+            return 2;
+        }
     };
     let param_size = evidence_io::file_arg(8, 0, &mut parameters);
-    if param_size != Some(parameters.len()) { return 2; }
+    if param_size != Some(parameters.len()) {
+        return 2;
+    }
     let verdict = confidential_verify::verify(
-        &envelope, envelope_size, 8388608, 131072, &proof_backend, backend_size as usize,
-        &key_backend, key_backend_size as usize, &key, key_size, required,
-        &statement, statement_size, &parameters,
+        &envelope,
+        envelope_size,
+        8388608,
+        131072,
+        &proof_backend,
+        backend_size as usize,
+        &key_backend,
+        key_backend_size as usize,
+        &key,
+        key_size,
+        required,
+        &statement,
+        statement_size,
+        &parameters,
     );
     match verdict {
-        Decision::Verified => { print_str("verified"); println(); 0 },
-        Decision::Envelope => { print_str("invalid envelope or registered key"); println(); 3 },
-        Decision::Statement => { print_str("public statement mismatch"); println(); 3 },
-        Decision::Parameters => { print_str("invalid verification parameters"); println(); 3 },
-        Decision::Proof => { print_str("invalid proof"); println(); 3 },
+        Decision::Verified => {
+            print_str("verified");
+            println();
+            0
+        },
+        Decision::Envelope => {
+            print_str("invalid envelope or registered key");
+            println();
+            3
+        },
+        Decision::Statement => {
+            print_str("public statement mismatch");
+            println();
+            3
+        },
+        Decision::Parameters => {
+            print_str("invalid verification parameters");
+            println();
+            3
+        },
+        Decision::Proof => {
+            print_str("invalid proof");
+            println();
+            3
+        },
     }
 }
 

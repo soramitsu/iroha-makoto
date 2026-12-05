@@ -34,7 +34,16 @@ pub fn block_response(
         return None;
     }
     let mut tail = [0u8; 0];
-    let fetched = auth_get::response_split(&address, address_len, &reader, &path, end, &challenge, &mut out, &mut tail);
+    let fetched = auth_get::response_split(
+        &address,
+        address_len,
+        &reader,
+        &path,
+        end,
+        &challenge,
+        &mut out,
+        &mut tail,
+    );
     fetched
 }
 

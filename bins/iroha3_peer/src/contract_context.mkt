@@ -29,12 +29,21 @@ struct Call {
 }
 
 fn equal_range(a: &[u8], x: Span, b: &[u8], y: Span) -> bool {
-    if x.end > a.len() || y.end > b.len() || x.start > x.end || y.start > y.end
-        || x.end - x.start != y.end - y.start { return false; }
+    if x.end > a.len()
+        || y.end > b.len()
+        || x.start > x.end
+        || y.start > y.end
+        || x.end - x.start != y.end - y.start {
+        return false;
+    }
     let n = x.end - x.start;
     let mut i: usize = 0;
-    while i < n decreases n - i {
-        if a[x.start + i] != b[y.start + i] { return false; }
+    while i < n
+        decreases n - i
+    {
+        if a[x.start + i] != b[y.start + i] {
+            return false;
+        }
         i += 1;
     }
     true
@@ -42,42 +51,86 @@ fn equal_range(a: &[u8], x: Span, b: &[u8], y: Span) -> bool {
 
 fn universal_address(data: &[u8], address: Span) -> bool {
     let value = match payload::read_string(&data, address.start, address.end, Layout::Compact) {
-        Some(v) => v, None => { return false; }
+        Some(v) => v,
+        None => {
+            return false;
+        }
     };
-    if value.end != address.end || value.end - value.start != 60 { return false; }
+    if value.end != address.end || value.end - value.start != 60 {
+        return false;
+    }
     let mut text = [0u8; 60];
     let n = wire_archive::copy_span(&data, value, &mut text);
-    if n != Some(60) { return false; }
+    if n != Some(60) {
+        return false;
+    }
     let hrp = b"irohac";
     let mut bytes = [0u8; 29];
     let decoded = bech32_checksum::decode(Variant::Bech32m, &hrp, 6, &text, 60, &mut bytes);
-    if decoded != Some(29) || bytes[0] != 1 || word(&bytes, Span { start: 1, end: 9 }, 8) != Some(0) { return false; }
+    if decoded != Some(29)
+        || bytes[0] != 1
+        || word(&bytes, Span { start: 1, end: 9 }, 8) != Some(0) {
+        return false;
+    }
     let mut canonical = [0u8; 60];
     let encoded = bech32_checksum::encode(Variant::Bech32m, &hrp, 6, &bytes, 29, &mut canonical);
     encoded == Some(60) && canonical == text
 }
 
 fn signed_gas(data: &[u8], fee: Span) -> Option<u64> {
-    let direct = match compact_record::variant(&data, fee, 0) { Some(v) => v, None => { return None; } };
+    let direct = match compact_record::variant(&data, fee, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     let mut r = reader(&data, direct);
     let limits = field(&data, &mut r);
     let gas = field(&data, &mut r);
-    if !done(&r) { return None; }
+    if !done(&r) {
+        return None;
+    }
     let v = match payload::read_option(&data, gas.start, gas.end, Layout::Compact) {
-        Some(x) => x, None => { return None; }
+        Some(x) => x,
+        None => {
+            return None;
+        }
     };
-    if v.tag != 1 || v.end != gas.end { return None; }
-    let limit = match word(&data, Span { start: v.start, end: v.end }, 8) { Some(n) => n, None => { return None; } };
+    if v.tag != 1 || v.end != gas.end {
+        return None;
+    }
+    let limit = match word(&data, Span { start: v.start, end: v.end }, 8) {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
     if limit == 0 { None } else { Some(limit) }
 }
 
 fn signed_clock(data: &[u8], created: Span, block_time_ms: u64) -> Option<u64> {
-    let value = match word(&data, created, 8) { Some(v) => v, None => { return None; } };
+    let value = match word(&data, created, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     if value < block_time_ms { Some(value) } else { None }
 }
 
-fn select(data: &[u8], tx: Span, network: [u8; 32], block_time_ms: u64, typed: bool) -> Option<Call> {
-    let signed = match transaction::authenticated_payload(&data, tx, network) { Some(v) => v, None => { return None; } };
+fn select(
+    data: &[u8],
+    tx: Span,
+    network: [u8; 32],
+    block_time_ms: u64,
+    typed: bool,
+) -> Option<Call> {
+    let signed = match transaction::authenticated_payload(&data, tx, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     let mut r = reader(&data, signed);
     let domain = field(&data, &mut r);
     let who = field(&data, &mut r);
@@ -88,53 +141,150 @@ fn select(data: &[u8], tx: Span, network: [u8; 32], block_time_ms: u64, typed: b
     let fee = field(&data, &mut r);
     let metadata = field(&data, &mut r);
     let attachments = field(&data, &mut r);
-    if !done(&r) { return None; }
-    let when = match signed_clock(&data, created, block_time_ms) { Some(v) => v, None => { return None; } };
-    let gas = match signed_gas(&data, fee) { Some(v) => v, None => { return None; } };
-    let invoke = match compact_record::variant(&data, executable, 1) { Some(v) => v, None => { return None; } };
+    if !done(&r) {
+        return None;
+    }
+    let when = match signed_clock(&data, created, block_time_ms) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let gas = match signed_gas(&data, fee) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let invoke = match compact_record::variant(&data, executable, 1) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     let mut c = reader(&data, invoke);
     let address = field(&data, &mut c);
     let code = field(&data, &mut c);
     let name = field(&data, &mut c);
     let args = field(&data, &mut c);
-    if !done(&c) || !universal_address(&data, address)
-        || code.end - code.start != 32 { return None; }
+    if !done(&c) || !universal_address(&data, address) || code.end - code.start != 32 {
+        return None;
+    }
     let optional = match payload::read_option(&data, args.start, args.end, Layout::Compact) {
-        Some(v) => v, None => { return None; }
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
     let mut argument = [0u8; 89];
     let mut size: usize = 0;
-    if optional.end != args.end || (optional.tag == 1) != typed { return None; }
-    if typed {
-        let record = match payload::read_bytes(&data, optional.start, optional.end, Layout::Compact) {
-            Some(v) => v, None => { return None; }
-        };
-        if record.end != optional.end { return None; }
-        let copied = wire_archive::copy_span(&data, record, &mut argument);
-        size = match copied { Some(v) => v, None => { return None; } };
-        if size != 89 { return None; }
+    if optional.end != args.end || (optional.tag == 1) != typed {
+        return None;
     }
-    let text = match payload::read_string(&data, name.start, name.end, Layout::Compact) { Some(v) => v, None => { return None; } };
-    if text.end != name.end || text.start == text.end { return None; }
+    if typed {
+        let record = match payload::read_bytes(
+            &data,
+            optional.start,
+            optional.end,
+            Layout::Compact,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if record.end != optional.end {
+            return None;
+        }
+        let copied = wire_archive::copy_span(&data, record, &mut argument);
+        size = match copied {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if size != 89 {
+            return None;
+        }
+    }
+    let text = match payload::read_string(&data, name.start, name.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if text.end != name.end || text.start == text.end {
+        return None;
+    }
     let mut selector = [0u8; 64];
     let n_input = wire_archive::copy_span(&data, text, &mut selector);
-    let n = match n_input { Some(v) => v, None => { return None; } };
+    let n = match n_input {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     let mut hash = [0u8; 32];
     let copied = wire_archive::copy_span(&data, code, &mut hash);
-    if copied != Some(32) { return None; }
+    if copied != Some(32) {
+        return None;
+    }
     let literal = match payload::read_string(&data, address.start, address.end, Layout::Compact) {
-        Some(v) => v, None => { return None; }
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
     let mut address_text = [0u8; 60];
     let address_width = wire_archive::copy_span(&data, literal, &mut address_text);
-    if address_width != Some(60) { return None; }
+    if address_width != Some(60) {
+        return None;
+    }
     let mut review = BooleanReview { name: [0u8; 64], size: 0, value: false };
-    let consistent = contract_review::checked(&data, metadata, literal, &hash, text, typed, &mut review);
-    if !consistent { return None; }
-    let caller = match account_id::ed25519_key_at(&data, who.start, who.end) { Some(v) => v, None => { return None; } };
-    let account = match world_snapshot::value_hash(&data, who.start, who.end) { Some(v) => v, None => { return None; } };
-    let key = match world_snapshot::value_hash(&data, address.start, address.end) { Some(v) => v, None => { return None; } };
-    Some(Call { account: account, caller: caller, address: key, address_text: address_text, registered: hash, selector: selector, name_len: n, argument: argument, argument_size: size, review: review, gas: gas, creation_time_ms: when })
+    let consistent = contract_review::checked(
+        &data,
+        metadata,
+        literal,
+        &hash,
+        text,
+        typed,
+        &mut review,
+    );
+    if !consistent {
+        return None;
+    }
+    let caller = match account_id::ed25519_key_at(&data, who.start, who.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let account = match world_snapshot::value_hash(&data, who.start, who.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let key = match world_snapshot::value_hash(&data, address.start, address.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Call {
+        account: account,
+        caller: caller,
+        address: key,
+        address_text: address_text,
+        registered: hash,
+        selector: selector,
+        name_len: n,
+        argument: argument,
+        argument_size: size,
+        review: review,
+        gas: gas,
+        creation_time_ms: when,
+    })
 }
 
 #[derive(Copy)]
@@ -146,31 +296,52 @@ struct ManifestSigner {
 fn provenance(raw: &[u8], used: usize, frame: &[u8], len: usize) -> Option<ManifestSigner> {
     // A registered ContractManifest adds only its final optional provenance to the
     // fourteen fields of the canonical signing payload. Admission checks the frame itself.
-    if len < 40 || len > frame.len() || used > raw.len() || used <= len - 40 { return None; }
+    if len < 40 || len > frame.len() || used > raw.len() || used <= len - 40 {
+        return None;
+    }
     let body = len - 40;
-    if !equal_range(&raw, Span { start: 0, end: body }, &frame, Span { start: 40, end: len }) { return None; }
+    if !equal_range(&raw, Span { start: 0, end: body }, &frame, Span { start: 40, end: len }) {
+        return None;
+    }
     let mut last = reader(&raw, Span { start: body, end: used });
     let tail = field(&raw, &mut last);
-    if !done(&last) { return None; }
-    let opt = match payload::read_option(&raw, tail.start, tail.end, Layout::Compact) { Some(v) => v, None => { return None; } };
-    if opt.tag != 1 || opt.end != tail.end { return None; }
+    if !done(&last) {
+        return None;
+    }
+    let opt = match payload::read_option(&raw, tail.start, tail.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if opt.tag != 1 || opt.end != tail.end {
+        return None;
+    }
     let mut p = reader(&raw, Span { start: opt.start, end: opt.end });
     let signer = field(&raw, &mut p);
     let signature = field(&raw, &mut p);
-    if !done(&p) { return None; }
+    if !done(&p) {
+        return None;
+    }
     let mut k = reader(&raw, signer);
     let mut s = reader(&raw, signature);
     let nk = compact_record::count(&raw, &mut k);
     let ns = compact_record::count(&raw, &mut s);
-    if nk != 33 || ns != 64 { return None; }
+    if nk != 33 || ns != 64 {
+        return None;
+    }
     let mut keyed = [0u8; 33];
     let mut sig = [0u8; 64];
     let k_end = payload::read_array(&raw, k.at, signer.end, Layout::Compact, &mut keyed);
     let s_end = payload::read_array(&raw, s.at, signature.end, Layout::Compact, &mut sig);
-    if k_end != Some(signer.end) || s_end != Some(signature.end) || keyed[0] != 0 { return None; }
+    if k_end != Some(signer.end) || s_end != Some(signature.end) || keyed[0] != 0 {
+        return None;
+    }
     let mut key = [0u8; 32];
     let copied = wire_archive::copy_span(&keyed, Span { start: 1, end: 33 }, &mut key);
-    if copied != Some(32) { return None; }
+    if copied != Some(32) {
+        return None;
+    }
     Some(ManifestSigner { key: key, signature: sig })
 }
 
@@ -180,40 +351,80 @@ fn artifact_key(data: &[u8], used: usize, hash: [u8; 32]) -> Option<[u8; 32]> {
     let code = field(&data, &mut r);
     let mut id = reader(&data, scope);
     let number = field(&data, &mut id);
-    if !done(&r) || !done(&id) || word(&data, number, 8) != Some(0)
-        || !equal_range(&data, code, &hash, Span { start: 0, end: 32 }) { return None; }
+    if !done(&r)
+        || !done(&id)
+        || word(&data, number, 8) != Some(0)
+        || !equal_range(&data, code, &hash, Span { start: 0, end: 32 }) {
+        return None;
+    }
     world_snapshot::value_hash(&data, 0, used)
 }
 
-fn world_matches(call: Call, world: &[u8], used: usize, root: [u8; 32], key: [u8; 32], code: [u8; 32], manifest: [u8; 32]) -> bool {
+fn world_matches(
+    call: Call,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    key: [u8; 32],
+    code: [u8; 32],
+    manifest: [u8; 32],
+) -> bool {
     let mut claims = [0u8; 480];
     let accounts = b"world.accounts";
     let instances = b"world.contract_instances";
     let codes = b"world.contract_code";
     let manifests = b"world.contract_manifests";
-    let hash = match world_snapshot::value_hash(&call.registered, 0, 32) { Some(v) => v, None => { return false; } };
+    let hash = match world_snapshot::value_hash(&call.registered, 0, 32) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
     let signer = world_snapshot::present(&mut claims, 0, &accounts, call.account);
     let native = asset_rows::initial_executor(&mut claims, 1);
     let bound = world_snapshot::claim(&mut claims, 2, &instances, call.address, Some(hash));
     let program = world_snapshot::claim(&mut claims, 3, &codes, key, Some(code));
     let metadata = world_snapshot::claim(&mut claims, 4, &manifests, key, Some(manifest));
-    if !signer || !native || !bound || !program || !metadata { return false; }
+    if !signer || !native || !bound || !program || !metadata {
+        return false;
+    }
     world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, 5)
 }
 
-fn account_result(address: u64, space: &baseline_memory::Layout, backing: &[u8], expected: &[u8; 158]) -> bool {
-    let at = match baseline_memory::offset(&space, address, 158) { Some(v) => v, None => { return false; } };
-    if at > backing.len() || backing.len() - at < 158 { return false; }
+fn account_result(
+    address: u64,
+    space: &baseline_memory::Layout,
+    backing: &[u8],
+    expected: &[u8; 158],
+) -> bool {
+    let at = match baseline_memory::offset(&space, address, 158) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if at > backing.len() || backing.len() - at < 158 {
+        return false;
+    }
     equal_range(&backing, Span { start: at, end: at + 158 }, &expected, Span { start: 0, end: 158 })
 }
 
-fn caller_receipt(key: [u8; 32], addresses: [u64; 2], space: &baseline_memory::Layout, backing: &[u8]) -> bool {
+fn caller_receipt(
+    key: [u8; 32],
+    addresses: [u64; 2],
+    space: &baseline_memory::Layout,
+    backing: &[u8],
+) -> bool {
     let mut account = [0u8; 119];
     let written = authority_account::encode(key, &mut account);
-    if written != Some(119) || addresses[0] == addresses[1] { return false; }
+    if written != Some(119) || addresses[0] == addresses[1] {
+        return false;
+    }
     let mut expected = [0u8; 158];
     let encoded = pointer_abi::encode(Kind::AccountId, &account, 119, &mut expected);
-    if encoded != Some(158) { return false; }
+    if encoded != Some(158) {
+        return false;
+    }
     let first = account_result(addresses[0], &space, &backing, &expected);
     let second = account_result(addresses[1], &space, &backing, &expected);
     first && second
@@ -227,31 +438,69 @@ struct ChainLabel {
 
 fn trusted_label(config: &[u8], field: Span) -> Option<ChainLabel> {
     let mut label = [0u8; 128];
-    if field.end == 0 { return Some(ChainLabel { bytes: label, used: 0 }); }
-    if field.start >= field.end || field.end > config.len() { return None; }
+    if field.end == 0 {
+        return Some(ChainLabel { bytes: label, used: 0 });
+    }
+    if field.start >= field.end || field.end > config.len() {
+        return None;
+    }
     let size = field.end - field.start;
-    if size <= 2 || size > 258 || size % 2 != 0 { return None; }
+    if size <= 2 || size > 258 || size % 2 != 0 {
+        return None;
+    }
     let used = (size - 2) / 2;
     let read = operator_json::unhex(&config, field, &mut label, 0, used);
-    if !read || !chain_label::valid(&label, 0, used) { return None; }
+    if !read || !chain_label::valid(&label, 0, used) {
+        return None;
+    }
     Some(ChainLabel { bytes: label, used: used })
 }
 
-fn blob_receipt(blob: &[u8], len: usize, address: u64, space: &baseline_memory::Layout, backing: &[u8]) -> bool {
-    if len == 0 { return false; }
+fn blob_receipt(
+    blob: &[u8],
+    len: usize,
+    address: u64,
+    space: &baseline_memory::Layout,
+    backing: &[u8],
+) -> bool {
+    if len == 0 {
+        return false;
+    }
     let mut expected = [0u8; 167];
     let bytes = pointer_abi::encode(Kind::Blob, &blob, len, &mut expected);
-    let n = match bytes { Some(v) => v, None => { return false; } };
-    let at = match baseline_memory::offset(&space, address, n) { Some(v) => v, None => { return false; } };
+    let n = match bytes {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let at = match baseline_memory::offset(&space, address, n) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
     equal_range(&backing, Span { start: at, end: at + n }, &expected, Span { start: 0, end: n })
 }
 
-fn reviewed_argument(image: &[u8], schema: &Arguments, review: &BooleanReview, record: &[u8], used: usize) -> Option<u64> {
-    if schema.words != 1 { return None; }
+fn reviewed_argument(
+    image: &[u8],
+    schema: &Arguments,
+    review: &BooleanReview,
+    record: &[u8],
+    used: usize,
+) -> Option<u64> {
+    if schema.words != 1 {
+        return None;
+    }
     let mut decoded = [0u64; 16];
     let valid = argument_record::decode(&image, &schema, &record, used, &mut decoded);
-    if !valid { return None; }
-    if review.size == 0 { return Some(decoded[0]); }
+    if !valid {
+        return None;
+    }
+    if review.size == 0 {
+        return Some(decoded[0]);
+    }
     let mut envelope = reader(&image, Span { start: schema.start, end: schema.end });
     let fields = field(&image, &mut envelope);
     let mut members = reader(&image, fields);
@@ -260,29 +509,56 @@ fn reviewed_argument(image: &[u8], schema: &Arguments, review: &BooleanReview, r
     let mut item = reader(&image, one);
     let name = field(&image, &mut item);
     let kind = field(&image, &mut item);
-    if !done(&envelope) || !done(&members) || !done(&item) || count != 1 { return None; }
+    if !done(&envelope) || !done(&members) || !done(&item) || count != 1 {
+        return None;
+    }
     let key = match payload::read_string(&image, name.start, name.end, Layout::Compact) {
-        Some(v) => v, None => { return None; }
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
-    if key.end != name.end || !equal_range(&image, key, &review.name, Span { start: 0, end: review.size })
-        || (decoded[0] == 1) != review.value { return None; }
+    if key.end != name.end
+        || !equal_range(&image, key, &review.name, Span { start: 0, end: review.size })
+        || (decoded[0] == 1) != review.value {
+        return None;
+    }
     Some(decoded[0])
 }
 
-fn execute(chain: &ChainLabel, receipt: ContractReceipt, call: Call, height: u64, time: u64, image: &[u8], used: usize, frame: &[u8], len: usize, provenance: ManifestSigner) -> bool uses io {
+fn execute(
+    chain: &ChainLabel,
+    receipt: ContractReceipt,
+    call: Call,
+    height: u64,
+    time: u64,
+    image: &[u8],
+    used: usize,
+    frame: &[u8],
+    len: usize,
+    provenance: ManifestSigner,
+) -> bool
+    uses io
+{
     let mut layout = baseline_memory::windowed_layout(call.gas, 256, false);
     let heap = baseline_memory::add_window(&mut layout, 0x100000, 16);
     let input = baseline_memory::add_window(&mut layout, 0x200000, 320);
-    if !heap || !input { return false; }
+    if !heap || !input {
+        return false;
+    }
     let mut host = baseline_host::start(256);
     // The deployed ContractCall path supplies the transaction creation time to CoreHost.
     baseline_host::set_block_context(&mut host, height, call.creation_time_ms);
     baseline_host::set_ed25519_authority(&mut host, call.caller);
     let address_bound = baseline_host::set_contract_address(&mut host, &call.address_text);
-    if !address_bound { return false; }
+    if !address_bound {
+        return false;
+    }
     if chain.used != 0 {
         let bound = baseline_host::set_chain_id(&mut host, &chain.bytes, chain.used);
-        if !bound { return false; }
+        if !bound {
+            return false;
+        }
     }
     let mut vm = baseline_run::start_with_memory(call.gas, &layout);
     let mut backing = [0u8; 336];
@@ -290,131 +566,551 @@ fn execute(chain: &ChainLabel, receipt: ContractReceipt, call: Call, height: u64
     if receipt == ContractReceipt::Boolean {
         let mut selected = Selected { after_interface: 0, cycles: 0 };
         let mut schema = Arguments { start: 0, end: 0, words: 0 };
-        let binding = contract_binding::select_arguments(&image, used, &frame, len, &provenance.key,
-            &provenance.signature, &call.registered, &call.selector, call.name_len, &mut selected, &mut schema);
-        if binding != Binding::Accepted { return false; }
-        let value = match reviewed_argument(&image, &schema, &call.review, &call.argument, call.argument_size) {
-            Some(v) => v, None => { return false; }
+        let binding = contract_binding::select_arguments(
+            &image,
+            used,
+            &frame,
+            len,
+            &provenance.key,
+            &provenance.signature,
+            &call.registered,
+            &call.selector,
+            call.name_len,
+            &mut selected,
+            &mut schema,
+        );
+        if binding != Binding::Accepted {
+            return false;
+        }
+        let value = match reviewed_argument(
+            &image,
+            &schema,
+            &call.review,
+            &call.argument,
+            call.argument_size,
+        ) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
         };
-        let invoked = contract_run::run_with_arguments(&image, used, &frame, len, &provenance.key,
-            &provenance.signature, &call.registered, &call.selector, call.name_len, &call.argument, call.argument_size,
-            &mut vm, &mut layout, &mut backing, &mut host, &mut output);
-        if invoked.stage != Stage::Returned || !vm.halted || vm.registers[5] != value { return false; }
-        print_str("Boolean "); print_uint(height); print_str(" "); print_uint(call.gas - vm.gas);
-        if value == 1 { print_str(" true"); } else { print_str(" false"); }
+        let invoked = contract_run::run_with_arguments(
+            &image,
+            used,
+            &frame,
+            len,
+            &provenance.key,
+            &provenance.signature,
+            &call.registered,
+            &call.selector,
+            call.name_len,
+            &call.argument,
+            call.argument_size,
+            &mut vm,
+            &mut layout,
+            &mut backing,
+            &mut host,
+            &mut output,
+        );
+        if invoked.stage != Stage::Returned || !vm.halted || vm.registers[5] != value {
+            return false;
+        }
+        print_str("Boolean ");
+        print_uint(height);
+        print_str(" ");
+        print_uint(call.gas - vm.gas);
+        if value == 1 {
+            print_str(" true");
+        } else {
+            print_str(" false");
+        }
         println();
         return true;
     }
-    let invocation = contract_run::run(&image, used, &frame, len, &provenance.key, &provenance.signature,
-        &call.registered, &call.selector, call.name_len, &mut vm, &mut layout, &mut backing, &mut host, &mut output);
-    if invocation.stage != Stage::Returned || !vm.halted { return false; }
+    let invocation = contract_run::run(
+        &image,
+        used,
+        &frame,
+        len,
+        &provenance.key,
+        &provenance.signature,
+        &call.registered,
+        &call.selector,
+        call.name_len,
+        &mut vm,
+        &mut layout,
+        &mut backing,
+        &mut host,
+        &mut output,
+    );
+    if invocation.stage != Stage::Returned || !vm.halted {
+        return false;
+    }
     if receipt == ContractReceipt::Identity {
         if vm.registers[5] == vm.registers[6]
             || !blob_receipt(&call.address_text, 60, vm.registers[5], &layout, &backing)
-            || !blob_receipt(&call.selector, call.name_len, vm.registers[6], &layout, &backing) { return false; }
-        print_str("Identity "); print_uint(height); print_str(" "); print_uint(call.gas - vm.gas);
+            || !blob_receipt(&call.selector, call.name_len, vm.registers[6], &layout, &backing) {
+            return false;
+        }
+        print_str("Identity ");
+        print_uint(height);
+        print_str(" ");
+        print_uint(call.gas - vm.gas);
         let mut i: usize = 0;
-        while i < 60 decreases 60 - i {
-            print_str(" "); print_uint(call.address_text[i] as u64); i += 1;
+        while i < 60
+            decreases 60 - i
+        {
+            print_str(" ");
+            print_uint(call.address_text[i] as u64);
+            i += 1;
         }
         i = 0;
-        while i < call.name_len decreases call.name_len - i {
-            print_str(" "); print_uint(call.selector[i] as u64); i += 1;
+        while i < call.name_len
+            decreases call.name_len - i
+        {
+            print_str(" ");
+            print_uint(call.selector[i] as u64);
+            i += 1;
         }
         println();
         return true;
     }
     if receipt == ContractReceipt::ChainId {
-        if !blob_receipt(&chain.bytes, chain.used, vm.registers[5], &layout, &backing) { return false; }
-        print_str("ChainId "); print_uint(height); print_str(" "); print_uint(call.gas - vm.gas);
+        if !blob_receipt(&chain.bytes, chain.used, vm.registers[5], &layout, &backing) {
+            return false;
+        }
+        print_str("ChainId ");
+        print_uint(height);
+        print_str(" ");
+        print_uint(call.gas - vm.gas);
         let mut i: usize = 0;
-        while i < chain.used decreases chain.used - i {
-            print_str(" "); print_uint(chain.bytes[i] as u64); i += 1;
+        while i < chain.used
+            decreases chain.used - i
+        {
+            print_str(" ");
+            print_uint(chain.bytes[i] as u64);
+            i += 1;
         }
         println();
         return true;
     }
     if receipt == ContractReceipt::Authority {
-        let matched = caller_receipt(call.caller, [vm.registers[5], vm.registers[6]], &layout, &backing);
-        if !matched { return false; }
-        print_str("Authority "); print_uint(height); print_str(" "); print_uint(call.gas - vm.gas);
+        let matched = caller_receipt(
+            call.caller,
+            [vm.registers[5], vm.registers[6]],
+            &layout,
+            &backing,
+        );
+        if !matched {
+            return false;
+        }
+        print_str("Authority ");
+        print_uint(height);
+        print_str(" ");
+        print_uint(call.gas - vm.gas);
         let mut i: usize = 0;
-        while i < 32 decreases 32 - i {
-            print_str(" "); print_uint(call.caller[i] as u64); i += 1;
+        while i < 32
+            decreases 32 - i
+        {
+            print_str(" ");
+            print_uint(call.caller[i] as u64);
+            i += 1;
         }
         println();
         return true;
     }
-    if vm.registers[5] != height || vm.registers[6] != call.creation_time_ms { return false; }
-    print_str("Context "); print_uint(height); print_str(" "); print_uint(time);
-    print_str(" "); print_uint(call.creation_time_ms); print_str(" "); print_uint(call.gas - vm.gas); println();
+    if vm.registers[5] != height || vm.registers[6] != call.creation_time_ms {
+        return false;
+    }
+    print_str("Context ");
+    print_uint(height);
+    print_str(" ");
+    print_uint(time);
+    print_str(" ");
+    print_uint(call.creation_time_ms);
+    print_str(" ");
+    print_uint(call.gas - vm.gas);
+    println();
     true
 }
 
-fn registered(chain: &ChainLabel, receipt: ContractReceipt, call: Call, height: u64, time: u64, root: [u8; 32], raw: &mut [u8], world: &mut [u8], image: &mut [u8]) -> bool uses io {
+fn registered(
+    chain: &ChainLabel,
+    receipt: ContractReceipt,
+    call: Call,
+    height: u64,
+    time: u64,
+    root: [u8; 32],
+    raw: &mut [u8],
+    world: &mut [u8],
+    image: &mut [u8],
+) -> bool
+    uses io
+{
     let parent = height - 1;
     let artifact = b".artifact.bare";
     let ka_input = evidence_io::read_named(3, parent, &artifact, &mut raw);
-    let ka = match ka_input { Some(v) => v, None => { return false; } };
-    let key = match artifact_key(&raw, ka, call.registered) { Some(v) => v, None => { return false; } };
+    let ka = match ka_input {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let key = match artifact_key(&raw, ka, call.registered) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
     let code = b".code.bare";
     let nc_input = evidence_io::read_named(3, parent, &code, &mut raw);
-    let nc = match nc_input { Some(v) => v, None => { return false; } };
-    let code_pin = match world_snapshot::value_hash(&raw, 0, nc) { Some(v) => v, None => { return false; } };
-    let bytes = match payload::read_bytes(&raw, 0, nc, Layout::Compact) { Some(v) => v, None => { return false; } };
-    if bytes.end != nc { return false; }
+    let nc = match nc_input {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let code_pin = match world_snapshot::value_hash(&raw, 0, nc) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let bytes = match payload::read_bytes(&raw, 0, nc, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if bytes.end != nc {
+        return false;
+    }
     let ni_input = wire_archive::copy_span(&raw, bytes, &mut image);
-    let ni = match ni_input { Some(v) => v, None => { return false; } };
+    let ni = match ni_input {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
     let manifest = b".manifest.bare";
     let nm_input = evidence_io::read_named(3, parent, &manifest, &mut raw);
-    let nm = match nm_input { Some(v) => v, None => { return false; } };
-    let manifest_pin = match world_snapshot::value_hash(&raw, 0, nm) { Some(v) => v, None => { return false; } };
+    let nm = match nm_input {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let manifest_pin = match world_snapshot::value_hash(&raw, 0, nm) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
     let mut frame = [0u8; 65535];
     let signing = b".signing.nrt";
     let nf_input = evidence_io::read_named(3, parent, &signing, &mut frame);
-    let nf = match nf_input { Some(v) => v, None => { return false; } };
-    let signer = match provenance(&raw, nm, &frame, nf) { Some(v) => v, None => { return false; } };
+    let nf = match nf_input {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let signer = match provenance(&raw, nm, &frame, nf) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
     let snapshot = b".world.nrt";
     let nw_input = evidence_io::read_named(3, parent, &snapshot, &mut world);
-    let nw = match nw_input { Some(v) => v, None => { return false; } };
-    if !world_matches(call, &world, nw, root, key, code_pin, manifest_pin) { return false; }
+    let nw = match nw_input {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if !world_matches(call, &world, nw, root, key, code_pin, manifest_pin) {
+        return false;
+    }
     execute(&chain, receipt, call, height, time, &image, ni, &frame, nf, signer)
 }
-
 
 pub fn run(receipt: ContractReceipt, wire: &mut [u8], world: &mut [u8], scratch: &mut [u8]) -> u8 {
     let mut extra = [0u8; 1];
     let surplus = os_arg(5, &mut extra);
-    if surplus != -2 { return 64; }
+    if surplus != -2 {
+        return 64;
+    }
     let mut config = [0u8; 65535];
     let n_input = evidence_io::file_arg(2, 0, &mut config);
-    let n = match n_input { Some(v) => v, None => { return 1; } };
-    let mut root = match checkpoint::root(&config, n) { Some(v) => v, None => { return 1; } };
+    let n = match n_input {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let mut root = match checkpoint::root(&config, n) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
     let mut digits = [0u8; 20];
     let count = os_arg(4, &mut digits);
-    if count <= 0 || count as usize > digits.len() { return 64; }
-    let height = match operator_json::decimal(&digits, Span { start: 0, end: count as usize }) { Some(v) => v, None => { return 64; } };
-    if height < 3 || height <= root.tip.height || root.network == [0u8; 32] { return 17; }
-    let mut authority = match checkpoint::successor(&config, &root, &root.tip) { Some(v) => v, None => { return 1; } };
-    let before_input = wire_archive::before_target(&mut root, &mut authority, height, &mut wire, &mut scratch);
-    let before = match before_input { Some(v) => v, None => { return 19; } };
+    if count <= 0 || count as usize > digits.len() {
+        return 64;
+    }
+    let height = match operator_json::decimal(&digits, Span { start: 0, end: count as usize }) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    if height < 3 || height <= root.tip.height || root.network == [0u8; 32] {
+        return 17;
+    }
+    let mut authority = match checkpoint::successor(&config, &root, &root.tip) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let before_input = wire_archive::before_target(
+        &mut root,
+        &mut authority,
+        height,
+        &mut wire,
+        &mut scratch,
+    );
+    let before = match before_input {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
     let suffix = b".wire";
     let size_input = evidence_io::read_named(3, height, &suffix, &mut wire);
-    let size = match size_input { Some(v) => v, None => { return 19; } };
-    let cut = match cut_wire::certified(&wire, size, &root, &authority) { Some(v) => v, None => { return 19; } };
-    let applied = match cut_wire::applied(&wire, size, &cut) { Some(v) => v, None => { return 19; } };
-    let call = match select(&wire, applied.transaction, root.network, cut.original.creation_time_ms, receipt == ContractReceipt::Boolean) { Some(v) => v, None => { return 18; } };
-    let chain = match trusted_label(&config, root.chain_label) { Some(v) => v, None => { return 1; } };
-    let ok = registered(&chain, receipt, call, cut.original.height, cut.original.creation_time_ms, before, &mut wire, &mut world, &mut scratch);
+    let size = match size_input {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let cut = match cut_wire::certified(&wire, size, &root, &authority) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let applied = match cut_wire::applied(&wire, size, &cut) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let call = match select(
+        &wire,
+        applied.transaction,
+        root.network,
+        cut.original.creation_time_ms,
+        receipt == ContractReceipt::Boolean,
+    ) {
+        Some(v) => v,
+        None => {
+            return 18;
+        }
+    };
+    let chain = match trusted_label(&config, root.chain_label) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let ok = registered(
+        &chain,
+        receipt,
+        call,
+        cut.original.height,
+        cut.original.creation_time_ms,
+        before,
+        &mut wire,
+        &mut world,
+        &mut scratch,
+    );
     if ok { 0 } else { 19 }
 }
 
 #[test]
 fn universal_registered_call_keys_and_metering_match_rust_encoding() {
-    let mut artifact: [u8; 43] = [0x09, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0xfa, 0x17, 0xa6, 0x63, 0x00, 0x8c, 0xfd, 0x87, 0x5c, 0x2a, 0xd1, 0x86, 0xc0, 0x08, 0xb3, 0x31, 0x80, 0x7a, 0x72, 0x73, 0x3c, 0x73, 0xb1, 0xd1, 0xdd, 0x46, 0xff, 0xfd, 0xf3, 0xd7, 0x16, 0xf3];
-    let digest: [u8; 32] = [0xfa, 0x17, 0xa6, 0x63, 0x00, 0x8c, 0xfd, 0x87, 0x5c, 0x2a, 0xd1, 0x86, 0xc0, 0x08, 0xb3, 0x31, 0x80, 0x7a, 0x72, 0x73, 0x3c, 0x73, 0xb1, 0xd1, 0xdd, 0x46, 0xff, 0xfd, 0xf3, 0xd7, 0x16, 0xf3];
-    let address: [u8; 61] = [0x3c, 0x69, 0x72, 0x6f, 0x68, 0x61, 0x63, 0x31, 0x71, 0x79, 0x71, 0x71, 0x71, 0x71, 0x71, 0x71, 0x71, 0x71, 0x71, 0x71, 0x71, 0x71, 0x71, 0x36, 0x6c, 0x76, 0x6e, 0x64, 0x6c, 0x72, 0x74, 0x70, 0x6c, 0x38, 0x6c, 0x65, 0x38, 0x78, 0x6d, 0x63, 0x78, 0x34, 0x68, 0x71, 0x73, 0x6a, 0x32, 0x77, 0x33, 0x67, 0x72, 0x6a, 0x6d, 0x71, 0x63, 0x72, 0x35, 0x6d, 0x77, 0x35, 0x39];
-    let mut gas: [u8; 25] = [0x00, 0x00, 0x00, 0x00, 0x14, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x01, 0x08, 0xe8, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    let mut artifact: [u8; 43] = [
+        0x09,
+        0x08,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x20,
+        0xfa,
+        0x17,
+        0xa6,
+        0x63,
+        0x00,
+        0x8c,
+        0xfd,
+        0x87,
+        0x5c,
+        0x2a,
+        0xd1,
+        0x86,
+        0xc0,
+        0x08,
+        0xb3,
+        0x31,
+        0x80,
+        0x7a,
+        0x72,
+        0x73,
+        0x3c,
+        0x73,
+        0xb1,
+        0xd1,
+        0xdd,
+        0x46,
+        0xff,
+        0xfd,
+        0xf3,
+        0xd7,
+        0x16,
+        0xf3,
+    ];
+    let digest: [u8; 32] = [
+        0xfa,
+        0x17,
+        0xa6,
+        0x63,
+        0x00,
+        0x8c,
+        0xfd,
+        0x87,
+        0x5c,
+        0x2a,
+        0xd1,
+        0x86,
+        0xc0,
+        0x08,
+        0xb3,
+        0x31,
+        0x80,
+        0x7a,
+        0x72,
+        0x73,
+        0x3c,
+        0x73,
+        0xb1,
+        0xd1,
+        0xdd,
+        0x46,
+        0xff,
+        0xfd,
+        0xf3,
+        0xd7,
+        0x16,
+        0xf3,
+    ];
+    let address: [u8; 61] = [
+        0x3c,
+        0x69,
+        0x72,
+        0x6f,
+        0x68,
+        0x61,
+        0x63,
+        0x31,
+        0x71,
+        0x79,
+        0x71,
+        0x71,
+        0x71,
+        0x71,
+        0x71,
+        0x71,
+        0x71,
+        0x71,
+        0x71,
+        0x71,
+        0x71,
+        0x71,
+        0x71,
+        0x36,
+        0x6c,
+        0x76,
+        0x6e,
+        0x64,
+        0x6c,
+        0x72,
+        0x74,
+        0x70,
+        0x6c,
+        0x38,
+        0x6c,
+        0x65,
+        0x38,
+        0x78,
+        0x6d,
+        0x63,
+        0x78,
+        0x34,
+        0x68,
+        0x71,
+        0x73,
+        0x6a,
+        0x32,
+        0x77,
+        0x33,
+        0x67,
+        0x72,
+        0x6a,
+        0x6d,
+        0x71,
+        0x63,
+        0x72,
+        0x35,
+        0x6d,
+        0x77,
+        0x35,
+        0x39,
+    ];
+    let mut gas: [u8; 25] = [
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x14,
+        0x08,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x0a,
+        0x01,
+        0x08,
+        0xe8,
+        0x03,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+    ];
     let valid_key = artifact_key(&artifact, artifact.len(), digest);
     let expected_key = world_snapshot::value_hash(&artifact, 0, artifact.len());
     assert valid_key != None && valid_key == expected_key;
@@ -441,7 +1137,6 @@ fn signed_contract_time_strictly_precedes_the_certified_block_time() {
     assert earlier == Some(42) && simultaneous == None && future == None && malformed == None;
 }
 
-
 #[test]
 fn chain_binding_accepts_the_exact_trusted_checkpoint_label() {
     let valid = b"\"6142\"";
@@ -449,8 +1144,14 @@ fn chain_binding_accepts_the_exact_trusted_checkpoint_label() {
     let out = trusted_label(&valid, Span { start: 0, end: valid.len() });
     let rejected = trusted_label(&invalid, Span { start: 0, end: invalid.len() });
     let absent = trusted_label(&valid, Span { start: 0, end: 0 });
-    let exact = match out { Some(v) => v.used == 2 && v.bytes[0] == 97 && v.bytes[1] == 66, None => false };
-    let unset = match absent { Some(v) => v.used == 0, None => false };
+    let exact = match out {
+        Some(v) => v.used == 2 && v.bytes[0] == 97 && v.bytes[1] == 66,
+        None => false,
+    };
+    let unset = match absent {
+        Some(v) => v.used == 0,
+        None => false,
+    };
     assert exact && unset && rejected == None;
 }
 

@@ -107,11 +107,21 @@ fn field_id(data: &[u8], s: Span, kind: Schema) -> usize {
         let profiles = b"host_profiles";
         let rules = b"rules_version";
         let sm = b"sm_enabled";
-        if same(&data, s, &nexus) { return 0; }
-        if same(&data, s, &confidential) { return 1; }
-        if same(&data, s, &profiles) { return 2; }
-        if same(&data, s, &rules) { return 3; }
-        if same(&data, s, &sm) { return 4; }
+        if same(&data, s, &nexus) {
+            return 0;
+        }
+        if same(&data, s, &confidential) {
+            return 1;
+        }
+        if same(&data, s, &profiles) {
+            return 2;
+        }
+        if same(&data, s, &rules) {
+            return 3;
+        }
+        if same(&data, s, &sm) {
+            return 4;
+        }
         return 9;
     }
     if kind == Schema::Checkpoint {
@@ -212,7 +222,9 @@ fn field_id(data: &[u8], s: Span, kind: Schema) -> usize {
     }
     if kind == Schema::Opening {
         let optional = b"capture_permissions";
-        if same(&data, s, &optional) { return 6; }
+        if same(&data, s, &optional) {
+            return 6;
+        }
         let k0 = b"parent_height";
         if same(&data, s, &k0) {
             return 0;
@@ -275,7 +287,8 @@ pub fn object(data: &[u8], s: Span, kind: Schema) -> Option<Fields> {
         decreases count - i
     {
         at = skip(&data, at, end);
-        if ((kind == Schema::Checkpoint && i >= 5) || (kind == Schema::Opening && i == 6)) && at == end {
+        if ((kind == Schema::Checkpoint && i >= 5) || (kind == Schema::Opening && i == 6))
+            && at == end {
             let required = if kind == Schema::Opening { 6usize } else { 5usize };
             let mut field: usize = 0;
             while field < required

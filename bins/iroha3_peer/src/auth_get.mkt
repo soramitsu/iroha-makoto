@@ -1,10 +1,15 @@
 pub fn load_reader(index: usize, reader: &mut Reader) -> bool {
     let loaded = evidence_io::file_arg(index, 4, &mut reader.seed);
-    if loaded != Some(32usize) { return false; }
+    if loaded != Some(32usize) {
+        return false;
+    }
     let key = ed25519_dalek::public_key(&reader.seed);
     let header = canonical_get::ed25519_account(&key, &mut reader.account);
     match header {
-        Some(n) => { reader.account_len = n; true },
+        Some(n) => {
+            reader.account_len = n;
+            true
+        },
         None => false,
     }
 }
@@ -42,7 +47,16 @@ pub fn get_split(
     out: &mut [u8],
     tail: &mut [u8],
 ) -> Option<usize> {
-    let fetched = response_split(&address, len, &reader, &path, path_len, &challenge, &mut out, &mut tail);
+    let fetched = response_split(
+        &address,
+        len,
+        &reader,
+        &path,
+        path_len,
+        &challenge,
+        &mut out,
+        &mut tail,
+    );
     match fetched {
         Some(reply) => { if reply.status == 200 { Some(reply.used) } else { None } },
         None => None,
@@ -61,7 +75,12 @@ pub fn response_split(
 ) -> Option<torii_http::Reply> {
     let mut headers = [0u8; 1024];
     let signed = request_headers(&reader, &path, path_len, &challenge, &mut headers);
-    let written = match signed { Some(v) => v, None => { return None; } };
+    let written = match signed {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     let response = torii_http::get_response(
         &address,
         len,
@@ -75,8 +94,13 @@ pub fn response_split(
     response
 }
 
-pub fn request_headers(reader: &Reader, path: &[u8], path_len: usize, challenge: &[u8; 32],
-    headers: &mut [u8]) -> Option<usize> {
+pub fn request_headers(
+    reader: &Reader,
+    path: &[u8],
+    path_len: usize,
+    challenge: &[u8; 32],
+    headers: &mut [u8],
+) -> Option<usize> {
     let seconds = os_unix_seconds();
     if seconds <= 0 || seconds as u64 > 18446744073709551u64 {
         return None;

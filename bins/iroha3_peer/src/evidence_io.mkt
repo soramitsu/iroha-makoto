@@ -1,10 +1,12 @@
 use named_temp::Published;
 
-pub fn hash_arg(index: usize) -> Option<[u8;32]> {
-    let mut text = [0u8;64];
+pub fn hash_arg(index: usize) -> Option<[u8; 32]> {
+    let mut text = [0u8; 64];
     let n = os_arg(index, &mut text);
-    if n != 64 { return None; }
-    let mut out = [0u8;32];
+    if n != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
     let error = hex::decode(&text, &mut out);
     if error == None { Some(out) } else { None }
 }
@@ -160,12 +162,19 @@ pub fn read_named(index: usize, height: u64, suffix: &[u8], out: &mut [u8]) -> O
     let mut path = [0u8; 1024];
     let size_input = named_input(index, height, &suffix, &mut path);
     let size = match size_input {
-        Some(v) => v, None => { return None; }
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
     let fd = os_open(&path, size, 0);
-    if fd < 0 { return None; }
+    if fd < 0 {
+        return None;
+    }
     let got = read_file(fd, &mut out);
     let closed = os_close(fd);
-    if closed != 0 { return None; }
+    if closed != 0 {
+        return None;
+    }
     got
 }

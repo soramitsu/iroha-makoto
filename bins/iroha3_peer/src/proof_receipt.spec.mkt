@@ -1,3 +1,4 @@
 /// Check the retained generic VerifyProof record of a single-instruction, single-transaction
 /// successor against a trusted predecessor, the original registry and both certified Worlds.
-pub fn run(wire: &mut [u8], world: &mut [u8], originals: &mut [u8]) -> u8 uses io;
+pub fn run(wire: &mut [u8], world: &mut [u8], originals: &mut [u8]) -> u8
+    uses io;

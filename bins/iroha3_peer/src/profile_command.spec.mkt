@@ -1,2 +1,3 @@
 /// Create peer.profile from the operator’s observer configuration, pinned genesis and release policy.
-pub fn run(wire: &mut [u8]) -> u8 uses io;
+pub fn run(wire: &mut [u8]) -> u8
+    uses io;

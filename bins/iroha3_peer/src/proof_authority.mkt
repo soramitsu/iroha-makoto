@@ -3,7 +3,9 @@ pub fn registered(account: [u8; 32], world: &[u8], used: usize, root: [u8; 32]) 
     let accounts = b"world.accounts";
     let registered = world_snapshot::present(&mut claims, 0, &accounts, account);
     let native = asset_rows::initial_executor(&mut claims, 1);
-    if !registered || !native { return false; }
+    if !registered || !native {
+        return false;
+    }
     world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, 2)
 }
 

@@ -61,5 +61,11 @@ pub fn keyed_batch(
     uses io;
 
 /// Fetch an original executed block and retain the HTTP status to distinguish an idle tip from a denial.
-pub fn block_response(address: &[u8], address_len: usize, reader: &Reader,
-    height: u64, out: &mut [u8]) -> Option<torii_http::Reply> uses io;
+pub fn block_response(
+    address: &[u8],
+    address_len: usize,
+    reader: &Reader,
+    height: u64,
+    out: &mut [u8],
+) -> Option<torii_http::Reply>
+    uses io;

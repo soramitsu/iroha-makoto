@@ -1,2 +1,3 @@
 /// Verify a built-in native PIPA-R proof against its selected key and expected public statement.
-pub fn run(envelope: &mut [u8], key: &mut [u8]) -> u8 uses io;
+pub fn run(envelope: &mut [u8], key: &mut [u8]) -> u8
+    uses io;

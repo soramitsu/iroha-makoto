@@ -5,7 +5,10 @@ use payload::Layout;
 
 fn string(data: &[u8], span: Span) -> Option<Span> {
     let text = match payload::read_string(&data, span.start, span.end, Layout::Compact) {
-        Some(v) => v, None => { return None; }
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
     if text.end == span.end { Some(text) } else { None }
 }
@@ -16,55 +19,100 @@ fn tag(data: &[u8], key: Span) -> u8 {
     let entrypoint_key = b"contract_entrypoint";
     let alias_key = b"contract_alias";
     let payload_key = b"contract_payload";
-    if operator_json::same(&data, key, &address_key) { return 1; }
-    if operator_json::same(&data, key, &code_hash_key) { return 2; }
-    if operator_json::same(&data, key, &entrypoint_key) { return 4; }
-    if operator_json::same(&data, key, &alias_key) { return 8; }
-    if operator_json::same(&data, key, &payload_key) { return 16; }
+    if operator_json::same(&data, key, &address_key) {
+        return 1;
+    }
+    if operator_json::same(&data, key, &code_hash_key) {
+        return 2;
+    }
+    if operator_json::same(&data, key, &entrypoint_key) {
+        return 4;
+    }
+    if operator_json::same(&data, key, &alias_key) {
+        return 8;
+    }
+    if operator_json::same(&data, key, &payload_key) {
+        return 16;
+    }
     0
 }
 
 // Rust trims Unicode White_Space from the address and entrypoint. The wire contains
 // canonical JSON, which spells the C0 whitespace characters with escapes.
 fn padding(data: &[u8], at: usize, end: usize) -> usize {
-    if at >= end || end > data.len() { return 0; }
-    let first = data[at];
-    if first == 32 { return 1; }
-    if end - at < 2 { return 0; }
-    let b = data[at + 1];
-    if first == 92 {
-        if b == 116 || b == 110 || b == 102 || b == 114 { return 2; }
-        if end - at >= 6 && b == 117 && data[at + 2] == 48 && data[at + 3] == 48
-            && data[at + 4] == 48 && (data[at + 5] == 98 || data[at + 5] == 66) { return 6; }
+    if at >= end || end > data.len() {
         return 0;
     }
-    if first == 194 && (b == 133 || b == 160) { return 2; }
-    if end - at < 3 { return 0; }
+    let first = data[at];
+    if first == 32 {
+        return 1;
+    }
+    if end - at < 2 {
+        return 0;
+    }
+    let b = data[at + 1];
+    if first == 92 {
+        if b == 116 || b == 110 || b == 102 || b == 114 {
+            return 2;
+        }
+        if end - at >= 6
+            && b == 117
+            && data[at + 2] == 48
+            && data[at + 3] == 48
+            && data[at + 4] == 48
+            && (data[at + 5] == 98 || data[at + 5] == 66) {
+            return 6;
+        }
+        return 0;
+    }
+    if first == 194 && (b == 133 || b == 160) {
+        return 2;
+    }
+    if end - at < 3 {
+        return 0;
+    }
     let c = data[at + 2];
     if (first == 225 && b == 154 && c == 128)
-        || (first == 226 && b == 128 && ((c >= 128 && c <= 138) || c == 168 || c == 169 || c == 175))
-        || (first == 226 && b == 129 && c == 159) || (first == 227 && b == 128 && c == 128) { return 3; }
+        || (first == 226
+            && b == 128
+            && ((c >= 128 && c <= 138) || c == 168 || c == 169 || c == 175))
+        || (first == 226 && b == 129 && c == 159)
+        || (first == 227 && b == 128 && c == 128) {
+        return 3;
+    }
     0
 }
 
 fn skip_padding(data: &[u8], start: usize, end: usize) -> usize {
     let mut at = start;
-    while at < end decreases end - at {
+    while at < end
+        decreases end - at
+    {
         let width = padding(&data, at, end);
-        if width == 0 { return at; }
+        if width == 0 {
+            return at;
+        }
         at += width;
     }
     at
 }
 
 fn trimmed_matches(data: &[u8], text: Span, expected: Span) -> bool {
-    if expected.start > expected.end || expected.end > data.len() { return false; }
+    if expected.start > expected.end || expected.end > data.len() {
+        return false;
+    }
     let at = skip_padding(&data, text.start, text.end);
     let width = expected.end - expected.start;
-    if width > text.end - at { return false; }
+    if width > text.end - at {
+        return false;
+    }
     let mut i: usize = 0;
-    while i < width decreases width - i {
-        if data[at + i] != data[expected.start + i] { return false; }
+    while i < width
+        decreases width - i
+    {
+        if data[at + i] != data[expected.start + i] {
+            return false;
+        }
         i += 1;
     }
     skip_padding(&data, at + width, text.end) == text.end
@@ -72,17 +120,29 @@ fn trimmed_matches(data: &[u8], text: Span, expected: Span) -> bool {
 
 fn hash_matches(data: &[u8], text: Span, expected: &[u8; 32]) -> bool {
     let mut at = text.start;
-    if text.end - at == 66 && data[at] == 48 && (data[at + 1] == 120 || data[at + 1] == 88) { at += 2; }
-    if text.end - at != 64 { return false; }
+    if text.end - at == 66 && data[at] == 48 && (data[at + 1] == 120 || data[at + 1] == 88) {
+        at += 2;
+    }
+    if text.end - at != 64 {
+        return false;
+    }
     let mut input = [0u8; 64];
     let width = wire_archive::copy_span(&data, Span { start: at, end: text.end }, &mut input);
-    if width != Some(64) { return false; }
+    if width != Some(64) {
+        return false;
+    }
     let mut hash = [0u8; 32];
     let err = hex::decode(&input, &mut hash);
     err == None && hash == expected
 }
 
-pub fn matches(data: &[u8], metadata: Span, address: Span, code: &[u8; 32], selector: Span) -> bool {
+pub fn matches(
+    data: &[u8],
+    metadata: Span,
+    address: Span,
+    code: &[u8; 32],
+    selector: Span,
+) -> bool {
     let mut empty = BooleanReview { name: [0u8; 64], size: 0, value: false };
     checked(&data, metadata, address, &code, selector, false, &mut empty)
 }
@@ -90,63 +150,121 @@ pub fn matches(data: &[u8], metadata: Span, address: Span, code: &[u8; 32], sele
 // The authenticated declaration accepts ASCII identifiers up to 64 bytes. Json stores compact
 // canonical JSON, so this one-member object has one spelling for each identifier and Boolean.
 fn single_boolean(data: &[u8], text: Span) -> Option<BooleanReview> {
-    if text.start > text.end || text.end > data.len() || text.end - text.start < 10 { return None; }
-    if data[text.start] != 123 || data[text.start + 1] != 34 || data[text.end - 1] != 125 { return None; }
+    if text.start > text.end || text.end > data.len() || text.end - text.start < 10 {
+        return None;
+    }
+    if data[text.start] != 123 || data[text.start + 1] != 34 || data[text.end - 1] != 125 {
+        return None;
+    }
     let first = text.start + 2;
     let mut at = first;
-    while at < text.end && data[at] != 34 decreases text.end - at {
+    while at < text.end && data[at] != 34
+        decreases text.end - at
+    {
         let c = data[at];
-        if !(c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (at != first && c >= 48 && c <= 57)) { return None; }
+        if !(c == 95
+            || (c >= 65 && c <= 90)
+            || (c >= 97 && c <= 122)
+            || (at != first && c >= 48 && c <= 57)) {
+            return None;
+        }
         at += 1;
     }
-    if at == first || at - first > 64 || text.end - at < 7 || data[at + 1] != 58 { return None; }
+    if at == first || at - first > 64 || text.end - at < 7 || data[at + 1] != 58 {
+        return None;
+    }
     let token = Span { start: at + 2, end: text.end - 1 };
     let yes = b"true";
     let no = b"false";
     let truth = operator_json::same(&data, token, &yes);
-    if !truth && !operator_json::same(&data, token, &no) { return None; }
+    if !truth && !operator_json::same(&data, token, &no) {
+        return None;
+    }
     let mut name = [0u8; 64];
     let count = wire_archive::copy_span(&data, Span { start: first, end: at }, &mut name);
-    if count != Some(at - first) { return None; }
+    if count != Some(at - first) {
+        return None;
+    }
     Some(BooleanReview { name: name, size: at - first, value: truth })
 }
 
-pub fn checked(data: &[u8], metadata: Span, address: Span, code: &[u8; 32], selector: Span, typed: bool, review: &mut BooleanReview) -> bool {
+pub fn checked(
+    data: &[u8],
+    metadata: Span,
+    address: Span,
+    code: &[u8; 32],
+    selector: Span,
+    typed: bool,
+    review: &mut BooleanReview,
+) -> bool {
     let mut found = BooleanReview { name: [0u8; 64], size: 0, value: false };
     let mut map = reader(&data, metadata);
     let count = compact_record::count(&data, &mut map);
     let mut seen: u8 = 0;
     let mut i: usize = 0;
-    while i < count decreases count - i {
+    while i < count
+        decreases count - i
+    {
         let entry = field(&data, &mut map);
         let mut pair = reader(&data, entry);
         let name = field(&data, &mut pair);
         let json = field(&data, &mut pair);
-        if !done(&pair) { return false; }
-        let key = match string(&data, name) { Some(v) => v, None => { return false; } };
+        if !done(&pair) {
+            return false;
+        }
+        let key = match string(&data, name) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
         let kind = tag(&data, key);
-        if kind == 8 || (seen & kind) != 0 { return false; }
+        if kind == 8 || (seen & kind) != 0 {
+            return false;
+        }
         if kind != 0 {
             let mut wrapper = reader(&data, json);
             let item = field(&data, &mut wrapper);
-            if !done(&wrapper) { return false; }
-            let value = match string(&data, item) { Some(v) => v, None => { return false; } };
+            if !done(&wrapper) {
+                return false;
+            }
+            let value = match string(&data, item) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
             if kind == 16 {
-                if !typed { return false; }
-                found = match single_boolean(&data, value) { Some(v) => v, None => { return false; } };
+                if !typed {
+                    return false;
+                }
+                found = match single_boolean(&data, value) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
             } else {
-            if value.end - value.start < 2 || data[value.start] != 34 || data[value.end - 1] != 34 { return false; }
-            let text = Span { start: value.start + 1, end: value.end - 1 };
-            if (kind == 1 && !trimmed_matches(&data, text, address))
-                || (kind == 2 && !hash_matches(&data, text, &code))
-                || (kind == 4 && !trimmed_matches(&data, text, selector)) { return false; }
+                if value.end - value.start < 2
+                    || data[value.start] != 34
+                    || data[value.end - 1] != 34 {
+                    return false;
+                }
+                let text = Span { start: value.start + 1, end: value.end - 1 };
+                if (kind == 1 && !trimmed_matches(&data, text, address))
+                    || (kind == 2 && !hash_matches(&data, text, &code))
+                    || (kind == 4 && !trimmed_matches(&data, text, selector)) {
+                    return false;
+                }
             }
             seen |= kind;
         }
         i += 1;
     }
     let expected: u8 = if typed { 23 } else { 7 };
-    if !done(&map) || (seen != 0 && seen != expected) { return false; }
+    if !done(&map) || (seen != 0 && seen != expected) {
+        return false;
+    }
     review.name = found.name;
     review.size = found.size;
     review.value = found.value;
@@ -179,7 +297,13 @@ fn partial_identity_alias_and_argument_metadata_refuse_a_unit_call() {
     let blank = Span { start: 0, end: 0 };
     let code = [255u8; 32];
     let incomplete = b"\x01\x00\x00\x00\x00\x00\x00\x00\x1d\x11\x10contract_address\x0a\x09\x08\" addr \"";
-    let incomplete_ok = matches(&incomplete, Span { start: 0, end: incomplete.len() }, blank, &code, blank);
+    let incomplete_ok = matches(
+        &incomplete,
+        Span { start: 0, end: incomplete.len() },
+        blank,
+        &code,
+        blank,
+    );
     assert !incomplete_ok;
     let payload = b"\x01\x00\x00\x00\x00\x00\x00\x00\x17\x11\x10contract_payload\x04\x03\x02{}";
     let payload_ok = matches(&payload, Span { start: 0, end: payload.len() }, blank, &code, blank);
@@ -194,7 +318,13 @@ fn partial_identity_alias_and_argument_metadata_refuse_a_unit_call() {
     let empty_ok = matches(&empty, Span { start: 0, end: empty.len() }, blank, &code, blank);
     assert empty_ok;
     let truncated = b"\x00\x00\x00\x00\x00\x00\x00";
-    let truncated_ok = matches(&truncated, Span { start: 0, end: truncated.len() }, blank, &code, blank);
+    let truncated_ok = matches(
+        &truncated,
+        Span { start: 0, end: truncated.len() },
+        blank,
+        &code,
+        blank,
+    );
     assert !truncated_ok;
 }
 
@@ -204,8 +334,20 @@ fn signed_review_requires_one_named_json_boolean() {
     let no = b"{\"flag_0\":false}";
     let wrong = b"{\"flag_0\":1}";
     let extra = b"{\"flag_0\":true,\"extra\":true}";
-    let a = match single_boolean(&yes, Span { start: 0, end: yes.len() }) { Some(v) => v, None => { assert false; return; } };
-    let b = match single_boolean(&no, Span { start: 0, end: no.len() }) { Some(v) => v, None => { assert false; return; } };
+    let a = match single_boolean(&yes, Span { start: 0, end: yes.len() }) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let b = match single_boolean(&no, Span { start: 0, end: no.len() }) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
     assert a.value && a.size == 8 && !b.value && b.size == 6;
     let c = single_boolean(&wrong, Span { start: 0, end: wrong.len() });
     let e = single_boolean(&extra, Span { start: 0, end: extra.len() });

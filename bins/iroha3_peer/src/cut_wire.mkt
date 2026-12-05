@@ -114,46 +114,76 @@ fn parts(wire: &[u8], used: usize, network: [u8; 32], seats: usize) -> Option<Pa
 pub fn matches(wire: &[u8], used: usize, tip: &Tip, pins: Pins) -> bool {
     // A checkpoint's successor can have a different roster from the header's author.
     let p = match parts(&wire, used, pins.network, 31) {
-        Some(x) => x, None => { return false; }
+        Some(x) => x,
+        None => {
+            return false;
+        }
     };
-    p.original.hash == pins.original && p.original.height == tip.height
-        && p.core.block_hash == tip.hash && p.core.context.height == tip.height
+    p.original.hash == pins.original
+        && p.original.height == tip.height
+        && p.core.block_hash == tip.hash
+        && p.core.context.height == tip.height
         && p.core.context.instance == pins.instance
 }
 
 pub fn certified(
-    wire: &[u8], used: usize, parent: &checkpoint::Root, authority: &checkpoint::Anchor,
+    wire: &[u8],
+    used: usize,
+    parent: &checkpoint::Root,
+    authority: &checkpoint::Anchor,
 ) -> Option<Cut> {
-    if parent.tip.height == u64::MAX || parent.network == [0u8; 32] || parent.iroha_block_hash == [0u8; 32] {
+    if parent.tip.height == u64::MAX
+        || parent.network == [0u8; 32]
+        || parent.iroha_block_hash == [0u8; 32] {
         return None;
     }
     let height = parent.tip.height + 1;
     let p = match parts(&wire, used, parent.network, authority.seats) {
-        Some(v) => v, None => { return None; }
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
-    if p.original.height != height || p.original.parent != parent.iroha_block_hash
-        || p.core.context != authority.context || p.core.context.height != height
-        || p.core.parent_hash != parent.tip.hash || p.core.parent_result != parent.tip.result_hash {
+    if p.original.height != height
+        || p.original.parent != parent.iroha_block_hash
+        || p.core.context != authority.context
+        || p.core.context.height != height
+        || p.core.parent_hash != parent.tip.hash
+        || p.core.parent_result != parent.tip.result_hash {
         return None;
     }
     let frame = match payload::read_bytes(&wire, p.qc.start, p.qc.end, Layout::Compact) {
-        Some(v) => v, None => { return None; }
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
-    if frame.end != p.qc.end { return None; }
+    if frame.end != p.qc.end {
+        return None;
+    }
     let name = b"iroha_sumeragi::Qc";
     let schema = sha256::schema_hash(&name);
     let subject = match compact_record::compact_frame(&wire, frame, &schema) {
-        Some(v) => v, None => { return None; }
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
     let qc = match qc_wire::decode(&wire, subject.start, subject.end) {
-        Some(v) => v, None => { return None; }
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
     if qc.subject.view < p.core.origin_view
-        || !checkpoint::verify_commit(&authority, &qc,
-            &p.core.block_hash, &qc.execution_result) { return None; }
+        || !checkpoint::verify_commit(&authority, &qc, &p.core.block_hash, &qc.execution_result) {
+        return None;
+    }
     Some(Cut {
         tip: Tip { height: height, hash: p.core.block_hash, result_hash: qc.execution_result },
-        original: p.original, transactions: p.transactions, preimage: p.preimage,
+        original: p.original,
+        transactions: p.transactions,
+        preimage: p.preimage,
     })
 }
 
@@ -161,17 +191,33 @@ pub fn applied(wire: &[u8], used: usize, cut: &Cut) -> Option<Applied> {
     // The retained record comparison requires one applied external transaction. Earlier
     // transactions or instructions in the same block could change the registry or proof id.
     let mut decisions = [0u8; 1];
-    let output_input = certified_outputs::verify(&wire, used, cut.tip.height, &cut.tip.result_hash, &mut decisions);
+    let output_input = certified_outputs::verify(
+        &wire,
+        used,
+        cut.tip.height,
+        &cut.tip.result_hash,
+        &mut decisions,
+    );
     let output = match output_input {
-        Some(v) => v, None => { return None; }
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
-    if output.count != 1 || decisions[0] != 1 || output.input_root != cut.original.entry_root { return None; }
+    if output.count != 1 || decisions[0] != 1 || output.input_root != cut.original.entry_root {
+        return None;
+    }
     let mut entries = reader(&wire, cut.transactions);
     let n = compact_record::count(&wire, &mut entries);
     let item = field(&wire, &mut entries);
-    if n != 1 || !done(&entries) { return None; }
+    if n != 1 || !done(&entries) {
+        return None;
+    }
     let tx = match transfer_input::envelope(&wire, item) {
-        Some(v) => v, None => { return None; }
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
     Some(Applied { transaction: tx, world: output.world_root })
 }

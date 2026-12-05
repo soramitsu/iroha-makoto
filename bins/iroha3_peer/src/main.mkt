@@ -369,7 +369,10 @@ fn bootstrap() -> Option<Anchor>
     };
     let key_bytes = 4 + n * 50;
     let admitted = match qc_wire::prepare_roster(expected, &keys, key_bytes, &proofs, n * 96) {
-        Some(v) => v, None => { return None; }
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
     Some(Anchor {
         admitted: admitted,
@@ -593,7 +596,13 @@ fn acquire_native(
         } else {
             // A Rust peer can still have rows queued for another request on this identity.
             // Only the live channel skips them. Every persisted row belongs to this cut.
-            if exchange.mode != 2 || !sync_wire::other_row_height(&wire, used, &h.context.instance, h.context.height) {
+            if exchange.mode != 2
+                || !sync_wire::other_row_height(
+                    &wire,
+                    used,
+                    &h.context.instance,
+                    h.context.height,
+                ) {
                 return 9;
             }
             other_heights -= 1;
@@ -760,12 +769,7 @@ fn verify_message(
     };
     // The certified result becomes the required parent_result for the next height.
     if qc.subject.view < h.origin_view
-        || !checkpoint::verify_commit(
-            &anchor,
-            &qc,
-            &h.block_hash,
-            &qc.execution_result,
-        ) {
+        || !checkpoint::verify_commit(&anchor, &qc, &h.block_hash, &qc.execution_result) {
         return 5;
     }
     let manifest = match da_manifest::verify(
@@ -913,7 +917,10 @@ fn advance_epoch(
         }
     };
     let successor = match checkpoint::next_epoch(&anchor, &tip, original, &evidence, used) {
-        Some(v) => v, None => { return 15; }
+        Some(v) => v,
+        None => {
+            return 15;
+        }
     };
     if exchange.mode == 2 {
         let saved = observer_store::append_frame(&mut exchange.record, &evidence, used);
@@ -2214,7 +2221,11 @@ fn synchronize(
             return 12;
         }
         if observer_store::cached(&exchange.sources.cache) {
-            let released = observer_store::release_rows(&store, next.height, exchange.sources.count);
+            let released = observer_store::release_rows(
+                &store,
+                next.height,
+                exchange.sources.count,
+            );
             if !released {
                 return 12;
             }
@@ -2487,44 +2498,81 @@ fn reader_seed_and_target_are_outside_the_origin_list() {
     assert first == 4 && second == 7 && last == 36;
 }
 
-fn wire_origins() -> usize uses io {
+fn wire_origins() -> usize
+    uses io
+{
     let mut origin = [0u8; 512];
     let mut count: usize = 0;
-    while count < 31 decreases 31 - count {
+    while count < 31
+        decreases 31 - count
+    {
         let used = os_arg(wire_origin_arg(count), &mut origin);
-        if used == -2 { return count; }
-        if used <= 0 || !torii_http::valid_origin(&origin, used as usize) { return 0; }
+        if used == -2 {
+            return count;
+        }
+        if used <= 0 || !torii_http::valid_origin(&origin, used as usize) {
+            return 0;
+        }
         count += 1;
     }
     let extra = os_arg(wire_origin_arg(count), &mut origin);
     if extra == -2 { count } else { 0 }
 }
 
-fn follow_wires(root: &mut checkpoint::Root, authority: &mut checkpoint::Anchor, through: u64,
-    directory: i64, sources: usize, reader: &auth_get::Reader, stream: &mut torii_http::BlockStream,
-    wire: &mut [u8], preimage: &mut [u8]) -> u8 uses io {
+fn follow_wires(
+    root: &mut checkpoint::Root,
+    authority: &mut checkpoint::Anchor,
+    through: u64,
+    directory: i64,
+    sources: usize,
+    reader: &auth_get::Reader,
+    stream: &mut torii_http::BlockStream,
+    wire: &mut [u8],
+    preimage: &mut [u8],
+) -> u8
+    uses io
+{
     let mut attempt: u64 = 0;
     let mut address = [0u8; 512];
     let mut slot: usize = 0;
     let mut failed: usize = 0;
     let mut delay: u32 = 250;
-    while root.tip.height < through && attempt < u64::MAX decreases u64::MAX - attempt {
+    while root.tip.height < through && attempt < u64::MAX
+        decreases u64::MAX - attempt
+    {
         let length = os_arg(wire_origin_arg(slot), &mut address);
-        if length <= 0 { return 64; }
-        let status = wire_archive::fetch(&mut root, &mut authority, directory,
-            &address, length as usize, &reader, &mut stream, &mut wire, &mut preimage);
+        if length <= 0 {
+            return 64;
+        }
+        let status = wire_archive::fetch(
+            &mut root,
+            &mut authority,
+            directory,
+            &address,
+            length as usize,
+            &reader,
+            &mut stream,
+            &mut wire,
+            &mut preimage,
+        );
         if status == 0 {
             receipt(&root.tip);
             failed = 0;
             delay = 250;
         } else {
-            if status != 14 { return status; }
+            if status != 14 {
+                return status;
+            }
             slot = peer_set::next(slot, sources);
             failed += 1;
             if failed == sources {
                 let slept = os_sleep_ms(delay);
-                if slept != 0 { return 14; }
-                if delay < 2000 { delay *= 2; }
+                if slept != 0 {
+                    return 14;
+                }
+                if delay < 2000 {
+                    delay *= 2;
+                }
                 failed = 0;
             }
         }
@@ -2533,78 +2581,152 @@ fn follow_wires(root: &mut checkpoint::Root, authority: &mut checkpoint::Anchor,
     if root.tip.height == through { 0 } else { 14 }
 }
 
-fn online_wires(root: &mut checkpoint::Root, authority: &mut checkpoint::Anchor,
-    height: u64, wire: &mut [u8], preimage: &mut [u8]) -> u8 uses io {
+fn online_wires(
+    root: &mut checkpoint::Root,
+    authority: &mut checkpoint::Anchor,
+    height: u64,
+    wire: &mut [u8],
+    preimage: &mut [u8],
+) -> u8
+    uses io
+{
     let sources = wire_origins();
-    if sources == 0 { return 64; }
+    if sources == 0 {
+        return 64;
+    }
     let mut path = [0u8; 1024];
     let dir_len = os_arg(3, &mut path);
-    if dir_len <= 0 { return 64; }
+    if dir_len <= 0 {
+        return 64;
+    }
     let dir = os_open(&path, dir_len as usize, 2);
-    if dir < 0 { return 12; }
+    if dir < 0 {
+        return 12;
+    }
     let suffix = b".evidence.lock";
     let named = evidence_path(&mut path, dir_len as usize, 0, &suffix);
-    let lock = match named { Some(v) => os_open(&path, v, 3), None => -1i64 };
+    let lock = match named {
+        Some(v) => os_open(&path, v, 3),
+        None => -1i64,
+    };
     if lock < 0 {
         let closed = os_close(dir);
         return 12;
     }
     let mut reader = auth_get::Reader {
-        network: root.network, seed: [0u8; 32], account: [0u8; 256], account_len: 0,
+        network: root.network,
+        seed: [0u8; 32],
+        account: [0u8; 256],
+        account_len: 0,
     };
     let ready = auth_get::load_reader(5, &mut reader);
     let mut stream = torii_http::idle_stream();
     let status = if ready {
-        let outcome = follow_wires(&mut root, &mut authority, height, dir,
-            sources, &reader, &mut stream, &mut wire, &mut preimage);
+        let outcome = follow_wires(
+            &mut root,
+            &mut authority,
+            height,
+            dir,
+            sources,
+            &reader,
+            &mut stream,
+            &mut wire,
+            &mut preimage,
+        );
         outcome
-    } else { 13u8 };
+    } else {
+        13u8
+    };
     let disconnected = torii_http::close_blocks(&mut stream);
     let wiped = zeroize::bytes(&mut reader.seed);
     let unlocked = os_close(lock);
     let closed = os_close(dir);
-    if wiped != 0 || unlocked != 0 || closed != 0 || !disconnected { return 12; }
+    if wiped != 0 || unlocked != 0 || closed != 0 || !disconnected {
+        return 12;
+    }
     status
 }
 
-enum WireMode { Live, Replay, Checkpoint }
+enum WireMode {
+    Live,
+    Replay,
+    Checkpoint,
+}
 
-fn run_wires(mode: WireMode, wire: &mut [u8], preimage: &mut [u8]) -> u8 uses io {
+fn run_wires(mode: WireMode, wire: &mut [u8], preimage: &mut [u8]) -> u8
+    uses io
+{
     let online = mode == WireMode::Live;
     let index = if online { 6usize } else { 4usize };
     let mut extra = [0u8; 1];
     let limit = if mode == WireMode::Checkpoint { 7usize } else { index + 1 };
     if !online {
         let surplus = os_arg(limit, &mut extra);
-        if surplus != -2 { return 64; }
+        if surplus != -2 {
+            return 64;
+        }
     }
     if mode == WireMode::Checkpoint {
         let mut out = [0u8; 1024];
         let size = os_arg(5, &mut out);
-        if size <= 0 { return 64; }
+        if size <= 0 {
+            return 64;
+        }
     }
     let target = target_arg(index, online);
-    let height = match target { Some(v) => v, None => { return 64; } };
+    let height = match target {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
     let mut config = [0u8; 65535];
     let loaded = file_arg(2, 0, &mut config);
-    let n = match loaded { Some(v) => v, None => { return 1; } };
-    let mut root = match checkpoint::root(&config, n) { Some(v) => v, None => { return 1; } };
-    if height <= root.tip.height || (!online && height == u64::MAX) || root.network == [0u8; 32] { return 17; }
+    let n = match loaded {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let mut root = match checkpoint::root(&config, n) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    if height <= root.tip.height || (!online && height == u64::MAX) || root.network == [0u8; 32] {
+        return 17;
+    }
     let mut authority = match checkpoint::successor(&config, &root, &root.tip) {
-        Some(v) => v, None => { return 1; }
+        Some(v) => v,
+        None => {
+            return 1;
+        }
     };
     if online {
         let status = online_wires(&mut root, &mut authority, height, &mut wire, &mut preimage);
         return status;
     }
-    while root.tip.height < height decreases height - root.tip.height {
+    while root.tip.height < height
+        decreases height - root.tip.height
+    {
         let world = wire_archive::step(&mut root, &mut authority, &mut wire, &mut preimage);
-        if world == None { return 19; }
+        if world == None {
+            return 19;
+        }
         receipt(&root.tip);
     }
     if mode == WireMode::Checkpoint {
-        let published = checkpoint_export::publish(&root, &config, &root.tip, &root.iroha_block_hash, &authority);
-        if !published { return 12; }
+        let published = checkpoint_export::publish(
+            &root,
+            &config,
+            &root.tip,
+            &root.iroha_block_hash,
+            &authority,
+        );
+        if !published {
+            return 12;
+        }
     }
     0
 }
@@ -2615,52 +2737,98 @@ fn main() -> u8
     let mut mode = [0u8; 24];
     let n = os_arg(1, &mut mode);
     let cut = b"checkpoint-wire";
-    if n == cut.len() as i64 && operator_json::same(&mode, Span { start: 0, end: cut.len() }, &cut) {
-        let status = run_wires(WireMode::Checkpoint, &mut scratch_bytes(33554432), &mut scratch_bytes(16777216));
+    if n == cut.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: cut.len() }, &cut) {
+        let status = run_wires(
+            WireMode::Checkpoint,
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(16777216),
+        );
         return status;
     }
     let follower = b"follow-wire";
     if n == follower.len() as i64
         && operator_json::same(&mode, Span { start: 0, end: follower.len() }, &follower) {
-        let checked = run_wires(WireMode::Live, &mut scratch_bytes(33554442), &mut scratch_bytes(16777216));
+        let checked = run_wires(
+            WireMode::Live,
+            &mut scratch_bytes(33554442),
+            &mut scratch_bytes(16777216),
+        );
         return checked;
     }
     let archive = b"replay-wire";
     if n == archive.len() as i64
         && operator_json::same(&mode, Span { start: 0, end: archive.len() }, &archive) {
-        let checked = run_wires(WireMode::Replay, &mut scratch_bytes(33554432), &mut scratch_bytes(16777216));
+        let checked = run_wires(
+            WireMode::Replay,
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(16777216),
+        );
         return checked;
     }
     let chain = b"contract-chain-id";
-    if n == chain.len() as i64 && operator_json::same(&mode, Span { start: 0, end: chain.len() }, &chain) {
-        let checked = contract_context::run(ContractReceipt::ChainId, &mut scratch_bytes(33554432), &mut scratch_bytes(33554432), &mut scratch_bytes(16777216));
+    if n == chain.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: chain.len() }, &chain) {
+        let checked = contract_context::run(
+            ContractReceipt::ChainId,
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(16777216),
+        );
         return checked;
     }
     let identity = b"contract-identity";
-    if n == identity.len() as i64 && operator_json::same(&mode, Span { start: 0, end: identity.len() }, &identity) {
-        let checked = contract_context::run(ContractReceipt::Identity, &mut scratch_bytes(33554432), &mut scratch_bytes(33554432), &mut scratch_bytes(16777216));
+    if n == identity.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: identity.len() }, &identity) {
+        let checked = contract_context::run(
+            ContractReceipt::Identity,
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(16777216),
+        );
         return checked;
     }
     let boolean = b"contract-boolean";
-    if n == boolean.len() as i64 && operator_json::same(&mode, Span { start: 0, end: boolean.len() }, &boolean) {
-        let checked = contract_context::run(ContractReceipt::Boolean, &mut scratch_bytes(33554432), &mut scratch_bytes(33554432), &mut scratch_bytes(16777216));
+    if n == boolean.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: boolean.len() }, &boolean) {
+        let checked = contract_context::run(
+            ContractReceipt::Boolean,
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(16777216),
+        );
         return checked;
     }
     let caller = b"contract-authority";
-    if n == caller.len() as i64 && operator_json::same(&mode, Span { start: 0, end: caller.len() }, &caller) {
-        let checked = contract_context::run(ContractReceipt::Authority, &mut scratch_bytes(33554432), &mut scratch_bytes(33554432), &mut scratch_bytes(16777216));
+    if n == caller.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: caller.len() }, &caller) {
+        let checked = contract_context::run(
+            ContractReceipt::Authority,
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(16777216),
+        );
         return checked;
     }
     let contract = b"contract-context";
-    if n == contract.len() as i64 && operator_json::same(&mode, Span { start: 0, end: contract.len() }, &contract) {
-        let checked = contract_context::run(ContractReceipt::Clock, &mut scratch_bytes(33554432), &mut scratch_bytes(33554432), &mut scratch_bytes(16777216));
+    if n == contract.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: contract.len() }, &contract) {
+        let checked = contract_context::run(
+            ContractReceipt::Clock,
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(16777216),
+        );
         return checked;
     }
     let retained = b"proof-receipt";
     if n == retained.len() as i64
         && operator_json::same(&mode, Span { start: 0, end: retained.len() }, &retained) {
-        let checked = proof_receipt::run(&mut scratch_bytes(33554432), &mut scratch_bytes(33554432),
-            &mut scratch_bytes(16777216));
+        let checked = proof_receipt::run(
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(16777216),
+        );
         return checked;
     }
     let verify = b"verify-confidential";
@@ -2735,7 +2903,9 @@ fn main() -> u8
     let collect = n == live_command.len() as i64
         && operator_json::same(&mode, Span { start: 0, end: live_command.len() }, &live_command);
     let mut extra = [0u8; 1];
-    let end_arg = if derive { 7usize } else if lookup {
+    let end_arg = if derive {
+        7usize
+    } else if lookup {
         74usize
     } else if collect {
         72usize

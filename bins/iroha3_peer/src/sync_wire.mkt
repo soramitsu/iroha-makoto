@@ -372,7 +372,9 @@ pub fn chunk_from(
 ) -> Option<Chunk> {
     let original = match addressed_chunk(&data, used) {
         Some(v) => v,
-        None => { return None; }
+        None => {
+            return None;
+        }
     };
     if original.instance != expected_instance
         || original.height != expected_height
@@ -385,7 +387,9 @@ pub fn chunk_from(
 pub fn other_row_height(data: &[u8], used: usize, instance: &[u8; 32], requested: u64) -> bool {
     let original = match addressed_chunk(&data, used) {
         Some(v) => v,
-        None => { return false; }
+        None => {
+            return false;
+        }
     };
     original.instance == instance
         && original.height >= 2

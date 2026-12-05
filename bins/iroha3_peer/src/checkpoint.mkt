@@ -9,18 +9,24 @@ pub fn instance_for_label(genesis: &[u8; 32], label: &[u8], n: usize) -> Option<
     let tag = b"sumeragi/instance";
     let mut key = [0u8; 1078];
     let mut i: usize = 0;
-    while i < tag.len() decreases tag.len() - i {
+    while i < tag.len()
+        decreases tag.len() - i
+    {
         key[i] = tag[i];
         i += 1;
     }
     i = 0;
-    while i < 32 decreases 32 - i {
+    while i < 32
+        decreases 32 - i
+    {
         key[tag.len() + i] = genesis[i];
         i += 1;
     }
     let start = tag.len() + 32;
     i = 0;
-    while i < n decreases n - i {
+    while i < n
+        decreases n - i
+    {
         let c = label[i];
         if c < 32 || c == 127 || (c == 194 && i + 1 < n && label[i + 1] < 160) {
             return None;
@@ -42,7 +48,9 @@ fn global_instance(data: &[u8], chain: Span, genesis: &[u8; 32]) -> Option<[u8; 
     let n = (encoded - 2) / 2;
     let mut label = [0u8; 1024];
     let ok = operator_json::unhex(&data, chain, &mut label, 0, n);
-    if !ok { return None; }
+    if !ok {
+        return None;
+    }
     instance_for_label(&genesis, &label, n)
 }
 
@@ -235,7 +243,10 @@ fn period(data: &[u8], f: &Fields, id: [u8; 32], tip: &Tip, last_height: u64) ->
     };
     let size = 4 + n * 50;
     let admitted = match qc_wire::prepare_roster(context, &keys, size, &proofs, n * 96) {
-        Some(v) => v, None => { return None; }
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
     Some(Anchor {
         admitted: admitted,
@@ -421,10 +432,17 @@ fn global_instance_uses_the_complete_utf8_label_and_deployment() {
     assert overlong == None && banned == None && short == None && beyond == None;
 }
 
-pub fn next_epoch(anchor: &Anchor, tip: &Tip, original: block_header::Identity,
-    evidence: &[u8], used: usize) -> Option<epoch_boundary::Successor> {
+pub fn next_epoch(
+    anchor: &Anchor,
+    tip: &Tip,
+    original: block_header::Identity,
+    evidence: &[u8],
+    used: usize,
+) -> Option<epoch_boundary::Successor> {
     let mut incumbent = anchor.context;
-    if tip.height == u64::MAX || tip.height != anchor.last_height { return None; }
+    if tip.height == u64::MAX || tip.height != anchor.last_height {
+        return None;
+    }
     incumbent.height = tip.height;
     let successor = match epoch_boundary::successor(&evidence, used, &tip.result_hash, incumbent) {
         Some(v) => v,
@@ -457,12 +475,20 @@ pub fn install_epoch(anchor: &mut Anchor, successor: epoch_boundary::Successor) 
     anchor.seats = successor.seats;
 }
 
-
 pub fn verify_commit(
-    anchor: &Anchor, certificate: &qc_wire::Certificate, block: &[u8; 32], execution: &[u8; 32],
+    anchor: &Anchor,
+    certificate: &qc_wire::Certificate,
+    block: &[u8; 32],
+    execution: &[u8; 32],
 ) -> bool {
     sumeragi::global_size(anchor.seats)
         && anchor.key_bytes == 4 + 50 * anchor.seats
         && qc_wire::roster_matches(&anchor.admitted, anchor.context, &anchor.keys, anchor.key_bytes)
-        && qc_wire::verify_commit_admitted(&certificate, anchor.context, &anchor.admitted, &block, &execution)
+        && qc_wire::verify_commit_admitted(
+            &certificate,
+            anchor.context,
+            &anchor.admitted,
+            &block,
+            &execution,
+        )
 }

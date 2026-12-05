@@ -46,14 +46,33 @@ pub fn bind(
     table: Span,
     chunks: usize,
 ) -> bool {
-    let bound = bind_scope(&mut s, anchor.last_height, anchor.layout, &anchor.keys,
-        anchor.key_bytes, &h, &execution, &data, table, chunks);
+    let bound = bind_scope(
+        &mut s,
+        anchor.last_height,
+        anchor.layout,
+        &anchor.keys,
+        anchor.key_bytes,
+        &h,
+        &execution,
+        &data,
+        table,
+        chunks,
+    );
     bound
 }
 
-fn bind_scope(s: &mut Sources, last_height: u64, layout: da_manifest::DaLayout,
-    keys: &[u8], key_bytes: usize, h: &Header, execution: &[u8; 32],
-    data: &[u8], table: Span, chunks: usize) -> bool {
+fn bind_scope(
+    s: &mut Sources,
+    last_height: u64,
+    layout: da_manifest::DaLayout,
+    keys: &[u8],
+    key_bytes: usize,
+    h: &Header,
+    execution: &[u8; 32],
+    data: &[u8],
+    table: Span,
+    chunks: usize,
+) -> bool {
     if chunks == 0
         || chunks > 1024
         || key_bytes > keys.len()
@@ -380,8 +399,13 @@ fn staged_scope_binds_the_full_table_roster_result_and_checkpoint() {
         height: 12,
     };
     let mut keys = [5u8; 1554];
-    let layout = da_manifest::DaLayout { chunk_size: 256, data_shards: 4, parity_shards: 2,
-        max_payload: 4096, max_chunks: 1024 };
+    let layout = da_manifest::DaLayout {
+        chunk_size: 256,
+        data_shards: 4,
+        parity_shards: 2,
+        max_payload: 4096,
+        max_chunks: 1024,
+    };
     let h = sync_wire::Header {
         context: context,
         origin_view: 0,

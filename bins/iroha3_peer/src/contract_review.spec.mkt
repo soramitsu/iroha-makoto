@@ -13,4 +13,12 @@ pub struct BooleanReview {
 }
 
 /// A reviewed typed call must carry the complete identity and exactly one JSON Boolean member.
-pub fn checked(data: &[u8], metadata: Span, address: Span, code: &[u8; 32], selector: Span, typed: bool, review: &mut BooleanReview) -> bool;
+pub fn checked(
+    data: &[u8],
+    metadata: Span,
+    address: Span,
+    code: &[u8; 32],
+    selector: Span,
+    typed: bool,
+    review: &mut BooleanReview,
+) -> bool;

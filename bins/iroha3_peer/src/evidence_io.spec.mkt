@@ -1,5 +1,6 @@
 /// Read a 32-byte public digest or key from an exact hexadecimal command-line argument.
-pub fn hash_arg(index: usize) -> Option<[u8;32]> uses io;
+pub fn hash_arg(index: usize) -> Option<[u8; 32]>
+    uses io;
 
 /// Bounded reads and non-replacing, durable writes for the native observer archive.
 pub fn file_arg(index: usize, mode: u8, out: &mut [u8]) -> Option<usize>
@@ -28,4 +29,5 @@ pub fn publish_named(dir_arg: usize, filename: &[u8], data: &[u8], used: usize) 
     uses io;
 
 /// Read a height-named file in a supplied evidence directory.
-pub fn read_named(index: usize, height: u64, suffix: &[u8], out: &mut [u8]) -> Option<usize> uses io;
+pub fn read_named(index: usize, height: u64, suffix: &[u8], out: &mut [u8]) -> Option<usize>
+    uses io;
