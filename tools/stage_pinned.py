@@ -10,6 +10,10 @@ indexes are left as they are, so other work in progress cannot leak into the sta
 The node packages under `bins/` are copied from the working tree without their `target/`
 directories, so `STAGE/bins/<package>` resolves `../../libraries` to the staged pins.
 
+`--revision NAME=REV` stages one library at another committed revision of its checkout, for
+example an integration candidate on an `agents/*` branch, instead of its pin. Such a library is
+reported as an override and its source digest is not compared.
+
 `--live` instead reports whether each checkout is at its pin with no local changes, which is
 the condition `libraries/checkout.py --check` enforces.
 """
@@ -38,21 +42,25 @@ def run(*args, cwd=None):
     return result.stdout
 
 
-def stage_library(checkout, name, pin, stage):
+def stage_library(checkout, name, pin, stage, override=None):
     source = ROOT / "libraries" / name
     if source.is_symlink() or not (source / ".git").exists():
         raise ValueError("expected an independent Git checkout")
     origin = run("config", "--local", "--get", "remote.origin.url", cwd=source).strip()
     if origin.removesuffix(".git") != pin["url"].removesuffix(".git"):
         raise ValueError("origin differs from the pinned repository")
-    run("cat-file", "-e", pin["revision"] + "^{commit}", cwd=source)
+    revision = pin["revision"] if override is None else run("rev-parse", "--verify", override + "^{commit}", cwd=source).strip()
+    run("cat-file", "-e", revision + "^{commit}", cwd=source)
     destination = stage / "libraries" / name
     if destination.exists():
         shutil.rmtree(destination)
     run("clone", "--quiet", "--shared", "--no-checkout", str(source), str(destination))
-    run("-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", pin["revision"], cwd=destination)
+    run("-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", revision, cwd=destination)
+    if override is not None:
+        return revision
     if checkout.source_digest(destination) != pin["sha256"]:
         raise ValueError("source SHA-256 of the pinned revision differs from sources.toml")
+    return None
 
 
 def live_status(checkout, name, pin):
@@ -67,9 +75,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", type=Path, nargs="?", help="staging directory (created)")
     parser.add_argument("--live", action="store_true", help="only report the live checkouts")
+    parser.add_argument("--revision", action="append", default=[], metavar="NAME=REV",
+                        help="stage library NAME at committed revision REV instead of its pin")
     args = parser.parse_args()
     checkout = checkout_module()
     pins = checkout.load_sources(ROOT / "libraries")
+    overrides = {}
+    for item in args.revision:
+        name, _, revision = item.partition("=")
+        if name not in pins or not revision:
+            parser.error(f"--revision {item}: expected NAME=REV for a library in sources.toml")
+        overrides[name] = revision
     if args.live:
         differing = 0
         for name, pin in pins.items():
@@ -88,16 +104,20 @@ def main():
     failed = []
     for name, pin in pins.items():
         try:
-            stage_library(checkout, name, pin, stage)
+            staged = stage_library(checkout, name, pin, stage, overrides.get(name))
         except (OSError, ValueError) as exc:
             failed.append(name)
             print(f"pin   {name}: {exc}")
+            continue
+        if staged:
+            print(f"over  {name}: staged at {staged} instead of the pin {pin['revision'][:12]}")
     for extra in sorted(p.name for p in (stage / "libraries").iterdir() if p.name not in pins):
         shutil.rmtree(stage / "libraries" / extra)
     if failed:
         print(f"pin   {len(failed)} of {len(pins)} pins failed")
         return 1
-    print(f"pin   {len(pins)} libraries staged at their pinned revisions and source digests")
+    print(f"pin   {len(pins) - len(overrides)} libraries staged at their pinned revisions and source digests"
+          + (f", {len(overrides)} at overriding revisions" if overrides else ""))
     for package in sorted((ROOT / "bins").iterdir()):
         if not (package / "Kamotsu.toml").is_file():
             continue

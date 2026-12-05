@@ -12,6 +12,9 @@ canonical Kura store (`--receipts N`). The Makoto side is `iroha3_peer replay-wi
 same executed block wires, extracted from that store into a temporary directory. Both start
 from the signed genesis checkpoint, verify every commit certificate and committee handoff, and
 print one receipt (height, block hash, execution result) per height.
+
+`--candidate NAME=PATH` adds further Makoto builds, for example one linked against an integration
+candidate of a library; every round then runs each implementation once, in a rotating order.
 """
 
 import argparse
@@ -107,7 +110,9 @@ def compare(args):
     expected = [(r["height"], r["core_hash"], r["result"]) for r in records if 1 < r["height"] <= args.through]
     if len(expected) != args.through - 1:
         raise AssertionError("the Rust receipts do not cover the requested heights")
-    results = {"rust": [], "makoto": []}
+    candidates = dict(args.candidate)
+    names = ["rust", "makoto", *candidates]
+    results = {name: [] for name in names}
     with tempfile.TemporaryDirectory(prefix="replay-bench-") as directory:
         archive = Path(directory)
         size = 0
@@ -121,11 +126,14 @@ def compare(args):
                       "--receipts", args.through], rust_receipts),
             "makoto": ([args.peer, "replay-wire", anchor, archive, args.through], native_receipts),
         }
-        for name in ("rust", "makoto"):
+        for name, path in candidates.items():
+            commands[name] = ([path, "replay-wire", anchor, archive, args.through], native_receipts)
+        for name in names:
             sample(*commands[name], expected)
         for round_no in range(args.samples):
-            order = ["rust", "makoto"] if round_no % 2 == 0 else ["makoto", "rust"]
-            for name in order:
+            # Rotate so that each implementation takes each position equally often.
+            shift = round_no % len(names)
+            for name in names[shift:] + names[:shift]:
                 results[name].append(sample(*commands[name], expected))
             if args.progress:
                 print(f"round {round_no + 1}/{args.samples} load {os.getloadavg()[0]:.0f}", flush=True)
@@ -140,7 +148,17 @@ def compare(args):
                   **{key: summary(results["rust"], key) for key in MEASURES}),
         makoto=dict(path=str(args.peer), sha256=file_sha256(args.peer),
                     **{key: summary(results["makoto"], key) for key in MEASURES}),
+        candidates={name: dict(path=str(path), sha256=file_sha256(path),
+                               **{key: summary(results[name], key) for key in MEASURES})
+                    for name, path in candidates.items()},
         samples=args.samples, runs=results)
+
+
+def candidate(text):
+    name, _, path = text.partition("=")
+    if not name or not path or name in ("rust", "makoto"):
+        raise argparse.ArgumentTypeError("expected NAME=PATH with a name other than rust or makoto")
+    return name, Path(path)
 
 
 def main():
@@ -151,6 +169,8 @@ def main():
     parser.add_argument("--through", type=int, required=True)
     parser.add_argument("--chain", required=True)
     parser.add_argument("--genesis-hash", required=True)
+    parser.add_argument("--candidate", action="append", default=[], type=candidate, metavar="NAME=PATH",
+                        help="another Makoto peer build to measure in the same rounds")
     parser.add_argument("--samples", type=int, default=30)
     parser.add_argument("--out", type=Path, help="also write the JSON result here")
     parser.add_argument("--progress", action="store_true")
@@ -161,13 +181,10 @@ def main():
     text = json.dumps(result, indent=2)
     if args.out:
         args.out.write_text(text + "\n")
-    rust, makoto = result["rust"], result["makoto"]
+    measured = {"rust": result["rust"], "makoto": result["makoto"], **result["candidates"]}
     print(json.dumps(dict(blocks=result["blocks"], samples=result["samples"], load_1m=result["load_1m"],
-                          rust_cpu=rust["cpu_seconds"]["median"], rust_wall=rust["wall_seconds"]["median"],
-                          makoto_cpu=makoto["cpu_seconds"]["median"],
-                          makoto_wall=makoto["wall_seconds"]["median"],
-                          rust_instructions=rust["instructions"]["median"],
-                          makoto_instructions=makoto["instructions"]["median"]), indent=2))
+                          medians={name: {key: value[key]["median"] for key in MEASURES}
+                                   for name, value in measured.items()}), indent=2))
 
 
 if __name__ == "__main__":

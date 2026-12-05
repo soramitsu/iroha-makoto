@@ -53,14 +53,14 @@ def attribute(nodes, threads):
     selfc = collections.Counter()
     incl = collections.Counter()
     total = 0
-    stack = []  # (depth, count, symbol, child_sum)
+    stack = []  # (depth, count, symbol, child_sum); stack[0] is the thread, not a function
     thread_index = -1
     keep = False
 
     def pop_until(depth):
         while stack and stack[-1][0] >= depth:
             d, count, symbol, child = stack.pop()
-            if keep and count > child:
+            if keep and stack and count > child:
                 selfc[symbol] += count - child
 
     for depth, count, symbol, _image in nodes:
@@ -73,8 +73,8 @@ def attribute(nodes, threads):
         else:
             parent = stack[-1]
             stack[-1] = (parent[0], parent[1], parent[2], parent[3] + count)
-        if keep and all(s[2] != symbol for s in stack):
-            incl[symbol] += count
+            if keep and all(s[2] != symbol for s in stack[1:]):
+                incl[symbol] += count
         stack.append((depth, count, symbol, 0))
     pop_until(-1)
     return total, selfc, incl
