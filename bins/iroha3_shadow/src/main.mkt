@@ -70,7 +70,7 @@ fn next_block(tip: &mut Tip, genesis: [u8; 32]) -> u8
         }
     };
     let size = block_wire::remaining(&decoder);
-    if (size as u64) + 41 != extent.length {
+    if extent.length < 41 || size as u64 != extent.length - 41 {
         return 6;
     }
     let mut i: usize = 0;
