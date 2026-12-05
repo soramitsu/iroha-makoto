@@ -3,6 +3,8 @@ use payload::Span;
 use compact_record::reader;
 use compact_record::field;
 use compact_record::done;
+use rs16::Shape;
+use da_manifest::Manifest;
 
 #[derive(Copy)]
 struct Parts {
@@ -11,6 +13,202 @@ struct Parts {
     qc: Span,
     preimage: Span,
     transactions: Span,
+    // End of the stored signature and payload fields, which the proposal keeps.
+    kept: usize,
+    table: Span,
+}
+
+// The certificate holds the canonical Norito frame of the availability table: fixed layout,
+// exact length and checksum, and one byte vector that fills the payload.
+fn availability_table(wire: &[u8], field: Span) -> Option<Span> {
+    let framed = match payload::read_bytes(&wire, field.start, field.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if framed.end != field.end || framed.end - framed.start < 40 {
+        return None;
+    }
+    let mut header = [0u8; 40];
+    let mut i: usize = 0;
+    while i < header.len()
+        decreases header.len() - i
+    {
+        header[i] = wire[framed.start + i];
+        i += 1;
+    }
+    let name = b"iroha_sumeragi::availability::AvailabilityFrame";
+    let schema = sha256::schema_hash(&name);
+    let h = match frame::inspect_header(&header, &schema) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let start = framed.start + header.len();
+    if h.layout != Layout::Fixed || h.size != framed.end - start {
+        return None;
+    }
+    let mut crc: u64 = 0;
+    i = start;
+    while i < framed.end
+        decreases framed.end - i
+    {
+        crc = frame::extend_crc(crc, wire[i]);
+        i += 1;
+    }
+    if crc != h.checksum {
+        return None;
+    }
+    let table = match payload::read_bytes(&wire, start, framed.end, Layout::Fixed) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if table.end != framed.end {
+        return None;
+    }
+    Some(table)
+}
+
+// The signed payload is the resultless proposal of the stored block (Rust CheckedWire::proposal):
+// the version byte, the frame header with a regenerated length and checksum, the signature and
+// payload fields as stored, and two absent fields, each the compact [1, 0].
+#[derive(Copy)]
+struct Proposal {
+    header: [u8; 41],
+    kept: usize,
+    size: usize,
+}
+
+fn resultless(wire: &[u8], kept: usize) -> Option<Proposal> {
+    if kept < 41 || kept > wire.len() || kept > 16777216 {
+        return None;
+    }
+    let mut crc: u64 = 0;
+    let mut i: usize = 41;
+    while i < kept
+        decreases kept - i
+    {
+        crc = frame::extend_crc(crc, wire[i]);
+        i += 1;
+    }
+    crc = frame::extend_crc(frame::extend_crc(crc, 1), 0);
+    crc = frame::extend_crc(frame::extend_crc(crc, 1), 0);
+    let mut header = [0u8; 41];
+    i = 0;
+    while i < header.len()
+        decreases header.len() - i
+    {
+        header[i] = wire[i];
+        i += 1;
+    }
+    let size = kept + 4;
+    let length = payload::write_word(&mut header, 24, 8, (size - 41) as u64);
+    let checksum = payload::write_word(&mut header, 32, 8, crc);
+    if length != Some(32) || checksum != Some(40) {
+        return None;
+    }
+    Some(Proposal { header: header, kept: kept, size: size })
+}
+
+fn proposal_hash(wire: &[u8], p: &Proposal) -> [u8; 32] {
+    let tag = b"sumeragi/payload";
+    let absent = [1u8, 0u8, 1u8, 0u8];
+    let mut state = blake2::start();
+    let domain = blake2::update(&mut state, &tag, 0, tag.len());
+    let framed = blake2::update(&mut state, &p.header, 0, p.header.len());
+    let fields = blake2::update(&mut state, &wire, 41, p.kept);
+    let tail = blake2::update(&mut state, &absent, 0, absent.len());
+    assert domain && framed && fields && tail;
+    let mut hash = blake2::finish(&state);
+    hash[31] |= 1;
+    hash
+}
+
+// Copy proposal bytes [from, from + count) to the start of a stripe.
+fn proposal_bytes(wire: &[u8], p: &Proposal, from: usize, count: usize, out: &mut [u8]) {
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let at = from + i;
+        out[i] = if at < 41 {
+            p.header[at]
+        } else if at < p.kept {
+            wire[at]
+        } else if (at - p.kept) % 2 == 0 {
+            1
+        } else {
+            0
+        };
+        i += 1;
+    }
+}
+
+// Re-encode the proposal stripe by stripe (systematic rows, terminal zero padding, RS16 parity)
+// and require every row to have its signed length and hash (Rust VerifiedAvailability::verify_payload).
+fn rows_match(wire: &[u8], p: &Proposal, shape: &Shape, m: &Manifest, stripe: &mut [u8]) -> bool {
+    let n = shape.k + shape.m;
+    if shape.payload != p.size || shape.k == 0 || shape.k > 16 || shape.chunks != m.chunks {
+        return false;
+    }
+    let plan = match rs16::recovery(shape.k, shape.m, (1u32 << (shape.k as u32)) - 1) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let tag = b"sumeragi/availability/row";
+    let mut consumed: usize = 0;
+    let mut at: usize = 0;
+    while at < shape.stripes
+        decreases shape.stripes - at
+    {
+        let width = if at + 1 == shape.stripes { shape.terminal_row } else { shape.maximum_row };
+        if width == 0 || width > stripe.len() / n {
+            return false;
+        }
+        let capacity = shape.k * width;
+        let mut used = p.size - consumed;
+        if used > capacity {
+            used = capacity;
+        }
+        proposal_bytes(&wire, &p, consumed, used, &mut stripe);
+        let mut i = used;
+        while i < capacity
+            decreases capacity - i
+        {
+            stripe[i] = 0;
+            i += 1;
+        }
+        let encoded = rs16::recover_columns(&plan, &mut stripe, width);
+        if !encoded {
+            return false;
+        }
+        i = 0;
+        while i < n
+            decreases n - i
+        {
+            let index = at * n + i;
+            let digest = sync_wire::domain_hash(
+                &tag,
+                &stripe,
+                Span { start: i * width, end: (i + 1) * width },
+            );
+            if da_manifest::row_length(&m, index) != Some(width)
+                || digest == None
+                || digest != da_manifest::row_hash(&m, index) {
+                return false;
+            }
+            i += 1;
+        }
+        consumed += used;
+        at += 1;
+    }
+    consumed == p.size
 }
 
 // The caller authenticates the complete executed wire through the result commitment.
@@ -108,7 +306,21 @@ fn parts(wire: &[u8], used: usize, network: [u8; 32], seats: usize) -> Option<Pa
             return None;
         }
     };
-    Some(Parts { original: iroha, core: core, qc: qc, preimage: x, transactions: transactions })
+    let table = match availability_table(&wire, availability) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Parts {
+        original: iroha,
+        core: core,
+        qc: qc,
+        preimage: x,
+        transactions: transactions,
+        kept: proposal.end,
+        table: table,
+    })
 }
 
 pub fn matches(wire: &[u8], used: usize, tip: &Tip, pins: Pins) -> bool {
@@ -131,6 +343,7 @@ pub fn certified(
     used: usize,
     parent: &checkpoint::Root,
     authority: &checkpoint::Anchor,
+    stripe: &mut [u8],
 ) -> Option<Cut> {
     if parent.tip.height == u64::MAX
         || parent.network == [0u8; 32]
@@ -150,6 +363,17 @@ pub fn certified(
         || p.core.context.height != height
         || p.core.parent_hash != parent.tip.hash
         || p.core.parent_result != parent.tip.result_hash {
+        return None;
+    }
+    // The consensus header binds the length and hash of the resultless proposal.
+    let body = match resultless(&wire, p.kept) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if body.size != p.core.payload_len as usize
+        || proposal_hash(&wire, &body) != p.core.payload_hash {
         return None;
     }
     let frame = match payload::read_bytes(&wire, p.qc.start, p.qc.end, Layout::Compact) {
@@ -177,6 +401,37 @@ pub fn certified(
     };
     if qc.subject.view < p.core.origin_view
         || !checkpoint::verify_commit(&authority, &qc, &p.core.block_hash, &qc.execution_result) {
+        return None;
+    }
+    // Signed payload availability (Rust verify_payload_availability): the proposer's signatures
+    // over the row table, then the stored payload against every signed row.
+    let manifest = match da_manifest::verify(
+        p.core.context,
+        p.core.origin_view,
+        p.core.proposer as usize,
+        &p.core.block_hash,
+        &p.core.availability_digest,
+        p.core.payload_len as usize,
+        authority.layout,
+        &authority.keys,
+        authority.key_bytes,
+        &wire,
+        p.table.start,
+        p.table.end,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let shape = match da_manifest::geometry(p.core.payload_len as usize, authority.layout) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let available = rows_match(&wire, &body, &shape, &manifest, &mut stripe);
+    if !available {
         return None;
     }
     Some(Cut {
@@ -235,4 +490,335 @@ fn original_header_requires_a_non_genesis_complete_block() {
     let out_of_bounds = matches(&short, short.len() + 1, &tip, origin);
     let malformed = matches(&short, short.len(), &tip, origin);
     assert !genesis && !truncated && !out_of_bounds && !malformed;
+}
+
+// Fixture from Python: the frame head of the capture's availability field, a 12-byte table
+// and CRC-64/XZ of the payload.
+#[test]
+fn availability_table_requires_the_canonical_fixed_frame() {
+    let good: [u8; 68] = [
+        60,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        78,
+        82,
+        84,
+        48,
+        0,
+        0,
+        135,
+        11,
+        140,
+        129,
+        76,
+        30,
+        207,
+        11,
+        228,
+        44,
+        2,
+        252,
+        166,
+        34,
+        57,
+        78,
+        0,
+        20,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        151,
+        218,
+        74,
+        176,
+        142,
+        80,
+        197,
+        92,
+        0,
+        12,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+    ];
+    let whole = Span { start: 0, end: good.len() };
+    let found = availability_table(&good, whole);
+    let extent = match found {
+        Some(s) => 1000 * s.start + s.end,
+        None => 0,
+    };
+    // The compact layout flag, a changed table byte, a changed checksum, a longer frame
+    // length and another magic.
+    let changes: [usize; 10] = [47, 2, 67, 13, 39, 150, 31, 21, 8, 79];
+    let mut refused: usize = 0;
+    let mut i: usize = 0;
+    while i < 5
+        decreases 5 - i
+    {
+        let mut bad = good;
+        bad[changes[2 * i]] = changes[2 * i + 1] as u8;
+        let outcome = availability_table(&bad, whole);
+        let end = match outcome {
+            Some(s) => s.end,
+            None => 0,
+        };
+        if end == 0 {
+            refused += 1;
+        }
+        i += 1;
+    }
+    // The inner vector declares 11 bytes before 12, under a matching checksum.
+    let mut short = good;
+    let checksum = [171u8, 227, 189, 234, 215, 130, 26, 112];
+    i = 0;
+    while i < checksum.len()
+        decreases checksum.len() - i
+    {
+        short[39 + i] = checksum[i];
+        i += 1;
+    }
+    short[48] = 11;
+    let trailing = availability_table(&short, whole);
+    let cut = availability_table(&good, Span { start: 0, end: 67 });
+    let after = match trailing {
+        Some(s) => s.end,
+        None => 0,
+    };
+    let before = match cut {
+        Some(s) => s.end,
+        None => 0,
+    };
+    assert extent == 56068 && refused == 5 && after == 0 && before == 0;
+}
+
+// Fixture from Python: CRC-64/XZ and BLAKE2b-256 of the frame that keeps wire[41..60) and
+// appends the two absent fields.
+#[test]
+fn resultless_proposal_regenerates_the_frame_length_and_checksum() {
+    let wire: [u8; 71] = [
+        1,
+        78,
+        82,
+        84,
+        48,
+        0,
+        0,
+        9,
+        14,
+        19,
+        24,
+        29,
+        34,
+        39,
+        44,
+        49,
+        54,
+        59,
+        64,
+        69,
+        74,
+        79,
+        84,
+        0,
+        30,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        136,
+        119,
+        102,
+        85,
+        68,
+        51,
+        34,
+        17,
+        4,
+        3,
+        10,
+        17,
+        24,
+        31,
+        38,
+        45,
+        52,
+        59,
+        66,
+        73,
+        80,
+        87,
+        94,
+        101,
+        108,
+        115,
+        122,
+        129,
+        136,
+        143,
+        150,
+        157,
+        164,
+        171,
+        178,
+        185,
+        192,
+        199,
+        206,
+    ];
+    let header: [u8; 41] = [
+        1,
+        78,
+        82,
+        84,
+        48,
+        0,
+        0,
+        9,
+        14,
+        19,
+        24,
+        29,
+        34,
+        39,
+        44,
+        49,
+        54,
+        59,
+        64,
+        69,
+        74,
+        79,
+        84,
+        0,
+        23,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        85,
+        215,
+        194,
+        75,
+        227,
+        129,
+        142,
+        82,
+        4,
+    ];
+    let hash: [u8; 32] = [
+        244,
+        81,
+        195,
+        117,
+        59,
+        109,
+        80,
+        196,
+        90,
+        57,
+        68,
+        83,
+        134,
+        113,
+        103,
+        233,
+        56,
+        243,
+        211,
+        154,
+        25,
+        179,
+        171,
+        195,
+        93,
+        54,
+        102,
+        41,
+        99,
+        100,
+        144,
+        155,
+    ];
+    let slice: [u8; 29] = [
+        75,
+        227,
+        129,
+        142,
+        82,
+        4,
+        3,
+        10,
+        17,
+        24,
+        31,
+        38,
+        45,
+        52,
+        59,
+        66,
+        73,
+        80,
+        87,
+        94,
+        101,
+        108,
+        115,
+        122,
+        129,
+        1,
+        0,
+        1,
+        0,
+    ];
+    let made = resultless(&wire, 60);
+    let p = match made {
+        Some(v) => v,
+        None => Proposal { header: [0u8; 41], kept: 41, size: 0 },
+    };
+    let digest = proposal_hash(&wire, &p);
+    let mut out = [0u8; 29];
+    proposal_bytes(&wire, &p, 35, 29, &mut out);
+    let below = resultless(&wire, 40);
+    let beyond = resultless(&wire, 72);
+    let low = match below {
+        Some(v) => v.size,
+        None => 0,
+    };
+    let high = match beyond {
+        Some(v) => v.size,
+        None => 0,
+    };
+    assert p.size == 64 && p.kept == 60 && p.header == header;
+    assert digest == hash && out == slice && low == 0 && high == 0;
 }

@@ -28,12 +28,19 @@ pub struct Cut {
 }
 
 /// Verify the successor's exact-quorum CommitQC and both parent links under the
-/// independent predecessor's PoP-admitted committee.
+/// independent predecessor's PoP-admitted committee, and its signed payload availability
+/// as Rust verify_payload_availability does: the canonical availability frame, the
+/// proposer's signatures over the row table under the epoch's layout, the length and hash
+/// of the resultless proposal, and every RS16 row of the re-encoded proposal against its
+/// signed length and hash. `stripe` is scratch for the rows of one stripe: 8 MiB holds
+/// every valid layout and a buffer that is too short rejects the block. The certified
+/// max_block_bytes parameter is not tracked here; the layout's payload maximum bounds it.
 pub fn certified(
     wire: &[u8],
     used: usize,
     parent: &checkpoint::Root,
     authority: &checkpoint::Anchor,
+    stripe: &mut [u8],
 ) -> Option<Cut>;
 
 /// Bind the executed wire and its one applied external input to the certified result.

@@ -33,7 +33,14 @@ pub fn step(
             return None;
         }
     };
-    let world = accept(&mut root, &mut authority, &wire, n, &mut originals);
+    let world = accept(
+        &mut root,
+        &mut authority,
+        &wire,
+        n,
+        &mut originals,
+        &mut scratch_bytes(8388608),
+    );
     world
 }
 
@@ -43,11 +50,13 @@ fn accept(
     wire: &[u8],
     n: usize,
     originals: &mut [u8],
+    stripe: &mut [u8],
 ) -> Option<[u8; 32]> {
     if root.tip.height >= u64::MAX - 1 {
         return None;
     }
-    let cut = match cut_wire::certified(&wire, n, &root, &authority) {
+    let certified = cut_wire::certified(&wire, n, &root, &authority, &mut stripe);
+    let cut = match certified {
         Some(v) => v,
         None => {
             return None;
@@ -267,7 +276,14 @@ pub fn fetch(
     if size > 33554432 {
         return 19;
     }
-    let world = accept(&mut root, &mut authority, &wire, size, &mut originals);
+    let world = accept(
+        &mut root,
+        &mut authority,
+        &wire,
+        size,
+        &mut originals,
+        &mut scratch_bytes(8388608),
+    );
     if world == None {
         return 19;
     }

@@ -292,7 +292,14 @@ pub fn run(wire: &mut [u8], world: &mut [u8], originals: &mut [u8]) -> u8 {
             return 19;
         }
     };
-    let cut = match cut_wire::certified(&wire, next, &root, &authority) {
+    let certified = cut_wire::certified(
+        &wire,
+        next,
+        &root,
+        &authority,
+        &mut scratch_bytes(8388608),
+    );
+    let cut = match certified {
         Some(v) => v,
         None => {
             return 19;
