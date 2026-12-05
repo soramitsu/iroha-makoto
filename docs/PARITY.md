@@ -21,20 +21,57 @@ This page records what the Makoto node does today against the Rust node, what bl
 
 ## Performance
 
-The target is a Makoto node that is faster than the Rust node on the same hardware. The method is in [AGENTS.md](../AGENTS.md#performance). All rows were measured on an Apple M4 Max and are carried over from the build records.
+The target is a Makoto node that is faster than the Rust node on the same hardware. The method is in [AGENTS.md](../AGENTS.md#performance). All rows were measured on an Apple M4 Max with 16 cores. The host was heavily shared on 5 December 2026, so the load average is given, CPU medians are primary and elapsed times are not comparable between rows.
 
-| Operation | Rust | Makoto | Ratio | State |
+- **Measured** rows were measured on 5 December 2026 with 30 or more alternating samples.
+- **Candidate** marks signed library commits that are not yet published or pinned in `libraries/sources.toml`, built with a revision of the performance compiler (`node/perf`; the replay rows used `633b00e`). The node builds from the pins and the observer compiler until both move. The node passes its 650 native checks with `633b00e` unchanged.
+- **Reported** rows come from a library stream's report and have not been measured again.
+- **Carried over** rows come from the build records under `../iroha/dist/makoto-*`.
+
+A ratio above 1 means Makoto is slower.
+
+| Operation | Rust | Makoto | Makoto ÷ Rust | State |
 | --- | ---: | ---: | ---: | --- |
-| Norito encode, prevalidated strings | — | — | Makoto 1.4–3.0× faster | Makoto won all 272 size and process medians. |
-| Norito three-call library API, 4 KiB | — | — | Makoto 0.86–0.89× | **Slower.** `write_text` copies and `seal` reads the bytes again. |
-| World snapshot verification, 845 rows | 4.53 ms | 5.13 ms | Makoto 13% slower | **Slower.** |
-| BLAKE2b-256 | — | — | Rust about 3× faster in the first comparison | **Slower.** A later change halved Makoto's 16 MiB hash time to 36 ms. Not compared again. |
-| Argon2id, 64 MiB | 0.127 s | 0.248 s | Rust 2.0× faster | **Slower.** |
-| BLS aggregate verification, cached keys | 0.83–1.08 ms | 17.6–17.9 ms | Rust about 17–20× faster | **Slower.** Rust uses the blst assembly kernels. |
-| PIPA-R verification, degree 13 | 0.202 s | 4.197 s | Rust 20.8× faster | **Slower.** |
-| Block sync end to end | — | — | — | Not measured. |
+| Block replay from genesis, 192 certified blocks across 4→7→4 committee changes, node as pinned | pending | 4.60 s | pending | Measured with `tools/bench_replay.py`, 30 rotating rounds, load median 604. The Rust release exporter has not finished building; the Rust debug exporter took 2.76 s in the same rounds. |
+| The same replay, candidate libraries | pending | 0.31 s | pending | Measured in the same rounds. 3.6 G instructions against 67.3 G for the pinned node; every run's 192 receipts equal Rust's. |
+| BLS cached certificate, 4 to 31 seats | 1.19–1.28 ms | 1.37–1.49 ms | 1.15–1.19 | Measured, candidate, load 550–575. The pinned library took 22.3–23.3 ms. |
+| PIPA-R verification, degree 13 | 0.184 s | 0.204 s | 1.11 | Measured, candidate, load 222–245. Elapsed 0.931 s against 0.165 s: the Makoto verifier is single-threaded. The pinned library took 4.197 s (carried over). |
+| Ed25519 verification | 47.1 / 48.5 µs | 46.0 / 56.7 µs | 1.02 / 1.05 | Measured in two runs, candidate, load 620–990. Level. The pinned library took 836 µs. |
+| Ed25519 signing from a seed | 14.7 / 13.9 µs | 25.0 / 30.0 µs | 1.84 / 1.81 | Measured, candidate. **Slower.** Rust signs with Graviola's assembly. |
+| X25519 | 78.0 / 36.5 µs | 38.9 / 45.5 µs | 0.97 / 1.01 | Measured, candidate. Level. |
+| secp256k1 verification | 60.0 / 51.9 µs | 54.8 / 53.7 µs | 0.94 / 0.99 | Measured, candidate. Level. |
+| SM2 verification | 181.1 / 180.1 µs | 96.0 / 106.7 µs | 0.54 / 0.55 | Measured, candidate. **Faster.** |
+| Argon2id, 64 MiB | 0.0911 s | 0.0824 s | 0.90 | Reported, candidate. The pinned library took 0.248 s against 0.127 s (carried over). |
+| BLAKE2b-256, 16 MiB | 0.0233 s | 0.0240 s | 1.03 | Reported, candidate. |
+| SHA-256, 16 MiB | 10.92 ms | 10.99 ms | 1.01 | Reported, candidate. |
+| SHA3-256, 16 MiB | 32.2 ms | 30.6 ms | 0.95 | Reported, candidate. |
+| BLAKE3, 16 MiB | 13.6 ms | 23.2 ms | 1.70 | Reported, candidate. **Slower** in CPU time. |
+| RS16 encoding, 16 MiB | 3.22 ms | 3.15 ms | 0.98 | Reported, candidate. |
+| RS16 reconstruction, 16 MiB | 4.03 ms | 3.78 ms | 0.94 | Reported, candidate. |
+| Norito encode, prevalidated strings | — | — | 0.33–0.71 | Carried over. Makoto won all 272 size and process medians. |
+| Norito three-call library API, 4 KiB | — | — | 1.12–1.16 | Carried over. **Slower.** `write_text` copies and `seal` reads the bytes again. |
+| World snapshot verification, 845 rows | 4.53 ms | 5.13 ms | 1.13 | Carried over. **Slower.** |
 
-The cryptographic kernels dominate block verification, so they decide whether the node as a whole is faster. The work is ordered by its share of block verification time: field and curve arithmetic for BLS first, then the PIPA-R verifier, then the hashes.
+The per-operation ratios of the signature rows are medians of per-round ratios; their interquartile ranges are wide at this load, so a 5% difference is not established.
+
+The cryptographic kernels dominate block verification, so they decide whether the node as a whole is faster. BLS certificate verification is most of block replay (next section).
+
+### Where Makoto block replay spends its time
+
+A macOS `sample` profile of the checked peer built from the pins, replaying heights 2–193 of `makoto-native-4-7-4-20261203T2315Z` (two runs, 26,804 samples), with function names from `tools/fnmap` for the same sources:
+
+| Share of all samples | Function |
+| ---: | --- |
+| 94.7% self | BLS12-381 base-field arithmetic: the Montgomery product `bls_min_pk::mul` 73.8%, `diff` 10.2%, `plus` 6.5%, `sub` 4.2% |
+| 83.7% inclusive | Commit certificate verification, `bls_min_pk::verify_common_key` |
+| 47.4% inclusive | G2 scalar multiplication, `g2_scalar`: cofactor clearing in hash to G2 and the signature subgroup check, both by plain scalar multiplication |
+| 33.5% inclusive | Pairing check, of which 15.5% is the final exponentiation (13.3% in `f12_sq`) and 9.1% the Miller loop lines |
+| 13.6% inclusive | Proofs of possession of each new committee at the epoch boundaries, `bls_pop::verify` |
+| under 2% | Everything outside BLS: wire decoding, hashes, file reads and receipts |
+
+The `blst` candidate addresses exactly these: six 64-bit limbs with an integrated Montgomery product, cofactor clearing through the endomorphism, the subgroup test ψ(P) = [x]P, sparse line multiplication and cyclotomic squaring. With it the same replay retires 9.3 G instructions instead of 67.2 G on the observer compiler, and 3.6 G with the performance compiler. Its profile on the observer compiler: the pairing check is 63% of the replay (final exponentiation 25%, Miller loop 20%), hashing to G2 18%, proofs of possession 13%, and the authentication of the executed block wires (`certified_outputs::authenticate`, decoding and hashing) 6%, now the largest part outside BLS.
+
+The runtime checks are not a measurable cost: the same checked C with every fault branch removed ran in 5.05 s CPU against 4.98 s for the checked build (median of 10 alternating runs each at load about 220). Every compiler revision refuses release-mode C for a program with native host calls, so the node stays a checked build either way.
 
 ## Toolchain
 
