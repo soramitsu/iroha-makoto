@@ -1,0 +1,336 @@
+use hex::LetterCase;
+
+fn suffix(table: &[u8], table_len: usize, key: &[u8], key_len: usize) -> Option<[u8; 73]> {
+    if table_len == 0
+        || table_len > 256
+        || table_len > table.len()
+        || key_len > 4096
+        || key_len > key.len() {
+        return None;
+    }
+    let mut preimage = [0u8; 4354];
+    preimage[0] = (table_len & 255) as u8;
+    preimage[1] = (table_len >> 8) as u8;
+    let mut i: usize = 0;
+    while i < table_len
+        decreases table_len - i
+    {
+        preimage[2 + i] = table[i];
+        i += 1;
+    }
+    i = 0;
+    while i < key_len
+        decreases key_len - i
+    {
+        preimage[2 + table_len + i] = key[i];
+        i += 1;
+    }
+    let mut digest = [0u8; 32];
+    let hashed = blake2::blake2b_prefix(&preimage, 2 + table_len + key_len, &mut digest);
+    if !hashed {
+        return None;
+    }
+    encoded_suffix(&digest)
+}
+
+fn encoded_suffix(digest: &[u8; 32]) -> Option<[u8; 73]> {
+    let mut hex_digits = [0u8; 64];
+    let encoded = hex::encode(&digest, &mut hex_digits, LetterCase::Lower);
+    if !encoded {
+        return None;
+    }
+    let mut out = [0u8; 73];
+    out[0] = 46;
+    let mut i: usize = 0;
+    while i < 64
+        decreases 64 - i
+    {
+        out[i + 1] = hex_digits[i];
+        i += 1;
+    }
+    let ext = b".row.nrt";
+    i = 0;
+    while i < ext.len()
+        decreases ext.len() - i
+    {
+        out[65 + i] = ext[i];
+        i += 1;
+    }
+    Some(out)
+}
+
+fn selection_args(packed: &mut [u8], out: &mut keyed_lookup::Requests) -> bool
+    uses io
+{
+    let mut count: usize = 0;
+    let mut start: usize = 0;
+    let mut table = [0u8; 256];
+    let mut key = [0u8; 4096];
+    while count < 32
+        decreases 32 - count
+    {
+        let n = os_arg(10 + 2 * count, &mut table);
+        if n == -2 {
+            out.count = count;
+            return keyed_lookup::valid_requests(&packed, start, &out);
+        }
+        if n <= 0 || n > 256 {
+            return false;
+        }
+        let loaded = evidence_io::file_arg(11 + 2 * count, 0, &mut key);
+        let kn = match loaded {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let tn = n as usize;
+        if start > packed.len() || tn + kn > packed.len() - start {
+            return false;
+        }
+        let mut i: usize = 0;
+        while i < tn
+            decreases tn - i
+        {
+            packed[start + i] = table[i];
+            i += 1;
+        }
+        out.table_ends[count] = start + tn;
+        i = 0;
+        while i < kn
+            decreases kn - i
+        {
+            packed[start + tn + i] = key[i];
+            i += 1;
+        }
+        start += tn + kn;
+        out.key_ends[count] = start;
+        count += 1;
+    }
+    out.count = count;
+    keyed_lookup::valid_requests(&packed, start, &out)
+}
+
+fn file_suffix(
+    packed: &[u8],
+    n: usize,
+    request: &keyed_lookup::Requests,
+    json: &mut [u8],
+) -> Option<[u8; 73]> {
+    // Single-row archives retain their existing filenames. Batch names bind the complete signed selector.
+    let len = state_rows_query::selection_batch(&packed, n, &request, &mut json);
+    let used = match len {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if request.count == 1 {
+        let tn = request.table_ends[0];
+        let kn = n - tn;
+        let mut key = [0u8; 4096];
+        let mut i: usize = 0;
+        while i < kn
+            decreases kn - i
+        {
+            key[i] = packed[tn + i];
+            i += 1;
+        }
+        return suffix(&packed, tn, &key, kn);
+    }
+    let mut digest = [0u8; 32];
+    let hashed = blake2::blake2b_prefix(&json, used, &mut digest);
+    if hashed { encoded_suffix(&digest) } else { None }
+}
+
+fn row(
+    output: i64,
+    address: &[u8],
+    len: usize,
+    reader: &auth_get::Reader,
+    cut: keyed_lookup::Cut,
+    directory: &[u8],
+    size: usize,
+    packet: &mut [u8],
+    packed: &mut [u8],
+    json: &mut [u8],
+) -> u8
+    uses io
+{
+    let mut request = keyed_lookup::Requests {
+        count: 0,
+        table_ends: [0usize; 32],
+        key_ends: [0usize; 32],
+    };
+    let ok = selection_args(&mut packed, &mut request);
+    if !ok {
+        return 64;
+    }
+    let packed_len = request.key_ends[request.count - 1];
+    let suffix = file_suffix(&packed, packed_len, &request, &mut json);
+    let leaf = match suffix {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let mut path = [0u8; 1024];
+    let name = evidence_io::named_input(5, cut.height, &leaf, &mut path);
+    let n = match name {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let fd = os_open(&path, n, 0);
+    let cached = fd >= 0;
+    let received = if cached {
+        let got = evidence_io::read_file(fd, &mut packet);
+        let closed = os_close(fd);
+        if closed != 0 {
+            return 12;
+        }
+        got
+    } else {
+        if fd != -2 {
+            return 12;
+        }
+        ledger_read::keyed_batch(
+            &address,
+            len,
+            &reader,
+            cut.height,
+            &packed,
+            packed_len,
+            &request,
+            &mut packet,
+        )
+    };
+    let used = match received {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let proven = keyed_lookup::open_batch(
+        &packet,
+        used,
+        cut,
+        &directory,
+        size,
+        &packed,
+        packed_len,
+        &request,
+    );
+    let verified = match proven {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    if !cached {
+        let published = evidence_io::publish_evidence(5, output, &path, n, &packet, used);
+        if !published {
+            return 12;
+        }
+    }
+    let mut i: usize = 0;
+    while i < verified.count
+        decreases verified.count - i
+    {
+        print_str("row ");
+        print_uint(cut.height);
+        if (verified.present & (1u32 << (i as u32))) != 0 {
+            print_str(" present ");
+            print_uint(verified.starts[i] as u64);
+            print_str(" ");
+            print_uint((verified.ends[i] - verified.starts[i]) as u64);
+        } else {
+            print_str(" absent");
+        }
+        println();
+        i += 1;
+    }
+    0
+}
+
+fn directory_input(
+    output: i64,
+    address: &[u8],
+    len: usize,
+    reader: &auth_get::Reader,
+    cut: keyed_lookup::Cut,
+    data: &mut [u8],
+) -> u8
+    uses io
+{
+    let read = evidence_io::file_arg(9, 0, &mut data);
+    let n = match read {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let status = row(
+        output,
+        &address,
+        len,
+        &reader,
+        cut,
+        &data,
+        n,
+        &mut scratch_bytes(33554432),
+        &mut scratch_bytes(139264),
+        &mut scratch_bytes(65536),
+    );
+    status
+}
+
+pub fn fetch(
+    output: i64,
+    address: &[u8],
+    len: usize,
+    reader: &auth_get::Reader,
+    height: u64,
+    block: [u8; 32],
+    root: [u8; 32],
+) -> u8 {
+    let mut pair = [0u8; 64];
+    let opened = evidence_io::file_arg(8, 0, &mut pair);
+    if opened != Some(64usize) {
+        return 64;
+    }
+    let mut cut = keyed_lookup::Cut {
+        height: height,
+        block_hash: block,
+        root: root,
+        profile: [0u8; 32],
+        schema: [0u8; 32],
+    };
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        cut.profile[i] = pair[i];
+        cut.schema[i] = pair[32 + i];
+        i += 1;
+    }
+    if cut.profile != keyed_lookup::profile_id() {
+        return 19;
+    }
+    let status = directory_input(output, &address, len, &reader, cut, &mut scratch_bytes(67108864));
+    status
+}
+
+#[test]
+fn filenames_distinguish_table_and_key_boundaries() {
+    let ab = b"ab";
+    let c = b"c";
+    let a = b"a";
+    let bc = b"bc";
+    let first = suffix(&ab, 2, &c, 1);
+    let second = suffix(&a, 1, &bc, 2);
+    let cell = suffix(&a, 1, &bc, 0);
+    let too_long = suffix(&a, 2, &bc, 0);
+    assert first != None && second != None && first != second && cell != second && too_long == None;
+}

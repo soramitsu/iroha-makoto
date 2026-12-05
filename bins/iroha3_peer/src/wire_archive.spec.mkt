@@ -1,0 +1,16 @@
+/// Copy one bounded original into the caller's scratch space.
+pub fn copy_span(data: &[u8], s: payload::Span, out: &mut [u8]) -> Option<usize>;
+
+/// Authenticate the next stored SignedBlockWire, its executed result and any boundary election.
+/// On success, advance both parent links and return the certified World root.
+pub fn step(root: &mut checkpoint::Root, authority: &mut checkpoint::Anchor,
+    wire: &mut [u8], originals: &mut [u8]) -> Option<[u8; 32]> uses io;
+
+/// Recover an authenticated cached block or fetch and authenticate the next canonical block.
+/// Publish a new original durably before reporting success. The caller holds the writer lock.
+pub fn fetch(root: &mut checkpoint::Root, authority: &mut checkpoint::Anchor, directory: i64,
+    address: &[u8], length: usize, reader: &auth_get::Reader, stream: &mut torii_http::BlockStream, wire: &mut [u8], originals: &mut [u8]) -> u8 uses io;
+
+/// Authenticate the executed predecessor World and traverse intervening committee elections.
+pub fn before_target(root: &mut checkpoint::Root, authority: &mut checkpoint::Anchor, height: u64,
+    wire: &mut [u8], originals: &mut [u8]) -> Option<[u8; 32]> uses io;

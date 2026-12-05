@@ -1,0 +1,605 @@
+pub fn empty() -> Requirements {
+    Requirements { count: 0, signers: [0u8; 128], holders: [0u8; 128], mint: [false; 128] }
+}
+
+pub fn require(requests: &mut Requirements, signer: usize, holder: usize, mint: bool) -> bool {
+    if signer >= 128 || holder >= 128 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < requests.count
+        decreases requests.count - i
+    {
+        if requests.signers[i] == signer as u8
+            && requests.holders[i] == holder as u8
+            && requests.mint[i] == mint {
+            return true;
+        }
+        i += 1;
+    }
+    if i >= 128 {
+        return false;
+    }
+    requests.signers[i] = signer as u8;
+    requests.holders[i] = holder as u8;
+    requests.mint[i] = mint;
+    requests.count = i + 1;
+    true
+}
+fn read_key(keys: &[u8], i: usize) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    let mut j: usize = 0;
+    while j < 32
+        decreases 32 - j
+    {
+        out[j] = keys[i * 32 + j];
+        j += 1;
+    }
+    out
+}
+
+fn permission_suffix(key: [u8; 32]) -> [u8; 82] {
+    let prefix = b".permissions-";
+    let end = b".bare";
+    let digits = b"0123456789abcdef";
+    let mut out = [0u8; 82];
+    let mut i: usize = 0;
+    while i < 13
+        decreases 13 - i
+    {
+        out[i] = prefix[i];
+        i += 1;
+    }
+    i = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        out[13 + 2 * i] = digits[(key[i] >> 4) as usize];
+        out[14 + 2 * i] = digits[(key[i] & 15) as usize];
+        i += 1;
+    }
+    i = 0;
+    while i < 5
+        decreases 5 - i
+    {
+        out[77 + i] = end[i];
+        i += 1;
+    }
+    out
+}
+
+fn path(dir_arg: usize, height: u64, subject: Option<[u8; 32]>, out: &mut [u8]) -> Option<usize>
+    uses io
+{
+    match subject {
+        Some(key) => {
+            let suffix = permission_suffix(key);
+            let n = evidence_io::named_input(dir_arg, height, &suffix, &mut out);
+            n
+        },
+        None => {
+            let suffix = b".roles.bare";
+            let n = evidence_io::named_input(dir_arg, height, &suffix, &mut out);
+            n
+        }
+    }
+}
+
+fn matches_world(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    subject: Option<[u8; 32]>,
+    out: &[u8],
+    size: usize,
+) -> bool {
+    match subject {
+        Some(key) => supply_authority::permissions_original(&world, used, root, key, &out, size),
+        None => supply_authority::roles_original(&world, used, root, &out, size),
+    }
+}
+
+fn archived_height(name: &[u8], used: usize, suffix: &[u8]) -> Option<u64> {
+    if used > name.len() || used <= suffix.len() || name[0] == 48 {
+        return None;
+    }
+    let split = used - suffix.len();
+    if split > 20 || !operator_json::same(&name, Span { start: split, end: used }, &suffix) {
+        return None;
+    }
+    operator_json::decimal(&name, Span { start: 0, end: split })
+}
+
+fn nearest_in(dir: i64, before: u64, suffix: &[u8]) -> Option<u64>
+    uses io
+{
+    let mut name = [0u8; 1024];
+    let mut nearest = 0u64;
+    let mut visited = 0u64;
+    while visited < u64::MAX
+        decreases u64::MAX - visited
+    {
+        let n = os_dir_next(dir, &mut name);
+        if n == 0 {
+            return Some(nearest);
+        }
+        if n < 0 || n as usize > name.len() {
+            return None;
+        }
+        match archived_height(&name, n as usize, &suffix) {
+            Some(h) => {
+                if h < before && h > nearest {
+                    nearest = h;
+                    if h == before - 1 {
+                        return Some(h);
+                    }
+                }
+            }
+            None => {}
+        }
+        visited += 1;
+    }
+    None
+}
+
+fn nearest_archive(dir_arg: usize, before: u64, subject: Option<[u8; 32]>) -> Option<u64>
+    uses io
+{
+    if before <= 1 {
+        return Some(0u64);
+    }
+    let mut name = [0u8; 1024];
+    let n = os_arg(dir_arg, &mut name);
+    if n <= 0 {
+        return None;
+    }
+    let dir = os_open(&name, n as usize, 2);
+    if dir < 0 {
+        return None;
+    }
+    let prior = match subject {
+        Some(key) => {
+            let suffix = permission_suffix(key);
+            let h = nearest_in(dir, before, &suffix);
+            h
+        }
+        None => {
+            let suffix = b".roles.bare";
+            let h = nearest_in(dir, before, &suffix);
+            h
+        }
+    };
+    let closed = os_close(dir);
+    if closed != 0 {
+        return None;
+    }
+    prior
+}
+
+fn fetch(
+    dir_arg: usize,
+    height: u64,
+    address: &[u8],
+    len: usize,
+    reader: &Reader,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    subject: Option<[u8; 32]>,
+    out: &mut [u8],
+    wire: &mut [u8],
+    arena: &mut [u8],
+    role_work: &mut [u8],
+    epoch_work: &mut [u8],
+) -> Option<usize>
+    uses io
+{
+    if height == 0 {
+        return None;
+    }
+    let mut found = grant_history::empty();
+    let mut last = 0u64;
+    // Prefer the nearest archived complete original. It remains an untrusted input to the
+    // reconstruction until its resulting value is proved under this cut's certified World.
+    let mut look = height - 1;
+    while look > 0
+        decreases look
+    {
+        let mut name = [0u8; 1024];
+        let named = path(dir_arg, look, subject, &mut name);
+        let n = match named {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let fd = os_open(&name, n, 0);
+        if fd >= 0 {
+            let read = evidence_io::read_file(fd, &mut out);
+            let closed = os_close(fd);
+            let used_seed = match read {
+                Some(m) => m,
+                None => {
+                    return None;
+                }
+            };
+            if closed != 0 {
+                return None;
+            }
+            if matches_world(&world, used, root, subject, &out, used_seed) {
+                return Some(used_seed);
+            }
+            let restored = grant_history::restore(
+                &out,
+                used_seed,
+                subject == None,
+                &mut found,
+                &mut arena,
+            );
+            if !restored {
+                return None;
+            }
+            last = look;
+            look = 0;
+        } else {
+            if fd != -2 {
+                return None;
+            }
+            // Ordinary followers open H-1 directly. With a gap, enumerate only existing names,
+            // including an operator-provided checkpoint preimage far behind a pruned block archive.
+            let nearest = nearest_archive(dir_arg, look, subject);
+            look = match nearest {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+        }
+    }
+    // With no archived original, stream genesis through this cut, one bounded block at a time.
+    // Subtraction in the loop variant also covers u64::MAX without forming height+1.
+    while last < height
+        decreases height - last
+    {
+        let h = last + 1;
+        let mut name = [0u8; 1024];
+        let suffix = b".wire";
+        let named = evidence_io::named_input(dir_arg, h, &suffix, &mut name);
+        let n = match named {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let fd = os_open(&name, n, 0);
+        let read = if fd >= 0 {
+            let got = evidence_io::read_file(fd, &mut wire);
+            let closed = os_close(fd);
+            if closed != 0 {
+                return None;
+            }
+            got
+        } else {
+            if fd != -2 {
+                return None;
+            }
+            ledger_read::block(&address, len, &reader, h, &mut wire)
+        };
+        let size = match read {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let applied = grant_history::ingest(
+            &wire,
+            size,
+            h,
+            subject,
+            &mut found,
+            &mut arena,
+            &mut role_work,
+            &mut epoch_work,
+        );
+        if !applied {
+            return None;
+        }
+        last = h;
+    }
+    grant_history::finish(&found, &arena, &mut out)
+}
+
+fn one(
+    dir_arg: usize,
+    directory: i64,
+    height: u64,
+    address: &[u8],
+    len: usize,
+    reader: &Reader,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    subject: Option<[u8; 32]>,
+    out: &mut [u8],
+) -> bool
+    uses io
+{
+    let mut name = [0u8; 1024];
+    let named = path(dir_arg, height, subject, &mut name);
+    let n = match named {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let fd = os_open(&name, n, 0);
+    let loaded = if fd >= 0 {
+        let got = evidence_io::read_file(fd, &mut out);
+        let closed = os_close(fd);
+        if closed != 0 {
+            return false;
+        }
+        got
+    } else {
+        if fd != -2 {
+            return false;
+        }
+        let got = fetch(
+            dir_arg,
+            height,
+            &address,
+            len,
+            &reader,
+            &world,
+            used,
+            root,
+            subject,
+            &mut out,
+            &mut scratch_bytes(67108864),
+            &mut scratch_bytes(1048576),
+            &mut scratch_bytes(1048576),
+            &mut scratch_bytes(1048576),
+        );
+        got
+    };
+    let size = match loaded {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let valid = matches_world(&world, used, root, subject, &out, size);
+    if !valid {
+        return false;
+    }
+    if fd >= 0 {
+        return true;
+    }
+    evidence_io::publish_evidence(dir_arg, directory, &name, n, &out, size)
+}
+
+pub fn acquire(
+    dir_arg: usize,
+    directory: i64,
+    height: u64,
+    address: &[u8],
+    len: usize,
+    reader: &Reader,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    keys: &[u8],
+    accounts: usize,
+) -> bool {
+    if accounts > 128 || accounts > keys.len() / 32 {
+        return false;
+    }
+    let roles = one(
+        dir_arg,
+        directory,
+        height,
+        &address,
+        len,
+        &reader,
+        &world,
+        used,
+        root,
+        None,
+        &mut scratch_bytes(1048576),
+    );
+    if !roles {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < accounts
+        decreases accounts - i
+    {
+        let key = read_key(&keys, i);
+        let complete = one(
+            dir_arg,
+            directory,
+            height,
+            &address,
+            len,
+            &reader,
+            &world,
+            used,
+            root,
+            Some(key),
+            &mut scratch_bytes(1048576),
+        );
+        if !complete {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+fn original(height: u64, subject: Option<[u8; 32]>, out: &mut [u8]) -> Option<usize>
+    uses io
+{
+    let mut name = [0u8; 1024];
+    let named = path(6, height, subject, &mut name);
+    let n = match named {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fd = os_open(&name, n, 0);
+    if fd < 0 {
+        return None;
+    }
+    let got = evidence_io::read_file(fd, &mut out);
+    let closed = os_close(fd);
+    if closed != 0 { None } else { got }
+}
+
+fn supported(
+    height: u64,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    signer: [u8; 32],
+    target: supply_permission::Target,
+    buf: &mut [u8],
+) -> bool
+    uses io
+{
+    let direct = original(height, Some(signer), &mut buf);
+    let mut claims = [0u8; 192];
+    match direct {
+        Some(size) => {
+            let d = supply_authority::direct(
+                &mut claims,
+                0,
+                &buf,
+                Span { start: 0, end: size },
+                signer,
+                target,
+            );
+            if d
+                && world_snapshot::verify(
+                    &world,
+                    used,
+                    asset_rows::baseline_schema(),
+                    root,
+                    &claims,
+                    1,
+                ) {
+                return true;
+            }
+        },
+        None => {}
+    }
+    let fetched = original(height, None, &mut buf);
+    let size = match fetched {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut rows = compact_record::reader(&buf, Span { start: 0, end: size });
+    let n = compact_record::count(&buf, &mut rows);
+    if !rows.ok || n > 511 || n > rows.end - rows.at {
+        return false;
+    }
+    let mut i: usize = 0;
+    let mut success = false;
+    while i < n
+        decreases n - i
+    {
+        let row = compact_record::field(&buf, &mut rows);
+        if !rows.ok {
+            return false;
+        }
+        if !success {
+            let resolved = supply_authority::role(&mut claims, 0, &buf, row, signer, target);
+            if resolved {
+                success = world_snapshot::verify(
+                    &world,
+                    used,
+                    asset_rows::baseline_schema(),
+                    root,
+                    &claims,
+                    2,
+                );
+            }
+        }
+        i += 1;
+    }
+    success && compact_record::done(&rows)
+}
+
+pub fn verify(
+    height: u64,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    requests: &Requirements,
+    keys: &[u8],
+    accounts: usize,
+    definition: [u8; 16],
+    chain: u32,
+) -> bool {
+    if accounts > 128 || accounts > keys.len() / 32 || requests.count > 128 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < requests.count
+        decreases requests.count - i
+    {
+        let s = requests.signers[i] as usize;
+        let h = requests.holders[i] as usize;
+        if s >= accounts || h >= accounts {
+            return false;
+        }
+        let signer = read_key(&keys, s);
+        let holder = read_key(&keys, h);
+        let target = supply_permission::Target {
+            mint: requests.mint[i],
+            holder: holder,
+            definition: definition,
+            chain: chain,
+        };
+        let ok = supported(height, &world, used, root, signer, target, &mut scratch_bytes(1048576));
+        if !ok {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[test]
+fn requirements_deduplicate_each_operation_and_subject() {
+    let mut requests = empty();
+    let one = require(&mut requests, 0, 1, true);
+    let repeated = require(&mut requests, 0, 1, true);
+    let burn = require(&mut requests, 0, 1, false);
+    let invalid = require(&mut requests, 128, 0, true);
+    assert one && repeated && burn && !invalid && requests.count == 2;
+}
+
+#[test]
+fn archive_height_requires_the_exact_subject_and_canonical_u64_filename() {
+    let roles = b".roles.bare";
+    let gap = b"129.roles.bare";
+    let late = b"18446744073709551615.roles.bare";
+    let padded = b"0129.roles.bare";
+    let extra = b"130.roles.bare.partial";
+    let overflow = b"18446744073709551616.roles.bare";
+    let key = permission_suffix([0u8; 32]);
+    let prior = archived_height(&gap, gap.len(), &roles);
+    let highest = archived_height(&late, late.len(), &roles);
+    let wrong = archived_height(&gap, gap.len(), &key);
+    let zero = archived_height(&padded, padded.len(), &roles);
+    let appended = archived_height(&extra, extra.len(), &roles);
+    let large = archived_height(&overflow, overflow.len(), &roles);
+    assert prior == Some(129u64)
+        && highest == Some(u64::MAX)
+        && wrong == None
+        && zero == None
+        && appended == None
+        && large == None;
+}

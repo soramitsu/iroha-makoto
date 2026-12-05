@@ -1,0 +1,37 @@
+use checkpoint::Tip;
+#[derive(Copy)]
+pub struct Pins {
+    pub original: [u8; 32],
+    pub network: [u8; 32],
+    pub instance: [u8; 32],
+}
+
+/// Check the two header hashes and certified SCCP deployment from a SignedBlockWire.
+/// Pair this with verification of the complete executed-wire preimage against tip.result_hash.
+pub fn matches(wire: &[u8], used: usize, tip: &Tip, pins: Pins) -> bool;
+
+/// A single applied external transaction in an authenticated successor and its post-State.
+#[derive(Copy)]
+pub struct Applied {
+    pub transaction: payload::Span,
+    pub world: [u8; 32],
+}
+
+/// Certificate-authenticated header and result hash. The executed bytes must also be bound
+/// to this result with certified_outputs before any transaction or World is consumed.
+#[derive(Copy)]
+pub struct Cut {
+    pub tip: Tip,
+    pub original: block_header::Identity,
+    pub transactions: payload::Span,
+    pub preimage: payload::Span,
+}
+
+/// Verify the successor's exact-quorum CommitQC and both parent links under the
+/// independent predecessor's PoP-admitted committee.
+pub fn certified(
+    wire: &[u8], used: usize, parent: &checkpoint::Root, authority: &checkpoint::Anchor,
+) -> Option<Cut>;
+
+/// Bind the executed wire and its one applied external input to the certified result.
+pub fn applied(wire: &[u8], used: usize, cut: &Cut) -> Option<Applied>;

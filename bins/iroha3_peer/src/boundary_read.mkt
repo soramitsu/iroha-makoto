@@ -1,0 +1,190 @@
+fn field(data: &[u8], span: Span, index: usize, count: usize, layout: Layout) -> Option<Span> {
+    let mut at = span.start;
+    let mut i: usize = 0;
+    let mut selected: Option<Span> = None;
+    while i < count
+        decreases count - i
+    {
+        let child = match payload::read_field(&data, at, span.end, layout) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if i == index {
+            selected = Some(child);
+        }
+        at = child.end;
+        i += 1;
+    }
+    if at != span.end {
+        return None;
+    }
+    selected
+}
+
+pub fn result_bytes(packet: &[u8], used: usize) -> Option<Span> {
+    let bundle_name = b"iroha_data_model::sumeragi_finality::SumeragiFinalityBundle";
+    let root_schema = sha256::schema_hash(&bundle_name);
+    let outer = match frame::open_frame(&packet, used, &root_schema, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let finality = match field(
+        &packet,
+        Span { start: outer.start, end: used },
+        1,
+        2,
+        outer.layout,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let carrier = match field(&packet, finality, 1, 3, outer.layout) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let wire = match payload::read_bytes(&packet, carrier.start, carrier.end, outer.layout) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if wire.end != carrier.end || wire.end - wire.start < 41 || packet[wire.start] != 1 {
+        return None;
+    }
+    let mut prefix = [0u8; 40];
+    let mut i: usize = 0;
+    while i < 40
+        decreases 40 - i
+    {
+        prefix[i] = packet[wire.start + 1 + i];
+        i += 1;
+    }
+    let block_name = b"iroha_data_model::block::model::SignedBlock";
+    let block_schema = sha256::schema_hash(&block_name);
+    let header = match frame::inspect_header(&prefix, &block_schema) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let start = wire.start + 41;
+    if header.layout != Layout::Compact || header.size != wire.end - start {
+        return None;
+    }
+    let mut crc: u64 = 0;
+    i = start;
+    while i < wire.end
+        decreases wire.end - i
+    {
+        crc = frame::extend_crc(crc, packet[i]);
+        i += 1;
+    }
+    if crc != header.checksum {
+        return None;
+    }
+    let cert = match field(&packet, Span { start: start, end: wire.end }, 3, 4, header.layout) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let present = match payload::read_option(&packet, cert.start, cert.end, header.layout) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if present.tag != 1 || present.end != cert.end {
+        return None;
+    }
+    let bytes = match field(
+        &packet,
+        Span { start: present.start, end: present.end },
+        2,
+        4,
+        header.layout,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let verified = match payload::read_bytes(&packet, bytes.start, bytes.end, header.layout) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if verified.end != bytes.end || verified.end - verified.start > 65536 {
+        return None;
+    }
+    Some(verified)
+}
+
+fn download(origin_arg: usize, height: u64, out: &mut [u8], packet: &mut [u8]) -> Option<usize>
+    uses io
+{
+    let mut address = [0u8; 512];
+    let n = os_arg(origin_arg, &mut address);
+    if n <= 0 {
+        return None;
+    }
+    let base = b"/v1/bridge/finality/bundle/";
+    let mut path = [0u8; 64];
+    let named = torii_http::height_path(&base, height, &mut path);
+    let end = match named {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let extra = b"";
+    let fetched = torii_http::get(&address, n as usize, &path, end, &extra, 0, &mut packet);
+    let count = match fetched {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let span = match result_bytes(&packet, count) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let len = span.end - span.start;
+    if len > out.len() {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < len
+        decreases len - i
+    {
+        out[i] = packet[span.start + i];
+        i += 1;
+    }
+    Some(len)
+}
+pub fn configured(origin_arg: usize) -> u8 {
+    let mut address = [0u8; 512];
+    let n = os_arg(origin_arg, &mut address);
+    if n == -2 {
+        return 0;
+    }
+    if n <= 0 {
+        return 2;
+    }
+    if torii_http::valid_origin(&address, n as usize) { 1 } else { 2 }
+}
+pub fn fetch(origin_arg: usize, height: u64, out: &mut [u8]) -> Option<usize> {
+    let verified = download(origin_arg, height, &mut out, &mut scratch_bytes(67108864));
+    verified
+}

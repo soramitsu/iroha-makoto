@@ -1,0 +1,35 @@
+[package]
+name = "iroha3_peer"
+version = "0.1.0"
+edition = "2027"
+
+[toolchain]
+makoto = "0.1.0"
+
+[dependencies]
+ivm = { path = "../../libraries/ivm" }
+bech32 = { path = "../../libraries/bech32" }
+tempfile = { path = "../../libraries/tempfile" }
+itoa = { path = "../../libraries/itoa" }
+hex = { path = "../../libraries/hex" }
+getrandom = { path = "../../libraries/getrandom" }
+zeroize = { path = "../../libraries/zeroize" }
+iroha_torii_shared = { path = "../../libraries/iroha_torii_shared" }
+ed25519_dalek = { path = "../../libraries/ed25519_dalek" }
+iroha = { path = "../../libraries/iroha" }
+iroha_executor_data_model = { path = "../../libraries/iroha_executor_data_model" }
+iroha_config = { path = "../../libraries/iroha_config" }
+iroha_core_zk = { path = "../../libraries/iroha_core_zk" }
+iroha_core = { path = "../../libraries/iroha_core" }
+iroha_data_model = { path = "../../libraries/iroha_data_model" }
+iroha_genesis = { path = "../../libraries/iroha_genesis" }
+iroha_p2p = { path = "../../libraries/iroha_p2p" }
+iroha_observer_store = { path = "../../libraries/iroha_observer_store" }
+blake2 = { path = "../../libraries/blake2" }
+iroha_primitives = { path = "../../libraries/iroha_primitives" }
+iroha_sumeragi = { path = "../../libraries/iroha_sumeragi" }
+norito = { path = "../../libraries/norito" }
+sha2 = { path = "../../libraries/sha2" }
+
+[capabilities]
+io = true

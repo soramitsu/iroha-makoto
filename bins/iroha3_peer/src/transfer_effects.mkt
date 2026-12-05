@@ -1,0 +1,1341 @@
+use payload::Span;
+use operator_json::Schema;
+use transfer_input::Batch;
+use payload::Layout;
+use asset_amount_isi::Kind;
+
+fn empty() -> Ledger {
+    let zero = quantity::zero();
+    Ledger {
+        parent_height: 0,
+        parent_hash: [0u8; 32],
+        parent_result: [0u8; 32],
+        definition: [0u8; 16],
+        max_scale: 0,
+        chain_discriminant: 65536,
+        definition_claim: [0u8; 96],
+        opening_definition_hash: [0u8; 32],
+        parameters_claim: [0u8; 96],
+        fees: fee_receipt::Schedule {
+            asset: [0u8; 16],
+            base: zero,
+            per_byte: zero,
+            per_instruction: zero,
+            per_gas: zero,
+        },
+        issuer_subjects: issuer_policy::Subjects { required: true, bound: [false; 128] },
+        keys: [0u8; 4096],
+        accounts: 0,
+        fee_holdings: Holdings {
+            present: [false; 128],
+            magnitudes: [0u8; 8192],
+            scales: [0u32; 128],
+        },
+        fee_definition_claim: [0u8; 96],
+        fee_supply: zero,
+        selected_supply: zero,
+        owner_known: false,
+        owner: [0u8; 32],
+        infinite: false,
+        previous_root: [0u8; 32],
+        supply_cut: false,
+        mint_targets: [false; 128],
+        capture_permissions:false,
+        grants:delegated_supply::empty(),
+        holdings: Holdings { present: [false; 128], magnitudes: [0u8; 8192], scales: [0u32; 128] },
+    }
+}
+
+pub fn key_at(ledger: &Ledger, index: usize) -> [u8; 32] {
+    let mut key = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        key[i] = ledger.keys[index * 32 + i];
+        i += 1;
+    }
+    key
+}
+
+fn account(ledger: &Ledger, key: [u8; 32]) -> Option<usize> {
+    let mut i: usize = 0;
+    while i < ledger.accounts
+        decreases ledger.accounts - i
+    {
+        if key_at(&ledger, i) == key {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn balance(h: &Holdings, index: usize) -> Option<Quantity> {
+    if !h.present[index] {
+        return None;
+    }
+    let mut q = quantity::zero();
+    q.scale = h.scales[index];
+    let mut i: usize = 0;
+    while i < 64
+        decreases 64 - i
+    {
+        q.magnitude[i] = h.magnitudes[index * 64 + i];
+        i += 1;
+    }
+    Some(q)
+}
+
+pub fn selected_balance(ledger: &Ledger, index: usize) -> Option<Quantity> {
+    if index >= ledger.accounts {
+        return None;
+    }
+    balance(&ledger.holdings, index)
+}
+
+fn store(h: &mut Holdings, index: usize, present: bool, amount: Quantity) {
+    h.present[index] = present;
+    h.scales[index] = amount.scale;
+    let mut i: usize = 0;
+    while i < 64
+        decreases 64 - i
+    {
+        h.magnitudes[index * 64 + i] = amount.magnitude[i];
+        i += 1;
+    }
+}
+
+pub fn write_holding(out: &mut [u8], at: usize, present: bool, amount: Quantity) -> Option<usize> {
+    if at > out.len() {
+        return None;
+    }
+    if !present {
+        if out.len() - at < 4 {
+            return None;
+        }
+        let none = b"null";
+        let mut i: usize = 0;
+        while i < 4
+            decreases 4 - i
+        {
+            out[at + i] = none[i];
+            i += 1;
+        }
+        return Some(at + 4);
+    }
+    let mut digits = [0u8; 160];
+    let wrote = quantity::write_decimal(amount, &mut digits);
+    let n = match wrote {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if out.len() - at < 2 + n {
+        return None;
+    }
+    out[at] = 34;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[at + 1 + i] = digits[i];
+        i += 1;
+    }
+    out[at + 1 + n] = 34;
+    Some(at + 2 + n)
+}
+
+pub fn bind_fee_holdings(ledger: &mut Ledger, data: &[u8], used: usize) -> bool {
+    if used > data.len() || ledger.accounts == 0 {
+        return false;
+    }
+    let start = operator_json::skip(&data, 0, used);
+    if start >= used || data[start] != 91 {
+        return false;
+    }
+    let mut staged = ledger.fee_holdings;
+    let mut at = start + 1;
+    let mut i: usize = 0;
+    while i < ledger.accounts
+        decreases ledger.accounts - i
+    {
+        at = operator_json::skip(&data, at, used);
+        let s = match operator_json::value(&data, at, used) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let absent = b"null";
+        if operator_json::same(&data, s, &absent) {
+            store(&mut staged, i, false, quantity::zero());
+        } else {
+            if s.end - s.start < 3 || data[s.start] != 34 || data[s.end - 1] != 34 {
+                return false;
+            }
+            let q = match quantity::parse_decimal(&data, s.start + 1, s.end - 1) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            store(&mut staged, i, true, q);
+        }
+        at = operator_json::skip(&data, s.end, used);
+        i += 1;
+        if i < ledger.accounts {
+            if at >= used || data[at] != 44 {
+                return false;
+            }
+            at += 1;
+        }
+    }
+    if at >= used || data[at] != 93 || operator_json::skip(&data, at + 1, used) != used {
+        return false;
+    }
+    if ledger.fees.asset == ledger.definition
+        && transfer_input::valid_definition(ledger.definition)
+        && staged != ledger.holdings {
+        return false;
+    }
+    ledger.fee_holdings = staged;
+    true
+}
+
+pub fn bind_fee_definition(ledger: &mut Ledger, data: &[u8], used: usize) -> bool {
+    let opened = match fee_supply::opening(&data, used, ledger.fees.asset) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let id = ledger.fees.asset;
+    let mut row = [0u8; 96];
+    let ok = fee_supply::claim(&mut row, 0, &data, used, id, quantity::zero());
+    if !ok {
+        return false;
+    }
+    if id == ledger.definition
+        && (opened != ledger.selected_supply
+            || row != ledger.definition_claim
+            || world_snapshot::value_hash(&data, 0, used) != Some(ledger.opening_definition_hash)) {
+        return false;
+    }
+    ledger.fee_definition_claim = row;
+    ledger.fee_supply = opened;
+    true
+}
+
+fn insert(ledger: &mut Ledger, data: &[u8], member: Span) -> bool {
+    if ledger.accounts >= ledger.holdings.present.len() {
+        return false;
+    }
+    let f = match operator_json::object(&data, member, Schema::Holding) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut key = [0u8; 32];
+    let ok = operator_json::unhex(&data, operator_json::field(&f, 0), &mut key, 0, 32);
+    if !ok || account(&ledger, key) != None {
+        return false;
+    }
+    let s = operator_json::field(&f, 1);
+    let absent = b"null";
+    if !operator_json::same(&data, s, &absent) {
+        if s.end - s.start < 3 || data[s.start] != 34 || data[s.end - 1] != 34 {
+            return false;
+        }
+        let amount = match quantity::parse_decimal(&data, s.start + 1, s.end - 1) {
+            Some(q) => q,
+            None => {
+                return false;
+            }
+        };
+        if amount.scale > ledger.max_scale {
+            return false;
+        }
+        let index = ledger.accounts;
+        store(&mut ledger.holdings, index, true, amount);
+    }
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        ledger.keys[ledger.accounts * 32 + i] = key[i];
+        i += 1;
+    }
+    ledger.accounts += 1;
+    true
+}
+
+pub fn opening(data: &[u8], used: usize) -> Option<Ledger> {
+    if used > data.len() {
+        return None;
+    }
+    let whole = match operator_json::value(&data, 0, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if operator_json::skip(&data, whole.end, used) != used {
+        return None;
+    }
+    let f = match operator_json::object(&data, whole, Schema::Opening) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut ledger = empty();
+    let delegated=operator_json::field(&f,6);
+    let yes=b"true";
+    let no=b"false";
+    if delegated.end!=0 {
+        ledger.capture_permissions=operator_json::same(&data,delegated,&yes);
+        if !ledger.capture_permissions && !operator_json::same(&data,delegated,&no){return None;}
+    }
+    ledger.parent_height = match operator_json::decimal(&data, operator_json::field(&f, 0)) {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    let block = operator_json::unhex(
+        &data,
+        operator_json::field(&f, 1),
+        &mut ledger.parent_hash,
+        0,
+        32,
+    );
+    let valid_parent = operator_json::unhex(
+        &data,
+        operator_json::field(&f, 2),
+        &mut ledger.parent_result,
+        0,
+        32,
+    );
+    let asset = operator_json::unhex(
+        &data,
+        operator_json::field(&f, 3),
+        &mut ledger.definition,
+        0,
+        16,
+    );
+    let scale = match operator_json::decimal(&data, operator_json::field(&f, 4)) {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    if ledger.parent_height == 0
+        || !block
+        || !valid_parent
+        || !asset
+        || !transfer_input::valid_definition(ledger.definition)
+        || scale > 28 {
+        return None;
+    }
+    ledger.max_scale = scale as u32;
+    let members = operator_json::field(&f, 5);
+    if members.end - members.start < 2 || data[members.start] != 91 || data[members.end - 1] != 93 {
+        return None;
+    }
+    let end = members.end - 1;
+    let mut at = operator_json::skip(&data, members.start + 1, end);
+    while at < end
+        decreases end - at
+    {
+        let member = match operator_json::value(&data, at, end) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let added = insert(&mut ledger, &data, member);
+        if !added {
+            return None;
+        }
+        at = operator_json::skip(&data, member.end, end);
+        if at < end {
+            if data[at] != 44 {
+                return None;
+            }
+            at = operator_json::skip(&data, at + 1, end);
+            if at == end {
+                return None;
+            }
+        }
+    }
+    if ledger.accounts == 0 {
+        return None;
+    }
+    Some(ledger)
+}
+
+// Mint authority is the authenticated definition owner; this corridor burns only the signer's own holding.
+fn change_supply(
+    ledger: &Ledger,
+    leg: asset_amount_isi::Instruction,
+    holder: usize,
+    state: &mut Holdings,
+    supply: &mut Quantity,
+) -> Option<u8> {
+    let zero = quantity::zero();
+    let mint = leg.kind == Kind::Mint;
+    let held = match balance(&state, holder) {
+        Some(q) => q,
+        None => zero,
+    };
+    if mint && leg.amount == zero {
+        return Some(131u8);
+    }
+    // The Rust fee-custody guard runs for any ordinary burn before quantity and issuer checks.
+    if !mint && !quantity::at_most(leg.amount, held) {
+        return Some(130u8);
+    }
+    if leg.amount.scale > ledger.max_scale || (!mint && leg.amount == zero) {
+        return None;
+    }
+    if ledger.issuer_subjects.required && !ledger.issuer_subjects.bound[holder] {
+        return Some(2u8 + holder as u8);
+    }
+    if mint && !ledger.infinite {
+        return None;
+    }
+    let changed = if mint {
+        quantity::checked_add(held, leg.amount)
+    } else {
+        quantity::checked_sub(held, leg.amount)
+    };
+    let quantity_after = match changed {
+        Some(q) => q,
+        None => {
+            return None;
+        }
+    };
+    let total = if mint {
+        quantity::checked_add(supply, leg.amount)
+    } else {
+        quantity::checked_sub(supply, leg.amount)
+    };
+    let total_after = match total {
+        Some(q) => q,
+        None => {
+            return None;
+        }
+    };
+    store(&mut state, holder, quantity_after != zero, quantity_after);
+    supply = total_after;
+    Some(1u8)
+}
+
+#[derive(Copy)]
+struct LocalOutcome {
+    code: u8,
+    kind: u8,
+    gas: u64,
+}
+
+fn ordinary_authority(
+    ledger: &Ledger,
+    signer: [u8; 32],
+    leg: asset_amount_isi::Instruction,
+) -> bool {
+    if leg.kind == Kind::Mint {
+        ledger.owner_known && ledger.owner == signer
+    } else {
+        leg.asset.holder == signer || (leg.kind==Kind::Burn && ledger.owner_known && ledger.owner==signer)
+    }
+}
+
+// Keep the first handler refusal while decoding every signed instruction.
+// Updates become visible only if all the instructions apply.
+fn transaction(
+    data: &[u8],
+    batch: &mut Batch,
+    ledger: &mut Ledger,
+    state: &mut Holdings,
+    supply: &mut Quantity,
+) -> Option<LocalOutcome> {
+    if batch.count == 0 {
+        return None;
+    }
+    let mut staged: Holdings = state;
+    let mut total: Quantity = supply;
+    let mut outcome = 1u8;
+    let mut gas = 0u64;
+    let mut kind = 0u8;
+    while batch.remaining > 0
+        decreases batch.remaining
+    {
+        let decoded = asset_amount_isi::next(&data, &mut batch);
+        let leg = match decoded {
+            Some(t) => t,
+            None => {
+                return None;
+            }
+        };
+        let cost = asset_amount_isi::gas(leg);
+        if cost > u64::MAX - gas {
+            return None;
+        }
+        gas += cost;
+        let tag = match leg.kind {
+            Kind::Transfer => 1u8,
+            Kind::Mint => 2u8,
+            Kind::Burn => 3u8,
+        };
+        if kind == 0 {
+            kind = tag;
+        } else if kind != tag {
+            kind = 4;
+        }
+        if leg.asset.definition != ledger.definition {
+            return None;
+        }
+        let from = match account(&ledger, leg.asset.holder) {
+            Some(i) => i,
+            None => {
+                return None;
+            }
+        };
+        if !ordinary_authority(&ledger, batch.authority, leg) {
+            if leg.kind==Kind::Transfer || !ledger.capture_permissions{return None;}
+            let signer=match account(&ledger,batch.authority){Some(v)=>v,None=>{return None;}};
+            let added=delegated_supply::require(&mut ledger.grants,signer,from,leg.kind==Kind::Mint);
+            if !added{return None;}
+        }
+        if leg.kind != Kind::Transfer {
+            ledger.supply_cut = true;
+            if leg.kind == Kind::Mint {
+                ledger.mint_targets[from] = true;
+            }
+            if outcome == 1 {
+                let changed = change_supply(&ledger, leg, from, &mut staged, &mut total);
+                outcome = match changed {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+            }
+        } else {
+            let to = match account(&ledger, leg.recipient) {
+                Some(i) => i,
+                None => {
+                    return None;
+                }
+            };
+            if outcome == 1 && ledger.issuer_subjects.required {
+                if !ledger.issuer_subjects.bound[from] {
+                    outcome = 2u8 + from as u8;
+                } else if !ledger.issuer_subjects.bound[to] {
+                    outcome = 2u8 + to as u8;
+                }
+            }
+            if outcome == 1 {
+                let next = asset_balance::transfer(
+                    balance(&staged, from),
+                    balance(&staged, to),
+                    leg.amount,
+                    from == to,
+                    ledger.max_scale,
+                );
+                match next {
+                    Some(v) => {
+                        store(&mut staged, from, v.source_present, v.source);
+                        store(&mut staged, to, true, v.destination);
+                    }
+                    None => {
+                        // Rust distinguishes a missing holding, invalid scale and overflow from a debit overdraft.
+                        let held = match balance(&staged, from) {
+                            Some(q) => q,
+                            None => {
+                                return None;
+                            }
+                        };
+                        if leg.amount.scale > ledger.max_scale
+                            || quantity::at_most(leg.amount, held) {
+                            return None;
+                        }
+                        outcome = 0;
+                    }
+                }
+            }
+        }
+    }
+    if outcome == 1 {
+        state = staged;
+        supply = total;
+    }
+    Some(LocalOutcome { code: outcome, kind: kind, gas: gas })
+}
+
+fn apply(
+    ledger: &mut Ledger,
+    data: &[u8],
+    used: usize,
+    network: [u8; 32],
+    verdicts: &mut [u8],
+    kinds: &mut [u8],
+) -> Option<usize> {
+    let entries = match transfer_input::entries(&data, used) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let count = match payload::read_count(&data, entries.start, entries.end, Layout::Compact) {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    if count.value == 0 || count.value > verdicts.len() as u64 || count.value > kinds.len() as u64 {
+        return None;
+    }
+    let mut staged = ledger.holdings;
+    let mut total = ledger.selected_supply;
+    ledger.mint_targets = [false; 128];
+    ledger.grants=delegated_supply::empty();
+    ledger.supply_cut = false;
+    let mut fee_holdings = ledger.fee_holdings;
+    let mut fee_total = ledger.fee_supply;
+    let mut at = count.next;
+    let mut i: usize = 0;
+    while i < count.value as usize
+        decreases count.value as usize - i
+    {
+        let entry = match payload::read_field(&data, at, entries.end, Layout::Compact) {
+            Some(s) => s,
+            None => {
+                return None;
+            }
+        };
+        let envelope = match transfer_input::envelope(&data, entry) {
+            Some(s) => s,
+            None => {
+                return None;
+            }
+        };
+        let mut batch = match transfer_input::open(&data, envelope, network) {
+            Some(b) => b,
+            None => {
+                return None;
+            }
+        };
+        let shared = ledger.definition == ledger.fees.asset;
+        let before = staged;
+        let initial_total = total;
+        let outcome = transaction(&data, &mut batch, &mut ledger, &mut staged, &mut total);
+        let execution = match outcome {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        kinds[i] = execution.kind;
+        let mut code = execution.code;
+        let fee = match fee_receipt::charge_metered(
+            ledger.fees,
+            batch.payload_bytes,
+            batch.count as u64,
+            execution.gas,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let mut funds = if shared { staged } else { fee_holdings };
+        if fee != quantity::zero() {
+            if batch.fee_asset != ledger.fees.asset || !quantity::at_most(fee, batch.fee_limit) {
+                return None;
+            }
+            let payer = match account(&ledger, batch.authority) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            // Admission checks the original funds. A completed business overlay burns from its own ending balance.
+            let original = if shared {
+                balance(&before, payer)
+            } else {
+                balance(&fee_holdings, payer)
+            };
+            let available = match original {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if !quantity::at_most(fee, available)
+                || (shared
+                    && ledger.issuer_subjects.required
+                    && !ledger.issuer_subjects.bound[payer]) {
+                return None;
+            }
+            let ending = balance(&funds, payer);
+            let remaining = match ending {
+                Some(q) => quantity::checked_sub(q, fee),
+                None => None,
+            };
+            let after = match remaining {
+                Some(q) => q,
+                None => {
+                    if !shared || code != 1 {
+                        return None;
+                    }
+                    // Rust's burn custody check treats a missing row as zero before subtracting the fee.
+                    code = 130;
+                    // The failed burn rolls back every instruction; Rust settles the same measured charge in a fresh overlay.
+                    funds = before;
+                    total = initial_total;
+                    match quantity::checked_sub(available, fee) {
+                        Some(q) => q,
+                        None => {
+                            return None;
+                        }
+                    }
+                }
+            };
+            store(&mut funds, payer, after != quantity::zero(), after);
+        }
+        // The fee burn follows the committed supply effects, or their complete rollback.
+        let before_burn = if shared { total } else { fee_total };
+        fee_total = match quantity::checked_sub(before_burn, fee) {
+            Some(value) => value,
+            None => {
+                return None;
+            }
+        };
+        if shared {
+            total = fee_total;
+            staged = funds;
+        }
+        fee_holdings = funds;
+        verdicts[i] = code;
+        at = entry.end;
+        i += 1;
+    }
+    if at != entries.end {
+        return None;
+    }
+    ledger.holdings = staged;
+    ledger.selected_supply = total;
+    ledger.fee_holdings = fee_holdings;
+    ledger.fee_supply = fee_total;
+    Some(i)
+}
+
+fn hex_digit(n: u8)
+    uses io
+{
+    if n < 10 {
+        print_uint(n as u64);
+    } else {
+        match n {
+            10 => print_str("a"),
+            11 => print_str("b"),
+            12 => print_str("c"),
+            13 => print_str("d"),
+            14 => print_str("e"),
+            _ => print_str("f"),
+        }
+    }
+}
+
+fn report(ledger: &Ledger, height: u64, verdicts: &[u8], kinds: &[u8], count: usize) -> bool
+    uses io
+{
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        match kinds[i] {
+            1 => print_str("transfer "),
+            2 => print_str("mint "),
+            3 => print_str("burn "),
+            _ => print_str("asset-effects "),
+        }
+        print_uint(height);
+        print_str(" ");
+        print_uint(i as u64);
+        if verdicts[i] == 1 {
+            print_str(" applied");
+        } else {
+            print_str(" rejected");
+        }
+        println();
+        i += 1;
+    }
+    let mut group: usize = 0;
+    while group < 2
+        decreases 2 - group
+    {
+        i = 0;
+        while i < ledger.accounts
+            decreases ledger.accounts - i
+        {
+            if group == 0 {
+                print_str("balance ");
+            } else {
+                print_str("fee-balance ");
+            }
+            print_uint(height);
+            print_str(" ");
+            let key = key_at(&ledger, i);
+            let mut j: usize = 0;
+            while j < 32
+                decreases 32 - j
+            {
+                hex_digit(key[j] >> 4);
+                hex_digit(key[j] & 15);
+                j += 1;
+            }
+            print_str(" ");
+            let q = if group == 0 {
+                balance(&ledger.holdings, i)
+            } else {
+                balance(&ledger.fee_holdings, i)
+            };
+            if !print_quantity(q) {
+                return false;
+            }
+            println();
+            i += 1;
+        }
+        group += 1;
+    }
+    if ledger.supply_cut {
+        print_str("asset-supply ");
+        print_uint(height);
+        print_str(" ");
+        let ok = print_quantity(Some(ledger.selected_supply));
+        println();
+        if !ok {
+            return false;
+        }
+    }
+    print_str("fee-supply ");
+    print_uint(height);
+    print_str(" ");
+    let printed = print_quantity(Some(ledger.fee_supply));
+    println();
+    printed
+}
+
+fn print_quantity(q: Option<Quantity>) -> bool
+    uses io
+{
+    let amount = match q {
+        Some(v) => v,
+        None => {
+            print_str("absent");
+            return true;
+        }
+    };
+    let mut decimal = [0u8; 160];
+    let written = quantity::write_decimal(amount, &mut decimal);
+    let n = match written {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut j: usize = 0;
+    while j < n
+        decreases n - j
+    {
+        if decimal[j] == 46 {
+            print_str(".");
+        } else {
+            print_uint((decimal[j] - 48) as u64);
+        }
+        j += 1;
+    }
+    true
+}
+
+pub fn bind_definition(ledger: &mut Ledger, definition: &[u8], used: usize) -> bool {
+    let id = ledger.definition;
+    let scale = ledger.max_scale;
+    let policy = match issuer_policy::subjects(
+        &definition,
+        used,
+        ledger.chain_discriminant,
+        &ledger.keys,
+        ledger.accounts,
+    ) {
+        Some(permitted) => permitted,
+        None => {
+            return false;
+        }
+    };
+    let bound = asset_rows::definition_claim(
+        &mut ledger.definition_claim,
+        0,
+        id,
+        scale,
+        &definition,
+        used,
+    );
+    if bound {
+        ledger.opening_definition_hash = match world_snapshot::value_hash(&definition, 0, used) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        ledger.issuer_subjects = policy;
+        let fields = match asset_rows::definition_fields(&definition, used, id) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let owner = account_id::ed25519_key_at(&definition, fields.owner.start, fields.owner.end);
+        match owner {
+            Some(v) => {
+                ledger.owner_known = true;
+                ledger.owner = v;
+            }
+            None => {
+                ledger.owner_known = false;
+            }
+        }
+        ledger.infinite = compact_record::word(&definition, fields.mintable, 4) == Some(0u64);
+        ledger.selected_supply = match fee_supply::opening(&definition, used, id) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+    }
+    bound
+}
+
+pub fn bind_parameters(ledger: &mut Ledger, parameters: &[u8], used: usize) -> bool {
+    let mut claim = [0u8; 96];
+    let decoded = root_fee_policy::claim(&parameters, used, &mut claim, 0);
+    match decoded {
+        Some(policy) => {
+            ledger.fees = policy;
+            ledger.parameters_claim = claim;
+            true
+        }
+        None => false,
+    }
+}
+
+pub fn opening_original_proven(
+    ledger: &Ledger,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    kind: Original,
+) -> bool {
+    let mut claims = [0u8; 24672];
+    let mut n: usize = 1;
+    match kind {
+        Original::Parameters => {
+            return world_snapshot::verify(
+                &world,
+                used,
+                asset_rows::baseline_schema(),
+                root,
+                &ledger.parameters_claim,
+                1,
+            );
+        }
+        Original::FeeDefinition => {
+            return world_snapshot::verify(
+                &world,
+                used,
+                asset_rows::baseline_schema(),
+                root,
+                &ledger.fee_definition_claim,
+                1,
+            );
+        }
+        Original::AssetDefinition => {
+            copy_claim(&mut claims, 0, &ledger.definition_claim);
+            let ok = holding_rows(&ledger, &mut claims, n, false);
+            if !ok {
+                return false;
+            }
+            n += 2 * ledger.accounts;
+        }
+        Original::FeeHoldings => {
+            let ok = holding_rows(&ledger, &mut claims, 0, true);
+            if !ok {
+                return false;
+            }
+            n = ledger.accounts;
+        }
+    }
+    world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, n)
+}
+
+fn copy_claim(out: &mut [u8], index: usize, record: &[u8; 96]) {
+    let mut i: usize = 0;
+    while i < 96
+        decreases 96 - i
+    {
+        out[index * 96 + i] = record[i];
+        i += 1;
+    }
+}
+
+fn holding_rows(ledger: &Ledger, claims: &mut [u8], start: usize, fees: bool) -> bool {
+    let mut i: usize = 0;
+    while i < ledger.accounts
+        decreases ledger.accounts - i
+    {
+        let key = key_at(&ledger, i);
+        let added = if fees {
+            asset_rows::balance_claim(
+                &mut claims,
+                start + i,
+                ledger.fees.asset,
+                key,
+                balance(&ledger.fee_holdings, i),
+            )
+        } else {
+            asset_rows::holding_claims(
+                &mut claims,
+                start + 2 * i,
+                ledger.definition,
+                key,
+                balance(&ledger.holdings, i),
+            )
+        };
+        if !added {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn balances_proven(ledger: &Ledger, world: &[u8], used: usize, root: [u8; 32]) -> bool {
+    let mut claims = [0u8; 37152];
+    if ledger.definition == ledger.fees.asset {
+        if ledger.holdings != ledger.fee_holdings {
+            return false;
+        }
+        copy_claim(&mut claims, 0, &ledger.fee_definition_claim);
+        copy_claim(&mut claims, 1, &ledger.parameters_claim);
+        let holdings = holding_rows(&ledger, &mut claims, 2, false);
+        if !holdings {
+            return false;
+        }
+        return world_snapshot::verify(
+            &world,
+            used,
+            asset_rows::baseline_schema(),
+            root,
+            &claims,
+            2 + 2 * ledger.accounts,
+        );
+    }
+    copy_claim(&mut claims, 0, &ledger.definition_claim);
+    copy_claim(&mut claims, 1, &ledger.parameters_claim);
+    copy_claim(&mut claims, 2, &ledger.fee_definition_claim);
+    let accounts = holding_rows(&ledger, &mut claims, 3, false);
+    let fees = holding_rows(&ledger, &mut claims, 3 + 2 * ledger.accounts, true);
+    if !accounts || !fees {
+        return false;
+    }
+    world_snapshot::verify(
+        &world,
+        used,
+        asset_rows::baseline_schema(),
+        root,
+        &claims,
+        3 + 3 * ledger.accounts,
+    )
+}
+
+fn checked_block(
+    ledger: &mut Ledger,
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    outcomes: &[u8],
+    count: usize,
+    world: &[u8],
+    world_size: usize,
+    root: [u8; 32],
+    fee_definition: &[u8],
+    fee_definition_size: usize,
+    local: &mut [u8],
+    kinds: &mut [u8],
+) -> u8
+    uses io
+{
+    let mut next: Ledger = ledger;
+    let projected = apply(&mut next, &proposal, used, network, &mut local, &mut kinds);
+    let n = match projected {
+        Some(n) => n,
+        None => {
+            return 18;
+        }
+    };
+    if n != count || count > outcomes.len() {
+        return 19;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        if outcomes[i] != local[i] {
+            return 19;
+        }
+        i += 1;
+    }
+    let id = next.fees.asset;
+    let fee_total = next.fee_supply;
+    let checked_supply = fee_supply::claim_total(
+        &mut next.fee_definition_claim,
+        0,
+        &fee_definition,
+        fee_definition_size,
+        id,
+        fee_total,
+    );
+    if !checked_supply {
+        return 19;
+    }
+    if next.supply_cut {
+        let prior = supply_proof::previous(
+            height - 1,
+            ledger.previous_root,
+            &next.keys,
+            next.accounts,
+            &next.mint_targets,
+            &next.grants,
+            next.definition,
+            ledger.chain_discriminant,
+        );
+        if !prior {
+            return 19;
+        }
+        if next.definition != next.fees.asset {
+            let selected = next.definition;
+            let pinned = next.opening_definition_hash;
+            let total = next.selected_supply;
+            let ok = supply_proof::closing(&mut next.definition_claim, selected, pinned, total);
+            if !ok {
+                return 19;
+            }
+        }
+    }
+    if next.definition == next.fees.asset {
+        next.definition_claim = next.fee_definition_claim;
+    }
+    if !balances_proven(&next, &world, world_size, root) {
+        return 19;
+    }
+    let printed = report(&next, height, &local, &kinds, n);
+    next.previous_root = root;
+    if !printed {
+        return 19;
+    }
+    ledger = next;
+    0
+}
+
+pub fn execute(
+    ledger: &mut Ledger,
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    outcomes: &[u8],
+    count: usize,
+    world: &[u8],
+    world_size: usize,
+    root: [u8; 32],
+    fee_definition: &[u8],
+    fee_definition_size: usize,
+) -> u8 {
+    // At least 138 bytes per supported signed entry in a 16 MiB proposal.
+    let status = checked_block(
+        &mut ledger,
+        &proposal,
+        used,
+        network,
+        height,
+        &outcomes,
+        count,
+        &world,
+        world_size,
+        root,
+        &fee_definition,
+        fee_definition_size,
+        &mut scratch_bytes(131072),
+        &mut scratch_bytes(131072),
+    );
+    status
+}
+
+#[test]
+fn opening_distinguishes_absence_and_checks_parent_fields() {
+    let data = b"{\"definition\":\"00112233445546778899aabbccddeeff\",\"parent_result\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"parent_height\":2,\"max_scale\":2,\"parent_hash\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"accounts\":[{\"balance\":\"1.25\",\"key\":\"1111111111111111111111111111111111111111111111111111111111111111\"},{\"key\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"balance\":null}]}";
+    let mut ledger = match opening(&data, data.len()) {
+        Some(l) => l,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    assert ledger.parent_height == 2
+        && ledger.parent_hash == [187u8; 32]
+        && ledger.parent_result == [170u8; 32]
+        && ledger.accounts == 2;
+    let first = account(&ledger, [17u8; 32]);
+    let second = key_at(&ledger, 1);
+    let q = match balance(&ledger.holdings, 0) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let absent = balance(&ledger.holdings, 1);
+    assert first == Some(0)
+        && second == [34u8; 32]
+        && q.scale == 2
+        && q.magnitude[0] == 125
+        && absent == None;
+    let earlier = ledger.holdings;
+    let invalid = [0u8; 41];
+    let mut verdicts = [0u8; 1];
+    let mut kinds = [0u8; 1];
+    let outcome = apply(&mut ledger, &invalid, invalid.len(), [1u8; 32], &mut verdicts, &mut kinds);
+    assert outcome == None && ledger.holdings == earlier;
+    let cut = opening(&data, data.len() - 1);
+    assert cut == None;
+    let mut changed = data;
+    let prefix = b"{\"definition\":\"";
+    changed[prefix.len() + 12] = 48;
+    let wrong_uuid_version = opening(&changed, changed.len());
+    assert wrong_uuid_version == None;
+}
+
+#[test]
+fn account_table_rejects_an_unknown_precision_or_duplicate_key() {
+    let mut ledger = empty();
+    ledger.max_scale = 1;
+    let row = b"{\"key\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"balance\":\"1.25\"}";
+    let bad_scale = insert(&mut ledger, &row, Span { start: 0, end: row.len() });
+    assert !bad_scale && ledger.accounts == 0;
+    ledger.max_scale = 2;
+    let ok = insert(&mut ledger, &row, Span { start: 0, end: row.len() });
+    let double = insert(&mut ledger, &row, Span { start: 0, end: row.len() });
+    assert ok && !double && ledger.accounts == 1;
+}
+
+#[test]
+fn fee_holdings_are_ordered_canonical_and_atomic() {
+    let mut ledger = empty();
+    ledger.accounts = 2;
+    let input = b"[\"12.3\",null]";
+    let ok = bind_fee_holdings(&mut ledger, &input, input.len());
+    let held = balance(&ledger.fee_holdings, 0);
+    let absent = balance(&ledger.fee_holdings, 1);
+    let before = ledger.fee_holdings;
+    let extra = b"[\"3\",null,null]";
+    let refused = bind_fee_holdings(&mut ledger, &extra, extra.len());
+    let mut bytes = [0u8; 6];
+    let mut amount = quantity::from_u64(123);
+    amount.scale = 1;
+    let encoded = write_holding(&mut bytes, 0, true, amount);
+    assert ok
+        && held == Some(amount)
+        && absent == None
+        && !refused
+        && ledger.fee_holdings == before;
+    assert encoded == Some(6usize) && bytes == b"\"12.3\"";
+}
+
+#[test]
+fn same_currency_requires_identical_opening_holdings() {
+    let mut ledger = empty();
+    ledger.accounts = 2;
+    let mut id = [0x11u8; 16];
+    id[6] = 0x40;
+    id[8] = 0x80;
+    ledger.definition = id;
+    ledger.fees.asset = id;
+    store(&mut ledger.holdings, 0, true, quantity::from_u64(10));
+    let bad = b"[\"10\",\"0\"]";
+    let good = b"[\"10\",null]";
+    let no = bind_fee_holdings(&mut ledger, &bad, bad.len());
+    let yes = bind_fee_holdings(&mut ledger, &good, good.len());
+    assert !no && yes && ledger.holdings == ledger.fee_holdings;
+}
+
+#[test]
+fn typed_supply_adjusts_the_same_global_quantity_as_its_leaf() {
+    let mut ledger = empty();
+    ledger.infinite = true;
+    ledger.max_scale = 0;
+    ledger.issuer_subjects.required = false;
+    let mut state = ledger.holdings;
+    let mut supply = quantity::from_u64(100);
+    let id = transfer_input::Bucket { holder: [1u8; 32], definition: [2u8; 16] };
+    let mut op = asset_amount_isi::Instruction {
+        kind: Kind::Mint,
+        asset: id,
+        recipient: id.holder,
+        amount: quantity::from_u64(7),
+    };
+    let minted = change_supply(&ledger, op, 0, &mut state, &mut supply);
+    let held = balance(&state, 0);
+    let seven = quantity::from_u64(7);
+    let full = quantity::from_u64(107);
+    assert minted == Some(1u8) && held == Some(seven) && supply == full;
+    op.kind = Kind::Burn;
+    op.amount = quantity::from_u64(8);
+    let short = change_supply(&ledger, op, 0, &mut state, &mut supply);
+    op.amount = quantity::from_u64(7);
+    let burned = change_supply(&ledger, op, 0, &mut state, &mut supply);
+    let gone = balance(&state, 0);
+    let initial = quantity::from_u64(100);
+    assert short == Some(130u8) && burned == Some(1u8) && gone == None && supply == initial;
+    op.kind = Kind::Mint;
+    op.amount = quantity::zero();
+    let zero = change_supply(&ledger, op, 0, &mut state, &mut supply);
+    assert zero == Some(131u8);
+}
+
+#[test]
+fn direct_authority_handles_definition_owners_and_holders() {
+    let issuer = [7u8; 32];
+    let holder = [8u8; 32];
+    let mut ledger = empty();
+    ledger.owner = issuer;
+    let mut leg = asset_amount_isi::Instruction {
+        kind: Kind::Mint,
+        asset: transfer_input::Bucket { definition: [1u8; 16], holder: holder },
+        recipient: holder,
+        amount: quantity::from_u64(1),
+    };
+    let unknown = ordinary_authority(&ledger, issuer, leg);
+    ledger.owner_known = true;
+    let valid_mint = ordinary_authority(&ledger, issuer, leg);
+    let foreign_mint = ordinary_authority(&ledger, holder, leg);
+    leg.kind = Kind::Burn;
+    let valid_burn = ordinary_authority(&ledger, holder, leg);
+    let external_burn = ordinary_authority(&ledger, issuer, leg);
+    assert !unknown && valid_mint && !foreign_mint && valid_burn && external_burn;
+}

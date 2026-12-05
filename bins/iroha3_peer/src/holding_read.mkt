@@ -1,0 +1,47 @@
+pub fn balance(
+    address: &[u8],
+    len: usize,
+    reader: &Reader,
+    key: [u8; 32],
+    id: [u8; 16],
+) -> Option<Balance> {
+    let seconds = os_unix_seconds();
+    if seconds <= 0 || seconds as u64 > 18446744073709551u64 {
+        return None;
+    }
+    let mut nonce = [0u8; 32];
+    let random = getrandom::fill(&mut nonce);
+    if random != 0 {
+        return None;
+    }
+    let mut query = [0u8; 436];
+    let encoded = asset_query::encode(
+        &reader.network,
+        &reader.seed,
+        &key,
+        &id,
+        (seconds as u64) * 1000,
+        100000,
+        &nonce,
+        &mut query,
+    );
+    let end = match encoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let route = b"/v1/query";
+    let mut wire = [0u8; 65535];
+    let got = torii_http::post_response(&address, len, &route, route.len(), &query, end, &mut wire);
+    let response = match got {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    match asset_query::decode(response.status, &wire, response.used, &key, &id) {
+        Some(v) => Some(Balance { present: v.present, amount: v.amount }),
+        None => None,
+    }
+}

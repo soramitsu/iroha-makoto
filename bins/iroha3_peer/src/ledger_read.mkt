@@ -1,0 +1,220 @@
+pub fn block(
+    address: &[u8],
+    address_len: usize,
+    reader: &Reader,
+    height: u64,
+    out: &mut [u8],
+) -> Option<usize> {
+    let fetched = block_response(&address, address_len, &reader, height, &mut out);
+    match fetched {
+        Some(reply) => { if reply.status == 200 { Some(reply.used) } else { None } },
+        None => None,
+    }
+}
+
+pub fn block_response(
+    address: &[u8],
+    address_len: usize,
+    reader: &Reader,
+    height: u64,
+    out: &mut [u8],
+) -> Option<torii_http::Reply> {
+    let base = b"/v1/ledger/block/";
+    let mut path = [0u8; 48];
+    let named = torii_http::height_path(&base, height, &mut path);
+    let end = match named {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    let mut challenge = [0u8; 32];
+    let random = getrandom::fill(&mut challenge);
+    if random != 0 {
+        return None;
+    }
+    let mut tail = [0u8; 0];
+    let fetched = auth_get::response_split(&address, address_len, &reader, &path, end, &challenge, &mut out, &mut tail);
+    fetched
+}
+
+fn read_query(
+    address: &[u8],
+    address_len: usize,
+    reader: &Reader,
+    id: Option<[u8; 16]>,
+    out: &mut [u8],
+) -> Option<usize>
+    uses io
+{
+    let seconds = os_unix_seconds();
+    if seconds <= 0 || seconds as u64 > 18446744073709551u64 {
+        return None;
+    }
+    let mut nonce = [0u8; 32];
+    let random = getrandom::fill(&mut nonce);
+    if random != 0 {
+        return None;
+    }
+    let mut query = [0u8; 349];
+    let encoded = match id {
+        Some(asset) => {
+            let signed = definition_query::encode(
+                &reader.network,
+                &reader.seed,
+                &asset,
+                (seconds as u64) * 1000,
+                100000,
+                &nonce,
+                &mut query,
+            );
+            signed
+        },
+        None => {
+            let signed = parameters_query::encode(
+                &reader.network,
+                &reader.seed,
+                (seconds as u64) * 1000,
+                100000,
+                &nonce,
+                &mut query,
+            );
+            signed
+        }
+    };
+    let size = match encoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let route = b"/v1/query";
+    let received = torii_http::post(
+        &address,
+        address_len,
+        &route,
+        route.len(),
+        &query,
+        size,
+        &mut out,
+    );
+    let used = match received {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let extracted = match id {
+        Some(asset) => definition_query::original(&out, used, &asset),
+        None => parameters_query::original(&out, used),
+    };
+    let original = match extracted {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let count = original.end - original.start;
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        out[i] = out[original.start + i];
+        i += 1;
+    }
+    Some(count)
+}
+
+pub fn definition(
+    address: &[u8],
+    address_len: usize,
+    reader: &Reader,
+    id: &[u8; 16],
+    out: &mut [u8],
+) -> Option<usize> {
+    let asset: [u8; 16] = id;
+    let response = read_query(&address, address_len, &reader, Some(asset), &mut out);
+    response
+}
+
+pub fn parameters(
+    address: &[u8],
+    address_len: usize,
+    reader: &Reader,
+    out: &mut [u8],
+) -> Option<usize> {
+    let response = read_query(&address, address_len, &reader, None, &mut out);
+    response
+}
+
+pub fn keyed_row(
+    address: &[u8],
+    address_len: usize,
+    reader: &Reader,
+    height: u64,
+    table: &[u8],
+    table_len: usize,
+    key: &[u8],
+    key_len: usize,
+    out: &mut [u8],
+) -> Option<usize> {
+    let seconds = os_unix_seconds();
+    if seconds <= 0 || seconds as u64 > 18446744073709551u64 {
+        return None;
+    }
+    let mut nonce = [0u8; 12];
+    let filled = getrandom::fill(&mut nonce);
+    if filled != 0 {
+        return None;
+    }
+    let response = state_rows_query::fetch(
+        &address,
+        address_len,
+        &reader.network,
+        &reader.seed,
+        height,
+        &table,
+        table_len,
+        &key,
+        key_len,
+        (seconds as u64) * 1000,
+        &nonce,
+        &mut out,
+    );
+    response
+}
+
+pub fn keyed_batch(
+    address: &[u8],
+    address_len: usize,
+    reader: &Reader,
+    height: u64,
+    packed: &[u8],
+    used: usize,
+    request: &keyed_lookup::Requests,
+    out: &mut [u8],
+) -> Option<usize> {
+    let seconds = os_unix_seconds();
+    if seconds <= 0 || seconds as u64 > 18446744073709551u64 {
+        return None;
+    }
+    let mut nonce = [0u8; 12];
+    let filled = getrandom::fill(&mut nonce);
+    if filled != 0 {
+        return None;
+    }
+    let response = state_rows_query::fetch_batch(
+        &address,
+        address_len,
+        &reader.network,
+        &reader.seed,
+        height,
+        &packed,
+        used,
+        &request,
+        (seconds as u64) * 1000,
+        &nonce,
+        &mut out,
+    );
+    response
+}

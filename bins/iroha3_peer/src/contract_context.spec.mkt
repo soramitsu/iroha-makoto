@@ -1,0 +1,10 @@
+pub enum ContractReceipt {
+    Identity,
+    Boolean,
+    Clock,
+    Authority,
+    ChainId,
+}
+
+/// Reexecute a registered public Unit contract against its certified predecessor World.
+pub fn run(receipt: ContractReceipt, wire: &mut [u8], world: &mut [u8], scratch: &mut [u8]) -> u8 uses io;

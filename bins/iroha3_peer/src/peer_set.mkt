@@ -1,0 +1,162 @@
+pub fn empty() -> Peers {
+    Peers { keys: [0u8; 1488], hashes: [0u8; 992], sizes: [0usize; 31], count: 0, evidence: false }
+}
+
+fn profile_arg(slot: usize, evidence: bool) -> usize {
+    if slot == 0 { 5 } else if evidence { 10 + slot * 2 } else { 6 + slot * 2 }
+}
+
+pub fn origin_arg(slot: usize, evidence: bool) -> usize {
+    if slot == 0 { 7 } else { profile_arg(slot, evidence) + 1 }
+}
+
+pub fn next(slot: usize, count: usize) -> usize {
+    if count == 0 || slot >= count - 1 { 0 } else { slot + 1 }
+}
+
+pub fn profile(peers: &Peers, slot: usize, out: &mut Profile) -> bool {
+    if slot >= 31 || slot >= peers.count || peers.sizes[slot] > 4608 {
+        return false;
+    }
+    let mut raw = [0u8; 4608];
+    let size = evidence_io::file_arg(profile_arg(slot, peers.evidence), 0, &mut raw);
+    if size != Some(peers.sizes[slot]) {
+        return false;
+    }
+    let hash = sha2::digest(&raw);
+    let span = payload::Span { start: slot * 32, end: (slot + 1) * 32 };
+    if !operator_json::same(&peers.hashes, span, &hash) {
+        return false;
+    }
+    peer_profile::parse(&raw, peers.sizes[slot], [0u8; 32], &mut out)
+}
+
+fn acceptable(
+    keys: &[u8; 1488],
+    count: usize,
+    primary_local: [u8; 48],
+    primary_network: [u8; 32],
+    candidate: &Profile,
+) -> bool {
+    if candidate.config.network != primary_network || candidate.config.local != primary_local {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        if operator_json::same(
+            &keys,
+            payload::Span { start: i * 48, end: (i + 1) * 48 },
+            &candidate.config.peer,
+        ) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn load(peers: &mut Peers, network: [u8; 32], multiple: bool, evidence: bool) -> bool {
+    peers.evidence = evidence;
+    let mut keys = [0u8; 1488];
+    let mut local = [0u8; 48];
+    let mut chain = network;
+    let mut probe = [0u8; 1];
+    let mut slot: usize = 0;
+    while slot < 31
+        decreases 31 - slot
+    {
+        let arg = profile_arg(slot, evidence);
+        let mut raw = [0u8; 4608];
+        let size = evidence_io::file_arg(arg, 0, &mut raw);
+        let length = match size {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let mut byte: usize = 0;
+        let hash = sha2::digest(&raw);
+        while byte < 32
+            decreases 32 - byte
+        {
+            peers.hashes[slot * 32 + byte] = hash[byte];
+            byte += 1;
+        }
+        peers.sizes[slot] = length;
+        peers.count = slot + 1;
+        let mut candidate = peer_profile::empty();
+        let parsed = peer_profile::parse(&raw, length, [0u8; 32], &mut candidate);
+        if !parsed {
+            return false;
+        }
+        if slot == 0 {
+            local = candidate.config.local;
+            if chain == [0u8; 32] {
+                chain = candidate.config.network;
+            }
+        }
+        if !acceptable(&keys, slot, local, chain, &candidate) {
+            return false;
+        }
+        byte = 0;
+        while byte < 48
+            decreases 48 - byte
+        {
+            keys[slot * 48 + byte] = candidate.config.peer[byte];
+            peers.keys[slot * 48 + byte] = candidate.config.peer[byte];
+            byte += 1;
+        }
+        if !multiple {
+            return true;
+        }
+        let origin = boundary_read::configured(origin_arg(slot, evidence));
+        let arg_size = os_arg(profile_arg(slot + 1, evidence), &mut probe);
+        let more = arg_size != -2;
+        if origin == 2 || (origin == 0 && (evidence || slot != 0 || more)) {
+            return false;
+        }
+        if !more {
+            return true;
+        }
+        slot += 1;
+    }
+    false
+}
+
+#[test]
+fn ordered_profiles_pin_the_same_observer_and_network_and_distinct_validators()
+    uses io
+{
+    let mut candidate = peer_profile::empty();
+    candidate.config.network = [7u8; 32];
+    candidate.config.local = [3u8; 48];
+    candidate.config.peer = [5u8; 48];
+    let mut keys = [0u8; 1488];
+    keys[0] = 1;
+    let ok = acceptable(&keys, 1, [3u8; 48], [7u8; 32], &candidate);
+    let foreign = acceptable(&keys, 1, [3u8; 48], [8u8; 32], &candidate);
+    let wrong_local = acceptable(&keys, 1, [2u8; 48], [7u8; 32], &candidate);
+    let mut i: usize = 0;
+    while i < 48
+        decreases 48 - i
+    {
+        keys[i] = candidate.config.peer[i];
+        i += 1;
+    }
+    let duplicate = acceptable(&keys, 1, [3u8; 48], [7u8; 32], &candidate);
+    assert ok && !foreign && !wrong_local && !duplicate;
+    let indices = profile_arg(0, false) == 5
+        && origin_arg(0, false) == 7
+        && profile_arg(1, false) == 8
+        && origin_arg(1, false) == 9
+        && origin_arg(30, false) == 67
+        && profile_arg(1, true) == 12
+        && origin_arg(30, true) == 71;
+    let rotation = next(0, 0) == 0 && next(0, 1) == 0 && next(0, 2) == 1 && next(1, 2) == 0;
+    assert indices && rotation;
+    let peers = empty();
+    let missing = profile(&peers, 0, &mut candidate);
+    assert !missing;
+}

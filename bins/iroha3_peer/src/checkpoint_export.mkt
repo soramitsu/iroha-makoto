@@ -1,0 +1,189 @@
+struct Writer {
+    bytes: [u8; 16384],
+    used: usize,
+    failed: bool,
+}
+
+fn append(w: &mut Writer, bytes: &[u8], start: usize, end: usize) {
+    if w.failed || start > end || end > bytes.len() || end - start > w.bytes.len() - w.used {
+        w.failed = true;
+        return;
+    }
+    let mut i = start;
+    while i < end
+        decreases end - i
+    {
+        w.bytes[w.used] = bytes[i];
+        w.used += 1;
+        i += 1;
+    }
+}
+fn number(w: &mut Writer, n: u64) {
+    if w.failed {
+        return;
+    }
+    let at = w.used;
+    let written = itoa::format_u64(&mut w.bytes, at, n);
+    match written {
+        Some(end) => {
+            w.used = end;
+        },
+        None => {
+            w.failed = true;
+        }
+    }
+}
+fn hexadecimal(w: &mut Writer, bytes: &[u8], offset: usize, count: usize) {
+    if w.failed
+        || offset > bytes.len()
+        || count > bytes.len() - offset
+        || count > (w.bytes.len() - w.used) / 2 {
+        w.failed = true;
+        return;
+    }
+    let digits = b"0123456789abcdef";
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let b = bytes[offset + i];
+        w.bytes[w.used] = digits[(b >> 4) as usize];
+        w.bytes[w.used + 1] = digits[(b & 15) as usize];
+        w.used += 2;
+        i += 1;
+    }
+}
+
+pub fn publish(root: &Root, input: &[u8], tip: &Tip, original: &[u8; 32], a: &Anchor) -> bool {
+    let mut label = [0u8; 1024];
+    let supplied = os_arg(6, &mut label);
+    if supplied != -2 && (supplied <= 0 || supplied > 1024 || root.network == [0u8; 32]) {
+        return false;
+    }
+    if tip.height == u64::MAX
+        || tip.height >= a.last_height
+        || !sumeragi::global_size(a.seats)
+        || a.key_bytes != 4 + 50 * a.seats
+        || (root.network != [0u8; 32]
+            && root.chain_label.end == 0
+            && supplied == -2
+            && tip.height > 1) {
+        return false;
+    }
+    let mut out = Writer { bytes: [0u8; 16384], used: 0, failed: false };
+    let height = b"{\"height\":";
+    append(&mut out, &height, 0, height.len());
+    number(&mut out, tip.height);
+    let core = b",\"block_hash\":\"";
+    append(&mut out, &core, 0, core.len());
+    hexadecimal(&mut out, &tip.hash, 0, 32);
+    let execution = b"\",\"execution_result\":\"";
+    append(&mut out, &execution, 0, execution.len());
+    hexadecimal(&mut out, &tip.result_hash, 0, 32);
+    let instance = b"\",\"instance\":\"";
+    append(&mut out, &instance, 0, instance.len());
+    hexadecimal(&mut out, &a.context.instance, 0, 32);
+    let header = b"\",\"iroha_block_hash\":\"";
+    append(&mut out, &header, 0, header.len());
+    hexadecimal(&mut out, &original, 0, 32);
+    let quote = b"\"";
+    append(&mut out, &quote, 0, quote.len());
+    if root.chain_label.end != 0 || supplied > 0 {
+        let genesis = b",\"genesis_hash\":\"";
+        append(&mut out, &genesis, 0, genesis.len());
+        hexadecimal(&mut out, &root.network, 0, 32);
+        let chain = b"\",\"chain_id_hex\":";
+        append(&mut out, &chain, 0, chain.len());
+        if supplied > 0 {
+            append(&mut out, &quote, 0, 1);
+            hexadecimal(&mut out, &label, 0, supplied as usize);
+            append(&mut out, &quote, 0, 1);
+        } else {
+            append(&mut out, &input, root.chain_label.start, root.chain_label.end);
+        }
+    }
+    if root.chain_discriminant < 65536 {
+        let discriminant = b",\"chain_discriminant\":";
+        append(&mut out, &discriminant, 0, discriminant.len());
+        number(&mut out, root.chain_discriminant as u64);
+    }
+    let first = b",\"epochs\":[{\"first\":";
+    append(&mut out, &first, 0, first.len());
+    number(&mut out, tip.height + 1);
+    let last = b",\"last\":";
+    append(&mut out, &last, 0, last.len());
+    number(&mut out, a.last_height);
+    let epoch = b",\"epoch\":";
+    append(&mut out, &epoch, 0, epoch.len());
+    number(&mut out, a.context.epoch);
+    let context = b",\"context\":\"";
+    append(&mut out, &context, 0, context.len());
+    hexadecimal(&mut out, &a.context.epoch_context, 0, 32);
+    let chunk_size = b"\",\"layout\":{\"chunk_size\":";
+    append(&mut out, &chunk_size, 0, chunk_size.len());
+    number(&mut out, a.layout.chunk_size as u64);
+    let data_shards = b",\"data_shards\":";
+    append(&mut out, &data_shards, 0, data_shards.len());
+    number(&mut out, a.layout.data_shards as u64);
+    let parity_shards = b",\"parity_shards\":";
+    append(&mut out, &parity_shards, 0, parity_shards.len());
+    number(&mut out, a.layout.parity_shards as u64);
+    let max_payload = b",\"max_payload\":";
+    append(&mut out, &max_payload, 0, max_payload.len());
+    number(&mut out, a.layout.max_payload as u64);
+    let max_chunks = b",\"max_chunks\":";
+    append(&mut out, &max_chunks, 0, max_chunks.len());
+    number(&mut out, a.layout.max_chunks as u64);
+    let roster = b"},\"roster\":[";
+    append(&mut out, &roster, 0, roster.len());
+    let mut i: usize = 0;
+    while i < a.seats
+        decreases a.seats - i
+    {
+        if i > 0 {
+            let comma = b",";
+            append(&mut out, &comma, 0, comma.len());
+        }
+        let key = b"{\"key\":\"";
+        append(&mut out, &key, 0, key.len());
+        hexadecimal(&mut out, &a.keys, 6 + 50 * i, 48);
+        let pop = b"\",\"pop\":\"";
+        append(&mut out, &pop, 0, pop.len());
+        hexadecimal(&mut out, &a.proofs, 96 * i, 96);
+        let member = b"\"}";
+        append(&mut out, &member, 0, member.len());
+        i += 1;
+    }
+    let close = b"]}]}\n";
+    append(&mut out, &close, 0, close.len());
+    if out.failed {
+        return false;
+    }
+    let reopened = match checkpoint::root(&out.bytes, out.used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if reopened.tip != tip
+        || reopened.iroha_block_hash != original
+        || reopened.network != root.network
+        || reopened.instance != root.instance
+        || reopened.chain_discriminant != root.chain_discriminant {
+        return false;
+    }
+    let filename = b"checkpoint.json";
+    let written = evidence_io::publish_named(5, &filename, &out.bytes, out.used);
+    written
+}
+
+#[test]
+fn bounded_writer_checks_ranges_and_prints_unsigned_extrema() {
+    let mut w = Writer { bytes: [0u8; 16384], used: 0, failed: false };
+    let value = [9u8, 175u8];
+    hexadecimal(&mut w, &value, 1, 1);
+    number(&mut w, u64::MAX);
+    assert w.used == 22 && w.bytes[0] == 97 && w.bytes[1] == 102 && w.bytes[21] == 53;
+    append(&mut w, &value, 0, 3);
+    assert w.failed && w.used == 22;
+}

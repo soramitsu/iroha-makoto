@@ -1,0 +1,12 @@
+/// Fetch or replay a single original row against an authenticated keyed State root.
+/// Read the independently pinned profile/schema pair and directory from the operator's files.
+pub fn fetch(
+    output: i64,
+    address: &[u8],
+    len: usize,
+    reader: &auth_get::Reader,
+    height: u64,
+    block: [u8; 32],
+    root: [u8; 32],
+) -> u8
+    uses io;

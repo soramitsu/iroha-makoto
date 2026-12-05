@@ -1,0 +1,258 @@
+# Nonvoting Makoto Iroha 3 peer
+
+The checked-native `iroha3_peer` executable connects to operator-pinned Rust validators, requests committed history, and stores the evidence for each verified height. Makoto implements the P2P handshake, signed identity exchange, receive-credit flow control, relay envelopes, certificate and availability checks, and history publication. The native runtime uses OS file and socket calls, OpenSSL 3.5+, and the blst C signing primitive. The observer has a dedicated BLS-normal identity outside the committee.
+
+## Current validator admission
+
+The stock four-validator network in the [admission test](../../../iroha/tests/interop/makoto/check_profile_bootstrap.py) requires the baseline IVM host `abi.v1`, matching SM2 support and confidential verification. The current nonvoter verifies certificates and blocks, including transactions signed with an SM2 authority. It advertises SM2 verification, an empty set of complete IVM host profiles and confidential observer mode. Rust rejects it during the authenticated handshake and the history directory receives no block records. The full-size and rotating-committee SoraNet captures exercised transport using a stock capability declaration. Their certificates, rows and block originals can be replayed offline with the current executable.
+
+## Replay a registered contract's context
+
+`contract-context CHECKPOINT EVIDENCE_DIR HEIGHT` checks the applied result of one externally signed, authority-paid call to a registered public, zero-argument Unit contract in the universal data space. The guest exposes its observed height in r5 and logical time in r6. Each intermediate block needs its canonical `H.wire`. At the target's predecessor supply its canonical World snapshot `H.world.nrt`, the contract's bare `H.artifact.bare`, `H.code.bare` and `H.manifest.bare` registry originals, and its manifest signing frame `H.signing.nrt`. A direct predecessor checkpoint also needs its own executed wire.
+
+The command authenticates the CommitQC, the two parent links, the applied network transaction, its signature and gas limit, the predecessor account and Initial executor, and the exact registered address, code and signed manifest. The VM supplies the selected block's height and the signed transaction's creation time to the guest. On success the peer prints `Context HEIGHT BLOCK_TIME_MS GUEST_TIME_MS IVM_GAS`. Rust uses transaction creation time for both `CURRENT_TIME_MS` and `SYSVAR_BLOCK_TIME_MS` in a deployed contract call. The certified block header separately supplies `BLOCK_TIME_MS`. This receipt covers guest execution and the observed clocks. Fee settlement and full State replay belong to broader node qualification.
+
+The stock capture deploys the signed manifest and code at height 2 and calls the contract at height 3. The Rust witness reads the gas limit and both timestamps from the original certified block. Replay checks both checkpoints, corrupt and missing originals, and an optional certified rejection from a separate chain. [Four-validator capture](../../../iroha/tests/interop/makoto/check_contract_context.py) · [Makoto differential](../../../iroha/tests/interop/makoto/check_contract_context_replay.py)
+
+For this unaliased, zero-argument execution, a transaction carrying review metadata must bind the same address, expected code hash and entrypoint as the signed invocation. The node accepts a call with none of the review keys. Alias-bound calls need a separate proof of the live alias, and a zero-argument entrypoint cannot receive a payload.
+
+The companion `contract-authority CHECKPOINT EVIDENCE_DIR HEIGHT` command authenticates the same inputs and binds the Ed25519 caller from the original signed transaction. It checks that the handles retained in r5 and r6 are distinct and both contain the full canonical AccountId. Its receipt prints `Authority HEIGHT IVM_GAS` followed by the 32 public key bytes in decimal. The stock comparison guest also checks both handles against its typed account literal. Run the differential with `--authority` on the matching capture.
+
+`contract-chain-id CHECKPOINT EVIDENCE_DIR HEIGHT` supplies the chain label authenticated by the checkpoint to the deployed guest. It checks the original Blob returned by SYSVAR_CHAIN_ID and reports the gas used. The stock CoreHost charged 134 gas for the test contract. A missing or changed label is refused. Replay the corresponding four-validator capture with `--chain-id`.
+
+The `contract-boolean CHECKPOINT EVIDENCE_DIR HEIGHT` command checks a public Kotoage with one Boolean parameter and a Unit result. It binds the schema and parameter name to the authenticated predecessor's registered artifact. When the signed transaction contains review fields, the JSON object must name that parameter and its Boolean must match the original Norito argument record. The node executes that record through the metered argument table and compares the guest's retained r5 value before printing `Boolean HEIGHT IVM_GAS true|false`. The four-validator comparison guest returns Unit for true. It faults on false, and the capture also exercises mismatched and missing review payloads. Run `check_contract_context_replay.py --boolean` with this capture.
+
+The `contract-identity CHECKPOINT EVIDENCE_DIR HEIGHT` command checks the deployed address and entrypoint retained in guest registers r5 and r6. The invocation signs the address, code hash and selector. The predecessor World binds the address to that registered program. Both returned values must be complete Blob TLVs at distinct addresses. The receipt prints the height and metered IVM gas followed by the 60 address bytes and the selected entrypoint bytes. The stock guest compares each Blob against its independently embedded expected literal. The stock capture also queries the account-signed Torii simulation against the registered H2 state.
+
+## Verify a retained confidential proof
+
+`verify-confidential` checks a canonical Rust proof envelope and the selected compiled verifier key against an independently supplied public column. Supply the exact backend labels from the proof and key containers and the canonical Vesta parameters for the selected relation. Use degree 13 for `transfer`, `full` and `change`, and degree 12 for Kaigi `authorization` and `usage`. A successful check prints `verified` and exits zero. Invalid evidence exits 3 and a file or argument error exits 2.
+
+```sh
+iroha3_peer verify-confidential transfer pipa-r/pasta transfer.envelope pipa-r/pasta transfer.carrier transfer.inputs vesta-k13.params
+```
+
+`proof-receipt CHECKPOINT EVIDENCE_DIR VESTA_PARAMS [HEIGHT]` audits the stock generic `VerifyProof` instruction at a specified height of at least 3. The default is the checkpoint's immediate successor. Supply canonical `H.wire` files for all successors through the target. For the target and its predecessor supply both `.world.nrt` snapshots, the predecessor's `.registry.bare` and the target's `.receipt.bare`. Include the predecessor's `.wire` when it is the starting checkpoint. Use decimal heights in filenames. The registry original is the complete hashed-key-ordered compact vector of verifying-key IDs and records. One signed-genesis checkpoint can authenticate a sequence of audits, including any intervening committee elections.
+
+The node checks the successor's BLS CommitQC, both parent hashes and the executed block commitment. It requires a signed transaction creation time strictly earlier than the block timestamp, selects the original instruction from the single applied transaction, authenticates the signed account’s registration and the Initial executor in the predecessor World, proves the registry entry and prior absence of the proof ID, runs its selected verifier and compares the complete retained record with the successor World. A match prints `Verified HEIGHT` or `Rejected HEIGHT` and exits zero. A missing or inconsistent record, wrong verification parameters or a bad certificate exits 19. The command covers a single-instruction external transaction and the five native PIPA-R relations. Transaction fees, permission checks and automatic pruning remain part of full State replay.
+
+The command checks the retained relation offline. Ledger execution separately selects an active registry record, enforces permissions and records a successful proof. The peer continues to declare its capabilities through the authenticated profile. [Node conformance check](../../../iroha/tests/interop/makoto/check_confidential_proofs.py) · [Confidential protocol boundaries](../../../iroha/specs/confidential_assets.md)
+
+## Build
+
+Use sibling `iroha` and `makoto` checkouts on arm64 macOS. The observer qualification records the compiler revision, each library source digest and the executable file hash. Install OpenSSL and stage the blst C library as described in section 6.4 of the Makoto checkout's `kotowari/01-language.md`. Set `MAKOTO_BLST_PREFIX` to the absolute staging directory containing `include/blst.h` and `lib/libblst.a`. From this repository's root, build that compiler in a separate directory and resolve the peer's libraries from the [public observer catalog](https://github.com/soramitsu/makoto/tree/codex/iroha3-observer-libraries/libraries). For a new sibling checkout, use `git clone --branch codex/iroha3-observer-libraries https://github.com/soramitsu/makoto.git ../makoto`.
+
+```sh
+git -C ../makoto fetch origin refs/heads/codex/iroha3-observer-toolchain
+rev=b296facf10aa674fd13e2ad0fcadbb9a8cd59208e73506ebd7532c65316cbc8e
+lane="$(cd ../makoto && pwd)/target/iroha-peer-toolchain"
+src="$lane/$rev/source"
+mkdir -p "$src"
+git -C ../makoto archive "$rev" | tar -x -C "$src"
+cargo build --manifest-path "$src/Cargo.toml" --locked --release -p kamotsu --target-dir "$lane/build"
+python3 libraries/checkout.py
+"$lane/build/release/kamotsu" --package bins/iroha3_peer build
+```
+
+## Bootstrap
+
+Enroll a dedicated observer identity for transport on a permissioned network. The native peer can prepare its checkpoint and public connection profile directly from the operator’s inputs. Set `peer=bins/iroha3_peer/target/debug/iroha3_peer` from this repository's root. Keep the 32-byte raw BLS signing key for this observer in an owner-only file.
+
+For each source, provide the observer-role configuration, original signed genesis, trusted SHA-256 of that file and the source's 48-byte BLS public key in hexadecimal. The configuration must identify that source as a trusted peer. The peer resolves inherited configuration files and checks the configured genesis hash and issuer against the original. Give each source a separate output directory.
+
+```sh
+mkdir primary
+"$peer" peer-profile "$OBSERVER_TOML" "$SIGNED_GENESIS" "$SIGNED_GENESIS_SHA256" \
+    "$REMOTE_BLS_KEY_HEX" "$POLICY_JSON" primary
+```
+
+Use `primary/peer.profile` with `sync` or `follow`. The policy JSON carries the deployment's `nexus_policy` and the release's `confidential_policy` (32-byte hexadecimal digests), `host_profiles` (up to eight distinct 32-byte hexadecimal identities), `rules_version` (an unsigned 32-bit integer), and `sm_enabled` (a boolean). Obtain these public inputs through the deployment and release owners. These inputs pin the remote validator. The observer constructs and checks its local release features independently. The output contains only public connection data. The command preserves any existing profile.
+
+For an independent Rust export, the checkpoint exporter reads canonical validator Kura records to authenticate the genesis result and its first certified successor. Use height two for the minimum initial interval. The Rust profile exporter can also prepare the observer's signing key from its local configuration.
+
+```sh
+scripts/cargo_fast.sh --stable-local-metadata --incremental -- build --locked -p iroha_core \
+    --example makoto_peer_checkpoint --example makoto_peer_profile
+
+target/debug/examples/makoto_peer_checkpoint \
+    --genesis "$SIGNED_GENESIS" --genesis-hash "$GENESIS_HASH" --chain-id "$CHAIN_ID" \
+    --store "$VALIDATOR_KURA" --last-height 2 > checkpoint.json
+target/debug/examples/makoto_peer_profile \
+    "$OBSERVER_TOML" "$SIGNED_GENESIS" "$REMOTE_BLS_PUBLIC_KEY" peer.profile observer.key
+```
+
+To check a genesis checkpoint directly in Makoto, obtain the SHA-256 digest of the complete signed genesis file from the trusted operator. Run the following on the observer machine.
+
+```sh
+"$peer" genesis-roster checkpoint.json genesis.signed.nrt "$SIGNED_GENESIS_SHA256"
+```
+
+This command compares the height-one header, ordered BLS keys and original proofs of possession against the checkpoint. It reconstructs the Global initial epoch from the signed consensus metadata, election policy, roster and RS16 layout, then checks the epoch context ID and its inclusive last height. The checkpoint’s execution result remains a separate trust input. Append the operator's independently trusted Ed25519 genesis public key as 64 hexadecimal digits to verify the single index-zero header signature, every transaction's authority and genesis-domain signature, and the ordered transaction Merkle commitment. It prints the number of verified seats. The digest is the SHA-256 of the file, distinct from the Iroha genesis header hash. Use `checkpoint-at` to authenticate subsequent authority changes from the trusted checkpoint.
+
+Makoto can also create the height-one checkpoint directly. Obtain the original signed genesis, its SHA-256, its Ed25519 issuer, the chain label and the trusted height-one execution result through your deployment’s trust channel. The execution result binds the parent of the first certificate the observer accepts. Supply the optional I105 chain discriminator when required for State reads.
+
+```sh
+mkdir genesis-checkpoint
+"$peer" genesis-anchor genesis.signed.nrt "$SIGNED_GENESIS_SHA256" "$GENESIS_RESULT" \
+    genesis-checkpoint "$CHAIN_ID" "$GENESIS_ED25519_KEY_HEX"
+```
+
+Use `genesis-checkpoint/checkpoint.json` with `sync`, `follow` or `replay`. The peer writes the file once and preserves an existing anchor.
+
+Copy the checkpoint, public profile and owner-only observer key to the observer machine. The key contains 32 raw bytes and must be readable only by its owner. These files are local runtime inputs. At genesis, the checkpoint's `block_hash` also pins the original Iroha header for the first P2P block. A separately trusted checkpoint above genesis requires an `iroha_block_hash` alongside the Sumeragi core `block_hash` to bind both parent links.
+
+### Follow executed blocks through the signed Torii block stream
+
+An account with `CanReadAllLedgerData` can follow a stock Rust validator’s executed blocks. The native node receives sequential blocks over one authorized WebSocket. Supply the network-bound checkpoint, a writable archive directory and an owner-only file containing the account's 32-byte Ed25519 seed. The node signs the WebSocket upgrade for `/v1/blocks/stream` against the checkpoint’s network and subscribes at the first missing height. It reads consecutive blocks on the same connection and reconnects at the first undelivered height. The validator checks the account’s ledger-read permission before each block. Use HTTPS for remote origins and HTTP for literal loopback. The target is a decimal height or `forever`.
+
+```sh
+mkdir wire-archive
+"$peer" follow-wire checkpoint.json wire-archive "$TORII_ORIGIN" "$READER_SEED_FILE" 193 "$SECOND_TORII_ORIGIN"
+"$peer" replay-wire checkpoint.json wire-archive 193
+```
+
+The follower verifies the original Iroha and Sumeragi parents, the BLS CommitQC under the current committee, and the complete executed block commitment before publishing a height. The peer checks each committee member’s proof of possession when it installs a checkpoint or a certified election. It retains the decoded public keys in memory and verifies each later signature against the exact roster, epoch and signer bitmap. On an epoch boundary it verifies the election carried in the certified result and installs the new roster for the next height. Each `H.wire` file is synced and published without replacement before its receipt is printed. Restarting from the same checkpoint rechecks archived files and resumes signed reads at the first missing successor. A corrupt cached block stops the follower. `replay-wire` reads the archive offline. This route verifies finalized execution commitments. SoraNet peer admission, RS16 row acquisition and local re-execution have separate checks.
+
+Supply additional Torii origins after the target to enable failover. The node retries a temporarily unavailable source at the next configured validator. An authorization denial or invalid block stops delivery. An individual validator’s durable wire can carry a different valid exact-quorum signer set for the same certified block and result.
+
+To continue from a shorter archive, export a checkpoint at a height the node has verified. The output directory must exist. It can be transferred through the operator’s trusted channel.
+
+```sh
+mkdir cut-128
+"$peer" checkpoint-wire checkpoint.json wire-archive 128 cut-128
+"$peer" replay-wire cut-128/checkpoint.json wire-archive 193
+```
+
+### Derive a later trusted checkpoint
+
+A local operator can advance an existing trust anchor offline from the native observer journal. Create an empty destination directory and run the following command.
+
+```sh
+mkdir next-checkpoint
+iroha3_peer checkpoint-at checkpoint.json history 128 next-checkpoint
+```
+
+The peer verifies every intervening block and stores `next-checkpoint/checkpoint.json` with both header hashes, the execution result and the successor committee's original BLS keys and proofs of possession. At an epoch boundary the journal must also contain the next record with the outgoing committee's certified handoff. If an initial genesis checkpoint omits the chain label, pass its public UTF-8 label after the output directory. The peer checks the label and genesis hash against the existing global instance. An existing destination file is preserved. To restart at the derived height, give the new checkpoint a journal containing just its successors.
+
+### Follow multiple validators
+
+Export a public profile for each trusted validator using the same observer configuration and that validator's BLS public key. Pass one Torii origin per profile when using more than one. All profiles must name the same observer and network, and each must pin a different remote identity. Up to 31 validators can be configured. For example, use the following with a second validator available for failover.
+
+```sh
+iroha3_peer follow checkpoint.json history forever primary.profile observer.key "$PRIMARY_TORII" alternate.profile "$ALTERNATE_TORII"
+```
+
+The follower moves to the next profile after a retryable connection or availability failure and backs off after trying all profiles. On an epoch transition it fetches the outgoing result from the active validator's Torii origin. Each connection resumes at the last verified, persisted height. Invalid certificates and invalid committee transitions stop the follower.
+
+### Start at a later certified height
+
+On the trusted machine, export height `N` from a validator's canonical Kura store. The exporter verifies the signed genesis against the independently supplied deployment hash and verifies every certificate through `N`. It takes the next committee, its BLS proofs of possession, and its authorized interval from the checkpoint block's certified schedule. This also works at the last block of an epoch.
+
+```sh
+target/debug/examples/makoto_peer_checkpoint \
+    --genesis "$SIGNED_GENESIS" --genesis-hash "$GENESIS_HASH" --chain-id "$CHAIN_ID" \
+    --store "$VALIDATOR_KURA" --anchor "$N" --chain-discriminant "$I105_PREFIX" > late-checkpoint.json
+```
+
+Distribute the checkpoint through a trusted channel. It pins both original header hashes, the execution result, the Global instance, the deployment's genesis hash (`genesis_hash`), and the UTF-8 chain label encoded as hex (`chain_id_hex`). Makoto derives the Global instance from the last two fields before signing State reads or evaluating transfers. An existing later checkpoint with only the two header hashes, result, instance and committee supports ordinary P2P sync and replay.
+
+Use an empty history directory for a new observer. For offline replay, use a directory containing the contiguous `.sync` records **after** height `N`. An evidence read at `N` needs no successor records. The peer verifies the executed block's Iroha header, Sumeragi header and result against that checkpoint before using its State root. `follow-evidence` may start at `FROM=N`, `lookup-state` may read height `N`, and the opening parent of `transfer-effects` may be `N` or a later certified height.
+
+The [late checkpoint comparison](../../../iroha/tests/interop/makoto/check_late_checkpoint.py) takes a four-validator transfer capture, a scoped checkpoint at its opening parent and a scoped checkpoint from another deployment. It compares the native successor receipts with Rust and checks that swapping either header hash, the execution result or the deployment prevents an evidence receipt.
+
+## Run
+
+```sh
+peer=bins/iroha3_peer/target/debug/iroha3_peer
+"$peer" sync checkpoint.json ./observer-history "$TARGET_HEIGHT" peer.profile observer.key "$TORII_ORIGIN"
+"$peer" replay checkpoint.json ./observer-history
+```
+
+`sync` first reverifies the existing records. It then requests one height at a time and prints `certified`, the height, and the 32 decimal bytes each of the block hash and execution result after durable publication. `follow` takes the same arguments and retries idle or interrupted exchanges with bounded backoff through the specified height. `replay` needs only the checkpoint and history directory. Use `forever` in place of the target height on `follow` to keep the same process waiting for new blocks across idle periods and reconnects. Stop the process to end the watch. A restart rechecks the durable archive and resumes from its last verified height. Both live modes require the pinned source's supported first-release SoraNet profile.
+
+The observer verifies the exact-quorum BLS CommitQC and each signed availability row. It reconstructs proposals up to 16 MiB as soon as each stripe supplies any k distinct verified rows, each up to 256 KiB. The interpolation basis can vary by stripe. Every recovered row must match its signed commitment, and additional received rows must satisfy the same codeword. On a persistent connection, the peer checks remaining rows for the completed height against its original manifest. Rust can also deliver queued rows from an earlier request after a reconnect. During a live download, the observer skips up to 4,096 well-formed rows for another height of the same consensus instance. Only verified rows for the requested height enter its archive. A conflicting block hash or invalid row at that height fails verification. It checks padding, the committed payload hash, the versioned Norito block frame, and the original Iroha header ancestry before publishing the archive. Local history stores the original frames used for acquisition followed by the reconstructed proposal. Replay verifies every recorded frame, the exact body boundary and the final byte count.
+
+When multiple profiles are configured, each verified row is staged with the identity of the pinned peer that delivered it. A later connection first verifies its own CommitQC and complete signed manifest against the active checkpoint authority. It can then reopen rows for that same certified cut. Reopening checks the staged original, its commitment, its source and its scope. Overlap from a different connection contributes one row. The published archive includes a local source map keyed by actual row index, and replay compares it with the received originals. The map records the authenticated transport peer observed by this node. The availability signatures identify the block proposer and commit to the row bytes. A process interrupted below threshold can resume using the same history and configured peers.
+
+At the last height of an NPoS epoch, the outgoing committee's verified CommitQC fixes the execution-result hash. Before requesting its successor, the observer retrieves the original result from the validator's Torii finality bundle and checks it against that hash. It verifies the successor context, interval and BLS proofs of possession, then uses the authorized roster to verify the next block. The first record of the new epoch includes the original boundary result so offline replay can repeat the handoff. Supply a Torii origin such as `https://validator.example` or `http://127.0.0.1:8080` when syncing across epochs. Block and row traffic uses the pinned P2P peer. The observer can independently evaluate the ordinary transfer balance effects described below. Full transaction admission and State execution remain open.
+
+## Capture execution evidence while following the chain
+
+An observer with full-ledger read permission can collect the executed block, certified World snapshot, opening asset and fee definitions, fee balances and governance parameters itself. Provide a separate, owner-only file containing the 32-byte Ed25519 seed for the authorized reader. The observer derives the account address and signs each request for its checkpoint's deployment. The BLS peer identity continues to authenticate P2P traffic. Use HTTPS for a remote Torii origin or HTTP on literal loopback.
+
+```sh
+mkdir -p ./evidence
+"$peer" follow-evidence checkpoint.json ./observer-history "$THROUGH" peer.profile observer.key \
+    "$TORII_ORIGIN" ./evidence reader.seed "$FROM" opening.json
+```
+
+Set `THROUGH=forever` to keep collecting each new certified cut until the process stops. Start the command before the first requested cut advances. The native process syncs blocks over P2P, verifies finality, then fetches and checks the originals for each height from `FROM` through `THROUGH`. On restart it verifies existing history and evidence. Each `evidence H` receipt follows durable publication of the verified files for that height. With `opening.json`, `FROM` must be its parent height. At that height the peer also uses signed Norito queries for the asset definition and governance parameters. It checks both originals and the selected opening holdings against the certified World. It also queries the fee asset definition and every selected fee-currency holding, including absent holdings. Omit `opening.json` to collect just blocks and Worlds.
+
+Append a second `PROFILE TORII_ORIGIN` pair after the opening JSON to enable native evidence and P2P failover. Use a literal `-` in place of the opening file when collecting only blocks and Worlds with alternate peers. The node validates every profile against the observer identity and genesis network before acquiring any cut. For each height it tries each paired Torii origin, beginning with the connected validator, and applies the same checkpoint, result and State checks to every answer. A cached original that disagrees with those checks still stops the read. An unavailable World remains at its height for up to eight acquisition rounds. Run `check_transfer_state.py --evidence-failover` to follow a healthy primary P2P validator while its Torii endpoint is unavailable. The same test then starts from an empty journal with both primary endpoints unavailable and compares the final cut obtained from the alternate validator.
+
+For an already-synced height, run `"$peer" fetch-evidence checkpoint.json ./observer-history "$HEIGHT" ./evidence "$TORII_ORIGIN" reader.seed`. This command also accepts the opening JSON as its last argument. The raw block route serves historical heights. The resource-names route serves the current certified World. A late observer can use a previously archived matching World. A missed cut without such an archive stops evidence capture. Ordinary P2P block sync works independently of World acquisition.
+
+## Verify keyed State rows
+
+For a certified Global block whose governed selection uses keyed State commitments, the peer can fetch and verify a batch of 1–32 rows in one signed request. Use an independently authenticated selection and table directory for that height. The selection file contains the raw 32-byte commitment profile ID followed by the raw 32-byte State schema ID. The directory file contains the canonical bytes of the selected State table directory. Supply one table tag and key file per row, in strictly increasing order of (table tag bytes, raw key bytes). Each tag can contain up to 256 bytes and each key up to 4,096. A cell uses an empty key file. The complete signed JSON body must fit within 64 KiB.
+
+```sh
+"$peer" lookup-state checkpoint.json ./observer-history "$HEIGHT" ./evidence "$TORII_ORIGIN" \
+    reader.seed selection.bin directory.bin world.accounts account-key.bin world.assets asset-key.bin
+```
+
+The same native peer can export the selected directory from the canonical Rust deployment bundle. Obtain the raw 32-byte schema pin independently from the deployment authority for the certified height. The command checks the keyed profile and each selected storage definition, then atomically creates `directory.bin` in the supplied directory. Pass a fresh destination. Invalid input leaves the directory unpublished.
+
+```sh
+mkdir -p selected-schema
+"$peer" keyed-directory schema.pin schema.bundle.nrt selected-schema
+```
+
+The peer verifies the P2P history, binds the executed block to its certificate, and checks the signed Torii response against the original Iroha block hash, certified State root, selected directory and each requested position. It publishes one archive and prints receipts in input order after every row authenticates. A verified membership prints `row HEIGHT present OFFSET LENGTH`. The offset and length select the original value bytes in the archived proof, including an empty value. Verified absence prints `row HEIGHT absent`. The archive uses `HEIGHT.DIGEST.row.nrt`. For one row the lowercase BLAKE2b-256 digest covers the two-byte little-endian table length, table bytes and key bytes in order. For a batch the digest covers the exact canonical JSON selector sent to Torii. The same command on a cached cut rechecks the evidence. Stock Torii issues a new proof for its current certified keyed-State tip. A baseline World cut or a proof for a different cut cannot produce a row receipt.
+
+## Replay ordinary transfer effects
+
+The native peer verifies a proposed opening balance table and the subsequent transfer effects against the World roots certified by the validators. Use a trusted checkpoint at or before the opening parent and a contiguous P2P archive from its successor.
+
+```sh
+"$peer" transfer-effects checkpoint.json ./observer-history "$THROUGH" opening.json ./evidence
+```
+
+The opening JSON identifies the certified parent with `parent_height` (at least 2), `parent_hash` (the Sumeragi core hash) and `parent_result`. It selects one asset definition UUID (32 hex digits), a `max_scale` from 0 through 28 and up to 128 distinct Ed25519 accounts. Each entry contains its public `key` (64 hex digits) and expected `balance`, either a canonical decimal string or `null` for an absent holding.
+
+When the issuer names individual subjects, export the trusted bootstrap with `--chain-discriminant N` using the network's configured I105 prefix. The exporter records this operator-selected address setting alongside the genesis proof. A checkpoint without the setting can evaluate policies with empty binding tables.
+
+The following originals in the evidence directory can come from native capture or an existing archive. The peer accepts up to 64 MiB per local evidence file. The network reader accepts the stock 128 MiB resource-names carrier in two segments and extracts a World of up to 32 MiB and 262,144 rows. Validators running the baseline LtHash16 World profile can produce them. The complete snapshot includes key and value hashes for the whole ledger, so obtaining it requires full-ledger read access.
+
+| File | Contents |
+| --- | --- |
+| `parameters.bare` | Canonical complete bare Norito Parameters at the opening parent. Each transfer-only successor must preserve the same World cell. |
+| `definition.bare` | Canonical bare Norito asset definition at the opening parent. Each selected height preserves its precision and policies. When the asset is also the fee currency, the same definition records business minting, holder burns and direct fees. |
+| `fee-definition.bare` | Original fee asset definition. The World stores its primary alias separately. Replay checks the canonical stored definition and updates its total supply after instruction execution and the direct fee burn. |
+| `fee-holdings.json` | Array of fee-currency holdings in the selected account order. A decimal string denotes a holding and `null` denotes an absent row. The World authenticates both cases. |
+| `H.wire` | Canonical executed Rust `SignedBlockWire`, including the CommitQC result preimage, for each decimal height H from the opening parent through the target. |
+| `H.world.nrt` | Complete canonical `WorldStateSnapshotV1` at the same height. The peer requires the frozen baseline schema. |
+| `H.contract-keys.bare` | Original compact `Vec<StatePath>` from the signed resource-names response. For ordinary mint and burn replay, the peer authenticates every distinct ordered path and the table's exact size against the World. The archive supports 498 paths in a 1 MiB original. Ordinary mint and burn replay supports 497 paths, the Global root with the recommended RS16 layout, lane zero alone and the baseline runtime selection. |
+
+For each verified height, the peer binds the original executed block to the result digest in its independently verified P2P certificate. It rebuilds the World root from every entry, then checks the definition, account membership and each selected holding, including absence. For the transfer heights it also checks the ordered input root and network transaction outcomes. A receipt is released only after the local debits, credits and rollbacks match those outcomes and the certified closing balances. A failed height leaves earlier verified receipts usable.
+
+The executable supports ordinary public-lane transfers in a transparent global asset with a single Ed25519 source authority. It checks the definition owner's usage policy. For an empty subject table it admits ordinary transfers when bindings are optional and rejects them when bindings are required. For explicit subjects, it checks canonical I105 keys against the trusted checkpoint's `chain_discriminant`; each required participant must have a neutral binding. Restricted bindings and subjects outside the selected account set stop replay. The fee currency can be the transferred asset. When the currencies coincide, the peer requires consistent opening holdings and definition originals, applies the transfers first and burns from the resulting payer balance. If the transfers leave too little to burn, it rolls them back and charges the original balance. It verifies the signer, signed cap, governed currency and rates, metered bytes, instruction count and gas. It debits the fee payer and reduces the fee asset’s total supply for both successful transfers and charged rollbacks. It verifies the resulting fee balances and complete asset-definition row against the next World before reporting the height. For overdrafts, fee-custody shortfalls and missing issuer bindings, the certified rejection must identify the locally computed cause. The transfer projection assumes no other effects on the selected holdings. It stops when a block falls outside this set or its execution disagrees with certified State. Sponsor payments, restriction-aware permissions, triggers and IVM execution remain open. The [four-validator comparison](../../../iroha/tests/interop/makoto/check_transfer_state.py) obtains the originals and compares the peer's receipts with Rust.
+
+### Supply changes for an ordinary Global asset
+
+The same command decodes a signed `Mint<Quantity, Asset>` by the selected definition owner and a signed `Burn<Quantity, Asset>` by the holder or definition owner. It stages all instructions in a transaction together. A full block must match the Rust receipts, the selected closing balances, the complete definition with the computed total supply, and the independently computed fee balances and burn. Supply changes require a transparent asset and an existing selected account. Minting requires infinite mintability. The current burn path accepts a nonzero quantity. When issuing or burning the governed fee currency, the peer applies the business instructions and then deducts the fee from the same holdings and supply. If the fee exceeds the resulting payer balance, it rolls back every business instruction and deducts the fee from the payer's pre-transaction balance.
+
+Set `"capture_permissions": true` in the opening JSON to capture delegated mint and burn authority. The native observer reads original signed blocks from stock Torii, re-encodes direct grant sets and registered roles with their permission epochs, and proves the candidates against the exact certified World. The archive stores `H.roles.bare` and `H.permissions-<keyhex>.bare` for each selected account. A later cut first checks the preceding height for a complete original. When a height is missing, it scans the archive filenames and selects the nearest earlier original for that subject, including a distant trusted checkpoint. If its hash still matches the selected World, it can be reused immediately. Otherwise the observer resumes from that original and streams every subsequent executed block. A cold archive streams from genesis through the selected height. A delegated effect also requires the matching permission on its signer or an exact role assignment in the preceding State. Candidate reconstruction covers Ed25519 direct grants and revocations, role registration and removal, and permission changes on registered roles. The observer reads each block at its declared height and applies changes only for successful network transactions. Surviving role grants retain their original epochs. Each set or role table has a 511-row, 1 MiB limit. The reconstruction reuses a single 64 MiB block buffer and fixed 1 MiB workspaces. Cold reconstruction requires one historical block read per height for each affected subject. A change outside this instruction projection requires the exact typed original for that cut. The native reader authenticates supplied originals under the same rules. Stock JSON roles omit grant epochs, and the public account-permissions collection returns effective permissions. Neither collection is used as a direct State original.
+
+The four-validator late-permission test transfers through H64, changes a direct grant and a registered role at H65 and H66, and submits a grant mutation followed by an oversized burn at H67. The stock fee custody check rejects the transaction. For each selected height it checks cold or resumed native acquisition, restart, exact signed transaction results and the complete State originals. The final sparse-archive check starts from H2 role and permission originals with the first two blocks pruned. The separate `--foreign-role` run verifies that modifying a role held by another account rolls back a preceding revocation. [Late-permission test](../../../iroha/tests/interop/makoto/check_late_grants.py)
+
+
+For a supply block at height `H`, retain `(H-1).contract-keys.bare` from the signed resource-names response alongside the preceding World. The peer authenticates the native Initial executor, the baseline runtime selection, the Global route, the complete contract key set and the ordinary custody configuration against that root. Each mint destination must have the exact default account value at the predecessor. The output prints `mint`, `burn` or `asset-effects` for mixed transactions, followed by the selected and fee holdings, `asset-supply` and `fee-supply`. Use `check_transfer_state.py --supply-operations` for a distinct asset, or `check_transfer_state.py --fee-asset-supply` for the governed fee currency.
+
+## Reproduce the comparisons
+
+`../iroha/tests/interop/makoto/check_native_peer.py` provisions four disposable validators, runs the checked-native node and compares the resulting block hash and certified execution result against each validator's Kura. It exercises restart, keyless offline replay and rejection of damaged history. Pass `--failover` to exercise a second pinned validator while the primary endpoint is offline. Pass `--continuous` to keep the same process across the idle tip and the next block. Pass `--npos-epoch-blocks 8` to follow a short signed epoch into its successor. The default workload submits 900,000 bytes of signed transaction metadata. For a near-limit block, build the Rust SDK example `makoto_block_workload` and pass `--wire-load-bytes 16711680`. The comparison checks the payload length reported by all four Kura stores. Use `--help` for the binary paths. Python orchestrates this test. A running observer uses the Makoto executable directly.
+
+The [eight-process Rust comparison](../../../iroha/tests/interop/makoto/README.md#live-four-to-seven-to-four-sync) starts from a four-seat genesis, follows seven seats from height 129 and returns to four at height 193. It compares each of the 192 native P2P receipts with independently verified Rust Kura and replays the history offline. The [later-checkpoint rotation test](../../../iroha/tests/interop/makoto/check_late_rotation.py) verifies the same archive from checkpoints immediately before and at both committee handoffs.
+
+The fixture tests in `../iroha/tests/interop/makoto/check_peer.py` also feed deterministic wire messages to the byte-stream verifier. The older `sync.py` and Rust transport example support those adapter-based comparisons.

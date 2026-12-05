@@ -1,0 +1,90 @@
+use quantity::Quantity;
+
+#[derive(Copy)]
+pub struct Holdings {
+    present: [bool; 128],
+    magnitudes: [u8; 8192],
+    scales: [u32; 128],
+}
+
+#[derive(Copy)]
+pub struct Ledger {
+    pub parent_height: u64,
+    pub parent_hash: [u8; 32],
+    pub parent_result: [u8; 32],
+    pub definition: [u8; 16],
+    max_scale: u32,
+    pub chain_discriminant: u32,
+    definition_claim: [u8; 96],
+    opening_definition_hash: [u8; 32],
+    parameters_claim: [u8; 96],
+    pub fees: fee_receipt::Schedule,
+    issuer_subjects: issuer_policy::Subjects,
+    pub keys: [u8; 4096],
+    pub accounts: usize,
+    holdings: Holdings,
+    fee_holdings: Holdings,
+    fee_definition_claim: [u8; 96],
+    fee_supply: Quantity,
+    selected_supply: Quantity,
+    owner_known: bool,
+    owner: [u8; 32],
+    infinite: bool,
+    pub previous_root: [u8; 32],
+    supply_cut: bool,
+    mint_targets: [bool; 128],
+    pub capture_permissions:bool,
+    grants:delegated_supply::Requirements,
+}
+
+pub enum Original {
+    AssetDefinition,
+    Parameters,
+    FeeHoldings,
+    FeeDefinition,
+}
+
+/// Return a selected Ed25519 key in opening order.
+pub fn key_at(ledger: &Ledger, index: usize) -> [u8; 32];
+/// Read one selected opening holding in account order. The caller checks the account index.
+pub fn selected_balance(ledger: &Ledger, index: usize) -> Option<Quantity>;
+/// Stage the complete fee holdings list in opening order. The World must authenticate every value.
+pub fn bind_fee_holdings(ledger: &mut Ledger, data: &[u8], used: usize) -> bool;
+/// Validate opening fee-asset identity and supply and stage its exact World row.
+pub fn bind_fee_definition(ledger: &mut Ledger, data: &[u8], used: usize) -> bool;
+/// Append one canonical JSON holding to an in-progress array and return the new length.
+pub fn write_holding(out: &mut [u8], at: usize, present: bool, amount: Quantity) -> Option<usize>;
+/// Parse proposed holdings and the certified parent they name.
+pub fn opening(data: &[u8], used: usize) -> Option<Ledger>;
+/// Prepare the exact definition row claim, including its precision and balance policy.
+pub fn bind_definition(ledger: &mut Ledger, definition: &[u8], used: usize) -> bool;
+/// Bind and retain the entire parent Parameters preimage and ordinary fee schedule.
+pub fn bind_parameters(ledger: &mut Ledger, parameters: &[u8], used: usize) -> bool;
+/// Authenticate one opening original before archiving it. The definition proof includes every selected balance.
+pub fn opening_original_proven(
+    ledger: &Ledger,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    kind: Original,
+) -> bool;
+/// Verify the selected accounts, definition, all holdings and active Parameters against the complete World.
+pub fn balances_proven(ledger: &Ledger, world: &[u8], used: usize, root: [u8; 32]) -> bool;
+/// Run local transfers in order, compare every authenticated outcome, and authenticate the
+/// closing balances before releasing this height. Returns 18 for an unsupported proposal
+/// and 19 when the evidence and the computed transition disagree.
+pub fn execute(
+    ledger: &mut Ledger,
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    outcomes: &[u8],
+    count: usize,
+    world: &[u8],
+    world_size: usize,
+    root: [u8; 32],
+    fee_definition: &[u8],
+    fee_definition_size: usize,
+) -> u8
+    uses io;

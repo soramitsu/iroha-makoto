@@ -1,0 +1,429 @@
+pub fn empty() -> Sources {
+    Sources {
+        cache: observer_store::inactive_rows(),
+        scope: [0u8; 32],
+        cut: [0u8; 32],
+        map: [0u8; 49152],
+        count: 0,
+        declared: false,
+        allowed: [0u8; 1488],
+        seats: 0,
+        anchor: [0u8; 32],
+    }
+}
+fn feed(st: &mut blake2::Stream, bytes: &[u8]) {
+    let ok = blake2::update(&mut st, &bytes, 0, bytes.len());
+}
+fn number(st: &mut blake2::Stream, value: u64) {
+    let mut out = [0u8; 8];
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        out[i] = ((value >> ((8 * i) as u32)) & 255) as u8;
+        i += 1;
+    }
+    feed(&mut st, &out);
+}
+pub fn checkpoint(root: &Root) -> [u8; 32] {
+    let mut st = blake2::start();
+    let label = b"iroha3-peer/row-cache/checkpoint/v1";
+    feed(&mut st, &label);
+    feed(&mut st, &root.instance);
+    feed(&mut st, &root.network);
+    number(&mut st, root.tip.height);
+    feed(&mut st, &root.tip.hash);
+    feed(&mut st, &root.tip.result_hash);
+    feed(&mut st, &root.iroha_block_hash);
+    blake2::finish(&st)
+}
+pub fn bind(
+    s: &mut Sources,
+    anchor: &Anchor,
+    h: &Header,
+    execution: &[u8; 32],
+    data: &[u8],
+    table: Span,
+    chunks: usize,
+) -> bool {
+    let bound = bind_scope(&mut s, anchor.last_height, anchor.layout, &anchor.keys,
+        anchor.key_bytes, &h, &execution, &data, table, chunks);
+    bound
+}
+
+fn bind_scope(s: &mut Sources, last_height: u64, layout: da_manifest::DaLayout,
+    keys: &[u8], key_bytes: usize, h: &Header, execution: &[u8; 32],
+    data: &[u8], table: Span, chunks: usize) -> bool {
+    if chunks == 0
+        || chunks > 1024
+        || key_bytes > keys.len()
+        || table.start >= table.end
+        || table.end > data.len() {
+        return false;
+    }
+    let mut st = blake2::start();
+    let label = b"iroha3-peer/row-cache/manifest/v1";
+    feed(&mut st, &label);
+    feed(&mut st, &h.context.instance);
+    number(&mut st, h.context.height);
+    number(&mut st, h.context.epoch);
+    feed(&mut st, &h.context.epoch_context);
+    feed(&mut st, &h.parent_hash);
+    feed(&mut st, &h.parent_result);
+    feed(&mut st, &h.block_hash);
+    feed(&mut st, &execution);
+    number(&mut st, last_height);
+    number(&mut st, layout.chunk_size as u64);
+    number(&mut st, layout.data_shards as u64);
+    number(&mut st, layout.parity_shards as u64);
+    number(&mut st, layout.max_chunks as u64);
+    number(&mut st, layout.max_payload as u64);
+    number(&mut st, key_bytes as u64);
+    let roster = blake2::update(&mut st, &keys, 0, key_bytes);
+    let exact = blake2::update(&mut st, &data, table.start, table.end);
+    if !roster || !exact {
+        return false;
+    }
+    s.cut = blake2::finish(&st);
+    let mut staging = blake2::start();
+    let stage = b"iroha3-peer/row-cache/staging/v1";
+    feed(&mut staging, &stage);
+    feed(&mut staging, &s.cut);
+    feed(&mut staging, &s.anchor);
+    s.scope = blake2::finish(&staging);
+    s.count = chunks;
+    s.map = [0u8; 49152];
+    true
+}
+fn allowed(s: &Sources, key: &[u8; 48]) -> bool {
+    let mut i: usize = 0;
+    while i < s.seats && i < 31
+        decreases 31 - i
+    {
+        let mut same = true;
+        let mut b: usize = 0;
+        while b < 48
+            decreases 48 - b
+        {
+            if s.allowed[i * 48 + b] != key[b] {
+                same = false;
+            }
+            b += 1;
+        }
+        if same {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+fn source_tag(scope: &[u8; 32], key: &[u8; 48], index: usize, commitment: &[u8; 32]) -> [u8; 32] {
+    let mut st = blake2::start();
+    let version = b"iroha3-peer/row-cache/source/v1";
+    feed(&mut st, &version);
+    feed(&mut st, &scope);
+    feed(&mut st, &key);
+    number(&mut st, index as u64);
+    feed(&mut st, &commitment);
+    blake2::finish(&st)
+}
+fn remember(s: &mut Sources, index: usize, remote: &[u8; 48]) {
+    let mut b: usize = 0;
+    while b < 48
+        decreases 48 - b
+    {
+        s.map[48 * index + b] = remote[b];
+        b += 1;
+    }
+}
+pub fn restore(
+    s: &mut Sources,
+    rows: &mut Rows,
+    record: &mut Record,
+    wire: &mut [u8],
+    h: &Header,
+    m: &Manifest,
+    shape: &Shape,
+) -> bool {
+    if !observer_store::cached(&s.cache) {
+        return true;
+    }
+    let mut i: usize = 0;
+    while i < s.count
+        decreases s.count - i
+    {
+        let mut source = [0u8; 48];
+        let mut tag = [0u8; 32];
+        let item = observer_store::load_row(
+            &s.cache,
+            i,
+            &s.scope,
+            &mut source,
+            &mut tag,
+            &mut wire,
+        );
+        let used = match item {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if used > 0 {
+            let c = match acquisition::validate(&wire, used, &h, &m, &shape) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            let digest = match da_manifest::row_hash(&m, i) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            if c.index != i
+                || !allowed(&s, &source)
+                || source_tag(&s.scope, &source, i, &digest) != tag {
+                return false;
+            }
+            let saved = observer_store::append_frame(&mut record, &wire, used);
+            if !saved {
+                return false;
+            }
+            let placed = acquisition::place(&mut rows, &record, used, c, &shape);
+            if !placed {
+                return false;
+            }
+            remember(&mut s, i, &source);
+        }
+        i += 1;
+    }
+    true
+}
+pub fn ingest(
+    s: &mut Sources,
+    rows: &mut Rows,
+    record: &mut Record,
+    wire: &[u8],
+    used: usize,
+    h: &Header,
+    m: &Manifest,
+    shape: &Shape,
+    remote: &[u8; 48],
+    received: &mut [u8; 1024],
+) -> bool {
+    let c = match acquisition::validate(&wire, used, &h, &m, &shape) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let i = c.index;
+    if received[i] != 0 {
+        return false;
+    }
+    received[i] = 1;
+    if acquisition::seen(&rows, i) {
+        return true;
+    }
+    if observer_store::cached(&s.cache) {
+        let digest = match da_manifest::row_hash(&m, i) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if !allowed(&s, &remote) {
+            return false;
+        }
+        let tag = source_tag(&s.scope, &remote, i, &digest);
+        let persisted = observer_store::store_row(
+            &s.cache,
+            i,
+            &s.scope,
+            &remote,
+            &tag,
+            &wire,
+            used,
+        );
+        if !persisted {
+            return false;
+        }
+        remember(&mut s, i, &remote);
+    }
+    let saved = observer_store::append_frame(&mut record, &wire, used);
+    if !saved {
+        return false;
+    }
+    acquisition::place(&mut rows, &record, used, c, &shape)
+}
+
+fn map_tag(s: &Sources) -> [u8; 32] {
+    let mut st = blake2::start();
+    let label = b"iroha3-peer/row-cache/origins/v1";
+    feed(&mut st, &label);
+    feed(&mut st, &s.cut);
+    let hashed = blake2::update(&mut st, &s.map, 0, s.count * 48);
+    blake2::finish(&st)
+}
+
+pub fn trailer(s: &Sources) -> usize {
+    if !s.declared || s.count == 0 || s.count > 1024 {
+        return 0;
+    }
+    let label = b"IROHA3_OBSERVER_ROW_ORIGINS_V1";
+    4 + label.len() + 64 + s.count * 48
+}
+pub fn publish(s: &Sources, record: &mut Record, buf: &mut [u8]) -> bool {
+    let size = trailer(&s);
+    if size < 4 || size - 4 > buf.len() {
+        return false;
+    }
+    let tag = map_tag(&s);
+    let label = b"IROHA3_OBSERVER_ROW_ORIGINS_V1";
+    let mut i: usize = 0;
+    while i < label.len()
+        decreases label.len() - i
+    {
+        buf[i] = label[i];
+        i += 1;
+    }
+    let at = label.len();
+    i = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        buf[at + i] = s.cut[i];
+        buf[at + 32 + i] = tag[i];
+        i += 1;
+    }
+    i = 0;
+    while i < s.count * 48
+        decreases s.count * 48 - i
+    {
+        buf[at + 64 + i] = s.map[i];
+        i += 1;
+    }
+    observer_store::append_frame(&mut record, &buf, size - 4)
+}
+pub fn verify_sources(s: &mut Sources, rows: &Rows, record: &mut Record, buf: &mut [u8]) -> bool {
+    let size = trailer(&s);
+    let label = b"IROHA3_OBSERVER_ROW_ORIGINS_V1";
+    let at = label.len();
+    if size < 4 || size - 4 > buf.len() {
+        return false;
+    }
+    let got = observer_store::read_frame(&mut record, &mut buf);
+    if got != Some(size - 4) {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < at
+        decreases at - i
+    {
+        if buf[i] != label[i] {
+            return false;
+        }
+        i += 1;
+    }
+    let mut tag = [0u8; 32];
+    i = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        if buf[at + i] != s.cut[i] {
+            return false;
+        }
+        tag[i] = buf[at + 32 + i];
+        i += 1;
+    }
+    i = 0;
+    while i < s.count * 48
+        decreases s.count * 48 - i
+    {
+        s.map[i] = buf[at + 64 + i];
+        i += 1;
+    }
+    if tag != map_tag(&s) {
+        return false;
+    }
+    i = 0;
+    while i < s.count
+        decreases s.count - i
+    {
+        let mut present = false;
+        let mut j: usize = 0;
+        while j < 48
+            decreases 48 - j
+        {
+            if s.map[48 * i + j] != 0 {
+                present = true;
+            }
+            j += 1;
+        }
+        if present != acquisition::seen(&rows, i) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// The certified cut can be reopened from another independently verified checkpoint;
+// provisional row custody is reusable only under the original checkpoint.
+#[test]
+fn staged_scope_binds_the_full_table_roster_result_and_checkpoint() {
+    let context = sumeragi::Context {
+        instance: [1u8; 32],
+        epoch: 7,
+        epoch_context: [2u8; 32],
+        height: 12,
+    };
+    let mut keys = [5u8; 1554];
+    let layout = da_manifest::DaLayout { chunk_size: 256, data_shards: 4, parity_shards: 2,
+        max_payload: 4096, max_chunks: 1024 };
+    let h = sync_wire::Header {
+        context: context,
+        origin_view: 0,
+        parent_hash: [3u8; 32],
+        parent_result: [4u8; 32],
+        payload_hash: [6u8; 32],
+        availability_digest: [7u8; 32],
+        payload_len: 100,
+        proposer: 0,
+        block_hash: [8u8; 32],
+    };
+    let mut s = empty();
+    s.anchor = [9u8; 32];
+    let executed = [10u8; 32];
+    let table = [11u8; 8];
+    let data = payload::Span { start: 0, end: 8 };
+    let first = bind_scope(&mut s, 22, layout, &keys, 192, &h, &executed, &table, data, 6);
+    let initial = s.scope;
+    let cut = s.cut;
+    s.anchor[1] ^= 1;
+    let next = bind_scope(&mut s, 22, layout, &keys, 192, &h, &executed, &table, data, 6);
+    let repinned = s.scope != initial && s.cut == cut;
+    s.anchor = [9u8; 32];
+    let mut other = table;
+    other[7] ^= 1;
+    let changed = bind_scope(&mut s, 22, layout, &keys, 192, &h, &executed, &other, data, 6);
+    let changed_table = s.scope != initial && s.cut != cut;
+    keys[191] ^= 1;
+    let roster = bind_scope(&mut s, 22, layout, &keys, 192, &h, &executed, &table, data, 6);
+    let changed_roster = s.scope != initial;
+    keys[191] ^= 1;
+    let mut other_result = executed;
+    other_result[0] ^= 1;
+    let different = bind_scope(&mut s, 22, layout, &keys, 192, &h, &other_result, &table, data, 6);
+    let changed_result = s.scope != initial;
+    assert first
+        && next
+        && repinned
+        && changed
+        && changed_table
+        && roster
+        && changed_roster
+        && different
+        && changed_result;
+}

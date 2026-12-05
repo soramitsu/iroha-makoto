@@ -1,0 +1,151 @@
+fn load(height: u64, suffix: &[u8], data: &mut [u8]) -> Option<usize>
+    uses io
+{
+    let mut path = [0u8; 1024];
+    let loaded = evidence_io::named_input(6, height, &suffix, &mut path);
+    let n = match loaded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fd = os_open(&path, n, 0);
+    if fd < 0 {
+        return None;
+    }
+    let loaded = evidence_io::read_file(fd, &mut data);
+    let closed = os_close(fd);
+    if closed == 0 { loaded } else { None }
+}
+fn check(
+    height: u64,
+    root: [u8; 32],
+    keys: &[u8],
+    accounts: usize,
+    targets: &[bool; 128],
+    requests: &delegated_supply::Requirements,
+    selected: [u8; 16],
+    chain: u32,
+    world: &mut [u8],
+    params: &mut [u8],
+) -> bool
+    uses io
+{
+    if accounts > 128 || accounts > keys.len() / 32 {
+        return false;
+    }
+    let archive = b".world.nrt";
+    let original = b"parameters.bare";
+    let loaded = load(height, &archive, &mut world);
+    let n = match loaded {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let loaded = load(0, &original, &mut params);
+    let p = match loaded {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let ordinary = custody_read::at(height, &world, n, root, &params, p);
+    let grants = delegated_supply::verify(
+        height,
+        &world,
+        n,
+        root,
+        &requests,
+        &keys,
+        accounts,
+        selected,
+        chain,
+    );
+    if !ordinary || !grants {
+        return false;
+    }
+    let mut claims = [0u8; 12384];
+    let authorized = asset_rows::initial_executor(&mut claims, 0);
+    if !authorized {
+        return false;
+    }
+    let mut i: usize = 0;
+    let mut rows: usize = 1;
+    while i < accounts
+        decreases accounts - i
+    {
+        if targets[i] {
+            let mut holder = [0u8; 32];
+            let mut j: usize = 0;
+            while j < 32
+                decreases 32 - j
+            {
+                holder[j] = keys[i * 32 + j];
+                j += 1;
+            }
+            let written = asset_rows::default_account(&mut claims, rows, holder);
+            if !written {
+                return false;
+            }
+            rows += 1;
+        }
+        i += 1;
+    }
+    world_snapshot::verify(&world, n, asset_rows::baseline_schema(), root, &claims, rows)
+}
+pub fn previous(
+    height: u64,
+    root: [u8; 32],
+    keys: &[u8],
+    accounts: usize,
+    targets: &[bool; 128],
+    requests: &delegated_supply::Requirements,
+    selected: [u8; 16],
+    chain: u32,
+) -> bool {
+    let ok = check(
+        height,
+        root,
+        &keys,
+        accounts,
+        &targets,
+        &requests,
+        selected,
+        chain,
+        &mut scratch_bytes(67108864),
+        &mut scratch_bytes(67108864),
+    );
+    ok
+}
+fn rewritten(
+    claim: &mut [u8; 96],
+    id: [u8; 16],
+    opening_hash: [u8; 32],
+    total: Quantity,
+    bytes: &mut [u8],
+) -> bool
+    uses io
+{
+    let file = b"definition.bare";
+    let loaded = load(0, &file, &mut bytes);
+    let n = match loaded {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if world_snapshot::value_hash(&bytes, 0, n) != Some(opening_hash) {
+        return false;
+    }
+    fee_supply::claim_total(&mut claim, 0, &bytes, n, id, total)
+}
+pub fn closing(
+    claim: &mut [u8; 96],
+    id: [u8; 16],
+    opening_hash: [u8; 32],
+    total: Quantity,
+) -> bool {
+    let ok = rewritten(&mut claim, id, opening_hash, total, &mut scratch_bytes(67108864));
+    ok
+}

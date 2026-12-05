@@ -1,0 +1,79 @@
+use observer_store::Record;
+use block_header::Identity;
+use sync_wire::Header;
+use rs16::Shape;
+use da_manifest::Manifest;
+
+/// Byte offsets of authenticated row bodies in the original frame transcript.
+/// Zero marks an unseen row. Every valid row follows a four-byte frame length.
+#[derive(Copy)]
+pub struct Rows {
+    positions: [usize; 1024],
+    count: usize,
+    stripes: [u8; 1024],
+    complete: usize,
+}
+
+/// Start collection for one manifest. No row bytes are retained in RAM.
+pub fn start() -> Rows;
+
+/// Check a received frame against the signed manifest and bind its row to its
+/// position in the most recently appended or replayed archive frame.
+pub fn accept(
+    rows: &mut Rows,
+    record: &Record,
+    data: &[u8],
+    used: usize,
+    h: &Header,
+    m: &Manifest,
+    shape: &Shape,
+) -> bool;
+
+/// Authenticate a frame independently of which transport delivered it.
+pub fn validate(
+    data: &[u8],
+    used: usize,
+    h: &Header,
+    m: &Manifest,
+    shape: &Shape,
+) -> Option<sync_wire::Chunk>;
+pub fn seen(rows: &Rows, index: usize) -> bool;
+/// Bind a previously validated chunk to the last exact original appended to the record.
+pub fn place(
+    rows: &mut Rows,
+    record: &Record,
+    used: usize,
+    chunk: sync_wire::Chunk,
+    shape: &Shape,
+) -> bool;
+/// True once each stripe has k distinct signed original row commitments.
+pub fn ready(rows: &Rows, shape: &Shape) -> bool;
+
+/// In-flight row deliveries left over from the previous certified height on this session.
+#[derive(Copy)]
+pub struct Remaining {
+    height: u64,
+    instance: [u8; 32],
+    block: [u8; 32],
+    lengths: [u32; 1024],
+    hashes: [u8; 32768],
+    chunks: usize,
+}
+pub fn no_remaining() -> Remaining;
+pub fn remaining(rows: &Rows, h: &Header, m: &Manifest) -> Remaining;
+/// Classify a late row from the previous response: 0 unrelated, 1 verified and
+/// drained, 2 invalid. Drained messages never enter the following block's transcript.
+pub fn drain(previous: &Remaining, data: &[u8], used: usize) -> u8;
+/// Check every parity symbol and terminal padding, reproduce the logical body
+/// in systematic order, and check the payload commitment. The body streams
+/// into the unpublished record or is compared to the archived tail. A nonempty
+/// proposal_bytes buffer also receives those same reconstructed bytes for execution.
+pub fn finish(
+    rows: &Rows,
+    record: &mut Record,
+    h: &Header,
+    m: &Manifest,
+    shape: &Shape,
+    proposal_bytes: &mut [u8],
+) -> Option<Identity>
+    uses io;

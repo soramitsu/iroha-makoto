@@ -1,0 +1,7 @@
+use checkpoint::Anchor;
+use checkpoint::Root;
+use checkpoint::Tip;
+
+/// Publish the exact certified tip and the authenticated authority for its successor.
+pub fn publish(root: &Root, input: &[u8], tip: &Tip, original: &[u8; 32], a: &Anchor) -> bool
+    uses io;

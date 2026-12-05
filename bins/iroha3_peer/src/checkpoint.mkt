@@ -1,0 +1,468 @@
+use operator_json::Schema;
+use operator_json::Fields;
+
+// Global instance = H("sumeragi/instance" || genesis || UTF-8 chain label || kind=0 || be32(0)).
+pub fn instance_for_label(genesis: &[u8; 32], label: &[u8], n: usize) -> Option<[u8; 32]> {
+    if n == 0 || n > 1024 || n > label.len() || !simdutf8::valid_utf8(&label, 0, n) {
+        return None;
+    }
+    let tag = b"sumeragi/instance";
+    let mut key = [0u8; 1078];
+    let mut i: usize = 0;
+    while i < tag.len() decreases tag.len() - i {
+        key[i] = tag[i];
+        i += 1;
+    }
+    i = 0;
+    while i < 32 decreases 32 - i {
+        key[tag.len() + i] = genesis[i];
+        i += 1;
+    }
+    let start = tag.len() + 32;
+    i = 0;
+    while i < n decreases n - i {
+        let c = label[i];
+        if c < 32 || c == 127 || (c == 194 && i + 1 < n && label[i + 1] < 160) {
+            return None;
+        }
+        key[start + i] = c;
+        i += 1;
+    }
+    Some(iroha_hash::hash_prefix(&key, start + n + 5))
+}
+
+fn global_instance(data: &[u8], chain: Span, genesis: &[u8; 32]) -> Option<[u8; 32]> {
+    if chain.start > chain.end || chain.end > data.len() {
+        return None;
+    }
+    let encoded = chain.end - chain.start;
+    if encoded <= 2 || encoded > 2050 || encoded % 2 != 0 {
+        return None;
+    }
+    let n = (encoded - 2) / 2;
+    let mut label = [0u8; 1024];
+    let ok = operator_json::unhex(&data, chain, &mut label, 0, n);
+    if !ok { return None; }
+    instance_for_label(&genesis, &label, n)
+}
+
+pub fn root(data: &[u8], used: usize) -> Option<Root> {
+    if used > data.len() {
+        return None;
+    }
+    let s = match operator_json::value(&data, 0, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if operator_json::skip(&data, s.end, used) != used {
+        return None;
+    }
+    let f = match operator_json::object(&data, s, Schema::Checkpoint) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let height = match operator_json::decimal(&data, operator_json::field(&f, 0)) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut hash = [0u8; 32];
+    let mut prior = [0u8; 32];
+    let mut id = [0u8; 32];
+    let hash_ok = operator_json::unhex(&data, operator_json::field(&f, 1), &mut hash, 0, 32);
+    let prior_ok = operator_json::unhex(&data, operator_json::field(&f, 2), &mut prior, 0, 32);
+    let id_ok = operator_json::unhex(&data, operator_json::field(&f, 3), &mut id, 0, 32);
+    if height == 0
+        || !hash_ok
+        || !prior_ok
+        || !id_ok
+        || data[operator_json::field(&f, 4).start] != 91 {
+        return None;
+    }
+    // At genesis the Sumeragi core hash is the original Iroha block hash. Later
+    // checkpoints must independently pin both, since they name different headers.
+    let mut wire_hash = hash;
+    let wire_field = operator_json::field(&f, 5);
+    if height != 1 || wire_field.end != 0 {
+        let decoded = operator_json::unhex(&data, wire_field, &mut wire_hash, 0, 32);
+        if !decoded || (height == 1 && wire_hash != hash) {
+            return None;
+        }
+    }
+    let field = operator_json::field(&f, 6);
+    let mut chain_discriminant: u32 = 65536;
+    if field.end != 0 {
+        let n = match operator_json::decimal(&data, field) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if n > 65535 {
+            return None;
+        }
+        chain_discriminant = n as u32;
+    }
+    let genesis = operator_json::field(&f, 7);
+    let chain = operator_json::field(&f, 8);
+    let mut network = [0u8; 32];
+    if genesis.end != 0 || chain.end != 0 {
+        let decoded = operator_json::unhex(&data, genesis, &mut network, 0, 32);
+        if !decoded
+            || (network[31] & 1) != 1
+            || (height == 1 && network != hash)
+            || global_instance(&data, chain, &network) != Some(id) {
+            return None;
+        }
+    } else if height == 1 {
+        network = hash;
+    }
+    Some(Root {
+        network: network,
+        chain_discriminant: chain_discriminant,
+        tip: Tip { height: height, hash: hash, result_hash: prior },
+        iroha_block_hash: wire_hash,
+        instance: id,
+        epochs: operator_json::field(&f, 4),
+        chain_label: chain,
+    })
+}
+
+fn period(data: &[u8], f: &Fields, id: [u8; 32], tip: &Tip, last_height: u64) -> Option<Anchor> {
+    let epoch = match operator_json::decimal(&data, operator_json::field(&f, 2)) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut digest = [0u8; 32];
+    let ctx_ok = operator_json::unhex(&data, operator_json::field(&f, 3), &mut digest, 0, 32);
+    if !ctx_ok {
+        return None;
+    }
+    let fields = match operator_json::object(&data, operator_json::field(&f, 4), Schema::Layout) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut layout = [0usize; 5];
+    let mut i: usize = 0;
+    while i < 5
+        decreases 5 - i
+    {
+        let v = match operator_json::decimal(&data, operator_json::field(&fields, i)) {
+            Some(num) => num,
+            None => {
+                return None;
+            }
+        };
+        if v == 0 || v > 4294967295u64 {
+            return None;
+        }
+        layout[i] = v as usize;
+        i += 1;
+    }
+    let s = operator_json::field(&f, 5);
+    if data[s.start] != 91 || data[s.end - 1] != 93 {
+        return None;
+    }
+    let end = s.end - 1;
+    let mut at = operator_json::skip(&data, s.start + 1, end);
+    let mut n: usize = 0;
+    let mut keys = [0u8; 1554];
+    let mut proofs = [0u8; 2976];
+    while at < end
+        decreases end - at
+    {
+        if n == 31 {
+            return None;
+        }
+        if n > 0 {
+            if data[at] != 44 {
+                return None;
+            }
+            at += 1;
+        }
+        let item = match operator_json::value(&data, at, end) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let member = match operator_json::object(&data, item, Schema::Validator) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let off = 4 + n * 50;
+        keys[off + 1] = 48;
+        let key_ok = operator_json::unhex(
+            &data,
+            operator_json::field(&member, 0),
+            &mut keys,
+            off + 2,
+            48,
+        );
+        let proof_ok = operator_json::unhex(
+            &data,
+            operator_json::field(&member, 1),
+            &mut proofs,
+            n * 96,
+            96,
+        );
+        if !key_ok || !proof_ok {
+            return None;
+        }
+        at = operator_json::skip(&data, item.end, end);
+        n += 1;
+    }
+    if !sumeragi::global_size(n) {
+        return None;
+    }
+    keys[3] = n as u8;
+    let context = Context {
+        instance: id,
+        height: tip.height + 1,
+        epoch: epoch,
+        epoch_context: digest,
+    };
+    let size = 4 + n * 50;
+    let admitted = match qc_wire::prepare_roster(context, &keys, size, &proofs, n * 96) {
+        Some(v) => v, None => { return None; }
+    };
+    Some(Anchor {
+        admitted: admitted,
+        last_height: last_height,
+        context: context,
+        parent: tip.hash,
+        previous: tip.result_hash,
+        keys: keys,
+        seats: n,
+        key_bytes: size,
+        proofs: proofs,
+        layout: DaLayout {
+            chunk_size: layout[0],
+            data_shards: layout[1],
+            parity_shards: layout[2],
+            max_payload: layout[3],
+            max_chunks: layout[4],
+        },
+    })
+}
+
+pub fn successor(data: &[u8], root: &Root, tip: &Tip) -> Option<Anchor> {
+    let s = root.epochs;
+    if s.start >= s.end
+        || s.end > data.len()
+        || data[s.start] != 91
+        || data[s.end - 1] != 93
+        || tip.height < root.tip.height
+        || tip.height == 18446744073709551615u64 {
+        return None;
+    }
+    let end = s.end - 1;
+    let at = operator_json::skip(&data, s.start + 1, end);
+    let item = match operator_json::value(&data, at, end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if operator_json::skip(&data, item.end, end) != end || tip.height != root.tip.height {
+        return None;
+    }
+    let fields = match operator_json::object(&data, item, Schema::Epoch) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let last = match operator_json::decimal(&data, operator_json::field(&fields, 1)) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if operator_json::decimal(&data, operator_json::field(&fields, 0)) != Some(tip.height + 1)
+        || last <= tip.height {
+        return None;
+    }
+    period(&data, &fields, root.instance, &tip, last)
+}
+
+#[test]
+fn exact_unsigned_checkpoint_fields() {
+    let decimal_limit = b"18446744073709551615";
+    let overflow = b"18446744073709551616";
+    let leading_zero = b"01";
+    let whole = Span { start: 0, end: 20 };
+    let maximum = operator_json::decimal(&decimal_limit, whole);
+    assert maximum == Some(u64::MAX);
+    let too_large = operator_json::decimal(&overflow, whole);
+    assert too_large == None;
+    let prefixed = operator_json::decimal(&leading_zero, Span { start: 0, end: 2 });
+    assert prefixed == None;
+    let reordered = b"{\"pop\":\"ff\",\"key\":\"AB\"}";
+    let span = Span { start: 0, end: reordered.len() };
+    let f = match operator_json::object(&reordered, span, Schema::Validator) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let mut bytes = [0u8; 2];
+    let ok = operator_json::unhex(&reordered, operator_json::field(&f, 0), &mut bytes, 1, 1);
+    assert ok && bytes[1] == 171;
+    let duplicate = b"{\"key\":1,\"key\":2}";
+    let parsed = operator_json::object(
+        &duplicate,
+        Span { start: 0, end: duplicate.len() },
+        Schema::Validator,
+    );
+    assert parsed == None;
+    let bad = b"[{]}";
+    let invalid = operator_json::value(&bad, 0, bad.len());
+    assert invalid == None;
+}
+
+#[test]
+fn checkpoint_pins_the_original_header_at_genesis_and_later_heights() {
+    let genesis = b"{\"height\":1,\"block_hash\":\"a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0\",\"execution_result\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"instance\":\"a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0\",\"epochs\":[]}";
+    let configured = b"{\"chain_discriminant\":65535,\"height\":1,\"block_hash\":\"a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0\",\"execution_result\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"instance\":\"a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0\",\"epochs\":[]}";
+    let excessive = b"{\"chain_discriminant\":65536,\"height\":1,\"block_hash\":\"a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0\",\"execution_result\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"instance\":\"a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0\",\"epochs\":[]}";
+    let checked = match root(&configured, configured.len()) {
+        Some(r) => r,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let no = root(&excessive, excessive.len());
+    assert checked.chain_discriminant == 65535 && no == None;
+    let genesis_root = root(&genesis, genesis.len());
+    let conflict = b"{\"height\":1,\"block_hash\":\"a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0\",\"execution_result\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"instance\":\"a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0\",\"epochs\":[],\"iroha_block_hash\":\"0101010101010101010101010101010101010101010101010101010101010101\"}";
+    let conflict_root = root(&conflict, conflict.len());
+    let missing = b"{\"height\":3,\"block_hash\":\"a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0\",\"execution_result\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"instance\":\"a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0\",\"epochs\":[]}";
+    let missing_root = root(&missing, missing.len());
+    let later = b"{\"height\":3,\"block_hash\":\"a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0\",\"execution_result\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"instance\":\"a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0\",\"epochs\":[],\"iroha_block_hash\":\"0101010101010101010101010101010101010101010101010101010101010101\"}";
+    let later_root = root(&later, later.len());
+    assert conflict_root == None && missing_root == None;
+    let first = match genesis_root {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let pinned = match later_root {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    assert first.iroha_block_hash == first.tip.hash && pinned.iroha_block_hash != pinned.tip.hash;
+}
+
+#[test]
+fn global_instance_uses_the_complete_utf8_label_and_deployment() {
+    let genesis = [1u8; 32];
+    let non_ascii = b"\"e98791\"";
+    let expected: [u8; 32] = [
+        118,
+        149,
+        130,
+        174,
+        69,
+        50,
+        148,
+        150,
+        239,
+        157,
+        63,
+        160,
+        191,
+        156,
+        155,
+        241,
+        244,
+        76,
+        0,
+        134,
+        104,
+        42,
+        196,
+        124,
+        75,
+        212,
+        116,
+        96,
+        78,
+        147,
+        220,
+        147,
+    ];
+    let actual = global_instance(&non_ascii, Span { start: 0, end: non_ascii.len() }, &genesis);
+    assert actual == Some(expected);
+    let invalid = b"\"c0af\"";
+    let overlong = global_instance(&invalid, Span { start: 0, end: invalid.len() }, &genesis);
+    let control = b"\"c29f\"";
+    let banned = global_instance(&control, Span { start: 0, end: control.len() }, &genesis);
+    let short = global_instance(&invalid, Span { start: 0, end: 1 }, &genesis);
+    let beyond = global_instance(&invalid, Span { start: 1, end: 100 }, &genesis);
+    assert overlong == None && banned == None && short == None && beyond == None;
+}
+
+pub fn next_epoch(anchor: &Anchor, tip: &Tip, original: block_header::Identity,
+    evidence: &[u8], used: usize) -> Option<epoch_boundary::Successor> {
+    let mut incumbent = anchor.context;
+    if tip.height == u64::MAX || tip.height != anchor.last_height { return None; }
+    incumbent.height = tip.height;
+    let successor = match epoch_boundary::successor(&evidence, used, &tip.result_hash, incumbent) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let boundary = original;
+    if boundary.height != tip.height {
+        return None;
+    }
+    if successor.selection_anchor != boundary.parent
+        || successor.timestamp_ms != boundary.creation_time_ms {
+        return None;
+    }
+    if successor.first != tip.height + 1 || successor.last < successor.first {
+        return None;
+    }
+    Some(successor)
+}
+
+pub fn install_epoch(anchor: &mut Anchor, successor: epoch_boundary::Successor) {
+    anchor.context.epoch = successor.epoch;
+    anchor.context.epoch_context = successor.context;
+    anchor.last_height = successor.last;
+    anchor.admitted = successor.admitted;
+    anchor.keys = successor.keys;
+    anchor.proofs = successor.proofs;
+    anchor.key_bytes = successor.key_bytes;
+    anchor.seats = successor.seats;
+}
+
+
+pub fn verify_commit(
+    anchor: &Anchor, certificate: &qc_wire::Certificate, block: &[u8; 32], execution: &[u8; 32],
+) -> bool {
+    sumeragi::global_size(anchor.seats)
+        && anchor.key_bytes == 4 + 50 * anchor.seats
+        && qc_wire::roster_matches(&anchor.admitted, anchor.context, &anchor.keys, anchor.key_bytes)
+        && qc_wire::verify_commit_admitted(&certificate, anchor.context, &anchor.admitted, &block, &execution)
+}

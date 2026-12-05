@@ -1,0 +1,19 @@
+use auth_get::Reader;
+#[derive(Copy)]
+pub struct Fetched {
+    pub world_size: usize,
+    /// Zero when the names carrier exceeds the bounded key projection or its keys fail authentication.
+    pub keys_size: usize,
+}
+/// Acquire the validator's current World at the requested certified height.
+/// Before returning a canonical World frame, bind its root to the independently verified result.
+pub fn fetch(
+    address: &[u8],
+    len: usize,
+    reader: &Reader,
+    height: u64,
+    result_hash: [u8; 32],
+    out: &mut [u8],
+    keys: &mut [u8],
+) -> Option<Fetched>
+    uses io;

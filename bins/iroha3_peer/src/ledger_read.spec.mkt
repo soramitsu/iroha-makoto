@@ -1,0 +1,65 @@
+use auth_get::Reader;
+
+/// Fetch the retained original SignedBlockWire at a historical finalized height.
+/// Authenticate the returned bytes against the corresponding P2P result before use.
+pub fn block(
+    address: &[u8],
+    address_len: usize,
+    reader: &Reader,
+    height: u64,
+    out: &mut [u8],
+) -> Option<usize>
+    uses io;
+
+/// Query the current complete, canonical AssetDefinition using the reader's signed
+/// FindAssetDefinitionById. Verify it against the opening World before publication.
+pub fn definition(
+    address: &[u8],
+    address_len: usize,
+    reader: &Reader,
+    id: &[u8; 16],
+    out: &mut [u8],
+) -> Option<usize>
+    uses io;
+
+/// Query current Parameters and return their original complete compact value.
+/// Authenticate this cell against the predecessor World before consuming rates.
+pub fn parameters(
+    address: &[u8],
+    address_len: usize,
+    reader: &Reader,
+    out: &mut [u8],
+) -> Option<usize>
+    uses io;
+
+/// Fetch a current-cut canonical KeyedStateRowsV1 frame. Verify it against the
+/// independently certified Global result, pinned keyed schema and requested position.
+pub fn keyed_row(
+    address: &[u8],
+    address_len: usize,
+    reader: &Reader,
+    height: u64,
+    table: &[u8],
+    table_len: usize,
+    key: &[u8],
+    key_len: usize,
+    out: &mut [u8],
+) -> Option<usize>
+    uses io;
+
+/// Send the complete sorted signed selection in one request at its exact certified cut.
+pub fn keyed_batch(
+    address: &[u8],
+    address_len: usize,
+    reader: &Reader,
+    height: u64,
+    packed: &[u8],
+    used: usize,
+    request: &keyed_lookup::Requests,
+    out: &mut [u8],
+) -> Option<usize>
+    uses io;
+
+/// Fetch an original executed block and retain the HTTP status to distinguish an idle tip from a denial.
+pub fn block_response(address: &[u8], address_len: usize, reader: &Reader,
+    height: u64, out: &mut [u8]) -> Option<torii_http::Reply> uses io;

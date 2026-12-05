@@ -1,0 +1,17 @@
+use quantity::Quantity;
+
+/// Authenticate the predecessor's ordinary custody conditions and exact default mint recipient values.
+pub fn previous(
+    height: u64,
+    root: [u8; 32],
+    keys: &[u8],
+    accounts: usize,
+    targets: &[bool; 128],
+    requests: &delegated_supply::Requirements,
+    selected: [u8; 16],
+    chain: u32,
+) -> bool
+    uses io;
+/// Rebuild the selected definition row from its authenticated opening original and the executed total.
+pub fn closing(claim: &mut [u8; 96], id: [u8; 16], opening_hash: [u8; 32], total: Quantity) -> bool
+    uses io;

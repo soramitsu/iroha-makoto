@@ -1,0 +1,14 @@
+use soranet_session::SessionConfig;
+
+/// Bootstrap data supplied independently of the network connection.
+pub struct Profile {
+    pub config: SessionConfig,
+    pub port: u16,
+    pub host: [u8; 255],
+    pub host_len: usize,
+}
+pub fn empty() -> Profile;
+pub fn parse(data: &[u8], used: usize, secret: [u8; 32], out: &mut Profile) -> bool;
+
+/// Capabilities implemented by this checked certificate-following observer release.
+pub fn local_release() -> profile_bootstrap::LocalRelease;

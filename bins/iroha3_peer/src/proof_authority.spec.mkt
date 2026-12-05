@@ -1,0 +1,2 @@
+/// Require the authenticated AccountId hash to exist under the Initial executor at this certified World.
+pub fn registered(account: [u8; 32], world: &[u8], used: usize, root: [u8; 32]) -> bool;

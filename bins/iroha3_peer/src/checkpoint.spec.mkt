@@ -1,0 +1,58 @@
+use payload::Span;
+use da_manifest::DaLayout;
+use sumeragi::Context;
+
+#[derive(Copy)]
+pub struct Tip {
+    pub height: u64,
+    pub hash: [u8; 32],
+    pub result_hash: [u8; 32],
+}
+
+#[derive(Copy)]
+pub struct Root {
+    pub tip: Tip,
+    /// Network authenticated by the trusted Global instance and chain label, or zero for a P2P-only late anchor.
+    pub network: [u8; 32],
+    pub iroha_block_hash: [u8; 32],
+    pub instance: [u8; 32],
+    pub epochs: Span,
+    /// Authenticated chain label in the original JSON, including its hex string delimiters.
+    pub chain_label: Span,
+    /// Trusted I105 network discriminator, or 65536 when unavailable.
+    pub chain_discriminant: u32,
+}
+
+#[derive(Copy)]
+pub struct Anchor {
+    pub last_height: u64,
+    pub context: Context,
+    pub parent: [u8; 32],
+    pub previous: [u8; 32],
+    pub layout: DaLayout,
+    pub seats: usize,
+    /// Prepared keys bound to this committee and its original key bytes.
+    pub admitted: qc_wire::AdmittedRoster,
+    pub keys: [u8; 1554],
+    pub key_bytes: usize,
+    pub proofs: [u8; 2976],
+}
+
+/// Bind an independently supplied UTF-8 chain label and genesis hash to the Global instance.
+pub fn instance_for_label(genesis: &[u8; 32], label: &[u8], n: usize) -> Option<[u8; 32]>;
+/// Parse the operator's checkpoint JSON. The file remains immutable during replay.
+pub fn root(data: &[u8], used: usize) -> Option<Root>;
+/// Select the contiguous authority interval for the successor and verify its roster proofs.
+pub fn successor(data: &[u8], root: &Root, tip: &Tip) -> Option<Anchor>;
+
+/// Authenticate an outgoing committee's certified election, selection anchor, time and range.
+pub fn next_epoch(anchor: &Anchor, tip: &Tip, original: block_header::Identity,
+    evidence: &[u8], used: usize) -> Option<epoch_boundary::Successor>;
+/// Install a previously authenticated election before checking the next height.
+pub fn install_epoch(anchor: &mut Anchor, successor: epoch_boundary::Successor);
+
+
+/// Verify the complete certified cut against the authority's exact admitted roster.
+pub fn verify_commit(
+    anchor: &Anchor, certificate: &qc_wire::Certificate, block: &[u8; 32], execution: &[u8; 32],
+) -> bool;

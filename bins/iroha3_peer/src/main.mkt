@@ -1,0 +1,2980 @@
+use contract_context::ContractReceipt;
+mod cut_wire;
+use cut_wire::Pins;
+mod checkpoint_export;
+mod genesis_check;
+mod profile_command;
+mod proof_check;
+mod proof_authority;
+mod proof_receipt;
+mod contract_context;
+mod contract_review;
+mod wire_archive;
+mod keyed_read;
+mod schema_directory;
+mod evidence_io;
+use evidence_io::file_arg;
+use evidence_io::read_file;
+use evidence_io::evidence_path;
+use evidence_io::named_input;
+use evidence_io::publish_evidence;
+mod transfer_effects;
+mod supply_proof;
+mod delegated_supply;
+mod holding_read;
+use transfer_effects::Original;
+mod operator_json;
+mod acquisition;
+mod row_pool;
+mod boundary_read;
+mod ledger_read;
+mod auth_get;
+mod world_fetch;
+mod custody_read;
+
+mod sync_wire;
+mod checkpoint;
+mod relay;
+mod peer_profile;
+mod peer_set;
+use peer_profile::Profile;
+use credit_session::Channel;
+use soranet_session::Session;
+use checkpoint::Anchor;
+use checkpoint::Tip;
+use block_header::Identity;
+use observer_store::Record;
+use observer_store::Store;
+use sumeragi::Context;
+use da_manifest::DaLayout;
+use da_manifest::Manifest;
+use sync_wire::Header;
+use payload::Span;
+use rs16::Shape;
+
+// The host provides a trusted checkpoint and relays exact peer messages.
+fn read_exact(out: &mut [u8], length: usize) -> bool
+    uses io
+{
+    if length > out.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < length
+        invariant i <= length
+        decreases length - i
+    {
+        let b = match read_byte() {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        out[i] = b;
+        i += 1;
+    }
+    true
+}
+
+fn number(width: usize) -> Option<u64>
+    uses io
+{
+    if width == 0 || width > 8 {
+        return None;
+    }
+    let mut n: u64 = 0;
+    let mut i: usize = 0;
+    while i < width
+        invariant i <= width
+        decreases width - i
+    {
+        let b = match read_byte() {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        n |= (b as u64) << ((8 * i) as u32);
+        i += 1;
+    }
+    Some(n)
+}
+
+fn frame_input(out: &mut [u8]) -> Option<usize>
+    uses io
+{
+    let size = match number(4) {
+        Some(n) => n as usize,
+        None => {
+            return None;
+        }
+    };
+    let ok = read_exact(&mut out, size);
+    if !ok {
+        return None;
+    }
+    Some(size)
+}
+
+fn output_data(data: &[u8], length: usize)
+    uses io
+{
+    let mut i: usize = 0;
+    while i < length
+        invariant i <= length
+        decreases length - i
+    {
+        print_str(" ");
+        print_uint(data[i] as u64);
+        i += 1;
+    }
+}
+
+fn send(data: &[u8], length: usize)
+    uses io
+{
+    print_str("request");
+    output_data(&data, length);
+    println();
+}
+
+// mode 0 is the fixture worker, 1 replays a record, and 2 exchanges live P2P messages.
+#[derive(Copy)]
+struct Exchange {
+    origin_arg: usize,
+    mode: u8,
+    record: Record,
+    channel: Channel,
+    local: [u8; 48],
+    remote: [u8; 48],
+    instance: [u8; 32],
+    expected: u8,
+    previous_rows: acquisition::Remaining,
+    sources: row_pool::Sources,
+}
+
+fn offline(mode: u8, record: Record) -> Exchange {
+    Exchange {
+        origin_arg: 7,
+        mode: mode,
+        record: record,
+        channel: credit_session::inactive(),
+        local: [0u8; 48],
+        remote: [0u8; 48],
+        instance: [0u8; 32],
+        expected: 0,
+        previous_rows: acquisition::no_remaining(),
+        sources: row_pool::empty(),
+    }
+}
+
+fn receive(exchange: &mut Exchange, out: &mut [u8]) -> Option<usize>
+    uses io
+{
+    if exchange.mode == 1 {
+        let n = observer_store::read_frame(&mut exchange.record, &mut out);
+        return n;
+    }
+    if exchange.mode == 0 {
+        return frame_input(&mut out);
+    }
+    let outcome = receive_live(&mut exchange, &mut out, &mut scratch_bytes(524288));
+    outcome
+}
+
+fn receive_live(exchange: &mut Exchange, out: &mut [u8], raw: &mut [u8]) -> Option<usize>
+    uses io
+{
+    let mut messages: usize = 0;
+    while messages < 4096
+        decreases 4096 - messages
+    {
+        let received = credit_session::receive(&mut exchange.channel, &mut raw);
+        let d = match received {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let decoded = relay::decode(
+            &mut out,
+            &raw,
+            d.used,
+            &exchange.local,
+            &exchange.remote,
+            &exchange.instance,
+            d.class,
+        );
+        let n = match decoded {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let tagged = n > 44 && out[41] == 0 && out[42] == 0 && out[43] == 0;
+        let drained = if tagged && out[40] == 11 {
+            acquisition::drain(&exchange.previous_rows, &out, n)
+        } else {
+            0u8
+        };
+        if drained == 2 {
+            return None;
+        }
+        if drained == 0 && tagged && out[40] == exchange.expected {
+            if exchange.expected == 11 {
+                // The row collector authenticates and deduplicates before storing this original.
+                return Some(n);
+            }
+            let saved = observer_store::append_frame(&mut exchange.record, &out, n);
+            if !saved {
+                return None;
+            }
+            return Some(n);
+        }
+        messages += 1;
+    }
+    None
+}
+
+fn transmit(exchange: &mut Exchange, data: &[u8], used: usize) -> bool
+    uses io
+{
+    if exchange.mode == 0 {
+        send(&data, used);
+        return true;
+    }
+    if exchange.mode == 1 {
+        return true;
+    }
+    if used < 44 {
+        return false;
+    }
+    if data[40] == 6 {
+        exchange.expected = 7;
+    } else {
+        if data[40] != 8 {
+            return false;
+        }
+        exchange.expected = 11;
+    }
+    let mut envelope = [0u8; 65519];
+    let encoded = relay::encode(
+        &mut envelope,
+        &exchange.local,
+        &exchange.remote,
+        &exchange.instance,
+        &data,
+        used,
+    );
+    let n = match encoded {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let ok = credit_session::send(&mut exchange.channel, 0, &envelope, n);
+    ok
+}
+
+fn bootstrap() -> Option<Anchor>
+    uses io
+{
+    let mut instance = [0u8; 32];
+    let got_instance = read_exact(&mut instance, 32);
+    if !got_instance {
+        return None;
+    }
+    let epoch = match number(8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut context = [0u8; 32];
+    let got_context = read_exact(&mut context, 32);
+    if !got_context {
+        return None;
+    }
+    let height = match number(8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut parent = [0u8; 32];
+    let mut previous = [0u8; 32];
+    let got_parent = read_exact(&mut parent, 32);
+    let got_result = read_exact(&mut previous, 32);
+    if height < 2 || !got_parent || !got_result {
+        return None;
+    }
+    let mut params = [0usize; 5];
+    let mut i: usize = 0;
+    while i < 5
+        invariant i <= 5
+        decreases 5 - i
+    {
+        params[i] = match number(4) {
+            Some(v) => v as usize,
+            None => {
+                return None;
+            }
+        };
+        i += 1;
+    }
+    let n = match number(1) {
+        Some(v) => v as usize,
+        None => {
+            return None;
+        }
+    };
+    if !sumeragi::global_size(n) {
+        return None;
+    }
+    let mut keys = [0u8; 1554];
+    keys[3] = n as u8;
+    let mut proofs = [0u8; 2976];
+    i = 0;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    {
+        let start = 4 + i * 50;
+        keys[start + 1] = 48;
+        let mut j: usize = 0;
+        while j < 144
+            invariant j <= 144
+            decreases 144 - j
+        {
+            let b = match read_byte() {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if j < 48 {
+                keys[start + 2 + j] = b;
+            } else {
+                proofs[i * 96 + j - 48] = b;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    let expected = Context {
+        instance: instance,
+        epoch: epoch,
+        epoch_context: context,
+        height: height,
+    };
+    let key_bytes = 4 + n * 50;
+    let admitted = match qc_wire::prepare_roster(expected, &keys, key_bytes, &proofs, n * 96) {
+        Some(v) => v, None => { return None; }
+    };
+    Some(Anchor {
+        admitted: admitted,
+        last_height: u64::MAX,
+        context: expected,
+        parent: parent,
+        previous: previous,
+        seats: n,
+        keys: keys,
+        key_bytes: key_bytes,
+        proofs: proofs,
+        layout: DaLayout {
+            chunk_size: params[0],
+            data_shards: params[1],
+            parity_shards: params[2],
+            max_payload: params[3],
+            max_chunks: params[4],
+        },
+    })
+}
+
+fn accept_chunk(
+    data: &[u8],
+    used: usize,
+    h: &Header,
+    manifest: &Manifest,
+    shape: &Shape,
+    codeword: &mut [u8],
+    present: &mut [u8],
+) -> bool {
+    let chunk = match sync_wire::chunk(&data, used, &h) {
+        Some(c) => c,
+        None => {
+            return false;
+        }
+    };
+    if chunk.index >= manifest.chunks || chunk.index >= present.len() || present[chunk.index] != 0 {
+        return false;
+    }
+    let row = match rs16::chunk_range(&shape, chunk.index) {
+        Some(r) => r,
+        None => {
+            return false;
+        }
+    };
+    let length = row.end - row.start;
+    if row.end > codeword.len()
+        || length != chunk.bytes.end - chunk.bytes.start
+        || da_manifest::row_length(&manifest, chunk.index) != Some(length) {
+        return false;
+    }
+    let tag = b"sumeragi/availability/row";
+    let hash = sync_wire::domain_hash(&tag, &data, chunk.bytes);
+    if hash == None || hash != da_manifest::row_hash(&manifest, chunk.index) {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < length
+        invariant i <= length
+        decreases length - i
+    {
+        codeword[row.start + i] = data[chunk.bytes.start + i];
+        i += 1;
+    }
+    present[chunk.index] = 1;
+    true
+}
+
+fn acquire_fixture(
+    exchange: &mut Exchange,
+    h: &Header,
+    manifest: &Manifest,
+    shape: &Shape,
+    payload: &mut [u8],
+) -> u8
+    uses io
+{
+    let mut request = [0u8; 122];
+    let encoded = sync_wire::payload_request(&mut request, &h);
+    let length = match encoded {
+        Some(n) => n,
+        None => {
+            return 8;
+        }
+    };
+    let mut codeword = [0u8; 65535];
+    let mut present = [0u8; 1024];
+    if manifest.encoded_bytes > codeword.len()
+        || manifest.chunks > present.len()
+        || shape.encoded != manifest.encoded_bytes
+        || shape.chunks != manifest.chunks {
+        return 7;
+    }
+    if exchange.mode == 0 {
+        print_str("rows ");
+        print_uint(manifest.chunks as u64);
+        println();
+    }
+    let sent = transmit(&mut exchange, &request, length);
+    if !sent {
+        return 2;
+    }
+    let mut wire = [0u8; 65535];
+    let mut received: usize = 0;
+    while received < manifest.chunks
+        invariant received <= manifest.chunks
+        decreases manifest.chunks - received
+    {
+        let framed = receive(&mut exchange, &mut wire);
+        let used = match framed {
+            Some(n) => n,
+            None => {
+                return 2;
+            }
+        };
+        let accepted = accept_chunk(
+            &wire,
+            used,
+            &h,
+            &manifest,
+            &shape,
+            &mut codeword,
+            &mut present,
+        );
+        if !accepted {
+            return 9;
+        }
+        received += 1;
+    }
+    let mut workspace = [0u16; 128];
+    let restored = rs16::reconstruct(&shape, &mut codeword, &present, &mut payload, &mut workspace);
+    if !restored {
+        return 10;
+    }
+    let tag = b"sumeragi/payload";
+    let digest = sync_wire::domain_hash(
+        &tag,
+        &payload,
+        Span { start: 0, end: h.payload_len as usize },
+    );
+    if digest != Some(h.payload_hash) {
+        return 10;
+    }
+    0
+}
+
+fn acquire_native(
+    exchange: &mut Exchange,
+    h: &Header,
+    m: &Manifest,
+    shape: &Shape,
+    wire: &mut [u8],
+    payload: &mut [u8],
+    size: &mut BodySize,
+) -> u8
+    uses io
+{
+    let mut req = [0u8; 122];
+    let encoded = sync_wire::payload_request(&mut req, &h);
+    let length = match encoded {
+        Some(v) => v,
+        None => {
+            return 8;
+        }
+    };
+    let mut rows = acquisition::start();
+    let mut sources = exchange.sources;
+    let remote = exchange.remote;
+    if exchange.mode == 2 {
+        let restored = row_pool::restore(
+            &mut sources,
+            &mut rows,
+            &mut exchange.record,
+            &mut wire,
+            &h,
+            &m,
+            &shape,
+        );
+        if !restored {
+            return 9;
+        }
+    }
+    let mut done = acquisition::ready(&rows, &shape);
+    if !done {
+        let sent = transmit(&mut exchange, &req, length);
+        if !sent {
+            return 2;
+        }
+    }
+    let mut seen_here = [0u8; 1024];
+    let mut i: usize = 0;
+    let mut other_heights: usize = 4096;
+    while i < m.chunks && !done && other_heights > 0
+        decreases (m.chunks - i) + other_heights
+    {
+        let received = receive(&mut exchange, &mut wire);
+        let used = match received {
+            Some(v) => v,
+            None => {
+                return 2;
+            }
+        };
+        let valid = if exchange.mode == 2 {
+            row_pool::ingest(
+                &mut sources,
+                &mut rows,
+                &mut exchange.record,
+                &wire,
+                used,
+                &h,
+                &m,
+                &shape,
+                &remote,
+                &mut seen_here,
+            )
+        } else {
+            acquisition::accept(&mut rows, &exchange.record, &wire, used, &h, &m, &shape)
+        };
+        if valid {
+            i += 1;
+        } else {
+            // A Rust peer can still have rows queued for another request on this identity.
+            // Only the live channel skips them. Every persisted row belongs to this cut.
+            if exchange.mode != 2 || !sync_wire::other_row_height(&wire, used, &h.context.instance, h.context.height) {
+                return 9;
+            }
+            other_heights -= 1;
+        }
+        if acquisition::ready(&rows, &shape) {
+            if exchange.mode == 1 {
+                // Every original included by the writer still needs authentication on restart.
+                let boundary = observer_store::at_trailer(
+                    &exchange.record,
+                    h.payload_len as usize,
+                    row_pool::trailer(&sources),
+                );
+                done = match boundary {
+                    Some(v) => v,
+                    None => {
+                        return 10;
+                    }
+                };
+            } else {
+                done = true;
+            }
+        }
+    }
+    if other_heights == 0 {
+        return 2;
+    }
+    if !done {
+        return 10;
+    }
+    if sources.declared {
+        let witnessed = if exchange.mode == 1 {
+            row_pool::verify_sources(&mut sources, &rows, &mut exchange.record, &mut wire)
+        } else {
+            row_pool::publish(&sources, &mut exchange.record, &mut wire)
+        };
+        if !witnessed {
+            return 9;
+        }
+    }
+    let valid = acquisition::finish(&rows, &mut exchange.record, &h, &m, &shape, &mut payload);
+    let original = match valid {
+        Some(v) => v,
+        None => {
+            return 10;
+        }
+    };
+    if original.height != h.context.height {
+        return 10;
+    }
+    if exchange.mode == 2 {
+        exchange.previous_rows = acquisition::remaining(&rows, &h, &m);
+    }
+    exchange.sources = sources;
+    size.proposal = original;
+    0
+}
+
+#[derive(Copy)]
+struct BodySize {
+    value: usize,
+    proposal: Identity,
+}
+
+fn verify(
+    exchange: &mut Exchange,
+    anchor: &Anchor,
+    tip: &mut Tip,
+    payload: &mut [u8],
+    body_size: &mut BodySize,
+    at_late_checkpoint: bool,
+) -> u8
+    uses io
+{
+    let outcome = verify_message(
+        &mut exchange,
+        &anchor,
+        &mut tip,
+        &mut payload,
+        &mut body_size,
+        at_late_checkpoint,
+        &mut scratch_bytes(524288),
+    );
+    outcome
+}
+fn verify_message(
+    exchange: &mut Exchange,
+    anchor: &Anchor,
+    tip: &mut Tip,
+    payload: &mut [u8],
+    body_size: &mut BodySize,
+    at_late_checkpoint: bool,
+    data: &mut [u8],
+) -> u8
+    uses io
+{
+    let mut request = [0u8; 96];
+    let encoded = sync_wire::request(&mut request, &anchor.context.instance, anchor.context.height);
+    let length = match encoded {
+        Some(n) => n,
+        None => {
+            return 2;
+        }
+    };
+    let sent = transmit(&mut exchange, &request, length);
+    if !sent {
+        return 2;
+    }
+    let mut framed = receive(&mut exchange, &mut data);
+    // A retained journal written before an epoch-ending checkpoint includes the predecessor's
+    // certified boundary result. A fresh journal begins with the successor's sync response.
+    if at_late_checkpoint {
+        let tag = b"SCCP/FINALITY/V1";
+        match framed {
+            Some(n) => {
+                if n >= tag.len()
+                    && operator_json::same(&data, Span { start: 0, end: tag.len() }, &tag) {
+                    let checked = epoch_boundary::authenticated_body(
+                        &data,
+                        Span { start: 0, end: n },
+                        tip.height,
+                        &tip.result_hash,
+                    );
+                    if checked == None {
+                        return 15;
+                    }
+                    framed = receive(&mut exchange, &mut data);
+                }
+            }
+            None => {}
+        }
+    }
+    let used = match framed {
+        Some(n) => n,
+        None => {
+            return 2;
+        }
+    };
+    let span = match sync_wire::response(&data, used, &anchor.context.instance) {
+        Some(s) => s,
+        None => {
+            return 3;
+        }
+    };
+    if span.start == span.end {
+        return 11;
+    }
+    let e = match sync_wire::entry(&data, span, anchor.seats) {
+        Some(v) => v,
+        None => {
+            return 3;
+        }
+    };
+    let h = e.header;
+    if h.context != anchor.context
+        || h.parent_hash != anchor.parent
+        || h.parent_result != anchor.previous {
+        return 4;
+    }
+    let qc = match qc_wire::decode(&data, e.certificate.start, e.certificate.end) {
+        Some(v) => v,
+        None => {
+            return 5;
+        }
+    };
+    // The certified result becomes the required parent_result for the next height.
+    if qc.subject.view < h.origin_view
+        || !checkpoint::verify_commit(
+            &anchor,
+            &qc,
+            &h.block_hash,
+            &qc.execution_result,
+        ) {
+        return 5;
+    }
+    let manifest = match da_manifest::verify(
+        anchor.context,
+        h.origin_view,
+        h.proposer as usize,
+        &h.block_hash,
+        &h.availability_digest,
+        h.payload_len as usize,
+        anchor.layout,
+        &anchor.keys,
+        anchor.key_bytes,
+        &data,
+        e.table.start,
+        e.table.end,
+    ) {
+        Some(v) => v,
+        None => {
+            return 6;
+        }
+    };
+    let shape = match rs16::shape(
+        h.payload_len as usize,
+        anchor.layout.data_shards,
+        anchor.layout.parity_shards,
+        anchor.layout.chunk_size,
+    ) {
+        Some(v) => v,
+        None => {
+            return 7;
+        }
+    };
+    if exchange.sources.declared {
+        let bound = row_pool::bind(
+            &mut exchange.sources,
+            &anchor,
+            &h,
+            &qc.execution_result,
+            &data,
+            e.table,
+            shape.chunks,
+        );
+        if !bound {
+            return 6;
+        }
+    }
+    let mut outcome: u8 = 0;
+    if exchange.mode == 0 {
+        outcome = acquire_fixture(&mut exchange, &h, &manifest, &shape, &mut payload);
+    } else {
+        outcome = acquire_native(
+            &mut exchange,
+            &h,
+            &manifest,
+            &shape,
+            &mut data,
+            &mut payload,
+            &mut body_size,
+        );
+    }
+    if outcome != 0 {
+        return outcome;
+    }
+    tip.height = h.context.height;
+    tip.hash = h.block_hash;
+    tip.result_hash = qc.execution_result;
+    body_size.value = h.payload_len as usize;
+    0
+}
+fn receipt(tip: &Tip)
+    uses io
+{
+    print_str("certified ");
+    print_uint(tip.height);
+    output_data(&tip.hash, 32);
+    output_data(&tip.result_hash, 32);
+    println();
+}
+
+fn worker() -> u8
+    uses io
+{
+    let anchor = match bootstrap() {
+        Some(a) => a,
+        None => {
+            return 1;
+        }
+    };
+    let mut tip = Tip {
+        height: anchor.context.height - 1,
+        hash: anchor.parent,
+        result_hash: anchor.previous,
+    };
+    let mut io_state = offline(0, observer_store::inactive_record());
+    let mut body = [0u8; 65535];
+    let mut size = BodySize { value: 0, proposal: unknown_header() };
+    let status = verify(&mut io_state, &anchor, &mut tip, &mut body, &mut size, false);
+    if status == 11 {
+        print_str("empty");
+        println();
+        return 0;
+    }
+    if status != 0 {
+        return status;
+    }
+    print_str("body");
+    output_data(&body, size.value);
+    println();
+    receipt(&tip);
+    0
+}
+
+#[derive(Copy)]
+struct Authority {
+    checkpoint_height: u64,
+    active: Anchor,
+    original: Identity,
+}
+
+fn advance_epoch(
+    exchange: &mut Exchange,
+    anchor: &mut Anchor,
+    tip: &Tip,
+    original: Identity,
+    evidence: &mut [u8],
+) -> u8
+    uses io
+{
+    let mut received: Option<usize> = None;
+    if exchange.mode == 1 {
+        received = observer_store::read_frame(&mut exchange.record, &mut evidence);
+    } else {
+        let present = boundary_read::configured(exchange.origin_arg);
+        if present != 1 {
+            print_str("epoch boundary requires a Torii origin");
+            println();
+            return 64;
+        }
+        received = boundary_read::fetch(exchange.origin_arg, tip.height, &mut evidence);
+    }
+    let used = match received {
+        Some(v) => v,
+        None => {
+            return 16;
+        }
+    };
+    let successor = match checkpoint::next_epoch(&anchor, &tip, original, &evidence, used) {
+        Some(v) => v, None => { return 15; }
+    };
+    if exchange.mode == 2 {
+        let saved = observer_store::append_frame(&mut exchange.record, &evidence, used);
+        if !saved {
+            return 12;
+        }
+    }
+    checkpoint::install_epoch(&mut anchor, successor);
+    0
+}
+
+fn next_anchor(exchange: &mut Exchange, anchor: &mut Anchor, tip: &Tip, original: Identity) -> u8
+    uses io
+{
+    if tip.height == u64::MAX || tip.height > anchor.last_height {
+        return 15;
+    }
+    if tip.height == anchor.last_height {
+        let status = advance_epoch(
+            &mut exchange,
+            &mut anchor,
+            &tip,
+            original,
+            &mut scratch_bytes(65536),
+        );
+        if status != 0 {
+            return status;
+        }
+    }
+    anchor.context.height = tip.height + 1;
+    anchor.parent = tip.hash;
+    anchor.previous = tip.result_hash;
+    0
+}
+
+fn unknown_header() -> Identity {
+    Identity {
+        height: 0,
+        entry_root: [0u8; 32],
+        parent: [0u8; 32],
+        hash: [0u8; 32],
+        creation_time_ms: 0,
+        view: 0,
+    }
+}
+fn wire_parent(previous: Identity, next: Identity) -> bool {
+    previous.height != 0
+        && previous.height < u64::MAX
+        && next.height == previous.height + 1
+        && next.parent == previous.hash
+}
+fn replay_record(
+    authority: &mut Authority,
+    store: &mut Store,
+    tip: &mut Tip,
+    payload: &mut [u8],
+    size: &mut BodySize,
+) -> u8
+    uses io
+{
+    let record = match observer_store::read_record(&store, tip.height + 1) {
+        Some(r) => r,
+        None => {
+            return 12;
+        }
+    };
+    let mut exchange = offline(1, record);
+    let marker = observer_store::declared_sources(&mut exchange.record);
+    exchange.sources.declared = match marker {
+        Some(v) => v,
+        None => {
+            let closed = observer_store::discard(&mut store, &mut exchange.record);
+            return 12;
+        }
+    };
+    let mut anchor = authority.active;
+    let mut status = next_anchor(&mut exchange, &mut anchor, &tip, authority.original);
+    if status == 0 {
+        let first = tip.height == authority.checkpoint_height && tip.height > 1;
+        status = verify(&mut exchange, &anchor, &mut tip, &mut payload, &mut size, first);
+    }
+    if status == 0 && !wire_parent(authority.original, size.proposal) {
+        status = 10;
+    }
+    if status != 0 {
+        let closed = observer_store::discard(&mut store, &mut exchange.record);
+        return status;
+    }
+    let valid = observer_store::finish_replay(&mut exchange.record, size.value);
+    if !valid {
+        return 12;
+    }
+    if exchange.sources.declared {
+        let cleaned = observer_store::release_rows(&store, tip.height, exchange.sources.count);
+        if !cleaned {
+            return 12;
+        }
+    }
+    authority.active = anchor;
+    authority.original = size.proposal;
+    0
+}
+
+fn checkpoint_at(
+    authority: &mut Authority,
+    store: &mut Store,
+    root: &checkpoint::Root,
+    input: &[u8],
+) -> u8
+    uses io
+{
+    let height = match height_arg(4) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    if height < root.tip.height || height > store.last_height || height == u64::MAX {
+        return 64;
+    }
+    let mut tip = root.tip;
+    let replayed = replay(&mut authority, &mut store, &mut tip, height);
+    if replayed != 0 {
+        return replayed;
+    }
+    let original = authority.original.hash;
+    // Crossing the outgoing boundary requires its certified successor evidence. Verify the
+    // whole next record before using that roster while keeping the requested tip fixed.
+    if height == authority.active.last_height {
+        if height >= store.last_height {
+            return 16;
+        }
+        let mut next = tip;
+        let mut empty = [0u8; 0];
+        let mut size = BodySize { value: 0, proposal: unknown_header() };
+        let status = replay_record(&mut authority, &mut store, &mut next, &mut empty, &mut size);
+        if status != 0 {
+            return status;
+        }
+    }
+    let made = checkpoint_export::publish(&root, &input, &tip, &original, &authority.active);
+    if made { 0 } else { 12 }
+}
+
+fn pins(authority: &Authority, network: [u8; 32]) -> Pins {
+    Pins {
+        original: authority.original.hash,
+        instance: authority.active.context.instance,
+        network: network,
+    }
+}
+
+fn replay_cuts(
+    authority: &mut Authority,
+    store: &mut Store,
+    tip: &mut Tip,
+    through: u64,
+    capture_from: u64,
+    network: [u8; 32],
+    chain_discriminant: u32,
+    origins: usize,
+) -> u8
+    uses io
+{
+    let mut unused = [0u8; 0];
+    if capture_from > 0 && capture_from == tip.height {
+        let fetched = capture_if_selected(
+            &tip,
+            pins(&authority, network),
+            capture_from,
+            chain_discriminant,
+            origins,
+            0,
+        );
+        if fetched != 0 {
+            return fetched;
+        }
+    }
+    while tip.height < through
+        decreases through - tip.height
+    {
+        let mut size = BodySize { value: 0, proposal: unknown_header() };
+        let status = replay_record(&mut authority, &mut store, &mut tip, &mut unused, &mut size);
+        if status != 0 {
+            return status;
+        }
+        receipt(&tip);
+        let fetched = capture_if_selected(
+            &tip,
+            pins(&authority, network),
+            capture_from,
+            chain_discriminant,
+            origins,
+            0,
+        );
+        if fetched != 0 {
+            return fetched;
+        }
+    }
+    0
+}
+
+fn replay(authority: &mut Authority, store: &mut Store, tip: &mut Tip, through: u64) -> u8
+    uses io
+{
+    let status = replay_cuts(&mut authority, &mut store, &mut tip, through, 0, [0u8; 32], 0, 0);
+    status
+}
+
+fn capture_if_selected(
+    tip: &Tip,
+    binding: Pins,
+    capture_from: u64,
+    chain_discriminant: u32,
+    origins: usize,
+    preferred: usize,
+) -> u8
+    uses io
+{
+    if capture_from == 0 || tip.height < capture_from {
+        return 0;
+    }
+    // Sumeragi can publish its QC before Torii has the World at that cut.
+    let mut attempt: usize = 0;
+    let mut delay: u32 = 250;
+    while attempt < 8
+        decreases 8 - attempt
+    {
+        // Only a different source of the exact same authenticated cut can advance this reader.
+        let count = if origins == 0 { 1usize } else { origins };
+        let mut tried: usize = 0;
+        let mut slot = preferred;
+        while tried < count
+            decreases count - tried
+        {
+            let origin = peer_set::origin_arg(slot, true);
+            let status = fetch_evidence(&tip, binding, true, chain_discriminant, false, origin);
+            if status != 19 {
+                return status;
+            }
+            slot = peer_set::next(slot, count);
+            tried += 1;
+        }
+        if attempt == 7 {
+            return 19;
+        }
+        let slept = os_sleep_ms(delay);
+        if slept != 0 {
+            // A local evidence timer failure must not be mistaken for a closed P2P session.
+            return 12;
+        }
+        if delay < 2000 {
+            delay *= 2;
+        }
+        attempt += 1;
+    }
+    19
+}
+
+// Public proof originals are addressed by height inside the supplied directory.
+// A zero height denotes a literal filename with no numeric prefix.
+
+#[test]
+fn evidence_paths_preserve_height_and_bounds() {
+    let mut path = [0u8; 36];
+    path[0] = 47;
+    path[1] = 120;
+    let wire = b".wire";
+    let end = evidence_path(&mut path, 2, 109, &wire);
+    let expected = b"/x/109.wire";
+    let matches = operator_json::same(&path, Span { start: 0, end: expected.len() }, &expected);
+    assert end == Some(11usize) && matches;
+    let mut short = [47u8; 3];
+    let no = evidence_path(&mut short, 1, 99, &wire);
+    assert no == None;
+}
+
+fn evidence_file(height: u64, suffix: &[u8], data: &mut [u8]) -> Option<usize>
+    uses io
+{
+    evidence_io::read_named(6, height, &suffix, &mut data)
+}
+
+fn acquire_original(
+    dir_arg: usize,
+    directory: i64,
+    address: &[u8],
+    len: usize,
+    reader: &auth_get::Reader,
+    tip: &Tip,
+    block: bool,
+    binding: Pins,
+    root: [u8; 32],
+    data: &mut [u8],
+) -> Option<[u8; 32]>
+    uses io
+{
+    let mut name = [0u8; 1024];
+    let wire = b".wire";
+    let world = b".world.nrt";
+    let length = if block {
+        named_input(dir_arg, tip.height, &wire, &mut name)
+    } else {
+        named_input(dir_arg, tip.height, &world, &mut name)
+    };
+    let n = match length {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fd = os_open(&name, n, 0);
+    let mut cached = false;
+    let loaded = if fd >= 0 {
+        cached = true;
+        let v = read_file(fd, &mut data);
+        let closed = os_close(fd);
+        if closed != 0 {
+            return None;
+        }
+        v
+    } else {
+        if fd != -2 {
+            return None;
+        }
+        if block {
+            ledger_read::block(&address, len, &reader, tip.height, &mut data)
+        } else {
+            custody_read::fetch_world(
+                dir_arg,
+                directory,
+                &address,
+                len,
+                &reader,
+                &tip,
+                &mut data,
+                &mut scratch_bytes(1048576),
+            )
+        }
+    };
+    let size = match loaded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let checked = if block {
+        if !cut_wire::matches(&data, size, &tip, binding) {
+            return None;
+        }
+        match certified_outputs::world_root(&data, size, tip.height, &tip.result_hash) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        }
+    } else {
+        // A fresh World has already been checked against this same certified result by fetch.
+        if cached {
+            let no_claims = [0u8; 0];
+            let verified = world_snapshot::verify(
+                &data,
+                size,
+                asset_rows::baseline_schema(),
+                root,
+                &no_claims,
+                0,
+            );
+            if !verified {
+                return None;
+            }
+        }
+        root
+    };
+    if !cached && !publish_evidence(dir_arg, directory, &name, n, &data, size) {
+        return None;
+    }
+    Some(checked)
+}
+
+fn read_fee_holdings(
+    address: &[u8],
+    len: usize,
+    reader: &auth_get::Reader,
+    ledger: &transfer_effects::Ledger,
+    out: &mut [u8],
+) -> Option<usize>
+    uses io
+{
+    if out.len() < 2 || ledger.accounts == 0 {
+        return None;
+    }
+    out[0] = 91;
+    let mut at: usize = 1;
+    let mut i: usize = 0;
+    while i < ledger.accounts
+        decreases ledger.accounts - i
+    {
+        if i > 0 {
+            if at >= out.len() {
+                return None;
+            }
+            out[at] = 44;
+            at += 1;
+        }
+        let key = transfer_effects::key_at(&ledger, i);
+        let got = if ledger.definition == ledger.fees.asset {
+            let existing = transfer_effects::selected_balance(&ledger, i);
+            match existing {
+                Some(q) => Some(holding_read::Balance { present: true, amount: q }),
+                None => Some(holding_read::Balance { present: false, amount: quantity::zero() }),
+            }
+        } else {
+            let fetched = holding_read::balance(&address, len, &reader, key, ledger.fees.asset);
+            fetched
+        };
+        let balance = match got {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let next = transfer_effects::write_holding(&mut out, at, balance.present, balance.amount);
+        at = match next {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        i += 1;
+    }
+    if at >= out.len() {
+        return None;
+    }
+    out[at] = 93;
+    Some(at + 1)
+}
+
+fn opening_original(
+    dir_arg: usize,
+    directory: i64,
+    address: &[u8],
+    len: usize,
+    reader: &auth_get::Reader,
+    kind: Original,
+    root: [u8; 32],
+    ledger: &mut transfer_effects::Ledger,
+    world: &[u8],
+    world_size: usize,
+    raw: &mut [u8],
+) -> bool
+    uses io
+{
+    let mut name = [0u8; 1024];
+    let end = match kind {
+        Original::AssetDefinition => {
+            let leaf = b"definition.bare";
+            named_input(dir_arg, 0, &leaf, &mut name)
+        }
+        Original::Parameters => {
+            let leaf = b"parameters.bare";
+            named_input(dir_arg, 0, &leaf, &mut name)
+        }
+        Original::FeeDefinition => {
+            let leaf = b"fee-definition.bare";
+            named_input(dir_arg, 0, &leaf, &mut name)
+        }
+        Original::FeeHoldings => {
+            let leaf = b"fee-holdings.json";
+            named_input(dir_arg, 0, &leaf, &mut name)
+        }
+    };
+    let n = match end {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let fd = os_open(&name, n, 0);
+    let cached = fd >= 0;
+    let fetched = if cached {
+        let used = read_file(fd, &mut raw);
+        let closed = os_close(fd);
+        if closed != 0 {
+            return false;
+        }
+        used
+    } else {
+        if fd != -2 {
+            return false;
+        }
+        match kind {
+            Original::Parameters => ledger_read::parameters(&address, len, &reader, &mut raw),
+            Original::AssetDefinition => ledger_read::definition(
+                &address,
+                len,
+                &reader,
+                &ledger.definition,
+                &mut raw,
+            ),
+            Original::FeeDefinition => {
+                if ledger.definition == ledger.fees.asset {
+                    let leaf = b"definition.bare";
+                    let mut original = [0u8; 1024];
+                    let path = named_input(dir_arg, 0, &leaf, &mut original);
+                    let end = match path {
+                        Some(v) => v,
+                        None => {
+                            return false;
+                        }
+                    };
+                    let input = os_open(&original, end, 0);
+                    if input < 0 {
+                        return false;
+                    }
+                    let loaded = read_file(input, &mut raw);
+                    let closed = os_close(input);
+                    if closed != 0 {
+                        return false;
+                    }
+                    loaded
+                } else {
+                    let fetched = ledger_read::definition(
+                        &address,
+                        len,
+                        &reader,
+                        &ledger.fees.asset,
+                        &mut raw,
+                    );
+                    fetched
+                }
+            },
+            Original::FeeHoldings => read_fee_holdings(&address, len, &reader, &ledger, &mut raw),
+        }
+    };
+    let used = match fetched {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let bound = match kind {
+        Original::Parameters => transfer_effects::bind_parameters(&mut ledger, &raw, used),
+        Original::AssetDefinition => transfer_effects::bind_definition(&mut ledger, &raw, used),
+        Original::FeeDefinition => transfer_effects::bind_fee_definition(&mut ledger, &raw, used),
+        Original::FeeHoldings => transfer_effects::bind_fee_holdings(&mut ledger, &raw, used),
+    };
+    if !bound {
+        return false;
+    }
+    let proven = transfer_effects::opening_original_proven(&ledger, &world, world_size, root, kind);
+    if !proven {
+        return false;
+    }
+    cached || publish_evidence(dir_arg, directory, &name, n, &raw, used)
+}
+
+fn opening_originals(
+    dir_arg: usize,
+    directory: i64,
+    address: &[u8],
+    len: usize,
+    reader: &auth_get::Reader,
+    root: [u8; 32],
+    ledger: &mut transfer_effects::Ledger,
+    world: &[u8],
+    size: usize,
+    raw: &mut [u8],
+) -> bool
+    uses io
+{
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let kind = match i {
+            0 => Original::AssetDefinition,
+            1 => Original::Parameters,
+            2 => Original::FeeDefinition,
+            _ => Original::FeeHoldings,
+        };
+        let checked = opening_original(
+            dir_arg,
+            directory,
+            &address,
+            len,
+            &reader,
+            kind,
+            root,
+            &mut ledger,
+            &world,
+            size,
+            &mut raw,
+        );
+        if !checked {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn acquire_opening(
+    dir_arg: usize,
+    directory: i64,
+    address: &[u8],
+    len: usize,
+    reader: &auth_get::Reader,
+    tip: &Tip,
+    root: [u8; 32],
+    chain_discriminant: u32,
+    world: &mut [u8],
+) -> bool
+    uses io
+{
+    let arg = if dir_arg == 8 { 11usize } else { 8usize };
+    let mut argument = [0u8; 1024];
+    let named = os_arg(arg, &mut argument);
+    if named == -2 || (dir_arg == 8 && named == 1 && argument[0] == 45) {
+        return true;
+    }
+    if named <= 0 {
+        return false;
+    }
+    let mut input = [0u8; 65535];
+    let source = file_arg(arg, 0, &mut input);
+    let used = match source {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut ledger = match transfer_effects::opening(&input, used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if dir_arg == 8 {
+        let first = height_arg(10);
+        if first != Some(ledger.parent_height) {
+            return false;
+        }
+        if tip.height > ledger.parent_height && !ledger.capture_permissions {
+            return true;
+        }
+    }
+    if ledger.parent_height > tip.height
+        || (ledger.parent_height != tip.height && dir_arg != 8)
+        || (ledger.parent_height == tip.height
+            && (ledger.parent_hash != tip.hash || ledger.parent_result != tip.result_hash)) {
+        return false;
+    }
+    ledger.chain_discriminant = chain_discriminant;
+    let mut world_name = [0u8; 1024];
+    let suffix = b".world.nrt";
+    let length = named_input(dir_arg, tip.height, &suffix, &mut world_name);
+    let n = match length {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let fd = os_open(&world_name, n, 0);
+    if fd < 0 {
+        return false;
+    }
+    let read = read_file(fd, &mut world);
+    let closed = os_close(fd);
+    let size = match read {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if closed != 0 {
+        return false;
+    }
+    if ledger.capture_permissions {
+        let delegated = delegated_supply::acquire(
+            dir_arg,
+            directory,
+            tip.height,
+            &address,
+            len,
+            &reader,
+            &world,
+            size,
+            root,
+            &ledger.keys,
+            ledger.accounts,
+        );
+        if !delegated {
+            return false;
+        }
+        if tip.height > ledger.parent_height {
+            return true;
+        }
+    }
+    let checked = opening_originals(
+        dir_arg,
+        directory,
+        &address,
+        len,
+        &reader,
+        root,
+        &mut ledger,
+        &world,
+        size,
+        &mut scratch_bytes(67108864),
+    );
+    checked
+}
+
+fn acquire_cut(
+    dir_arg: usize,
+    directory: i64,
+    address: &[u8],
+    len: usize,
+    reader: &auth_get::Reader,
+    tip: &Tip,
+    binding: Pins,
+    chain_discriminant: u32,
+    data: &mut [u8],
+) -> u8
+    uses io
+{
+    let wire = acquire_original(
+        dir_arg,
+        directory,
+        &address,
+        len,
+        &reader,
+        &tip,
+        true,
+        binding,
+        [0u8; 32],
+        &mut data,
+    );
+    let root = match wire {
+        Some(v) => v,
+        None => {
+            print_str("executed block unavailable or inconsistent");
+            println();
+            return 19;
+        }
+    };
+    let got = acquire_original(
+        dir_arg,
+        directory,
+        &address,
+        len,
+        &reader,
+        &tip,
+        false,
+        binding,
+        root,
+        &mut data,
+    );
+    if got != Some(root) {
+        print_str("certified World unavailable or inconsistent at height ");
+        print_uint(tip.height);
+        println();
+        return 19;
+    }
+    let opened = acquire_opening(
+        dir_arg,
+        directory,
+        &address,
+        len,
+        &reader,
+        &tip,
+        root,
+        chain_discriminant,
+        &mut data,
+    );
+    if !opened {
+        print_str("opening definition, balances or parameters unavailable or inconsistent");
+        println();
+        return 19;
+    }
+    print_str("evidence ");
+    print_uint(tip.height);
+    println();
+    0
+}
+
+fn fetch_evidence(
+    tip: &Tip,
+    binding: Pins,
+    following: bool,
+    chain_discriminant: u32,
+    lookup: bool,
+    origin_arg: usize,
+) -> u8
+    uses io
+{
+    let mut address = [0u8; 512];
+    let dir_arg = if following { 8usize } else { 5usize };
+    let key_arg = if following { 9usize } else { 7usize };
+    let size = os_arg(origin_arg, &mut address);
+    let mut path = [0u8; 1024];
+    let dir_len = os_arg(dir_arg, &mut path);
+    if size <= 0 || dir_len <= 0 {
+        return 64;
+    }
+    let directory = os_open(&path, dir_len as usize, 2);
+    if directory < 0 {
+        return 12;
+    }
+    let suffix = b".evidence.lock";
+    let named = evidence_path(&mut path, dir_len as usize, 0, &suffix);
+    let lock = match named {
+        Some(v) => os_open(&path, v, 3),
+        None => -1i64,
+    };
+    if lock < 0 {
+        let closed = os_close(directory);
+        return 12;
+    }
+    let mut reader = auth_get::Reader {
+        network: binding.network,
+        seed: [0u8; 32],
+        account: [0u8; 256],
+        account_len: 0,
+    };
+    let ready = auth_get::load_reader(key_arg, &mut reader);
+    let status = if ready {
+        if lookup {
+            let root = acquire_original(
+                dir_arg,
+                directory,
+                &address,
+                size as usize,
+                &reader,
+                &tip,
+                true,
+                binding,
+                [0u8; 32],
+                &mut scratch_bytes(67108864),
+            );
+            match root {
+                Some(digest) => keyed_read::fetch(
+                    directory,
+                    &address,
+                    size as usize,
+                    &reader,
+                    tip.height,
+                    binding.original,
+                    digest,
+                ),
+                None => 19u8,
+            }
+        } else {
+            acquire_cut(
+                dir_arg,
+                directory,
+                &address,
+                size as usize,
+                &reader,
+                &tip,
+                binding,
+                chain_discriminant,
+                &mut scratch_bytes(67108864),
+            )
+        }
+    } else {
+        13u8
+    };
+    let wiped = zeroize::bytes(&mut reader.seed);
+    let closed_lock = os_close(lock);
+    let closed_dir = os_close(directory);
+    if wiped != 0 || closed_lock != 0 || closed_dir != 0 {
+        return 12;
+    }
+    status
+}
+
+fn opening_proven(
+    ledger: &mut transfer_effects::Ledger,
+    tip: &Tip,
+    binding: Pins,
+    evidence: &mut [u8],
+    fee_definition: &[u8],
+    fee_size: usize,
+) -> bool
+    uses io
+{
+    let file = b"definition.bare";
+    let loaded = evidence_file(0, &file, &mut evidence);
+    let n = match loaded {
+        Some(n) => n,
+        None => {
+            return false;
+        }
+    };
+    let bound = transfer_effects::bind_definition(&mut ledger, &evidence, n);
+    if !bound {
+        return false;
+    }
+    let parameters = b"parameters.bare";
+    let loaded_params = evidence_file(0, &parameters, &mut evidence);
+    let param_size = match loaded_params {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let bound_params = transfer_effects::bind_parameters(&mut ledger, &evidence, param_size);
+    if !bound_params {
+        return false;
+    }
+    let supply = transfer_effects::bind_fee_definition(&mut ledger, &fee_definition, fee_size);
+    if !supply {
+        return false;
+    }
+    let holdings = b"fee-holdings.json";
+    let loaded_fees = evidence_file(0, &holdings, &mut evidence);
+    let funds_size = match loaded_fees {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let funds = transfer_effects::bind_fee_holdings(&mut ledger, &evidence, funds_size);
+    if !funds {
+        return false;
+    }
+    let wire = b".wire";
+    let loaded = evidence_file(tip.height, &wire, &mut evidence);
+    let n = match loaded {
+        Some(n) => n,
+        None => {
+            return false;
+        }
+    };
+    if !cut_wire::matches(&evidence, n, &tip, binding) {
+        return false;
+    }
+    let root = match certified_outputs::world_root(&evidence, n, tip.height, &tip.result_hash) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let world = b".world.nrt";
+    let loaded = evidence_file(tip.height, &world, &mut evidence);
+    let n = match loaded {
+        Some(n) => n,
+        None => {
+            return false;
+        }
+    };
+    ledger.previous_root = root;
+    transfer_effects::balances_proven(&ledger, &evidence, n, root)
+}
+
+fn checked_transfers(
+    ledger: &mut transfer_effects::Ledger,
+    proposal: &[u8],
+    size: usize,
+    entry_root: [u8; 32],
+    binding: Pins,
+    tip: &Tip,
+    evidence: &mut [u8],
+    fee_definition: &[u8],
+    fee_size: usize,
+    outcomes: &mut [u8],
+) -> u8
+    uses io
+{
+    let wire = b".wire";
+    let loaded = evidence_file(tip.height, &wire, &mut evidence);
+    let n = match loaded {
+        Some(n) => n,
+        None => {
+            return 19;
+        }
+    };
+    if !cut_wire::matches(&evidence, n, &tip, binding) {
+        return 19;
+    }
+    let verified = certified_outputs::verify_transfer_receipts(
+        &evidence,
+        n,
+        tip.height,
+        &tip.result_hash,
+        &proposal,
+        size,
+        certified_outputs::TransferScope {
+            network: binding.network,
+            definition: ledger.definition,
+            chain: ledger.chain_discriminant,
+            accounts: ledger.accounts,
+            fees: ledger.fees,
+        },
+        &ledger.keys,
+        &mut outcomes,
+    );
+    let execution = match verified {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    if execution.input_root != entry_root {
+        return 19;
+    }
+    let world = b".world.nrt";
+    let loaded = evidence_file(tip.height, &world, &mut evidence);
+    let n = match loaded {
+        Some(n) => n,
+        None => {
+            return 19;
+        }
+    };
+    let valid = transfer_effects::execute(
+        &mut ledger,
+        &proposal,
+        size,
+        binding.network,
+        tip.height,
+        &outcomes,
+        execution.count,
+        &evidence,
+        n,
+        execution.world_root,
+        &fee_definition,
+        fee_size,
+    );
+    valid
+}
+
+fn transfer_range(
+    authority: &mut Authority,
+    store: &mut Store,
+    tip: &mut Tip,
+    through: u64,
+    network: [u8; 32],
+    ledger: &mut transfer_effects::Ledger,
+    proposal: &mut [u8],
+    evidence: &mut [u8],
+    fee_definition: &mut [u8],
+) -> u8
+    uses io
+{
+    let fee_name = b"fee-definition.bare";
+    let got = evidence_file(0, &fee_name, &mut fee_definition);
+    let fee_size = match got {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let valid = opening_proven(
+        &mut ledger,
+        &tip,
+        pins(&authority, network),
+        &mut evidence,
+        &fee_definition,
+        fee_size,
+    );
+    if !valid {
+        print_str("opening differs from the certified World or its evidence is unavailable");
+        println();
+        return 19;
+    }
+    while tip.height < through
+        decreases through - tip.height
+    {
+        let mut size = BodySize { value: 0, proposal: unknown_header() };
+        let status = replay_record(&mut authority, &mut store, &mut tip, &mut proposal, &mut size);
+        if status != 0 {
+            return status;
+        }
+        let checked = checked_transfers(
+            &mut ledger,
+            &proposal,
+            size.value,
+            size.proposal.entry_root,
+            pins(&authority, network),
+            &tip,
+            &mut evidence,
+            &fee_definition,
+            fee_size,
+            &mut scratch_bytes(131072),
+        );
+        if checked != 0 {
+            if checked == 18 {
+                print_str("unsupported transfer projection at height ");
+            } else {
+                print_str("missing or inconsistent execution evidence at height ");
+            }
+            print_uint(tip.height);
+            println();
+            return checked;
+        }
+        receipt(&tip);
+    }
+    0
+}
+
+fn transfers(
+    authority: &mut Authority,
+    store: &mut Store,
+    tip: &mut Tip,
+    input: &mut [u8],
+    network: [u8; 32],
+    chain_discriminant: u32,
+) -> u8
+    uses io
+{
+    let mut evidence_dir = [0u8; 1024];
+    let directory = os_arg(6, &mut evidence_dir);
+    if directory <= 0 {
+        return 64;
+    }
+    let through = match height_arg(4) {
+        Some(n) => n,
+        None => {
+            return 64;
+        }
+    };
+    let file = file_arg(5, 0, &mut input);
+    let used = match file {
+        Some(n) => n,
+        None => {
+            return 17;
+        }
+    };
+    let mut ledger = match transfer_effects::opening(&input, used) {
+        Some(v) => v,
+        None => {
+            return 17;
+        }
+    };
+    ledger.chain_discriminant = chain_discriminant;
+    if ledger.parent_height < tip.height
+        || ledger.parent_height < 2
+        || ledger.parent_height >= through
+        || through > store.last_height {
+        return 17;
+    }
+    let status = replay(&mut authority, &mut store, &mut tip, ledger.parent_height);
+    if status != 0 {
+        return status;
+    }
+    if tip.hash != ledger.parent_hash || tip.result_hash != ledger.parent_result {
+        print_str("opening balances name a different certified parent");
+        println();
+        return 17;
+    }
+    let outcome = transfer_range(
+        &mut authority,
+        &mut store,
+        &mut tip,
+        through,
+        network,
+        &mut ledger,
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(67108864),
+        &mut scratch_bytes(67108864),
+    );
+    outcome
+}
+
+fn outside_committee(key: &[u8; 48], anchor: &Anchor) -> bool {
+    let mut i: usize = 0;
+    while i < anchor.seats
+        decreases anchor.seats - i
+    {
+        let off = 6 + 50 * i;
+        let mut j: usize = 0;
+        let mut equal = true;
+        while j < 48
+            decreases 48 - j
+        {
+            if anchor.keys[off + j] != key[j] {
+                equal = false;
+            }
+            j += 1;
+        }
+        if equal {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn open_network(profile: &Profile) -> Option<Channel>
+    uses io
+{
+    let fd = os_connect(&profile.host, profile.host_len, profile.port, 30000);
+    if fd < 0 {
+        print_str("TCP connection failed");
+        println();
+        return None;
+    }
+    let alpn = b"iroha-p2p/1";
+    let tls = os_tls_connect(fd, &profile.host, profile.host_len, &alpn, alpn.len());
+    if tls != 0 {
+        print_str("TLS negotiation failed");
+        println();
+        let closed = os_close(fd);
+        return None;
+    }
+    let mut session = Session {
+        key: [0u8; 32],
+        session_binding: [0u8; 32],
+        transport_binding: [0u8; 32],
+    };
+    let authenticated = soranet_session::connect(fd, &profile.config, &mut session);
+    if !authenticated {
+        print_str("peer authentication failed");
+        println();
+        let closed = os_close(fd);
+        return None;
+    }
+    let channel = credit_session::open(
+        fd,
+        &session.key,
+        &session.session_binding,
+        &session.transport_binding,
+        &profile.config.network,
+        &profile.config.local,
+        &profile.config.peer,
+    );
+    match channel {
+        Some(c) => Some(c),
+        None => {
+            print_str("receive-credit negotiation failed");
+            println();
+            let closed = os_close(fd);
+            None
+        }
+    }
+}
+
+fn synchronize(
+    authority: &mut Authority,
+    root: &checkpoint::Root,
+    store: &mut Store,
+    tip: &mut Tip,
+    through: u64,
+    profile: &Profile,
+    exchange: &mut Exchange,
+    capture_from: u64,
+    origins: usize,
+    slot: usize,
+) -> u8
+    uses io
+{
+    while tip.height < through
+        decreases through - tip.height
+    {
+        let candidate = observer_store::begin_record(&mut store);
+        let record = match candidate {
+            Some(v) => v,
+            None => {
+                return 12;
+            }
+        };
+        exchange.record = record;
+        if origins > 1 {
+            exchange.sources.cache = observer_store::row_cache(&store);
+            exchange.sources.declared = true;
+            let marked = observer_store::begin_sources(&mut exchange.record);
+            if !marked {
+                let closed = observer_store::discard(&mut store, &mut exchange.record);
+                return 12;
+            }
+        }
+        let mut anchor = authority.active;
+        let authority_status = next_anchor(&mut exchange, &mut anchor, &tip, authority.original);
+        if authority_status != 0 || !outside_committee(&profile.config.local, &anchor) {
+            let closed = observer_store::discard(&mut store, &mut exchange.record);
+            if authority_status != 0 {
+                return authority_status;
+            }
+            return 13;
+        }
+        let mut body = [0u8; 0];
+        let mut size = BodySize { value: 0, proposal: unknown_header() };
+        let mut next = Tip { height: tip.height, hash: tip.hash, result_hash: tip.result_hash };
+        let status = verify(&mut exchange, &anchor, &mut next, &mut body, &mut size, false);
+        if status != 0 {
+            let discarded = observer_store::discard(&mut store, &mut exchange.record);
+            return status;
+        }
+        if !wire_parent(authority.original, size.proposal) {
+            let closed = observer_store::discard(&mut store, &mut exchange.record);
+            return 10;
+        }
+        let saved = observer_store::commit(&mut store, &mut exchange.record, size.value);
+        if !saved {
+            let discarded = observer_store::discard(&mut store, &mut exchange.record);
+            return 12;
+        }
+        if observer_store::cached(&exchange.sources.cache) {
+            let released = observer_store::release_rows(&store, next.height, exchange.sources.count);
+            if !released {
+                return 12;
+            }
+        }
+        authority.active = anchor;
+        authority.original = size.proposal;
+        tip.height = next.height;
+        tip.hash = next.hash;
+        tip.result_hash = next.result_hash;
+        receipt(&tip);
+        let fetched = capture_if_selected(
+            &tip,
+            pins(&authority, root.network),
+            capture_from,
+            root.chain_discriminant,
+            origins,
+            slot,
+        );
+        if fetched != 0 {
+            return fetched;
+        }
+    }
+    0
+}
+
+fn height_arg(index: usize) -> Option<u64>
+    uses io
+{
+    target_arg(index, false)
+}
+
+fn target_arg(index: usize, follow: bool) -> Option<u64>
+    uses io
+{
+    let mut buf = [0u8; 20];
+    let size = os_arg(index, &mut buf);
+    if size <= 0 {
+        return None;
+    }
+    parse_target(&buf, size as usize, follow)
+}
+
+fn parse_target(buf: &[u8], size: usize, follow: bool) -> Option<u64> {
+    if size > buf.len() {
+        return None;
+    }
+    let keyword = b"forever";
+    if follow
+        && size == keyword.len()
+        && operator_json::same(&buf, Span { start: 0, end: size }, &keyword) {
+        return Some(u64::MAX);
+    }
+    let mut n: u64 = 0;
+    let mut i: usize = 0;
+    while i < size
+        decreases (size) - i
+    {
+        if buf[i] < 48 || buf[i] > 57 {
+            return None;
+        }
+        let d = (buf[i] - 48) as u64;
+        if n > (u64::MAX - d) / 10 {
+            return None;
+        }
+        n = n * 10 + d;
+        i += 1;
+    }
+    if n == 0 {
+        return None;
+    }
+    Some(n)
+}
+
+fn run_connection(
+    authority: &mut Authority,
+    root: &checkpoint::Root,
+    store: &mut Store,
+    tip: &mut Tip,
+    through: u64,
+    profile: &Profile,
+    peers: &peer_set::Peers,
+    slot: usize,
+    capture_from: u64,
+) -> u8
+    uses io
+{
+    let channel = match open_network(&profile) {
+        Some(c) => c,
+        None => {
+            return 14;
+        }
+    };
+    let mut exchange = Exchange {
+        origin_arg: peer_set::origin_arg(slot, peers.evidence),
+        mode: 2,
+        record: observer_store::inactive_record(),
+        channel: channel,
+        instance: root.instance,
+        local: profile.config.local,
+        remote: profile.config.peer,
+        expected: 0,
+        previous_rows: acquisition::no_remaining(),
+        sources: row_pool::empty(),
+    };
+    exchange.sources.anchor = row_pool::checkpoint(&root);
+    exchange.sources.allowed = peers.keys;
+    exchange.sources.seats = peers.count;
+    let status = synchronize(
+        &mut authority,
+        &root,
+        &mut store,
+        &mut tip,
+        through,
+        &profile,
+        &mut exchange,
+        capture_from,
+        peers.count,
+        slot,
+    );
+    let closed = credit_session::close(&mut exchange.channel);
+    if !closed && status == 0 {
+        return 14;
+    }
+    status
+}
+
+fn connect_and_sync(
+    authority: &mut Authority,
+    root: &checkpoint::Root,
+    store: &mut Store,
+    tip: &mut Tip,
+    follow: bool,
+    multiple: bool,
+    peers: &mut peer_set::Peers,
+    capture_from: u64,
+) -> u8
+    uses io
+{
+    let origin = boundary_read::configured(7);
+    if origin == 2 {
+        return 64;
+    }
+    let through = match target_arg(4, follow) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    if through < root.tip.height {
+        return 64;
+    }
+    if through <= tip.height {
+        return 0;
+    }
+    if peers.count == 0 {
+        let loaded = peer_set::load(&mut peers, root.network, multiple, capture_from != 0);
+        if !loaded {
+            return 13;
+        }
+    }
+    let mut secret = [0u8; 32];
+    let size = file_arg(6, 4, &mut secret);
+    let status = if size == Some(32) {
+        follow_target(
+            &mut authority,
+            &root,
+            &mut store,
+            &mut tip,
+            through,
+            &peers,
+            &secret,
+            follow,
+            capture_from,
+        )
+    } else {
+        13u8
+    };
+    let wiped = zeroize::bytes(&mut secret);
+    if wiped != 0 {
+        return 13;
+    }
+    status
+}
+
+fn connection_result(follow: bool, status: u8, at_target: bool) -> Option<u8> {
+    // The last receipt is durable before the credit session is closed.
+    if follow && at_target && status == 14 {
+        return Some(0);
+    }
+    if follow && (status == 2 || status == 11 || status == 14 || status == 16) {
+        return None;
+    }
+    Some(status)
+}
+
+fn follow_target(
+    authority: &mut Authority,
+    root: &checkpoint::Root,
+    store: &mut Store,
+    tip: &mut Tip,
+    through: u64,
+    peers: &peer_set::Peers,
+    secret: &[u8; 32],
+    follow: bool,
+    capture_from: u64,
+) -> u8
+    uses io
+{
+    let mut attempts: u64 = 0;
+    let mut delay: u32 = 250;
+    let mut slot: usize = 0;
+    while attempts < u64::MAX
+        decreases u64::MAX - attempts
+    {
+        let height = tip.height;
+        let mut profile = peer_profile::empty();
+        let parsed = peer_set::profile(&peers, slot, &mut profile);
+        if !parsed {
+            return 13;
+        }
+        profile.config.secret = secret;
+        let status = run_connection(
+            &mut authority,
+            &root,
+            &mut store,
+            &mut tip,
+            through,
+            &profile,
+            &peers,
+            slot,
+            capture_from,
+        );
+        let wiped = zeroize::bytes(&mut profile.config.secret);
+        if wiped != 0 {
+            return 13;
+        }
+        match connection_result(follow, status, tip.height == through) {
+            Some(outcome) => {
+                return outcome;
+            }
+            None => {}
+        }
+        if tip.height != height {
+            delay = 250;
+        }
+        slot = peer_set::next(slot, peers.count);
+        if slot == 0 {
+            let slept = os_sleep_ms(delay);
+            if slept != 0 {
+                return 14;
+            }
+            if delay < 8000 {
+                delay *= 2;
+            }
+        }
+        attempts += 1;
+    }
+    14
+}
+
+fn wire_origin_arg(slot: usize) -> usize {
+    if slot == 0 { 4 } else { 6 + slot }
+}
+
+#[test]
+fn reader_seed_and_target_are_outside_the_origin_list() {
+    let first = wire_origin_arg(0);
+    let second = wire_origin_arg(1);
+    let last = wire_origin_arg(30);
+    assert first == 4 && second == 7 && last == 36;
+}
+
+fn wire_origins() -> usize uses io {
+    let mut origin = [0u8; 512];
+    let mut count: usize = 0;
+    while count < 31 decreases 31 - count {
+        let used = os_arg(wire_origin_arg(count), &mut origin);
+        if used == -2 { return count; }
+        if used <= 0 || !torii_http::valid_origin(&origin, used as usize) { return 0; }
+        count += 1;
+    }
+    let extra = os_arg(wire_origin_arg(count), &mut origin);
+    if extra == -2 { count } else { 0 }
+}
+
+fn follow_wires(root: &mut checkpoint::Root, authority: &mut checkpoint::Anchor, through: u64,
+    directory: i64, sources: usize, reader: &auth_get::Reader, stream: &mut torii_http::BlockStream,
+    wire: &mut [u8], preimage: &mut [u8]) -> u8 uses io {
+    let mut attempt: u64 = 0;
+    let mut address = [0u8; 512];
+    let mut slot: usize = 0;
+    let mut failed: usize = 0;
+    let mut delay: u32 = 250;
+    while root.tip.height < through && attempt < u64::MAX decreases u64::MAX - attempt {
+        let length = os_arg(wire_origin_arg(slot), &mut address);
+        if length <= 0 { return 64; }
+        let status = wire_archive::fetch(&mut root, &mut authority, directory,
+            &address, length as usize, &reader, &mut stream, &mut wire, &mut preimage);
+        if status == 0 {
+            receipt(&root.tip);
+            failed = 0;
+            delay = 250;
+        } else {
+            if status != 14 { return status; }
+            slot = peer_set::next(slot, sources);
+            failed += 1;
+            if failed == sources {
+                let slept = os_sleep_ms(delay);
+                if slept != 0 { return 14; }
+                if delay < 2000 { delay *= 2; }
+                failed = 0;
+            }
+        }
+        attempt += 1;
+    }
+    if root.tip.height == through { 0 } else { 14 }
+}
+
+fn online_wires(root: &mut checkpoint::Root, authority: &mut checkpoint::Anchor,
+    height: u64, wire: &mut [u8], preimage: &mut [u8]) -> u8 uses io {
+    let sources = wire_origins();
+    if sources == 0 { return 64; }
+    let mut path = [0u8; 1024];
+    let dir_len = os_arg(3, &mut path);
+    if dir_len <= 0 { return 64; }
+    let dir = os_open(&path, dir_len as usize, 2);
+    if dir < 0 { return 12; }
+    let suffix = b".evidence.lock";
+    let named = evidence_path(&mut path, dir_len as usize, 0, &suffix);
+    let lock = match named { Some(v) => os_open(&path, v, 3), None => -1i64 };
+    if lock < 0 {
+        let closed = os_close(dir);
+        return 12;
+    }
+    let mut reader = auth_get::Reader {
+        network: root.network, seed: [0u8; 32], account: [0u8; 256], account_len: 0,
+    };
+    let ready = auth_get::load_reader(5, &mut reader);
+    let mut stream = torii_http::idle_stream();
+    let status = if ready {
+        let outcome = follow_wires(&mut root, &mut authority, height, dir,
+            sources, &reader, &mut stream, &mut wire, &mut preimage);
+        outcome
+    } else { 13u8 };
+    let disconnected = torii_http::close_blocks(&mut stream);
+    let wiped = zeroize::bytes(&mut reader.seed);
+    let unlocked = os_close(lock);
+    let closed = os_close(dir);
+    if wiped != 0 || unlocked != 0 || closed != 0 || !disconnected { return 12; }
+    status
+}
+
+enum WireMode { Live, Replay, Checkpoint }
+
+fn run_wires(mode: WireMode, wire: &mut [u8], preimage: &mut [u8]) -> u8 uses io {
+    let online = mode == WireMode::Live;
+    let index = if online { 6usize } else { 4usize };
+    let mut extra = [0u8; 1];
+    let limit = if mode == WireMode::Checkpoint { 7usize } else { index + 1 };
+    if !online {
+        let surplus = os_arg(limit, &mut extra);
+        if surplus != -2 { return 64; }
+    }
+    if mode == WireMode::Checkpoint {
+        let mut out = [0u8; 1024];
+        let size = os_arg(5, &mut out);
+        if size <= 0 { return 64; }
+    }
+    let target = target_arg(index, online);
+    let height = match target { Some(v) => v, None => { return 64; } };
+    let mut config = [0u8; 65535];
+    let loaded = file_arg(2, 0, &mut config);
+    let n = match loaded { Some(v) => v, None => { return 1; } };
+    let mut root = match checkpoint::root(&config, n) { Some(v) => v, None => { return 1; } };
+    if height <= root.tip.height || (!online && height == u64::MAX) || root.network == [0u8; 32] { return 17; }
+    let mut authority = match checkpoint::successor(&config, &root, &root.tip) {
+        Some(v) => v, None => { return 1; }
+    };
+    if online {
+        let status = online_wires(&mut root, &mut authority, height, &mut wire, &mut preimage);
+        return status;
+    }
+    while root.tip.height < height decreases height - root.tip.height {
+        let world = wire_archive::step(&mut root, &mut authority, &mut wire, &mut preimage);
+        if world == None { return 19; }
+        receipt(&root.tip);
+    }
+    if mode == WireMode::Checkpoint {
+        let published = checkpoint_export::publish(&root, &config, &root.tip, &root.iroha_block_hash, &authority);
+        if !published { return 12; }
+    }
+    0
+}
+
+fn main() -> u8
+    uses io
+{
+    let mut mode = [0u8; 24];
+    let n = os_arg(1, &mut mode);
+    let cut = b"checkpoint-wire";
+    if n == cut.len() as i64 && operator_json::same(&mode, Span { start: 0, end: cut.len() }, &cut) {
+        let status = run_wires(WireMode::Checkpoint, &mut scratch_bytes(33554432), &mut scratch_bytes(16777216));
+        return status;
+    }
+    let follower = b"follow-wire";
+    if n == follower.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: follower.len() }, &follower) {
+        let checked = run_wires(WireMode::Live, &mut scratch_bytes(33554442), &mut scratch_bytes(16777216));
+        return checked;
+    }
+    let archive = b"replay-wire";
+    if n == archive.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: archive.len() }, &archive) {
+        let checked = run_wires(WireMode::Replay, &mut scratch_bytes(33554432), &mut scratch_bytes(16777216));
+        return checked;
+    }
+    let chain = b"contract-chain-id";
+    if n == chain.len() as i64 && operator_json::same(&mode, Span { start: 0, end: chain.len() }, &chain) {
+        let checked = contract_context::run(ContractReceipt::ChainId, &mut scratch_bytes(33554432), &mut scratch_bytes(33554432), &mut scratch_bytes(16777216));
+        return checked;
+    }
+    let identity = b"contract-identity";
+    if n == identity.len() as i64 && operator_json::same(&mode, Span { start: 0, end: identity.len() }, &identity) {
+        let checked = contract_context::run(ContractReceipt::Identity, &mut scratch_bytes(33554432), &mut scratch_bytes(33554432), &mut scratch_bytes(16777216));
+        return checked;
+    }
+    let boolean = b"contract-boolean";
+    if n == boolean.len() as i64 && operator_json::same(&mode, Span { start: 0, end: boolean.len() }, &boolean) {
+        let checked = contract_context::run(ContractReceipt::Boolean, &mut scratch_bytes(33554432), &mut scratch_bytes(33554432), &mut scratch_bytes(16777216));
+        return checked;
+    }
+    let caller = b"contract-authority";
+    if n == caller.len() as i64 && operator_json::same(&mode, Span { start: 0, end: caller.len() }, &caller) {
+        let checked = contract_context::run(ContractReceipt::Authority, &mut scratch_bytes(33554432), &mut scratch_bytes(33554432), &mut scratch_bytes(16777216));
+        return checked;
+    }
+    let contract = b"contract-context";
+    if n == contract.len() as i64 && operator_json::same(&mode, Span { start: 0, end: contract.len() }, &contract) {
+        let checked = contract_context::run(ContractReceipt::Clock, &mut scratch_bytes(33554432), &mut scratch_bytes(33554432), &mut scratch_bytes(16777216));
+        return checked;
+    }
+    let retained = b"proof-receipt";
+    if n == retained.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: retained.len() }, &retained) {
+        let checked = proof_receipt::run(&mut scratch_bytes(33554432), &mut scratch_bytes(33554432),
+            &mut scratch_bytes(16777216));
+        return checked;
+    }
+    let verify = b"verify-confidential";
+    if n == verify.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: verify.len() }, &verify) {
+        let outcome = proof_check::run(&mut scratch_bytes(8388608), &mut scratch_bytes(65536));
+        return outcome;
+    }
+    let profile = b"peer-profile";
+    if n == profile.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: profile.len() }, &profile) {
+        let built = profile_command::run(&mut scratch_bytes(8388608));
+        return built;
+    }
+    let create = b"genesis-anchor";
+    if n == create.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: create.len() }, &create) {
+        let made = genesis_check::create_anchor(&mut scratch_bytes(8388608));
+        return made;
+    }
+    let genesis = b"genesis-roster";
+    if n == genesis.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: genesis.len() }, &genesis) {
+        let checked = genesis_check::run(&mut scratch_bytes(8388608));
+        return checked;
+    }
+    let export = b"keyed-directory";
+    if n == export.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: export.len() }, &export) {
+        let status = schema_directory::export();
+        return status;
+    }
+    if n == -2 {
+        return worker();
+    }
+    let sync = n == 4 && mode[0] == 115 && mode[1] == 121 && mode[2] == 110 && mode[3] == 99;
+    let follow = n == 6
+        && mode[0] == 102
+        && mode[1] == 111
+        && mode[2] == 108
+        && mode[3] == 108
+        && mode[4] == 111
+        && mode[5] == 119;
+    let replay_only = n == 6
+        && mode[0] == 114
+        && mode[1] == 101
+        && mode[2] == 112
+        && mode[3] == 108
+        && mode[4] == 97
+        && mode[5] == 121;
+    let checkpoint_name = b"checkpoint-at";
+    let derive = n == checkpoint_name.len() as i64
+        && operator_json::same(
+            &mode,
+            Span { start: 0, end: checkpoint_name.len() },
+            &checkpoint_name,
+        );
+    let command = b"transfer-effects";
+    let effects = n == command.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: command.len() }, &command);
+    let fetch_command = b"fetch-evidence";
+    let fetch = n == fetch_command.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: fetch_command.len() }, &fetch_command);
+    let lookup_command = b"lookup-state";
+    let lookup = n == lookup_command.len() as i64
+        && operator_json::same(
+            &mode,
+            Span { start: 0, end: lookup_command.len() },
+            &lookup_command,
+        );
+    let live_command = b"follow-evidence";
+    let collect = n == live_command.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: live_command.len() }, &live_command);
+    let mut extra = [0u8; 1];
+    let end_arg = if derive { 7usize } else if lookup {
+        74usize
+    } else if collect {
+        72usize
+    } else {
+        if fetch {
+            9usize
+        } else {
+            if follow {
+                68usize
+            } else {
+                if sync { 8usize } else { if effects { 7usize } else { 4usize } }
+            }
+        }
+    };
+    let surplus = os_arg(end_arg, &mut extra);
+    if (!derive && !sync && !follow && !replay_only && !effects && !fetch && !collect && !lookup)
+        || surplus != -2 {
+        print_str(
+            "usage: iroha3_peer checkpoint-wire CHECKPOINT EVIDENCE_DIR HEIGHT OUTPUT_DIR [CHAIN_LABEL] | follow-wire CHECKPOINT EVIDENCE_DIR TORII_ORIGIN READER_SEED TARGET | replay-wire CHECKPOINT EVIDENCE_DIR HEIGHT | contract-identity CHECKPOINT EVIDENCE_DIR HEIGHT | contract-boolean CHECKPOINT EVIDENCE_DIR HEIGHT | contract-chain-id CHECKPOINT EVIDENCE_DIR HEIGHT | contract-authority CHECKPOINT EVIDENCE_DIR HEIGHT | contract-context CHECKPOINT EVIDENCE_DIR HEIGHT | proof-receipt CHECKPOINT EVIDENCE_DIR VESTA_PARAMS [HEIGHT] | verify-confidential RELATION PROOF_BACKEND ENVELOPE KEY_BACKEND COMPILED_KEY EXPECTED_COLUMN VESTA_PARAMS | peer-profile OBSERVER_TOML SIGNED_GENESIS GENESIS_SHA256 REMOTE_BLS_KEY_HEX POLICY_JSON OUTPUT_DIR | genesis-anchor SIGNED_GENESIS GENESIS_SHA256 GENESIS_RESULT OUTPUT_DIR CHAIN_LABEL GENESIS_ED25519_KEY_HEX [CHAIN_DISCRIMINANT] | genesis-roster CHECKPOINT SIGNED_GENESIS GENESIS_SHA256 [GENESIS_ED25519_KEY_HEX] | checkpoint-at CHECKPOINT HISTORY HEIGHT OUTPUT_DIR [CHAIN_LABEL] | keyed-directory SCHEMA_PIN_FILE BUNDLE OUTPUT_DIR | replay CHECKPOINT HISTORY | follow-evidence CHECKPOINT HISTORY HEIGHT_OR_FOREVER PROFILE PRIVATE_KEY TORII_ORIGIN EVIDENCE_DIR READER_SEED FROM [OPENING.json|- [PROFILE TORII_ORIGIN]...] | fetch-evidence CHECKPOINT HISTORY HEIGHT EVIDENCE_DIR TORII_ORIGIN READER_SEED [OPENING.json] | lookup-state CHECKPOINT HISTORY HEIGHT EVIDENCE_DIR TORII_ORIGIN READER_SEED SELECTION DIRECTORY TABLE KEY_FILE [TABLE KEY_FILE]... | transfer-effects CHECKPOINT HISTORY THROUGH OPENING.json EVIDENCE_DIR | sync CHECKPOINT HISTORY HEIGHT PROFILE PRIVATE_KEY [TORII_ORIGIN] | follow CHECKPOINT HISTORY HEIGHT_OR_FOREVER PROFILE PRIVATE_KEY [TORII_ORIGIN [PROFILE TORII_ORIGIN]...]",
+        );
+        println();
+        return 64;
+    }
+    let mut input = [0u8; 65535];
+    let file = file_arg(2, 0, &mut input);
+    let used = match file {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let root = match checkpoint::root(&input, used) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    if (fetch || lookup || collect || effects) && root.network == [0u8; 32] {
+        return 17;
+    }
+    let capture_from = if collect {
+        let first = height_arg(10);
+        let target = target_arg(4, true);
+        match first {
+            Some(h) => {
+                if h < root.tip.height || h < 2 {
+                    return 64;
+                }
+                match target {
+                    Some(end) => {
+                        if h > end {
+                            return 64;
+                        }
+                    }
+                    None => {
+                        return 64;
+                    }
+                }
+                h
+            }
+            None => {
+                return 64;
+            }
+        }
+    } else {
+        0u64
+    };
+    // A multi-source cut may be read during historical replay before the next P2P dial.
+    // Validate every configured profile before using the reader seed or publishing evidence.
+    let mut peers = peer_set::empty();
+    if collect {
+        let extra_profile = os_arg(12, &mut extra);
+        if extra_profile != -2 {
+            let valid = peer_set::load(&mut peers, root.network, true, true);
+            if !valid {
+                return 13;
+            }
+        }
+    }
+    let initial = match checkpoint::successor(&input, &root, &root.tip) {
+        Some(a) => a,
+        None => {
+            return 1;
+        }
+    };
+    let mut original = unknown_header();
+    original.height = root.tip.height;
+    original.hash = root.iroha_block_hash;
+    let mut authority = Authority {
+        active: initial,
+        original: original,
+        checkpoint_height: root.tip.height,
+    };
+    let mut path = [0u8; 1024];
+    let length = os_arg(3, &mut path);
+    if length <= 0 {
+        return 64;
+    }
+    let mut store = match observer_store::open(&path, length as usize, root.tip.height) {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    let mut tip = root.tip;
+    let last = store.last_height;
+    let mut status = if derive {
+        checkpoint_at(&mut authority, &mut store, &root, &input)
+    } else if fetch || lookup {
+        let through = height_arg(4);
+        match through {
+            Some(h) => {
+                if h < 2 || h < tip.height || h > last {
+                    17u8
+                } else {
+                    let verified = replay(&mut authority, &mut store, &mut tip, h);
+                    if verified == 0 {
+                        fetch_evidence(
+                            &tip,
+                            pins(&authority, root.network),
+                            false,
+                            root.chain_discriminant,
+                            lookup,
+                            6,
+                        )
+                    } else {
+                        verified
+                    }
+                }
+            }
+            None => 64u8,
+        }
+    } else {
+        if effects {
+            transfers(
+                &mut authority,
+                &mut store,
+                &mut tip,
+                &mut input,
+                root.network,
+                root.chain_discriminant,
+            )
+        } else {
+            let extent = if collect {
+                match target_arg(4, true) {
+                    Some(h) => { if h < last { h } else { last } },
+                    None => last,
+                }
+            } else {
+                last
+            };
+            replay_cuts(
+                &mut authority,
+                &mut store,
+                &mut tip,
+                extent,
+                capture_from,
+                root.network,
+                root.chain_discriminant,
+                peers.count,
+            )
+        }
+    };
+    if (sync || follow || collect) && status == 0 {
+        status = connect_and_sync(
+            &mut authority,
+            &root,
+            &mut store,
+            &mut tip,
+            follow || collect,
+            follow || collect,
+            &mut peers,
+            capture_from,
+        );
+    }
+    let closed = observer_store::close(&mut store);
+    if !closed {
+        return 12;
+    }
+    status
+}
+
+#[test]
+fn follow_completes_after_a_durable_target_and_a_failed_close() {
+    let complete = connection_result(true, 14, true);
+    let retry = connection_result(true, 14, false);
+    let single = connection_result(false, 14, true);
+    let invalid = connection_result(true, 15, true);
+    let local_io = connection_result(true, 12, true);
+    let evidence_unavailable = connection_result(true, 19, true);
+    let success = connection_result(true, 0, true);
+    assert complete == Some(0)
+        && retry == None
+        && single == Some(14)
+        && invalid == Some(15)
+        && local_io == Some(12)
+        && evidence_unavailable == Some(19)
+        && success == Some(0);
+}
+
+#[test]
+fn original_header_chain_requires_the_predecessor_digest() {
+    let mut checkpoint = unknown_header();
+    checkpoint.height = 1;
+    checkpoint.hash[0] = 7;
+    let mut first = checkpoint;
+    first.height = 2;
+    first.hash[31] = 1;
+    let detached = wire_parent(checkpoint, first);
+    first.parent = checkpoint.hash;
+    let mut next = first;
+    next.height = 3;
+    next.parent = first.hash;
+    let starts = wire_parent(checkpoint, first);
+    let linked = wire_parent(first, next);
+    next.parent[0] = 1;
+    let substituted = wire_parent(first, next);
+    next.parent = first.hash;
+    next.height = 4;
+    let skipped = wire_parent(first, next);
+    assert !detached && starts && linked && !substituted && !skipped;
+}
+
+#[test]
+fn only_follow_accepts_unbounded_targets() {
+    let flag = b"forever";
+    let height = b"17";
+    let max = b"18446744073709551615";
+    let overflow = b"18446744073709551616";
+    let unbounded = parse_target(&flag, 7, true);
+    let synchronous = parse_target(&flag, 7, false);
+    let truncated = parse_target(&flag, 6, true);
+    let too_long = parse_target(&flag, 8, true);
+    let bounded = parse_target(&height, 2, true);
+    let last = parse_target(&max, 20, false);
+    let invalid = parse_target(&overflow, 20, true);
+    assert unbounded == Some(u64::MAX)
+        && synchronous == None
+        && truncated == None
+        && too_long == None;
+    assert bounded == Some(17u64) && last == Some(u64::MAX) && invalid == None;
+}

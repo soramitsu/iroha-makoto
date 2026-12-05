@@ -1,0 +1,417 @@
+use encoder::Writer;
+use payload::Layout;
+use payload::Span;
+
+fn schema() -> [u8; 16] {
+    let name = b"iroha_p2p::network::RelayMessage<iroha_core::NetworkMessage>";
+    sha256::schema_hash(&name)
+}
+
+fn wire_schema() -> [u8; 16] {
+    let name = b"iroha_sumeragi::WireMessage";
+    sha256::schema_hash(&name)
+}
+
+fn write_peer(w: &mut Writer, out: &mut [u8], key: &[u8; 48]) {
+    let peer = encoder::begin_field(&mut w, &mut out);
+    let public_key = encoder::begin_field(&mut w, &mut out);
+    // PublicKey's ConstVec contains a separately framed algorithm byte and each key byte.
+    encoder::write_count(&mut w, &mut out, 49);
+    encoder::write_length(&mut w, &mut out, 1);
+    encoder::write_word(&mut w, &mut out, 1, 2);
+    encoder::write_array(&mut w, &mut out, &key);
+    encoder::finish_field(&mut w, &mut out, public_key);
+    encoder::finish_field(&mut w, &mut out, peer);
+}
+
+pub fn encode(
+    out: &mut [u8],
+    local: &[u8; 48],
+    remote: &[u8; 48],
+    instance: &[u8; 32],
+    wire: &[u8],
+    used: usize,
+) -> Option<usize> {
+    let id = wire_schema();
+    let head = match frame::open_frame(&wire, used, &id, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if head.layout != Layout::Compact || used < 44 {
+        return None;
+    }
+    let tag = match payload::read_tag(&wire, head.start, used, Layout::Compact) {
+        Some(v) => v.value,
+        None => {
+            return None;
+        }
+    };
+    if tag != 6 && tag != 8 {
+        return None;
+    }
+    wrap(&mut out, &local, &remote, &instance, &wire, used)
+}
+
+fn wrap(
+    out: &mut [u8],
+    local: &[u8; 48],
+    remote: &[u8; 48],
+    instance: &[u8; 32],
+    wire: &[u8],
+    used: usize,
+) -> Option<usize> {
+    if used > wire.len() {
+        return None;
+    }
+    let mut w = encoder::start(Layout::Compact, 8);
+    write_peer(&mut w, &mut out, &local);
+    let target = encoder::begin_field(&mut w, &mut out);
+    encoder::write_tag(&mut w, &mut out, 1);
+    write_peer(&mut w, &mut out, &remote);
+    encoder::finish_field(&mut w, &mut out, target);
+    let ttl = [1u8];
+    encoder::write_field(&mut w, &mut out, &ttl);
+    let signature = [0u8; 8];
+    encoder::write_field(&mut w, &mut out, &signature);
+    let application = encoder::begin_field(&mut w, &mut out);
+    encoder::write_tag(&mut w, &mut out, 18);
+    let variant = encoder::begin_field(&mut w, &mut out);
+    let arc = encoder::begin_field(&mut w, &mut out);
+    encoder::write_field(&mut w, &mut out, &instance);
+    let bytes = encoder::begin_field(&mut w, &mut out);
+    encoder::write_count(&mut w, &mut out, used as u64);
+    let mut i: usize = 0;
+    while i < used
+        invariant i <= used
+        decreases used - i
+    {
+        encoder::write_word(&mut w, &mut out, 1, wire[i] as u64);
+        i += 1;
+    }
+    encoder::finish_field(&mut w, &mut out, bytes);
+    encoder::finish_field(&mut w, &mut out, arc);
+    encoder::finish_field(&mut w, &mut out, variant);
+    encoder::finish_field(&mut w, &mut out, application);
+    let outer = schema();
+    encoder::seal(&w, &mut out, &outer)
+}
+
+struct Reader {
+    at: usize,
+    end: usize,
+    ok: bool,
+}
+
+fn reader(span: Span) -> Reader {
+    Reader { at: span.start, end: span.end, ok: true }
+}
+
+fn done(r: &Reader) -> bool {
+    r.ok && r.at == r.end
+}
+
+fn field(data: &[u8], r: &mut Reader) -> Span {
+    if r.ok {
+        match payload::read_field(&data, r.at, r.end, Layout::Compact) {
+            Some(s) => {
+                r.at = s.end;
+                return s;
+            }
+            None => {
+                r.ok = false;
+            }
+        };
+    }
+    Span { start: 0, end: 0 }
+}
+
+fn number(data: &[u8], r: &mut Reader, size: usize) -> u64 {
+    if r.ok {
+        match payload::read_word(&data, r.at, r.end, size) {
+            Some(v) => {
+                r.at = v.next;
+                return v.value;
+            }
+            None => {
+                r.ok = false;
+            }
+        };
+    }
+    0
+}
+
+fn same(data: &[u8], span: Span, key: &[u8]) -> bool {
+    if span.end > data.len() || span.start > span.end || span.end - span.start != key.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < key.len()
+        invariant i <= key.len()
+        decreases key.len() - i
+    {
+        if data[span.start + i] != key[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn peer(data: &[u8], span: Span, key: &[u8; 48]) -> bool {
+    let mut p = reader(span);
+    let value = field(&data, &mut p);
+    if !done(&p) {
+        return false;
+    }
+    let mut v = reader(value);
+    let count = number(&data, &mut v, 8);
+    let algorithm = number(&data, &mut v, 2);
+    if count != 49 || algorithm != 513 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < 48
+        invariant i <= 48
+        decreases 48 - i
+    {
+        let width = number(&data, &mut v, 1);
+        let byte = number(&data, &mut v, 1);
+        if width != 1 || byte != key[i] as u64 {
+            return false;
+        }
+        i += 1;
+    }
+    done(&v)
+}
+
+fn wire_class(tag: u64) -> u8 {
+    if tag == 0 || tag == 9 {
+        return 2;
+    }
+    if tag == 7 || tag == 11 {
+        return 4;
+    }
+    if (tag >= 1 && tag <= 6) || tag == 8 || tag == 10 {
+        return 0;
+    }
+    255
+}
+
+pub fn decode(
+    out: &mut [u8],
+    data: &[u8],
+    used: usize,
+    local: &[u8; 48],
+    remote: &[u8; 48],
+    instance: &[u8; 32],
+    class_id: u8,
+) -> Option<usize> {
+    let id = schema();
+    let head = match frame::open_frame(&data, used, &id, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if head.layout != Layout::Compact || class_id >= 6 {
+        return None;
+    }
+    let mut r = reader(Span { start: head.start, end: used });
+    let origin = field(&data, &mut r);
+    let target = field(&data, &mut r);
+    let ttl = field(&data, &mut r);
+    let sig = field(&data, &mut r);
+    let application = field(&data, &mut r);
+    if !done(&r) || ttl.end - ttl.start != 1 || !peer(&data, origin, &remote) {
+        return None;
+    }
+    let mut t = reader(target);
+    let kind = number(&data, &mut t, 4);
+    if kind == 1 {
+        let recipient = field(&data, &mut t);
+        if !peer(&data, recipient, &local) {
+            return None;
+        }
+    } else if kind != 0 {
+        return None;
+    }
+    if !done(&t) {
+        return None;
+    }
+    let mut signature = reader(sig);
+    let sig_len = number(&data, &mut signature, 8);
+    if !signature.ok || sig_len != (signature.end - signature.at) as u64 {
+        return None;
+    }
+    if sig_len != 0 && sig_len != 96 {
+        return None;
+    }
+    let mut a = reader(application);
+    let tag = number(&data, &mut a, 4);
+    if tag == 9 {
+        if done(&a) && class_id == 5 {
+            return Some(0);
+        }
+        return None;
+    }
+    let variant = field(&data, &mut a);
+    if !done(&a) {
+        return None;
+    }
+    if tag != 18 {
+        let class: u8 = if tag >= 13 && tag <= 15 {
+            3
+        } else if (tag >= 6 && tag <= 12) || tag == 20 {
+            5
+        } else {
+            255
+        };
+        if class == class_id {
+            return Some(0);
+        }
+        return None;
+    }
+    let mut boxed = reader(variant);
+    let frame_field = field(&data, &mut boxed);
+    if !done(&boxed) {
+        return None;
+    }
+    let mut f = reader(frame_field);
+    let instance_field = field(&data, &mut f);
+    let vec = field(&data, &mut f);
+    if !done(&f) || instance_field.end - instance_field.start != 32 {
+        return None;
+    }
+    let wire = match payload::read_bytes(&data, vec.start, vec.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if wire.end != vec.end || wire.end - wire.start < 44 {
+        return None;
+    }
+    let n = wire.end - wire.start;
+    // Check the inner frame in place. Discarding traffic for other instances does
+    // not consume the caller's response buffer.
+    let mut header = [0u8; 40];
+    let mut i: usize = 0;
+    while i < 40
+        invariant i <= 40
+        decreases 40 - i
+    {
+        header[i] = data[wire.start + i];
+        i += 1;
+    }
+    let inner_id = wire_schema();
+    let h = match frame::inspect_header(&header, &inner_id) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if h.layout != Layout::Compact || h.size != n - 40 {
+        return None;
+    }
+    let body = wire.start + 40;
+    let item = match payload::read_tag(&data, body, wire.end, Layout::Compact) {
+        Some(v) => v.value,
+        None => {
+            return None;
+        }
+    };
+    if wire_class(item) != class_id {
+        return None;
+    }
+    let mut checksum: u64 = 0;
+    i = body;
+    while i < wire.end
+        invariant i <= wire.end
+        decreases wire.end - i
+    {
+        checksum = frame::extend_crc(checksum, data[i]);
+        i += 1;
+    }
+    if checksum != h.checksum {
+        return None;
+    }
+    if sig_len != 0 || !same(&data, instance_field, &instance) || (item != 7 && item != 11) {
+        return Some(0);
+    }
+    if n > out.len() {
+        return None;
+    }
+    i = 0;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    {
+        out[i] = data[wire.start + i];
+        i += 1;
+    }
+    Some(n)
+}
+
+// Values and digests are shared with the Rust receive-credit stream fixture.
+#[test]
+fn rust_link_request_and_response() {
+    let a = b"\xb9\x21\xea\xc9\x0d\x1a\x99\xec\x9d\xa3\xff\x8c\x8a\x29\xeb\xee\x19\xdd\x1b\x65\x9a\x4c\x6f\xc2\x1b\xc8\x04\x6e\xa3\x0d\xe5\x66\x66\x8e\xdc\xce\xae\x4c\xb5\x93\x2f\x4f\x86\x06\x06\xa1\xe0\xe3";
+    let b = b"\x94\xd3\x7a\x1f\xca\x72\xe8\x73\x4c\xaa\xd4\x16\x36\x78\xd8\x2c\x36\xfe\x2c\xa7\x0b\x80\xf5\x62\x6e\x65\x91\x70\x9e\x0d\x44\x83\x1b\xe8\x6c\xba\x9b\xd0\x47\x1c\x6d\x0d\x73\xff\x9c\x4b\x54\xe0";
+    let instance = [3u8; 32];
+    let request = b"\x4e\x52\x54\x30\0\0\xfe\x7b\x9c\x43\x90\xac\x67\xf4\xaa\x50\x2b\xf0\x70\xfb\x06\xff\0\x38\0\0\0\0\0\0\0\x94\xf6\xfc\x4e\x8f\xae\xa4\x72\x02\x06\0\0\0\x33\x21\x20\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x08\x02\0\0\0\0\0\0\0\x02\x01\0\x04\xff\xff\0\0";
+    let mut sent = [0u8; 420];
+    let wrote = encode(&mut sent, &a, &b, &instance, &request, request.len());
+    assert wrote == Some(420);
+    let request_digest = sha2::digest(&sent);
+    let expected_request = b"\xab\x17\xb1\x76\x21\xd1\x0b\x28\xe2\xf4\xb8\x98\x95\x8e\xd7\xca\xe7\x89\x83\xb8\x8b\x33\x58\xff\x51\xb5\xb7\x9a\x21\xfd\xc5\x70";
+    assert request_digest == expected_request;
+
+    let row_wire = b"\x4e\x52\x54\x30\0\0\xfe\x7b\x9c\x43\x90\xac\x67\xf4\xaa\x50\x2b\xf0\x70\xfb\x06\xff\0\x52\0\0\0\0\0\0\0\xad\x07\x4c\x89\x41\xa7\x65\xf3\x02\x08\0\0\0\x4d\x21\x20\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x08\x02\0\0\0\0\0\0\0\x21\x20\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04";
+    let mut row = [0u8; 447];
+    let row_len = encode(&mut row, &a, &b, &instance, &row_wire, row_wire.len());
+    assert row_len == Some(447);
+    let row_digest = sha2::digest(&row);
+    let expected_row = b"\x52\xb8\x74\x02\x2c\x96\x86\x50\x99\x85\x8e\xf8\x67\xd2\xe4\xe4\x49\x45\x5b\x42\xd2\xdf\x39\xc1\xb0\x31\x86\x6f\x1a\xa6\x7d\xc8";
+    assert row_digest == expected_row;
+
+    let response = b"\x4e\x52\x54\x30\0\0\xfe\x7b\x9c\x43\x90\xac\x67\xf4\xaa\x50\x2b\xf0\x70\xfb\x06\xff\0\x30\0\0\0\0\0\0\0\x2c\x7c\xd2\xfe\xfb\xeb\x93\x20\x02\x07\0\0\0\x2b\x21\x20\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x08\0\0\0\0\0\0\0\0";
+    let mut incoming = [0u8; 412];
+    let count = wrap(&mut incoming, &b, &a, &instance, &response, response.len());
+    assert count == Some(412);
+    let response_digest = sha2::digest(&incoming);
+    let expected_response = b"\x56\x67\x4e\x79\x1d\xed\xc0\xb0\xe8\x96\x0f\x0f\x04\xdb\x41\x87\xca\xcd\xf5\x7f\x09\x98\x90\x72\x2a\x61\x50\x83\xe8\xb8\x8c\x77";
+    assert response_digest == expected_response;
+    let mut out = [0u8; 88];
+    let delivered = decode(&mut out, &incoming, incoming.len(), &a, &b, &instance, 4);
+    assert delivered == Some(88);
+    assert out == response;
+    let misdirected = decode(&mut out, &incoming, incoming.len(), &b, &b, &instance, 4);
+    assert misdirected == None;
+    let forged_origin = decode(&mut out, &incoming, incoming.len(), &a, &a, &instance, 4);
+    assert forged_origin == None;
+    let wrong_class = decode(&mut out, &incoming, incoming.len(), &a, &b, &instance, 0);
+    assert wrong_class == None;
+    let other = [0u8; 32];
+    let unrelated = decode(&mut out, &incoming, incoming.len(), &a, &b, &other, 4);
+    assert unrelated == Some(0);
+    incoming[31] ^= 1u8;
+    let corrupted = decode(&mut out, &incoming, incoming.len(), &a, &b, &instance, 4);
+    assert corrupted == None;
+}
+
+// Coupled to admission_of_class(traffic_class_of_frame(..)) in the Rust oracle.
+#[test]
+fn rust_transport_class_by_wire_tag() {
+    let classes: [u8; 13] = [2, 0, 0, 0, 0, 0, 0, 4, 0, 2, 0, 4, 255];
+    let mut i: usize = 0;
+    while i < classes.len()
+        invariant i <= classes.len()
+        decreases classes.len() - i
+    {
+        let class = wire_class(i as u64);
+        assert class == classes[i];
+        i += 1;
+    }
+}

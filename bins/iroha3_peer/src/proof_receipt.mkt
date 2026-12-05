@@ -1,0 +1,167 @@
+use payload::Span;
+use confidential_envelope::Relation;
+use confidential_verify::Decision;
+
+fn verdict(
+    instruction: &[u8], used: usize, registry: &[u8], selected: proof_registry::Selected,
+    kind: Relation, parameters: &mut [u8], envelope: &mut [u8],
+) -> Option<bool> uses io {
+    let loaded = evidence_io::file_arg(4, 0, &mut parameters);
+    if loaded != Some(parameters.len()) { return None; }
+    let fields = match proof_attachment::read(&instruction, Span { start: 0, end: used }) {
+        Some(x) => x, None => { return None; }
+    };
+    let mut backend = [0u8; 64];
+    let mut key_backend = [0u8; 64];
+    let mut key = [0u8; 38182];
+    let label_input = wire_archive::copy_span(&instruction, fields.backend, &mut backend);
+    let label = match label_input {
+        Some(x) => x, None => { return None; }
+    };
+    let key_label_input = wire_archive::copy_span(&registry, selected.backend, &mut key_backend);
+    let key_label = match key_label_input {
+        Some(x) => x, None => { return None; }
+    };
+    let size_input = wire_archive::copy_span(&instruction, fields.envelope, &mut envelope);
+    let size = match size_input {
+        Some(x) => x, None => { return None; }
+    };
+    let key_size_input = wire_archive::copy_span(&registry, selected.key, &mut key);
+    let key_size = match key_size_input {
+        Some(x) => x, None => { return None; }
+    };
+    // Both authenticated cuts establish that the stock transaction was actually applied.
+    // Only a completed cryptographic verdict may be compared to the persisted status.
+    let decision = confidential_verify::verify_registered(&envelope, size, 8388608, 131072,
+        &backend, label, &key_backend, key_label, &key, key_size, kind, selected.schema, &parameters);
+    match decision {
+        Decision::Verified => Some(true),
+        Decision::Proof => Some(false),
+        _ => None,
+    }
+}
+
+fn record(
+    instruction: &[u8], used: usize, height: u64, account: [u8; 32], before: [u8; 32], after: [u8; 32],
+    registry: &mut [u8], world: &mut [u8],
+) -> Option<bool> uses io {
+    let rows = b".registry.bare";
+    let snapshot = b".world.nrt";
+    let n_input = evidence_io::read_named(3, height - 1, &rows, &mut registry);
+    let n = match n_input {
+        Some(x) => x, None => { return None; }
+    };
+    let w_input = evidence_io::read_named(3, height - 1, &snapshot, &mut world);
+    let w = match w_input {
+        Some(x) => x, None => { return None; }
+    };
+    if !proof_authority::registered(account, &world, w, before) { return None; }
+    let selected = match proof_registry::select(&instruction, used, &registry, n, height, &world, w, before) {
+        Some(x) => x, None => { return None; }
+    };
+    let kind = match confidential_envelope::relation_for(&registry, selected.circuit) {
+        Some(x) => x, None => { return None; }
+    };
+    let outcome = if kind == Relation::KaigiAuthorization || kind == Relation::KaigiUsage {
+        let decision = verdict(&instruction, used, &registry, selected, kind, &mut scratch_bytes(262212), &mut world);
+        decision
+    } else {
+        let decision = verdict(&instruction, used, &registry, selected, kind, &mut scratch_bytes(524356), &mut world);
+        decision
+    };
+    let verified = match outcome { Some(v) => v, None => { return None; } };
+    let receipt = b".receipt.bare";
+    let rn_input = evidence_io::read_named(3, height, &receipt, &mut registry);
+    let rn = match rn_input {
+        Some(x) => x, None => { return None; }
+    };
+    let wn_input = evidence_io::read_named(3, height, &snapshot, &mut world);
+    let wn = match wn_input {
+        Some(x) => x, None => { return None; }
+    };
+    if !proof_registry::receipt(&instruction, used, &registry, rn, selected.commitment, height,
+        verified, &world, wn, after) { return None; }
+    Some(verified)
+}
+
+// Rust block admission requires each external signed transaction to precede
+// the containing block. Compare the signed timestamp with the certified header.
+fn eligible(action: &proof_input::Action, block_time_ms: u64) -> bool {
+    action.count == 1 && action.creation_time_ms < block_time_ms
+}
+
+#[test]
+fn proof_audit_uses_the_certified_clock_and_a_single_instruction() {
+    let empty = Span { start: 0, end: 0 };
+    let mut action = proof_input::Action { authority: empty, creation_time_ms: 0, index: 0, count: 1, body: empty };
+    let zero = eligible(&action, 0);
+    let successor = eligible(&action, 1);
+    assert !zero && successor;
+    action.creation_time_ms = 42;
+    let later = eligible(&action, 41);
+    let equal = eligible(&action, 42);
+    let earlier = eligible(&action, 43);
+    assert !later && !equal && earlier;
+    action.count = 2;
+    let multiple = eligible(&action, 43);
+    assert !multiple;
+    action.count = 1;
+    action.creation_time_ms = u64::MAX;
+    let maximum = eligible(&action, u64::MAX);
+    assert !maximum;
+}
+
+pub fn run(wire: &mut [u8], world: &mut [u8], originals: &mut [u8]) -> u8 {
+    let mut extra = [0u8; 1];
+    let surplus = os_arg(6, &mut extra);
+    if surplus != -2 { return 64; }
+    let mut config = [0u8; 65535];
+    let n_input = evidence_io::file_arg(2, 0, &mut config);
+    let n = match n_input {
+        Some(v) => v, None => { return 1; }
+    };
+    let mut root = match checkpoint::root(&config, n) { Some(v) => v, None => { return 1; } };
+    if root.tip.height == u64::MAX || root.network == [0u8; 32] { return 17; }
+    let mut digits = [0u8; 20];
+    let count = os_arg(5, &mut digits);
+    let height = if count == -2 { root.tip.height + 1 } else {
+        if count <= 0 || count as usize > digits.len() { return 64; }
+        match operator_json::decimal(&digits, Span { start: 0, end: count as usize }) {
+            Some(v) => v, None => { return 64; }
+        }
+    };
+    if height < 3 || height <= root.tip.height { return 17; }
+    let mut authority = match checkpoint::successor(&config, &root, &root.tip) {
+        Some(v) => v, None => { return 1; }
+    };
+    let suffix = b".wire";
+    let before_input = wire_archive::before_target(&mut root, &mut authority, height, &mut wire, &mut originals);
+    let before = match before_input { Some(v) => v, None => { return 19; } };
+    let next_input = evidence_io::read_named(3, height, &suffix, &mut wire);
+    let next = match next_input { Some(v) => v, None => { return 19; } };
+    let cut = match cut_wire::certified(&wire, next, &root, &authority) {
+        Some(v) => v, None => { return 19; }
+    };
+    let applied = match cut_wire::applied(&wire, next, &cut) { Some(v) => v, None => { return 19; } };
+    let action = match proof_input::select(&wire, applied.transaction, root.network, 0) {
+        Some(v) => v, None => { return 18; }
+    };
+    if !eligible(&action, cut.original.creation_time_ms) { return 18; }
+    // The signature binds the original AccountId. Its bare Norito bytes are also the
+    // key preimage of the predecessor World's registered-account table.
+    let account = match world_snapshot::value_hash(&wire, action.authority.start, action.authority.end) {
+        Some(v) => v, None => { return 18; }
+    };
+    let used_input = wire_archive::copy_span(&wire, action.body, &mut originals);
+    let used = match used_input {
+        Some(v) => v, None => { return 18; }
+    };
+    let proven = record(&originals, used, height, account, before, applied.world, &mut wire, &mut world);
+    match proven {
+        Some(status) => {
+            if status { print_str("Verified "); } else { print_str("Rejected "); }
+            print_uint(height); println(); 0
+        },
+        None => 19,
+    }
+}

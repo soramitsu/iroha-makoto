@@ -1,0 +1,171 @@
+use named_temp::Published;
+
+pub fn hash_arg(index: usize) -> Option<[u8;32]> {
+    let mut text = [0u8;64];
+    let n = os_arg(index, &mut text);
+    if n != 64 { return None; }
+    let mut out = [0u8;32];
+    let error = hex::decode(&text, &mut out);
+    if error == None { Some(out) } else { None }
+}
+
+pub fn file_arg(index: usize, mode: u8, out: &mut [u8]) -> Option<usize> {
+    let mut path = [0u8; 1024];
+    let n = os_arg(index, &mut path);
+    if n <= 0 {
+        return None;
+    }
+    let fd = os_open(&path, n as usize, mode);
+    if fd < 0 {
+        return None;
+    }
+    let loaded = read_file(fd, &mut out);
+    let closed = os_close(fd);
+    if closed != 0 {
+        return None;
+    }
+    loaded
+}
+
+pub fn read_file(fd: i64, out: &mut [u8]) -> Option<usize> {
+    let mut used: usize = 0;
+    while used < out.len()
+        decreases out.len() - used
+    {
+        let remaining = out.len() - used;
+        let n = os_read(fd, &mut out, used, remaining);
+        if n < 0 || n as usize > remaining {
+            return None;
+        }
+        if n == 0 {
+            return Some(used);
+        }
+        used += n as usize;
+    }
+    let mut extra = [0u8; 1];
+    let eof = os_read(fd, &mut extra, 0, 1);
+    if eof == 0 {
+        return Some(used);
+    }
+    None
+}
+
+pub fn evidence_path(path: &mut [u8], prefix: usize, height: u64, suffix: &[u8]) -> Option<usize> {
+    if prefix == 0 || prefix >= path.len() {
+        return None;
+    }
+    let mut at = prefix;
+    if path[at - 1] != 47 {
+        path[at] = 47;
+        at += 1;
+    }
+    let mut digits = [0u8; 20];
+    let mut n = height;
+    let mut i: usize = 0;
+    while n > 0
+        decreases n
+    {
+        digits[i] = 48 + (n % 10) as u8;
+        i += 1;
+        n /= 10;
+    }
+    if i > path.len() - at || suffix.len() > path.len() - at - i {
+        return None;
+    }
+    while i > 0
+        decreases i
+    {
+        i -= 1;
+        path[at] = digits[i];
+        at += 1;
+    }
+    i = 0;
+    while i < suffix.len()
+        decreases suffix.len() - i
+    {
+        path[at] = suffix[i];
+        at += 1;
+        i += 1;
+    }
+    Some(at)
+}
+
+pub fn named_input(index: usize, height: u64, suffix: &[u8], path: &mut [u8]) -> Option<usize> {
+    let n = os_arg(index, &mut path);
+    if n <= 0 {
+        return None;
+    }
+    evidence_path(&mut path, n as usize, height, &suffix)
+}
+
+pub fn publish_evidence(
+    dir_arg: usize,
+    directory: i64,
+    name: &[u8],
+    n: usize,
+    data: &[u8],
+    size: usize,
+) -> bool {
+    // The caller holds the directory's writer lock. Recover the sole staging
+    // file left by a previous interrupted writer. A hard link publishes once.
+    let mut pending = [0u8; 1024];
+    let suffix = b".evidence.pending";
+    let name_len = named_input(dir_arg, 0, &suffix, &mut pending);
+    let len = match name_len {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let removed = os_unlink(&pending, len);
+    if (removed != 0 && removed != -2) || size > data.len() {
+        return false;
+    }
+    let publication = named_temp::publish_new(&pending, len, &name, n, &data, size);
+    let durable = os_sync(directory);
+    publication == Published::Complete && durable == 0
+}
+
+pub fn publish_named(dir_arg: usize, filename: &[u8], data: &[u8], used: usize) -> bool {
+    let mut path = [0u8; 1024];
+    let dir_len = os_arg(dir_arg, &mut path);
+    if dir_len <= 0 {
+        return false;
+    }
+    let dir = os_open(&path, dir_len as usize, 2);
+    if dir < 0 {
+        return false;
+    }
+    let lock_name = b".evidence.lock";
+    let lock_path = named_input(dir_arg, 0, &lock_name, &mut path);
+    let lock = match lock_path {
+        Some(v) => os_open(&path, v, 3),
+        None => -1,
+    };
+    if lock < 0 {
+        let closed = os_close(dir);
+        return false;
+    }
+    let target = named_input(dir_arg, 0, &filename, &mut path);
+    let written = match target {
+        Some(v) => publish_evidence(dir_arg, dir, &path, v, &data, used),
+        None => false,
+    };
+    let unlocked = os_close(lock);
+    let closed = os_close(dir);
+    written && unlocked == 0 && closed == 0
+}
+
+pub fn read_named(index: usize, height: u64, suffix: &[u8], out: &mut [u8]) -> Option<usize> {
+    let mut path = [0u8; 1024];
+    let size_input = named_input(index, height, &suffix, &mut path);
+    let size = match size_input {
+        Some(v) => v, None => { return None; }
+    };
+    let fd = os_open(&path, size, 0);
+    if fd < 0 { return None; }
+    let got = read_file(fd, &mut out);
+    let closed = os_close(fd);
+    if closed != 0 { return None; }
+    got
+}

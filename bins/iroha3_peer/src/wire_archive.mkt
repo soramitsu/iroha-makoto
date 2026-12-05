@@ -1,0 +1,191 @@
+use torii_http::StreamState;
+use payload::Span;
+
+pub fn copy_span(data: &[u8], s: Span, out: &mut [u8]) -> Option<usize> {
+    if s.start > s.end || s.end > data.len() || s.end - s.start > out.len() { return None; }
+    let size = s.end - s.start;
+    let mut i: usize = 0;
+    while i < size decreases size - i {
+        out[i] = data[s.start + i];
+        i += 1;
+    }
+    Some(size)
+}
+
+pub fn step(root: &mut checkpoint::Root, authority: &mut checkpoint::Anchor,
+    wire: &mut [u8], originals: &mut [u8]) -> Option<[u8; 32]> {
+    if root.tip.height >= u64::MAX - 1 { return None; }
+    let suffix = b".wire";
+    let next_input = evidence_io::read_named(3, root.tip.height + 1, &suffix, &mut wire);
+    let n = match next_input { Some(v) => v, None => { return None; } };
+    let world = accept(&mut root, &mut authority, &wire, n, &mut originals);
+    world
+}
+
+fn accept(root: &mut checkpoint::Root, authority: &mut checkpoint::Anchor,
+    wire: &[u8], n: usize, originals: &mut [u8]) -> Option<[u8; 32]> {
+    if root.tip.height >= u64::MAX - 1 { return None; }
+    let cut = match cut_wire::certified(&wire, n, &root, &authority) {
+        Some(v) => v, None => { return None; }
+    };
+    let world = match certified_outputs::world_root(&wire, n, cut.tip.height, &cut.tip.result_hash) {
+        Some(v) => v, None => { return None; }
+    };
+    if cut.tip.height == authority.last_height {
+        let copied = copy_span(&wire, cut.preimage, &mut originals);
+        let size = match copied { Some(v) => v, None => { return None; } };
+        let epoch = match checkpoint::next_epoch(&authority, &cut.tip, cut.original, &originals, size) {
+            Some(v) => v, None => { return None; }
+        };
+        checkpoint::install_epoch(&mut authority, epoch);
+    }
+    root.tip = cut.tip;
+    root.iroha_block_hash = cut.original.hash;
+    authority.context.height = cut.tip.height + 1;
+    authority.parent = cut.tip.hash;
+    authority.previous = cut.tip.result_hash;
+    Some(world)
+}
+
+fn response_code(status: u16) -> u8 {
+    match status {
+        200 => 0,
+        401 => 13,
+        403 => 13,
+        404 => 14,
+        408 => 14,
+        429 => 14,
+        502 => 14,
+        503 => 14,
+        504 => 14,
+        _ => 19,
+    }
+}
+
+fn stream_code(reply: torii_http::StreamReply) -> u8 {
+    match reply.state {
+        StreamState::Block => 0,
+        StreamState::Transport => 14,
+        StreamState::Http => {
+            let status = response_code(reply.code);
+            if status == 0 { 19 } else { status }
+        },
+        StreamState::Closed => {
+            match reply.code { 1000 => 14, 1001 => 14, 1008 => 13, 1012 => 14, 1013 => 14, _ => 19 }
+        },
+        _ => 19,
+    }
+}
+
+#[test]
+fn stream_delivery_requires_a_binary_block_and_an_authorized_reader() {
+    let denied = stream_code(torii_http::StreamReply { state: StreamState::Closed, code: 1008, used: 0 });
+    let busy = stream_code(torii_http::StreamReply { state: StreamState::Closed, code: 1013, used: 0 });
+    let bare = stream_code(torii_http::StreamReply { state: StreamState::Http, code: 200, used: 0 });
+    let large = stream_code(torii_http::StreamReply { state: StreamState::Capacity, code: 0, used: 0 });
+    let delivered = stream_code(torii_http::StreamReply { state: StreamState::Block, code: 0, used: 49 });
+    assert denied == 13 && busy == 14 && bare == 19 && large == 19 && delivered == 0;
+}
+
+#[test]
+fn signed_block_reads_retry_only_an_idle_or_unavailable_source() {
+    let ok = response_code(200);
+    let forbidden = response_code(403);
+    let unsigned = response_code(401);
+    let missing = response_code(404);
+    let busy = response_code(429);
+    let unavailable = response_code(503);
+    let oversize = response_code(413);
+    let bad = response_code(400);
+    let failed = response_code(500);
+    assert ok == 0 && forbidden == 13 && unsigned == 13;
+    assert missing == 14 && busy == 14 && unavailable == 14;
+    assert oversize == 19 && bad == 19 && failed == 19;
+}
+
+// Keep only fully authenticated bytes in the archive. The caller owns the directory lock.
+pub fn fetch(root: &mut checkpoint::Root, authority: &mut checkpoint::Anchor, directory: i64,
+    address: &[u8], length: usize, reader: &auth_get::Reader, stream: &mut torii_http::BlockStream, wire: &mut [u8], originals: &mut [u8]) -> u8 {
+    let suffix = b".wire";
+    let mut path = [0u8; 1024];
+    let name_input = evidence_io::named_input(3, root.tip.height + 1, &suffix, &mut path);
+    let name = match name_input { Some(v) => v, None => { return 12; } };
+    let fd = os_open(&path, name, 0);
+    let cached = fd >= 0;
+    let size: usize = if cached {
+        let read = evidence_io::read_file(fd, &mut wire);
+        let closed = os_close(fd);
+        if closed != 0 { return 12; }
+        match read { Some(v) => v, None => { return 19; } }
+    } else {
+        if fd != -2 { return 12; }
+        let height = root.tip.height + 1;
+        if !torii_http::subscribed(&stream, height) {
+            let closed = torii_http::close_blocks(&mut stream);
+            if !closed { return 14; }
+            let route = b"/v1/blocks/stream";
+            let mut nonce = [0u8; 32];
+            let random = getrandom::fill(&mut nonce);
+            if random != 0 { return 14; }
+            let mut headers = [0u8; 1024];
+            let signed = auth_get::request_headers(&reader, &route, route.len(), &nonce, &mut headers);
+            let n = match signed { Some(v) => v, None => { return 13; } };
+            let opened = torii_http::open_blocks(&mut stream, &address, length, &headers, n, height);
+            match opened {
+                Some(failure) => {
+                    let status = stream_code(failure);
+                    if status == 0 { return 19; }
+                    return status;
+                },
+                None => {}
+            }
+        }
+        let reply = torii_http::next_block(&mut stream, height, &mut wire);
+        let code = stream_code(reply);
+        if code != 0 { return code; }
+        let converted = stream_block::canonical(&mut wire, reply.used);
+        match converted { Some(v) => v, None => { return 19; } }
+    };
+    if size > 33554432 { return 19; }
+    let world = accept(&mut root, &mut authority, &wire, size, &mut originals);
+    if world == None { return 19; }
+    if !cached && !evidence_io::publish_evidence(3, directory, &path, name, &wire, size) { return 12; }
+    0
+}
+
+#[test]
+fn only_complete_originals_can_be_copied() {
+    let data = [1u8, 2, 3];
+    let mut out = [0u8; 2];
+    let exact = copy_span(&data, Span { start: 1, end: 3 }, &mut out);
+    let short = copy_span(&data, Span { start: 0, end: 3 }, &mut out);
+    let reversed = copy_span(&data, Span { start: 2, end: 1 }, &mut out);
+    assert exact == Some(2usize) && out == [2u8, 3] && short == None && reversed == None;
+}
+
+pub fn before_target(root: &mut checkpoint::Root, authority: &mut checkpoint::Anchor, height: u64, wire: &mut [u8], originals: &mut [u8]) -> Option<[u8; 32]> {
+    if height < 3 || root.tip.height >= height { return None; }
+    let suffix = b".wire";
+    // When starting at genesis, the first certified successor supplies the opening
+    // World. A directly trusted later checkpoint supplies its own executed wire.
+    let mut before = [0u8; 32];
+    if root.tip.height + 1 == height {
+        let prior_input = evidence_io::read_named(3, root.tip.height, &suffix, &mut wire);
+        let prior = match prior_input { Some(v) => v, None => { return None; } };
+        let pins = cut_wire::Pins { original: root.iroha_block_hash, instance: root.instance, network: root.network };
+        if !cut_wire::matches(&wire, prior, &root.tip, pins) { return None; }
+        before = match certified_outputs::world_root(&wire, prior, root.tip.height, &root.tip.result_hash) {
+            Some(v) => v, None => { return None; }
+        };
+    }
+    while root.tip.height + 1 < height
+        decreases height - root.tip.height
+    {
+        let advanced = step(&mut root, &mut authority, &mut wire, &mut originals);
+        before = match advanced {
+            Some(v) => v, None => { return None; }
+        };
+    }
+    Some(before)
+}
+

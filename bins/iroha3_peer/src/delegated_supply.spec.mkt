@@ -1,0 +1,39 @@
+use auth_get::Reader;
+use payload::Span;
+
+#[derive(Copy)]
+pub struct Requirements {
+    count: usize,
+    signers: [u8; 128],
+    holders: [u8; 128],
+    mint: [bool; 128],
+}
+
+pub fn empty() -> Requirements;
+pub fn require(requests: &mut Requirements, signer: usize, holder: usize, mint: bool) -> bool;
+pub fn verify(
+    height: u64,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    requests: &Requirements,
+    keys: &[u8],
+    accounts: usize,
+    definition: [u8; 16],
+    chain: u32,
+) -> bool
+    uses io;
+pub fn acquire(
+    dir_arg: usize,
+    directory: i64,
+    height: u64,
+    address: &[u8],
+    len: usize,
+    reader: &Reader,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    keys: &[u8],
+    accounts: usize,
+) -> bool
+    uses io;

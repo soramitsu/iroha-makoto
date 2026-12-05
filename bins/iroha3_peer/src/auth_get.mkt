@@ -1,0 +1,114 @@
+pub fn load_reader(index: usize, reader: &mut Reader) -> bool {
+    let loaded = evidence_io::file_arg(index, 4, &mut reader.seed);
+    if loaded != Some(32usize) { return false; }
+    let key = ed25519_dalek::public_key(&reader.seed);
+    let header = canonical_get::ed25519_account(&key, &mut reader.account);
+    match header {
+        Some(n) => { reader.account_len = n; true },
+        None => false,
+    }
+}
+
+pub fn get(
+    address: &[u8],
+    len: usize,
+    reader: &Reader,
+    path: &[u8],
+    path_len: usize,
+    challenge: &[u8; 32],
+    out: &mut [u8],
+) -> Option<usize> {
+    let mut tail = [0u8; 0];
+    let response = get_split(
+        &address,
+        len,
+        &reader,
+        &path,
+        path_len,
+        &challenge,
+        &mut out,
+        &mut tail,
+    );
+    response
+}
+
+pub fn get_split(
+    address: &[u8],
+    len: usize,
+    reader: &Reader,
+    path: &[u8],
+    path_len: usize,
+    challenge: &[u8; 32],
+    out: &mut [u8],
+    tail: &mut [u8],
+) -> Option<usize> {
+    let fetched = response_split(&address, len, &reader, &path, path_len, &challenge, &mut out, &mut tail);
+    match fetched {
+        Some(reply) => { if reply.status == 200 { Some(reply.used) } else { None } },
+        None => None,
+    }
+}
+
+pub fn response_split(
+    address: &[u8],
+    len: usize,
+    reader: &Reader,
+    path: &[u8],
+    path_len: usize,
+    challenge: &[u8; 32],
+    out: &mut [u8],
+    tail: &mut [u8],
+) -> Option<torii_http::Reply> {
+    let mut headers = [0u8; 1024];
+    let signed = request_headers(&reader, &path, path_len, &challenge, &mut headers);
+    let written = match signed { Some(v) => v, None => { return None; } };
+    let response = torii_http::get_response(
+        &address,
+        len,
+        &path,
+        path_len,
+        &headers,
+        written,
+        &mut out,
+        &mut tail,
+    );
+    response
+}
+
+pub fn request_headers(reader: &Reader, path: &[u8], path_len: usize, challenge: &[u8; 32],
+    headers: &mut [u8]) -> Option<usize> {
+    let seconds = os_unix_seconds();
+    if seconds <= 0 || seconds as u64 > 18446744073709551u64 {
+        return None;
+    }
+    let now = (seconds as u64) * 1000;
+    let mut message = [0u8; 2048];
+    let size_result = canonical_get::message(
+        &reader.network,
+        &path,
+        path_len,
+        now,
+        &challenge,
+        &mut message,
+    );
+    let size = match size_result {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut sig = [0u8; 64];
+    let signed = ed25519_dalek::sign(&reader.seed, &message, size, &mut sig);
+    if !signed {
+        return None;
+    }
+    let written_result = canonical_get::headers(
+        &reader.account,
+        reader.account_len,
+        &sig,
+        now,
+        &challenge,
+        &mut headers,
+    );
+    written_result
+}

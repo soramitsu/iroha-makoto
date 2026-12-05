@@ -1,0 +1,24 @@
+use checkpoint::Tip;
+use auth_get::Reader;
+/// Fetch the World and archive its complete smart-contract key originals when independently proven.
+pub fn fetch_world(
+    dir_arg: usize,
+    directory: i64,
+    address: &[u8],
+    len: usize,
+    reader: &Reader,
+    tip: &Tip,
+    world: &mut [u8],
+    keys: &mut [u8],
+) -> Option<usize>
+    uses io;
+/// Check the cut's on-disk key vector and parameters against its certified complete World.
+pub fn at(
+    height: u64,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params_used: usize,
+) -> bool
+    uses io;

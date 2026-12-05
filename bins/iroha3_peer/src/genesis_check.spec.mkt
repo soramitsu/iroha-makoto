@@ -1,0 +1,5 @@
+/// Compare the Global genesis header, committee and signed availability layout with the checkpoint.
+pub fn run(buffer: &mut [u8]) -> u8 uses io;
+
+/// Build the height-one checkpoint from signed genesis, trusted issuer and independent result pin.
+pub fn create_anchor(buffer: &mut [u8]) -> u8 uses io;

@@ -1,0 +1,40 @@
+fn read(pin: &[u8; 32], data: &mut [u8], work: &mut [u8], out: &mut [u8]) -> u8
+    uses io
+{
+    let loaded = evidence_io::file_arg(3, 0, &mut data);
+    let n = match loaded {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let verified = keyed_schema::reopen(&data, n, &pin, &mut work, &mut out);
+    let used = match verified {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let filename = b"directory.bin";
+    let published = evidence_io::publish_named(4, &filename, &out, used);
+    if published { 0 } else { 12 }
+}
+pub fn export() -> u8 {
+    let mut extra = [0u8; 1];
+    let surplus = os_arg(5, &mut extra);
+    if surplus != -2 {
+        return 64;
+    }
+    let mut pin = [0u8; 32];
+    let selected = evidence_io::file_arg(2, 0, &mut pin);
+    if selected != Some(32usize) {
+        return 64;
+    }
+    let status = read(
+        &pin,
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(16777259),
+    );
+    status
+}

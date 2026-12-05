@@ -1,0 +1,20 @@
+use peer_profile::Profile;
+
+/// Immutable public profiles in the operator's connection order.
+pub struct Peers {
+    pub keys: [u8; 1488],
+    pub hashes: [u8; 992],
+    pub sizes: [usize; 31],
+    pub count: usize,
+    pub evidence: bool,
+}
+
+pub fn empty() -> Peers;
+/// Load every candidate before using the observer secret or opening a connection.
+pub fn load(peers: &mut Peers, network: [u8; 32], multiple: bool, evidence: bool) -> bool
+    uses io;
+/// All profiles use the same operator-supplied observer identity and deployment.
+pub fn profile(peers: &Peers, slot: usize, out: &mut Profile) -> bool
+    uses io;
+pub fn origin_arg(slot: usize, evidence: bool) -> usize;
+pub fn next(slot: usize, count: usize) -> usize;

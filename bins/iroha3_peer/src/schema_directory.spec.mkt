@@ -1,0 +1,3 @@
+/// Atomically publish directory.bin in the supplied existing output directory only after the stock deployment bundle reopens under its independent pin.
+pub fn export() -> u8
+    uses io;

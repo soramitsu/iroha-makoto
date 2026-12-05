@@ -1,0 +1,59 @@
+use payload::Span;
+use sumeragi::Context;
+
+#[derive(Copy)]
+pub struct Header {
+    pub context: Context,
+    pub origin_view: u64,
+    pub parent_hash: [u8; 32],
+    pub parent_result: [u8; 32],
+    pub payload_hash: [u8; 32],
+    pub availability_digest: [u8; 32],
+    pub payload_len: u32,
+    pub proposer: u32,
+    pub block_hash: [u8; 32],
+}
+
+#[derive(Copy)]
+pub struct Entry {
+    pub header: Header,
+    pub table: Span,
+    pub certificate: Span,
+}
+
+/// Encode the canonical WireMessage::SyncRequest for exactly one height.
+pub fn request(out: &mut [u8], instance: &[u8; 32], height: u64) -> Option<usize>;
+
+/// Open a complete response to a single-entry request and check its instance.
+/// An empty response has a zero-width span at the end of the count.
+pub fn response(data: &[u8], used: usize, instance: &[u8; 32]) -> Option<Span>;
+
+/// Compute the original core digest and identity from a bounded compact Sumeragi header.
+pub fn header(data: &[u8], span: Span, seats: usize) -> Option<Header>;
+/// Decode one original header, its table span and its compact commit QC span.
+pub fn entry(data: &[u8], span: Span, seats: usize) -> Option<Entry>;
+
+/// Canonical PayloadRequest addressed to the same source as the SyncResponse.
+pub fn payload_request(out: &mut [u8], header: &Header) -> Option<usize>;
+
+#[derive(Copy)]
+pub struct Chunk {
+    pub index: usize,
+    pub bytes: Span,
+}
+
+/// Require the instance, height and source block hash from the accepted manifest.
+pub fn chunk(data: &[u8], used: usize, header: &Header) -> Option<Chunk>;
+/// A complete canonical row addressed to another post-genesis height of this instance.
+pub fn other_row_height(data: &[u8], used: usize, instance: &[u8; 32], requested: u64) -> bool;
+/// Check the full block identity of a row before attaching it to a request.
+pub fn chunk_from(
+    data: &[u8],
+    used: usize,
+    expected_instance: &[u8; 32],
+    expected_height: u64,
+    expected_hash: &[u8; 32],
+) -> Option<Chunk>;
+
+/// Domain-separated marked BLAKE2b-256 of the exact original row or payload bytes.
+pub fn domain_hash(domain: &[u8], data: &[u8], span: Span) -> Option<[u8; 32]>;

@@ -1,0 +1,692 @@
+use payload::Span;
+use payload::Layout;
+
+#[derive(Copy)]
+struct Reader {
+    at: usize,
+    end: usize,
+    ok: bool,
+}
+
+fn uint(data: &[u8], r: &mut Reader, n: usize) -> u32 {
+    if n > 4 || !r.ok || n > r.end - r.at {
+        r.ok = false;
+        return 0;
+    }
+    let mut v: u32 = 0;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        v = v * 256 + (data[r.at + i] as u32);
+        i += 1;
+    }
+    r.at += n;
+    v
+}
+
+fn bytes(data: &[u8], r: &mut Reader, out: &mut [u8], n: usize) -> bool {
+    if !r.ok || n > r.end - r.at || n > out.len() {
+        r.ok = false;
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[i] = data[r.at + i];
+        i += 1;
+    }
+    r.at += n;
+    true
+}
+
+pub fn local_release() -> profile_bootstrap::LocalRelease {
+    profile_bootstrap::LocalRelease {
+        profiles: profile_identity::empty_profiles(),
+        confidential_enabled: false,
+        assume_valid: true,
+        // The signed transaction verifier implements Iroha’s identity-bound SM2 verification.
+        sm_enabled: true,
+        sm_preview: false,
+    }
+}
+
+// Every production identity field is a compact Norito field. Read exactly the expected
+// number, with canonical length prefixes, before inspecting a nested field.
+#[derive(Copy)]
+struct CompactFields {
+    starts: [usize; 8],
+    ends: [usize; 8],
+}
+fn item(f: &CompactFields, index: usize) -> Span {
+    Span { start: f.starts[index], end: f.ends[index] }
+}
+fn fields(data: &[u8], s: Span, count: usize) -> Option<CompactFields> {
+    if count > 8 {
+        return None;
+    }
+    let mut r = compact_record::reader(&data, s);
+    let mut spans = CompactFields { starts: [0usize; 8], ends: [0usize; 8] };
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let one = compact_record::field(&data, &mut r);
+        spans.starts[i] = one.start;
+        spans.ends[i] = one.end;
+        i += 1;
+    }
+    if compact_record::done(&r) { Some(spans) } else { None }
+}
+
+fn present(data: &[u8], s: Span) -> Option<Span> {
+    match payload::read_option(&data, s.start, s.end, Layout::Compact) {
+        Some(v) => if v.tag == 1 && v.end == s.end {
+            Some(Span { start: v.start, end: v.end })
+        } else {
+            None
+        },
+        None => None,
+    }
+}
+fn optional_word(data: &[u8], s: Span, width: usize) -> Option<u64> {
+    match present(&data, s) {
+        Some(value) => compact_record::word(&data, value, width),
+        None => None,
+    }
+}
+fn flag(value: bool) -> u64 {
+    if value { 1 } else { 0 }
+}
+fn hash_option(data: &[u8], s: Span) -> bool {
+    let value = match present(&data, s) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut hash = [0u8; 32];
+    let n = payload::read_array(&data, value.start, value.end, Layout::Compact, &mut hash);
+    n == Some(value.end)
+}
+fn socket_address(data: &[u8], s: Span) -> bool {
+    let tag = match payload::read_tag(&data, s.start, s.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if tag.value > 2 {
+        return false;
+    }
+    let variant = match compact_record::variant(&data, s, tag.value as u32) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let pair = match fields(&data, variant, 2) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if compact_record::word(&data, item(&pair, 1), 2) == None {
+        return false;
+    }
+    let host = match fields(&data, item(&pair, 0), 1) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let ip = item(&host, 0);
+    if tag.value == 0 {
+        return ip.end - ip.start == 4;
+    }
+    if tag.value == 1 {
+        let words = match fields(&data, ip, 8) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let mut i: usize = 0;
+        while i < 8
+            decreases 8 - i
+        {
+            if compact_record::word(&data, item(&words, i), 2) == None {
+                return false;
+            }
+            i += 1;
+        }
+        return true;
+    }
+    if ip.start == ip.end || ip.end - ip.start > 253 {
+        return false;
+    }
+    let mut i = ip.start;
+    while i < ip.end
+        decreases ip.end - i
+    {
+        let c = data[i];
+        if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 || c == 46) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+fn host_profiles(data: &[u8], s: Span, local: &profile_identity::Profiles) -> bool {
+    let f = match fields(&data, s, 2) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if compact_record::word(&data, item(&f, 0), 1) != Some(local.count as u64) {
+        return false;
+    }
+    let rows = match fields(&data, item(&f, 1), 8) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        let mut id = [0u8; 32];
+        let span = item(&rows, i);
+        let n = payload::read_array(&data, span.start, span.end, Layout::Compact, &mut id);
+        if n != Some(span.end) {
+            return false;
+        }
+        let mut j: usize = 0;
+        while j < 32
+            decreases 32 - j
+        {
+            if id[j] != local.ids[i * 32 + j] {
+                return false;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    true
+}
+fn supported_consensus(data: &[u8], s: Span, local: &profile_bootstrap::LocalRelease) -> bool {
+    let f = match fields(&data, s, 4) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mode = optional_word(&data, item(&f, 0), 4);
+    if mode != Some(0u64) && mode != Some(1u64) {
+        return false;
+    }
+    if optional_word(&data, item(&f, 1), 4) != Some(1u64) || !hash_option(&data, item(&f, 2)) {
+        return false;
+    }
+    let cap = match present(&data, item(&f, 3)) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let c = match fields(&data, cap, 4) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut i: usize = 0;
+    while i < 3
+        decreases 3 - i
+    {
+        if c.ends[i] - c.starts[i] != 32 {
+            return false;
+        }
+        i += 1;
+    }
+    host_profiles(&data, item(&c, 3), &local.profiles)
+}
+fn supported_confidential(data: &[u8], s: Span, local: &profile_bootstrap::LocalRelease) -> bool {
+    let f = match fields(&data, s, 4) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if optional_word(&data, item(&f, 0), 1) != Some(flag(local.confidential_enabled))
+        || optional_word(&data, item(&f, 1), 1) != Some(flag(local.assume_valid)) {
+        return false;
+    }
+    let backend = match present(&data, item(&f, 2)) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let text = match payload::read_string(&data, backend.start, backend.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if text.end != backend.end {
+        return false;
+    }
+    let features = match present(&data, item(&f, 3)) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let digest = match fields(&data, features, 5) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut i: usize = 0;
+    while i < 3
+        decreases 3 - i
+    {
+        if compact_record::word(&data, item(&digest, i), 1) != Some(0u64) {
+            return false;
+        }
+        i += 1;
+    }
+    optional_word(&data, item(&digest, 3), 4) != None && hash_option(&data, item(&digest, 4))
+}
+fn supported_local_tail(data: &[u8], used: usize) -> bool {
+    if used > 2048 {
+        return false;
+    }
+    let f = match fields(&data, Span { start: 0, end: used }, 6) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let local = local_release();
+    if !socket_address(&data, item(&f, 0))
+        || compact_record::word(&data, item(&f, 1), 4) != Some(0u64)
+        || !supported_consensus(&data, item(&f, 2), &local)
+        || !supported_confidential(&data, item(&f, 3), &local) {
+        return false;
+    }
+    let crypto = match fields(&data, item(&f, 4), 2) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if optional_word(&data, item(&crypto, 0), 1) != Some(flag(local.sm_enabled))
+        || optional_word(&data, item(&crypto, 1), 1) != Some(flag(local.sm_preview)) {
+        return false;
+    }
+    let trust = match fields(&data, item(&f, 5), 2) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    compact_record::word(&data, item(&trust, 0), 1) == Some(0u64)
+        && compact_record::word(&data, item(&trust, 1), 1) == Some(0u64)
+}
+
+pub fn empty() -> Profile {
+    Profile {
+        config: SessionConfig {
+            network: [0u8; 32],
+            peer: [0u8; 48],
+            local: [0u8; 48],
+            secret: [0u8; 32],
+            local_tail: [0u8; 2048],
+            local_tail_len: 0,
+            expected_caps: [0u8; 2048],
+            expected_caps_len: 0,
+            puzzle_memory: 0,
+            puzzle_time: 0,
+            puzzle_lanes: 0,
+            puzzle_difficulty: 0,
+            ticket_ttl: 0,
+            min_ticket_ttl: 0,
+            search_seconds: 0,
+        },
+        port: 0,
+        host: [0u8; 255],
+        host_len: 0,
+    }
+}
+pub fn parse(data: &[u8], used: usize, secret: [u8; 32], out: &mut Profile) -> bool {
+    if used < 4
+        || used > data.len()
+        || data[0] != 77
+        || data[1] != 75
+        || data[2] != 80
+        || data[3] != 49 {
+        return false;
+    }
+    let mut r = Reader { at: 4, end: used, ok: true };
+    let mut network = [0u8; 32];
+    let mut peer = [0u8; 48];
+    let mut local = [0u8; 48];
+    let net_ok = bytes(&data, &mut r, &mut network, 32);
+    let peer_ok = bytes(&data, &mut r, &mut peer, 48);
+    let local_ok = bytes(&data, &mut r, &mut local, 48);
+    let port = uint(&data, &mut r, 2);
+    let host_len = uint(&data, &mut r, 2);
+    let mut host = [0u8; 255];
+    let host_ok = bytes(&data, &mut r, &mut host, host_len as usize);
+    let local_len = uint(&data, &mut r, 2);
+    let mut tail = [0u8; 2048];
+    let tail_ok = bytes(&data, &mut r, &mut tail, local_len as usize);
+    let remote_len = uint(&data, &mut r, 2);
+    let mut expected = [0u8; 2048];
+    let expected_ok = bytes(&data, &mut r, &mut expected, remote_len as usize);
+    let mem = uint(&data, &mut r, 4);
+    let time = uint(&data, &mut r, 4);
+    let lanes = uint(&data, &mut r, 4);
+    let difficulty = uint(&data, &mut r, 1);
+    let ttl = uint(&data, &mut r, 4);
+    let min_ttl = uint(&data, &mut r, 4);
+    let timeout = uint(&data, &mut r, 4);
+    if !r.ok
+        || r.at != used
+        || !net_ok
+        || !peer_ok
+        || !local_ok
+        || !host_ok
+        || !tail_ok
+        || !expected_ok
+        || local == peer
+        || port == 0
+        || host_len == 0
+        || !supported_local_tail(&tail, local_len as usize)
+        || remote_len == 0 {
+        return false;
+    }
+    let config = SessionConfig {
+        network: network,
+        peer: peer,
+        local: local,
+        secret: secret,
+        local_tail: tail,
+        local_tail_len: local_len as usize,
+        expected_caps: expected,
+        expected_caps_len: remote_len as usize,
+        puzzle_memory: mem,
+        puzzle_time: time,
+        puzzle_lanes: lanes,
+        puzzle_difficulty: difficulty as u8,
+        ticket_ttl: ttl,
+        min_ticket_ttl: min_ttl,
+        search_seconds: timeout,
+    };
+    if !soranet_session::valid_admission(&config) {
+        return false;
+    }
+    out.config = config;
+    out.port = port as u16;
+    out.host = host;
+    out.host_len = host_len as usize;
+    true
+}
+
+fn fixture_caps() -> profile_identity::Caps {
+    let p = local_release();
+    profile_identity::Caps {
+        npos: false,
+        instance: [1u8; 32],
+        nexus_policy: [2u8; 32],
+        native_configuration: [3u8; 32],
+        release_policy: [4u8; 32],
+        profiles: p.profiles,
+        confidential_enabled: p.confidential_enabled,
+        assume_valid: p.assume_valid,
+        sm_enabled: p.sm_enabled,
+        sm_preview: p.sm_preview,
+        rules_version: 1,
+    }
+}
+fn fixture_tail(caps: &profile_identity::Caps, out: &mut [u8]) -> Option<usize> {
+    let mut ip = [0u8; 16];
+    ip[0] = 127;
+    ip[3] = 1;
+    let address = profile_address::Address {
+        kind: 0,
+        ip: ip,
+        host: [0u8; 253],
+        length: 9,
+        port: 1923,
+    };
+    let backend = b"pipa-r/pasta";
+    let n = profile_identity::tail(&address, 0, false, &caps, &backend, backend.len(), &mut out);
+    n
+}
+fn fixture_profile(tail: &[u8], n: usize, data: &mut [u8]) -> usize {
+    if n > 2048 || n > tail.len() || data.len() < 167 + n {
+        return 0;
+    }
+    data[0] = 77;
+    data[1] = 75;
+    data[2] = 80;
+    data[3] = 49;
+    data[36] = 128;
+    data[132] = 1;
+    data[133] = 187;
+    data[135] = 1;
+    data[136] = 97;
+    data[137] = (n / 256) as u8;
+    data[138] = (n % 256) as u8;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        data[139 + i] = tail[i];
+        i += 1;
+    }
+    let end = 139 + n;
+    let rest = [
+        0u8,
+        1,
+        2,
+        0,
+        0,
+        16,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        1,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+    ];
+    i = 0;
+    while i < rest.len()
+        decreases rest.len() - i
+    {
+        data[end + i] = rest[i];
+        i += 1;
+    }
+    end + rest.len()
+}
+#[test]
+fn exact_profile_boundaries() {
+    let caps = fixture_caps();
+    let mut tail = [0u8; 2048];
+    let encoded = fixture_tail(&caps, &mut tail);
+    let n = match encoded {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let mut data = [0u8; 2300];
+    let used = fixture_profile(&tail, n, &mut data);
+    let secret = [0u8; 32];
+    let mut profile = empty();
+    let accepted = parse(&data, used, secret, &mut profile);
+    assert accepted
+        && profile.port == 443
+        && profile.host_len == 1
+        && profile.config.local_tail_len == n
+        && profile.config.expected_caps[0] == 2;
+    let truncated = parse(&data, used - 1, secret, &mut profile);
+    let extra = parse(&data, used + 1, secret, &mut profile);
+    assert !truncated && !extra;
+    data[used - 5] = 0;
+    let invalid_window = parse(&data, used, secret, &mut profile);
+    assert !invalid_window && profile.config.min_ticket_ttl == 1;
+    data[used - 5] = 1;
+    data[84] = 128;
+    let same = parse(&data, used, secret, &mut profile);
+    assert !same;
+}
+#[test]
+fn checked_release_refuses_invalid_structure_and_nonzero_host_padding() {
+    let caps = fixture_caps();
+    let mut tail = [0u8; 2048];
+    let encoded = fixture_tail(&caps, &mut tail);
+    let n = match encoded {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let page = match fields(&tail, Span { start: 0, end: n }, 6) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let consensus = match fields(&tail, item(&page, 2), 4) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let value = match present(&tail, item(&consensus, 3)) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let config = match fields(&tail, value, 4) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let profiles = match fields(&tail, item(&config, 3), 2) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let rows = match fields(&tail, item(&profiles, 1), 8) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let id = item(&rows, 7);
+    tail[id.end - 1] = 0x80;
+    let padding = supported_local_tail(&tail, n);
+    tail[id.end - 1] = 0;
+    tail[id.start] = 2;
+    let malformed_size = supported_local_tail(&tail, n);
+    tail[id.start] = 1;
+    let relay = item(&page, 1);
+    tail[relay.start] = 2;
+    let relays = supported_local_tail(&tail, n);
+    tail[relay.start] = 0;
+    let fields_again = match fields(&tail, item(&page, 4), 2) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let preview = item(&fields_again, 1);
+    tail[preview.end - 1] = 2;
+    let invalid_bool = supported_local_tail(&tail, n);
+    tail[preview.end - 1] = 0;
+    let trailing = supported_local_tail(&tail, n + 1);
+    let missing = supported_local_tail(&tail, n - 1);
+    let valid = supported_local_tail(&tail, n);
+    assert !padding
+        && !malformed_size
+        && !relays
+        && !invalid_bool
+        && !trailing
+        && !missing
+        && valid;
+}
+#[test]
+fn every_capability_claim_is_checked_before_accepting_an_external_profile() {
+    let local = fixture_caps();
+    let mut i: usize = 0;
+    while i < 5
+        decreases 5 - i
+    {
+        let mut other = local;
+        if i == 0 {
+            let host = [7u8; 32];
+            let inserted = profile_identity::insert(&mut other.profiles, &host);
+            assert inserted;
+        } else if i == 1 {
+            other.confidential_enabled = true;
+        } else if i == 2 {
+            other.assume_valid = false;
+        } else if i == 3 {
+            other.sm_enabled = !other.sm_enabled;
+        } else {
+            other.sm_preview = true;
+        }
+        let mut tail = [0u8; 2048];
+        let encoded = fixture_tail(&other, &mut tail);
+        let n = match encoded {
+            Some(v) => v,
+            None => {
+                assert false;
+                return;
+            }
+        };
+        let mut data = [0u8; 2300];
+        let used = fixture_profile(&tail, n, &mut data);
+        let mut profile = empty();
+        let accepted = parse(&data, used, [0u8; 32], &mut profile);
+        assert !accepted && profile.config.local_tail_len == 0;
+        i += 1;
+    }
+}

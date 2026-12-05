@@ -1,0 +1,124 @@
+fn cached(fd: i64, expected: &[u8], n: usize, data: &mut [u8]) -> bool
+    uses io
+{
+    let read = evidence_io::read_file(fd, &mut data);
+    let closed = os_close(fd);
+    if read != Some(n) || closed != 0 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        if data[i] != expected[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn fetch_world(
+    dir_arg: usize,
+    directory: i64,
+    address: &[u8],
+    len: usize,
+    reader: &Reader,
+    tip: &Tip,
+    world: &mut [u8],
+    keys: &mut [u8],
+) -> Option<usize> {
+    let fetched = world_fetch::fetch(
+        &address,
+        len,
+        &reader,
+        tip.height,
+        tip.result_hash,
+        &mut world,
+        &mut keys,
+    );
+    let packet = match fetched {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if packet.keys_size == 0 {
+        return Some(packet.world_size);
+    }
+    let suffix = b".contract-keys.bare";
+    let mut path = [0u8; 1024];
+    let named = evidence_io::named_input(dir_arg, tip.height, &suffix, &mut path);
+    let n = match named {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fd = os_open(&path, n, 0);
+    let saved = if fd >= 0 {
+        let same = cached(fd, &keys, packet.keys_size, &mut scratch_bytes(1048576));
+        same
+    } else {
+        if fd != -2 {
+            return None;
+        }
+        evidence_io::publish_evidence(dir_arg, directory, &path, n, &keys, packet.keys_size)
+    };
+    if saved { Some(packet.world_size) } else { None }
+}
+
+fn from_evidence(
+    height: u64,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params_used: usize,
+    keys: &mut [u8],
+) -> bool
+    uses io
+{
+    let suffix = b".contract-keys.bare";
+    let mut path = [0u8; 1024];
+    let named = evidence_io::named_input(6, height, &suffix, &mut path);
+    let n = match named {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let fd = os_open(&path, n, 0);
+    if fd < 0 {
+        return false;
+    }
+    let read = evidence_io::read_file(fd, &mut keys);
+    let closed = os_close(fd);
+    let k = match read {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    closed == 0 && supply_custody::verify(&world, used, root, &parameters, params_used, &keys, k)
+}
+
+pub fn at(
+    height: u64,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params_used: usize,
+) -> bool {
+    let check = from_evidence(
+        height,
+        &world,
+        used,
+        root,
+        &parameters,
+        params_used,
+        &mut scratch_bytes(1048576),
+    );
+    check
+}

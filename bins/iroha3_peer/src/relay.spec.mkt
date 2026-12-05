@@ -1,0 +1,21 @@
+/// A direct, unsigned one-hop receive-credit payload containing a Sumeragi request.
+pub fn encode(
+    out: &mut [u8],
+    local: &[u8; 48],
+    remote: &[u8; 48],
+    instance: &[u8; 32],
+    wire: &[u8],
+    used: usize,
+) -> Option<usize>;
+
+/// Validate a relay received on an authenticated session. Positive widths deliver a
+/// response or a row, zero consumes unrelated traffic, and None rejects the envelope.
+pub fn decode(
+    out: &mut [u8],
+    data: &[u8],
+    used: usize,
+    local: &[u8; 48],
+    remote: &[u8; 48],
+    instance: &[u8; 32],
+    class_id: u8,
+) -> Option<usize>;

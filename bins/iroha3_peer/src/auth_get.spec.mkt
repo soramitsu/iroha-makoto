@@ -1,0 +1,44 @@
+/// Authority for a signed ledger read. The network is the checkpoint's deployment hash.
+/// The seed is read from a separate owner-only runtime file.
+pub struct Reader {
+    pub network: [u8; 32],
+    pub seed: [u8; 32],
+    pub account: [u8; 256],
+    pub account_len: usize,
+}
+/// Sign and transmit a bounded Norito GET with a caller's fresh random challenge.
+pub fn get(
+    address: &[u8],
+    len: usize,
+    reader: &Reader,
+    path: &[u8],
+    path_len: usize,
+    challenge: &[u8; 32],
+    out: &mut [u8],
+) -> Option<usize>
+    uses io;
+
+/// As get, with a bounded continuation buffer for a large resource-names carrier.
+pub fn get_split(
+    address: &[u8],
+    len: usize,
+    reader: &Reader,
+    path: &[u8],
+    path_len: usize,
+    challenge: &[u8; 32],
+    out: &mut [u8],
+    tail: &mut [u8],
+) -> Option<usize>
+    uses io;
+
+/// Read a private runtime seed and derive the canonical account used for signed ledger queries.
+/// The caller clears the seed on every path after this call.
+pub fn load_reader(index: usize, reader: &mut Reader) -> bool uses io;
+
+/// Sign a bounded ledger GET. Successful replies carry Norito bytes, errors carry only a status.
+pub fn response_split(address: &[u8], len: usize, reader: &Reader, path: &[u8], path_len: usize,
+    challenge: &[u8; 32], out: &mut [u8], tail: &mut [u8]) -> Option<torii_http::Reply> uses io;
+
+/// Sign the exact GET target and return the request headers for HTTP or a WebSocket upgrade.
+pub fn request_headers(reader: &Reader, path: &[u8], path_len: usize, challenge: &[u8; 32],
+    headers: &mut [u8]) -> Option<usize> uses io;

@@ -1,0 +1,16 @@
+pub fn registered(account: [u8; 32], world: &[u8], used: usize, root: [u8; 32]) -> bool {
+    let mut claims = [0u8; 192];
+    let accounts = b"world.accounts";
+    let registered = world_snapshot::present(&mut claims, 0, &accounts, account);
+    let native = asset_rows::initial_executor(&mut claims, 1);
+    if !registered || !native { return false; }
+    world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, 2)
+}
+
+#[test]
+fn authority_and_executor_require_an_authenticated_predecessor() {
+    let empty = [0u8; 0];
+    let missing = registered([0u8; 32], &empty, 0, [0u8; 32]);
+    let unauthenticated = registered([1u8; 32], &empty, 0, [1u8; 32]);
+    assert !missing && !unauthenticated;
+}

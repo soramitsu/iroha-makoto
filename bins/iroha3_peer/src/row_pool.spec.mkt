@@ -1,0 +1,65 @@
+use observer_store::Record;
+use observer_store::RowCache;
+use checkpoint::Root;
+use checkpoint::Anchor;
+use sync_wire::Header;
+use rs16::Shape;
+use da_manifest::Manifest;
+use acquisition::Rows;
+use payload::Span;
+#[derive(Copy)]
+pub struct Sources {
+    pub cache: RowCache,
+    scope: [u8; 32],
+    cut: [u8; 32],
+    map: [u8; 49152],
+    pub count: usize,
+    pub declared: bool,
+    pub allowed: [u8; 1488],
+    pub seats: usize,
+    pub anchor: [u8; 32],
+}
+pub fn empty() -> Sources;
+pub fn checkpoint(root: &Root) -> [u8; 32];
+/// Bind the entire signed table and the certified result to the operator trust anchor and roster.
+pub fn bind(
+    s: &mut Sources,
+    anchor: &Anchor,
+    h: &Header,
+    execution: &[u8; 32],
+    data: &[u8],
+    table: Span,
+    chunks: usize,
+) -> bool;
+/// Read and independently reauthenticate every complete retained original for this candidate.
+pub fn restore(
+    s: &mut Sources,
+    rows: &mut Rows,
+    record: &mut Record,
+    wire: &mut [u8],
+    h: &Header,
+    m: &Manifest,
+    shape: &Shape,
+) -> bool
+    uses io;
+/// Verify a live row and retain its original bytes once per index and its authenticated remote identity.
+pub fn ingest(
+    s: &mut Sources,
+    rows: &mut Rows,
+    record: &mut Record,
+    wire: &[u8],
+    used: usize,
+    h: &Header,
+    m: &Manifest,
+    shape: &Shape,
+    remote: &[u8; 48],
+    received: &mut [u8; 1024],
+) -> bool
+    uses io;
+
+/// Size and contents of the length-prefixed local provenance map included before the body.
+pub fn trailer(s: &Sources) -> usize;
+pub fn publish(s: &Sources, record: &mut Record, buf: &mut [u8]) -> bool
+    uses io;
+pub fn verify_sources(s: &mut Sources, rows: &Rows, record: &mut Record, buf: &mut [u8]) -> bool
+    uses io;

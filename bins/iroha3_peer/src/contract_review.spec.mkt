@@ -1,0 +1,16 @@
+use payload::Span;
+
+/// Check the signed review fields for an unaliased, zero-argument ContractCall.
+/// The caller has already checked the canonical universal address and the signed selector.
+pub fn matches(data: &[u8], metadata: Span, address: Span, code: &[u8; 32], selector: Span) -> bool;
+
+/// An optional, single Boolean member in a signed human-review object.
+#[derive(Copy)]
+pub struct BooleanReview {
+    pub name: [u8; 64],
+    pub size: usize,
+    pub value: bool,
+}
+
+/// A reviewed typed call must carry the complete identity and exactly one JSON Boolean member.
+pub fn checked(data: &[u8], metadata: Span, address: Span, code: &[u8; 32], selector: Span, typed: bool, review: &mut BooleanReview) -> bool;

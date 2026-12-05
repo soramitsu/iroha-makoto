@@ -1,0 +1,19 @@
+use auth_get::Reader;
+use quantity::Quantity;
+
+/// Current typed read; callers must prove the quantity or absence in the corresponding certified World.
+#[derive(Copy)]
+pub struct Balance {
+    pub present: bool,
+    pub amount: Quantity,
+}
+
+/// Query an exact global holding. Only the matching HTTP 404 selector returns present=false.
+pub fn balance(
+    address: &[u8],
+    len: usize,
+    reader: &Reader,
+    key: [u8; 32],
+    id: [u8; 16],
+) -> Option<Balance>
+    uses io;

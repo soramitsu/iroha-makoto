@@ -1,0 +1,24 @@
+use payload::Span;
+
+pub enum Schema {
+    Checkpoint,
+    Epoch,
+    Layout,
+    Validator,
+    Opening,
+    Holding,
+    ProfilePolicies,
+}
+
+#[derive(Copy)]
+pub struct Fields {
+    starts: [usize; 9],
+    ends: [usize; 9],
+}
+pub fn value(data: &[u8], at: usize, end: usize) -> Option<Span>;
+pub fn skip(data: &[u8], start: usize, end: usize) -> usize;
+pub fn decimal(data: &[u8], s: Span) -> Option<u64>;
+pub fn unhex(data: &[u8], s: Span, out: &mut [u8], off: usize, n: usize) -> bool;
+pub fn field(f: &Fields, index: usize) -> Span;
+pub fn object(data: &[u8], s: Span, kind: Schema) -> Option<Fields>;
+pub fn same(data: &[u8], s: Span, key: &[u8]) -> bool;

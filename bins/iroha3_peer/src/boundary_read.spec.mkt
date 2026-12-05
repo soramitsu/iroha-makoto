@@ -1,0 +1,12 @@
+use payload::Span;
+use payload::Layout;
+
+/// Extract the original certified result bytes from Torii's typed finality bundle.
+pub fn result_bytes(packet: &[u8], used: usize) -> Option<Span>;
+/// Fetch the outgoing boundary carrier from the current validator's configured Torii origin.
+pub fn fetch(origin_arg: usize, height: u64, out: &mut [u8]) -> Option<usize>
+    uses io;
+
+/// Return 0 for an absent endpoint, 1 for a valid endpoint, and 2 for an invalid argument.
+pub fn configured(origin_arg: usize) -> u8
+    uses io;

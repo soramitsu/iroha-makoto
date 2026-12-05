@@ -1,0 +1,142 @@
+fn download(
+    address: &[u8],
+    len: usize,
+    reader: &Reader,
+    height: u64,
+    result_hash: [u8; 32],
+    out: &mut [u8],
+    keys: &mut [u8],
+    packet: &mut [u8],
+    tail: &mut [u8],
+) -> Option<Fetched>
+    uses io
+{
+    let mut challenge = [0u8; 32];
+    let random = getrandom::fill(&mut challenge);
+    if random != 0 {
+        return None;
+    }
+    let hex = match canonical_get::challenge_hex(&challenge) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let prefix = b"/v1/ledger/resource-names/";
+    let mut path = [0u8; 96];
+    let mut i: usize = 0;
+    while i < prefix.len()
+        decreases prefix.len() - i
+    {
+        path[i] = prefix[i];
+        i += 1;
+    }
+    i = 0;
+    while i < hex.len()
+        decreases hex.len() - i
+    {
+        path[prefix.len() + i] = hex[i];
+        i += 1;
+    }
+    let received = auth_get::get_split(
+        &address,
+        len,
+        &reader,
+        &path,
+        prefix.len() + hex.len(),
+        &challenge,
+        &mut packet,
+        &mut tail,
+    );
+    let size = match received {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let cut = match resource_names::open_split(
+        &packet,
+        &tail,
+        packet.len(),
+        size,
+        &reader.network,
+        &challenge,
+        height,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let block_size = cut.block.end - cut.block.start;
+    let copied = resource_names::copy_range(&packet, &tail, packet.len(), cut.block, &mut out, 0);
+    if !copied {
+        return None;
+    }
+    let root = match certified_outputs::world_root(&out, block_size, height, &result_hash) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let written_result = resource_names::frame_world_split(
+        &packet,
+        &tail,
+        packet.len(),
+        cut.world,
+        &mut out,
+    );
+    let written = match written_result {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let keys_size = cut.contract_keys.end - cut.contract_keys.start;
+    if keys_size <= keys.len() {
+        let copied_keys = resource_names::copy_range(
+            &packet,
+            &tail,
+            packet.len(),
+            cut.contract_keys,
+            &mut keys,
+            0,
+        );
+        if copied_keys && supply_custody::keys_proven(&out, written, root, &keys, keys_size) {
+            return Some(Fetched { world_size: written, keys_size: keys_size });
+        }
+    }
+    let no_claims = [0u8; 1];
+    let verified = world_snapshot::verify(
+        &out,
+        written,
+        asset_rows::baseline_schema(),
+        root,
+        &no_claims,
+        0,
+    );
+    if verified { Some(Fetched { world_size: written, keys_size: 0 }) } else { None }
+}
+
+pub fn fetch(
+    address: &[u8],
+    len: usize,
+    reader: &Reader,
+    height: u64,
+    result_hash: [u8; 32],
+    out: &mut [u8],
+    keys: &mut [u8],
+) -> Option<Fetched> {
+    let verified = download(
+        &address,
+        len,
+        &reader,
+        height,
+        result_hash,
+        &mut out,
+        &mut keys,
+        &mut scratch_bytes(67108864),
+        &mut scratch_bytes(67108864),
+    );
+    verified
+}

@@ -1,0 +1,58 @@
+# Iroha 3 in Makoto
+
+An independent implementation of the Hyperledger Iroha 3 node, written in [Makoto](https://github.com/soramitsu/makoto). The Rust node in [hyperledger-iroha/iroha](https://github.com/hyperledger-iroha/iroha) remains a maintained implementation of the same protocol. Both follow the same Norito, Sumeragi and IVM specifications and run the same conformance vectors. The aim is a network whose validators can run either node, so that a defect in one codebase does not become a defect of the network.
+
+## Current state
+
+The node is a **nonvoting observer**. It authenticates Rust validators, fetches certified blocks, verifies BLS certificates and signed RS16 availability, follows committee changes from a trusted checkpoint, and replays a subset of ledger execution against certified World roots. It does not yet execute blocks independently, vote, or serve Torii. Stock validators refuse its direct SoraNet admission until it implements the complete baseline IVM host `abi.v1`. The signed Torii subscription path works today.
+
+[What is implemented, what is open and how it compares with Rust](docs/PARITY.md)
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| [`bins/iroha3_peer`](bins/iroha3_peer/README.md) | The nonvoting network peer. It grows into the `iroha3d` daemon. |
+| [`bins/iroha3_shadow`](bins/iroha3_shadow/README.md) | A read-only follower of a Rust Kura store, used as a local diagnostic. |
+| [`libraries/sources.toml`](libraries/sources.toml) | The library revisions and source digests this node builds from. |
+| [`docs/PARITY.md`](docs/PARITY.md) | Component status against the Rust node and the performance ledger. |
+
+Protocol libraries are separate repositories named `soramitsu/makoto-<library>`, for example [makoto-iroha-sumeragi](https://github.com/soramitsu/makoto-iroha-sumeragi) and [makoto-ivm](https://github.com/soramitsu/makoto-ivm). This repository assembles them into executables. The cross-implementation checks that start Rust validators live in the Rust repository under `tests/interop/makoto`.
+
+## Build
+
+Use arm64 macOS with Rust, Python 3.11 or newer, OpenSSL 3.5 or newer and Git. Fetch the pinned libraries into `libraries/`. Each one is an independent Git checkout verified against its commit and source digest in [`libraries/sources.toml`](libraries/sources.toml).
+
+```sh
+python3 libraries/checkout.py
+```
+
+Build the pinned compiler from a Makoto checkout next to this repository. The node currently uses the `codex/iroha3-observer-toolchain` revision. [Why it is not the newest compiler](docs/PARITY.md#toolchain)
+
+```sh
+git clone ../makoto .toolchain/makoto
+```
+
+```sh
+mkdir -p .toolchain/observer-src && git -C .toolchain/makoto archive origin/codex/iroha3-observer-toolchain | tar -x -C .toolchain/observer-src
+```
+
+```sh
+(cd .toolchain/observer-src && RUSTC_WRAPPER= CARGO_TARGET_DIR="$PWD/../target-observer" cargo build --locked --offline --release -p kamotsu)
+```
+
+Stage the blst C library as described in section 6.4 of `kotowari/01-language.md` in the Makoto checkout and set `MAKOTO_BLST_PREFIX` to its directory. Then build and test the peer.
+
+```sh
+.toolchain/target-observer/release/kamotsu --package bins/iroha3_peer build
+```
+
+```sh
+.toolchain/target-observer/release/kamotsu --package bins/iroha3_peer test --native
+```
+
+The checks that compare the node with running Rust validators are in the Rust repository. Run them from a sibling `iroha` checkout as described in `../iroha/tests/interop/makoto/README.md`.
+
+## License
+
+Apache-2.0.
