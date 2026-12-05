@@ -7,14 +7,18 @@ an interoperability check only. It cannot establish finality or serve State.
 
 ## Build and reproduce
 
-Use sibling `iroha` and `makoto` checkouts on the checked native target
-(arm64 macOS). From this repository's root, build the toolchain and follower.
+Build on the checked native target (arm64 macOS) from this repository's root.
+Fetch the pinned libraries and build the observer compiler into
+`.toolchain/target-observer` as described in the
+[repository README](../../README.md#build). The Rust side of the comparisons
+uses a sibling `iroha` checkout.
 
 ```sh
-python3 libraries/checkout.py
-cargo build --manifest-path ../makoto/Cargo.toml --locked -p kamotsu
-../makoto/target/debug/kamotsu --package bins/iroha3_shadow build
+.toolchain/target-observer/release/kamotsu --package bins/iroha3_shadow build
 ```
+
+The checked executable is written to `bins/iroha3_shadow/target/debug/iroha3_shadow`.
+`tools/check.sh` builds it from the pinned library sources together with the peer.
 
 The [comparison](../../../iroha/tests/interop/makoto/check_shadow.py) starts a Rust
 [BlockStore writer](../../../iroha/crates/iroha_core/examples/makoto_shadow_history.rs)
@@ -35,7 +39,7 @@ one-shot command. The pin below applies only to this fixture.
 ```sh
 KURA_DIRECTORY="$(mktemp -d)/blocks"
 GENESIS_HEADER_HASH=b6fbb15d1ca0259dcdbd5f55b06687c3e36665e3a11de9aa13f1c55871c6cb99
-printf '\n\n\n' | target/debug/examples/makoto_shadow_history "$KURA_DIRECTORY"
+printf '\n\n\n' | ../iroha/target/debug/examples/makoto_shadow_history "$KURA_DIRECTORY"
 python3 -B bins/iroha3_shadow/follow.py --store "$KURA_DIRECTORY" --genesis "$GENESIS_HEADER_HASH"
 ```
 
@@ -48,7 +52,7 @@ Build the Rust library test harness. Set `IROHA_CORE_TEST` to the executable
 path printed by Cargo for this build.
 
 ```sh
-scripts/cargo_fast.sh --stable-local-metadata --incremental -- test --locked -p iroha_core --lib --no-run
+(cd ../iroha && scripts/cargo_fast.sh --stable-local-metadata --incremental -- test --locked -p iroha_core --lib --no-run)
 python3 -B ../iroha/tests/interop/makoto/check_validators.py --rust-test "$IROHA_CORE_TEST"
 ```
 

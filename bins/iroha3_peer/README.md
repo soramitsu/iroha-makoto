@@ -40,19 +40,16 @@ The command checks the retained relation offline. Ledger execution separately se
 
 ## Build
 
-Use sibling `iroha` and `makoto` checkouts on arm64 macOS. The observer qualification records the compiler revision, each library source digest and the executable file hash. Install OpenSSL and stage the blst C library as described in section 6.4 of the Makoto checkout's `kotowari/01-language.md`. Set `MAKOTO_BLST_PREFIX` to the absolute staging directory containing `include/blst.h` and `lib/libblst.a`. From this repository's root, build that compiler in a separate directory and resolve the peer's libraries from the [public observer catalog](https://github.com/soramitsu/makoto/tree/codex/iroha3-observer-libraries/libraries). For a new sibling checkout, use `git clone --branch codex/iroha3-observer-libraries https://github.com/soramitsu/makoto.git ../makoto`.
+Build on arm64 macOS from this repository's root. Fetch the pinned libraries into `libraries/` and build the observer compiler (`codex/iroha3-observer-toolchain`, `2c550b8`) into `.toolchain/target-observer` as described in the [repository README](../../README.md#build). Install OpenSSL 3.5 or newer and stage the blst C library as described in section 6.4 of `kotowari/01-language.md` in the Makoto checkout. Set `MAKOTO_BLST_PREFIX` to the absolute staging directory containing `include/blst.h` and `lib/libblst.a`.
 
 ```sh
-git -C ../makoto fetch origin refs/heads/codex/iroha3-observer-toolchain
-rev=b296facf10aa674fd13e2ad0fcadbb9a8cd59208e73506ebd7532c65316cbc8e
-lane="$(cd ../makoto && pwd)/target/iroha-peer-toolchain"
-src="$lane/$rev/source"
-mkdir -p "$src"
-git -C ../makoto archive "$rev" | tar -x -C "$src"
-cargo build --manifest-path "$src/Cargo.toml" --locked --release -p kamotsu --target-dir "$lane/build"
-python3 libraries/checkout.py
-"$lane/build/release/kamotsu" --package bins/iroha3_peer build
+.toolchain/target-observer/release/kamotsu --package bins/iroha3_peer build
+.toolchain/target-observer/release/kamotsu --package bins/iroha3_peer test --native
 ```
+
+The first command writes the checked executable to `bins/iroha3_peer/target/debug/iroha3_peer`. A checked build keeps a runtime safety check at each fault site and has no Ofuda; it is not a release. The second runs the 650 tests and examples in the interpreter and compares each with the native build.
+
+`tools/check.sh` verifies every library pin, stages the pinned sources under `target/check`, then format-checks and builds both node packages and runs this suite. Library checkouts with local changes do not affect it. Run it before each commit. The node does not yet build with the newest compiler. [Toolchain](../../docs/PARITY.md#toolchain)
 
 ## Bootstrap
 
@@ -68,7 +65,7 @@ mkdir primary
 
 Use `primary/peer.profile` with `sync` or `follow`. The policy JSON carries the deployment's `nexus_policy` and the release's `confidential_policy` (32-byte hexadecimal digests), `host_profiles` (up to eight distinct 32-byte hexadecimal identities), `rules_version` (an unsigned 32-bit integer), and `sm_enabled` (a boolean). Obtain these public inputs through the deployment and release owners. These inputs pin the remote validator. The observer constructs and checks its local release features independently. The output contains only public connection data. The command preserves any existing profile.
 
-For an independent Rust export, the checkpoint exporter reads canonical validator Kura records to authenticate the genesis result and its first certified successor. Use height two for the minimum initial interval. The Rust profile exporter can also prepare the observer's signing key from its local configuration.
+For an independent Rust export, the checkpoint exporter reads canonical validator Kura records to authenticate the genesis result and its first certified successor. Use height two for the minimum initial interval. The Rust profile exporter can also prepare the observer's signing key from its local configuration. Run these commands from the Rust checkout `../iroha`.
 
 ```sh
 scripts/cargo_fast.sh --stable-local-metadata --incremental -- build --locked -p iroha_core \
@@ -146,7 +143,7 @@ The follower moves to the next profile after a retryable connection or availabil
 
 ### Start at a later certified height
 
-On the trusted machine, export height `N` from a validator's canonical Kura store. The exporter verifies the signed genesis against the independently supplied deployment hash and verifies every certificate through `N`. It takes the next committee, its BLS proofs of possession, and its authorized interval from the checkpoint block's certified schedule. This also works at the last block of an epoch.
+On the trusted machine, export height `N` from a validator's canonical Kura store with the exporter built above in the Rust checkout. The exporter verifies the signed genesis against the independently supplied deployment hash and verifies every certificate through `N`. It takes the next committee, its BLS proofs of possession, and its authorized interval from the checkpoint block's certified schedule. This also works at the last block of an epoch.
 
 ```sh
 target/debug/examples/makoto_peer_checkpoint \

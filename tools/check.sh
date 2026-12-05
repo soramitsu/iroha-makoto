@@ -1,0 +1,73 @@
+#!/bin/sh
+# Verify the library pins, then format-check, build and test the node packages against them.
+#
+# usage: tools/check.sh
+#
+# The libraries are staged from their pinned revisions (see tools/stage_pinned.py), so
+# uncommitted or branched work in libraries/<name> does not affect the result. The packages
+# are copied from the working tree of bins/. Everything is written under target/check.
+#
+# Environment:
+#   MAKOTO_BLST_PREFIX  staged blst C library (required; kotowari/01-language.md section 6.4)
+#   KAMOTSU             compiler to use (default .toolchain/target-observer/release/kamotsu)
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+kamotsu=${KAMOTSU:-$root/.toolchain/target-observer/release/kamotsu}
+stage=target/check
+logs=$stage/logs
+
+if [ -z "${MAKOTO_BLST_PREFIX:-}" ] || [ ! -f "$MAKOTO_BLST_PREFIX/lib/libblst.a" ]; then
+    echo "check: set MAKOTO_BLST_PREFIX to a directory containing include/blst.h and lib/libblst.a" >&2
+    exit 2
+fi
+if [ ! -x "$kamotsu" ]; then
+    echo "check: no compiler at $kamotsu" >&2
+    exit 2
+fi
+
+step() {
+    printf '%s %s\n' "$(date +%H:%M:%S)" "$*"
+}
+
+step "compiler $kamotsu"
+python3 tools/stage_pinned.py "$stage"
+python3 tools/stage_pinned.py --live
+mkdir -p "$logs"
+
+status=0
+for package in iroha3_peer iroha3_shadow; do
+    dir=$stage/bins/$package
+    step "fmt --check $package"
+    if ! "$kamotsu" --package "$dir" fmt --check > "$logs/$package-fmt.log" 2>&1; then
+        tail -20 "$logs/$package-fmt.log"
+        echo "check: $package is not formatted" >&2
+        status=1
+    fi
+    step "build $package"
+    if ! "$kamotsu" --package "$dir" build > "$logs/$package-build.log" 2>&1; then
+        tail -40 "$logs/$package-build.log"
+        echo "check: $package did not build" >&2
+        exit 1
+    fi
+    grep ' linked ' "$logs/$package-build.log" || true
+done
+
+step "test --native iroha3_peer"
+if ! "$kamotsu" --package "$stage/bins/iroha3_peer" test --native > "$logs/iroha3_peer-test.log" 2>&1; then
+    grep -v ' \.\.\. ok$\| agrees with the interpreter$' "$logs/iroha3_peer-test.log" | tail -40
+    echo "check: the peer suite failed (log: $logs/iroha3_peer-test.log)" >&2
+    exit 1
+fi
+grep 'tests and examples passed\|agree with the interpreter' "$logs/iroha3_peer-test.log" | sed 's/^ *//'
+if ! grep -q ' 0 disagree, 0 not run natively' "$logs/iroha3_peer-test.log"; then
+    echo "check: some native results disagree or did not run" >&2
+    exit 1
+fi
+
+if [ "$status" -ne 0 ]; then
+    echo "check: failed" >&2
+    exit "$status"
+fi
+step "check passed (logs in $logs)"

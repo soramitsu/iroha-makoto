@@ -1,0 +1,13 @@
+[package]
+name = "fnmap"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Print the Core function table of a Kamotsu package, matching mk_fn<id> in generated C"
+
+# Build against the observer compiler that builds the node, so that function ids match.
+[dependencies]
+kamotsu = { path = "../../.toolchain/observer-src/crates/kamotsu" }
+makoto-cgen = { path = "../../.toolchain/observer-src/crates/makoto-cgen" }
+
+[workspace]

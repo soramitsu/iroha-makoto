@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Compare certified block replay from one checkpoint between the Rust and Makoto nodes.
+
+This follows `../iroha/tests/interop/makoto/bench_wire_replay.py` and the method in
+AGENTS.md: the same capture on the same host, a warm-up run of each, then alternating fresh
+processes (the order flips every round), with each run's receipts checked against the Rust
+Kura receipts. It also records the host load average before every sample and, through
+`/usr/bin/time -l`, the retired instructions and cycles of each process.
+
+The Rust side is the `makoto_peer_checkpoint` example of `iroha_core` reading the capture's
+canonical Kura store (`--receipts N`). The Makoto side is `iroha3_peer replay-wire` reading the
+same executed block wires, extracted from that store into a temporary directory. Both start
+from the signed genesis checkpoint, verify every commit certificate and committee handoff, and
+print one receipt (height, block hash, execution result) per height.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import resource
+import statistics
+import struct
+import subprocess
+import tempfile
+import time
+
+
+def stored_block(store, height):
+    with (store / "blocks.index").open("rb") as index:
+        index.seek((height - 1) * 16)
+        offset, length = struct.unpack("<QQ", index.read(16))
+    if not 41 < length <= 64 * 1024 * 1024:
+        raise AssertionError(f"invalid canonical block size {length}")
+    with (store / "blocks.data").open("rb") as blocks:
+        blocks.seek(offset)
+        block = blocks.read(length)
+    if len(block) != length:
+        raise AssertionError(f"short block at height {height}")
+    return block
+
+
+def native_receipts(output):
+    rows = []
+    for line in output.splitlines():
+        values = line.split()
+        if len(values) != 66 or values[0] != "certified":
+            raise AssertionError(f"unexpected Makoto output {line!r}")
+        rows.append((int(values[1]), bytes(map(int, values[2:34])).hex(), bytes(map(int, values[34:])).hex()))
+    return rows
+
+
+def rust_receipts(output):
+    return [(r["height"], r["core_hash"], r["result"]) for r in json.loads(output)]
+
+
+COUNTERS = {"instructions retired": "instructions", "cycles elapsed": "cycles",
+            "maximum resident set size": "max_rss_bytes"}
+
+
+def sample(command, parse, expected):
+    """Run one fresh process; `/usr/bin/time -l` adds retired instructions and cycles, which
+    vary much less with host load than CPU time does."""
+    load = os.getloadavg()
+    start = resource.getrusage(resource.RUSAGE_CHILDREN)
+    begin = time.monotonic()
+    run = subprocess.run(["/usr/bin/time", "-l", *[str(c) for c in command]], capture_output=True,
+                         text=True, timeout=900, env={**os.environ, "PATH": ""}, check=True)
+    wall = time.monotonic() - begin
+    finish = resource.getrusage(resource.RUSAGE_CHILDREN)
+    if parse(run.stdout) != expected:
+        raise AssertionError("receipts differ from the Rust Kura receipts")
+    counters = {}
+    for line in run.stderr.splitlines():
+        fields = line.strip().split(None, 1)
+        if len(fields) == 2 and fields[0].isdigit() and fields[1] in COUNTERS:
+            counters[COUNTERS[fields[1]]] = int(fields[0])
+    return dict(wall_seconds=wall,
+                cpu_seconds=finish.ru_utime - start.ru_utime + finish.ru_stime - start.ru_stime,
+                user_seconds=finish.ru_utime - start.ru_utime,
+                load_1m_before=load[0], load_5m_before=load[1], **counters)
+
+
+def file_sha256(path):
+    with Path(path).open("rb") as original:
+        return hashlib.file_digest(original, "sha256").hexdigest()
+
+
+def summary(runs, key):
+    values = sorted(run[key] for run in runs)
+    quartiles = statistics.quantiles(values, n=4) if len(values) > 1 else [values[0]] * 3
+    return dict(median=statistics.median(values), q1=quartiles[0], q3=quartiles[2],
+                min=values[0], max=values[-1])
+
+
+MEASURES = ("cpu_seconds", "wall_seconds", "instructions", "cycles")
+
+
+def compare(args):
+    anchor = args.capture / "checkpoint.json"
+    if json.loads(anchor.read_text())["height"] != 1:
+        raise AssertionError("the capture checkpoint must be the signed genesis")
+    evidence = json.loads((args.capture / "rust-kura-receipts.json").read_text())
+    records = next(iter(evidence.values())) if isinstance(evidence, dict) else evidence
+    expected = [(r["height"], r["core_hash"], r["result"]) for r in records if 1 < r["height"] <= args.through]
+    if len(expected) != args.through - 1:
+        raise AssertionError("the Rust receipts do not cover the requested heights")
+    results = {"rust": [], "makoto": []}
+    with tempfile.TemporaryDirectory(prefix="replay-bench-") as directory:
+        archive = Path(directory)
+        size = 0
+        for height in range(2, args.through + 1):
+            wire = stored_block(args.capture / "canonical", height)
+            (archive / f"{height}.wire").write_bytes(wire)
+            size += len(wire)
+        commands = {
+            "rust": ([args.rust, "--genesis", args.capture / "genesis.signed.nrt", "--genesis-hash",
+                      args.genesis_hash, "--chain-id", args.chain, "--store", args.capture / "canonical",
+                      "--receipts", args.through], rust_receipts),
+            "makoto": ([args.peer, "replay-wire", anchor, archive, args.through], native_receipts),
+        }
+        for name in ("rust", "makoto"):
+            sample(*commands[name], expected)
+        for round_no in range(args.samples):
+            order = ["rust", "makoto"] if round_no % 2 == 0 else ["makoto", "rust"]
+            for name in order:
+                results[name].append(sample(*commands[name], expected))
+            if args.progress:
+                print(f"round {round_no + 1}/{args.samples} load {os.getloadavg()[0]:.0f}", flush=True)
+    loads = [run["load_1m_before"] for runs in results.values() for run in runs]
+    return dict(
+        platform=platform.platform(), machine=platform.machine(), cpu_count=os.cpu_count(),
+        started_load=loads[0], load_1m=dict(median=statistics.median(loads), min=min(loads), max=max(loads)),
+        blocks=len(expected), through=args.through, executed_wire_bytes=size,
+        capture=str(args.capture), pinned_genesis_hash=args.genesis_hash,
+        checkpoint_sha256=file_sha256(anchor),
+        rust=dict(path=str(args.rust), sha256=file_sha256(args.rust),
+                  **{key: summary(results["rust"], key) for key in MEASURES}),
+        makoto=dict(path=str(args.peer), sha256=file_sha256(args.peer),
+                    **{key: summary(results["makoto"], key) for key in MEASURES}),
+        samples=args.samples, runs=results)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--capture", type=Path, required=True)
+    parser.add_argument("--peer", type=Path, required=True)
+    parser.add_argument("--rust", type=Path, required=True)
+    parser.add_argument("--through", type=int, required=True)
+    parser.add_argument("--chain", required=True)
+    parser.add_argument("--genesis-hash", required=True)
+    parser.add_argument("--samples", type=int, default=30)
+    parser.add_argument("--out", type=Path, help="also write the JSON result here")
+    parser.add_argument("--progress", action="store_true")
+    args = parser.parse_args()
+    if args.samples < 1:
+        parser.error("at least one sample is required")
+    result = compare(args)
+    text = json.dumps(result, indent=2)
+    if args.out:
+        args.out.write_text(text + "\n")
+    rust, makoto = result["rust"], result["makoto"]
+    print(json.dumps(dict(blocks=result["blocks"], samples=result["samples"], load_1m=result["load_1m"],
+                          rust_cpu=rust["cpu_seconds"]["median"], rust_wall=rust["wall_seconds"]["median"],
+                          makoto_cpu=makoto["cpu_seconds"]["median"],
+                          makoto_wall=makoto["wall_seconds"]["median"],
+                          rust_instructions=rust["instructions"]["median"],
+                          makoto_instructions=makoto["instructions"]["median"]), indent=2))
+
+
+if __name__ == "__main__":
+    main()

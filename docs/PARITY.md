@@ -38,9 +38,13 @@ The cryptographic kernels dominate block verification, so they decide whether th
 
 ## Toolchain
 
-The node builds with the compiler revision `codex/iroha3-observer-toolchain` (`2c550b8`). Two differences keep it off the newest published compiler head:
+The node builds with the compiler revision `codex/iroha3-observer-toolchain` (`2c550b8`), at `.toolchain/target-observer`. `tools/check.sh` builds and tests it from the pinned library sources. The newest compiler (`node/toolchain`, `db7bf12`, at `.toolchain/target`) verifies the whole linked program in every `check`, `build`, `run` and `test`, and refuses both packages. Measured on 4–5 December 2026 from the same pinned sources:
 
-- The `iroha_pasta` head ships a `[generator]` manifest section that only the newest compiler reads. The library pin here is one commit earlier.
-- The newest compiler proves source contracts during a checked build. The follower's build then stops at a native proof limit (`K0207`) after about five minutes.
+| Package | Result with the newest compiler | Needed |
+| --- | --- | --- |
+| `iroha3_peer` | Refused in 34 s with `U0006`: the obligation generator has no proof rule for the 22 external host operations the peer calls (`os_open`, `os_read`, `os_tls_connect`, `os_bls_sign` and others). No obligation is generated or attempted. | A compiler change: Ukehi call rules for each host operation. The peer's own open obligations can be counted only after that. |
+| `iroha3_shadow` | Refused after 640 s with `K0208`: 1,282 of its 9,145 obligations open, reported as native proof limits or unsupported forms (`K0207`). One was in the package's own source and is fixed; 1,281 are in 26 libraries, led by `iroha_data_model` (370), `iroha_primitives` (214) and `iroha_core` (202). | 456 are assertions in the libraries' own `#[test]` functions, which the binary's linked program includes. The other 825 (447 overflow, 271 bounds, 107 among the rest) need contracts, loop invariants or proof scripts in the libraries, or the Lean fallback (`proof_profile = "saniwa/0.1"`), which has not been tried. |
 
-Both must be resolved before the node can follow the published compiler.
+The `iroha_pasta` head adds a `[generator]` manifest section that only the newest compiler reads; its Makoto sources equal the current pin. The pin can therefore move together with the compiler switch without changing code.
+
+Every compiler revision here, the newest included, refuses release-mode C for a program with native host calls ("native host calls require checked execution"). The node is therefore a checked build: its runtime safety checks stay in place even where proofs exist.
