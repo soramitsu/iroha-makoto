@@ -26,6 +26,7 @@ iroha_genesis = { path = "../../libraries/iroha_genesis" }
 iroha_p2p = { path = "../../libraries/iroha_p2p" }
 iroha_observer_store = { path = "../../libraries/iroha_observer_store" }
 blake2 = { path = "../../libraries/blake2" }
+blst = { path = "../../libraries/blst" }
 iroha_primitives = { path = "../../libraries/iroha_primitives" }
 iroha_sumeragi = { path = "../../libraries/iroha_sumeragi" }
 norito = { path = "../../libraries/norito" }

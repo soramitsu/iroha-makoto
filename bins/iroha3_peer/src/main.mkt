@@ -42,6 +42,7 @@ use credit_session::Channel;
 use soranet_session::Session;
 use checkpoint::Anchor;
 use checkpoint::Tip;
+use wire_archive::receipt;
 use block_header::Identity;
 use observer_store::Record;
 use observer_store::Store;
@@ -839,16 +840,6 @@ fn verify_message(
     body_size.value = h.payload_len as usize;
     0
 }
-fn receipt(tip: &Tip)
-    uses io
-{
-    print_str("certified ");
-    print_uint(tip.height);
-    output_data(&tip.hash, 32);
-    output_data(&tip.result_hash, 32);
-    println();
-}
-
 fn worker() -> u8
     uses io
 {
@@ -2653,7 +2644,7 @@ enum WireMode {
     Checkpoint,
 }
 
-fn run_wires(mode: WireMode, wire: &mut [u8], preimage: &mut [u8]) -> u8
+fn run_wires(mode: WireMode, wire: &mut [u8], preimage: &mut [u8], stripe: &mut [u8]) -> u8
     uses io
 {
     let online = mode == WireMode::Live;
@@ -2707,14 +2698,16 @@ fn run_wires(mode: WireMode, wire: &mut [u8], preimage: &mut [u8]) -> u8
         let status = online_wires(&mut root, &mut authority, height, &mut wire, &mut preimage);
         return status;
     }
-    while root.tip.height < height
-        decreases height - root.tip.height
-    {
-        let world = wire_archive::step(&mut root, &mut authority, &mut wire, &mut preimage);
-        if world == None {
-            return 19;
-        }
-        receipt(&root.tip);
+    let replayed = wire_archive::replay(
+        &mut root,
+        &mut authority,
+        height,
+        &mut wire,
+        &mut preimage,
+        &mut stripe,
+    );
+    if !replayed {
+        return 19;
     }
     if mode == WireMode::Checkpoint {
         let published = checkpoint_export::publish(
@@ -2743,6 +2736,7 @@ fn main() -> u8
             WireMode::Checkpoint,
             &mut scratch_bytes(33554432),
             &mut scratch_bytes(16777216),
+            &mut scratch_bytes(8388608),
         );
         return status;
     }
@@ -2753,6 +2747,7 @@ fn main() -> u8
             WireMode::Live,
             &mut scratch_bytes(33554442),
             &mut scratch_bytes(16777216),
+            &mut scratch_bytes(8388608),
         );
         return checked;
     }
@@ -2763,6 +2758,7 @@ fn main() -> u8
             WireMode::Replay,
             &mut scratch_bytes(33554432),
             &mut scratch_bytes(16777216),
+            &mut scratch_bytes(8388608),
         );
         return checked;
     }

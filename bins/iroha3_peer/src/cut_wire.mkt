@@ -338,13 +338,21 @@ pub fn matches(wire: &[u8], used: usize, tip: &Tip, pins: Pins) -> bool {
         && p.core.context.instance == pins.instance
 }
 
-pub fn certified(
+#[derive(Copy)]
+struct Candidate {
+    parts: Parts,
+    body: Proposal,
+    qc: qc_wire::Certificate,
+}
+
+// Everything certified checks before the certificate and the availability statements: the parent
+// links, the resultless proposal's length and hash, and the decoded CommitQC.
+fn candidate(
     wire: &[u8],
     used: usize,
     parent: &checkpoint::Root,
     authority: &checkpoint::Anchor,
-    stripe: &mut [u8],
-) -> Option<Cut> {
+) -> Option<Candidate> {
     if parent.tip.height == u64::MAX
         || parent.network == [0u8; 32]
         || parent.iroha_block_hash == [0u8; 32] {
@@ -400,46 +408,131 @@ pub fn certified(
         }
     };
     if qc.subject.view < p.core.origin_view
-        || !checkpoint::verify_commit(&authority, &qc, &p.core.block_hash, &qc.execution_result) {
+        || !sumeragi::global_size(authority.seats)
+        || authority.key_bytes != 4 + 50 * authority.seats {
         return None;
     }
-    // Signed payload availability (Rust verify_payload_availability): the proposer's signatures
-    // over the row table, then the stored payload against every signed row.
-    let manifest = match da_manifest::verify(
-        p.core.context,
-        p.core.origin_view,
-        p.core.proposer as usize,
-        &p.core.block_hash,
-        &p.core.availability_digest,
-        p.core.payload_len as usize,
+    Some(Candidate { parts: p, body: body, qc: qc })
+}
+
+// The stored payload against every signed row, once the manifest is accepted or queued.
+fn available(
+    wire: &[u8],
+    c: &Candidate,
+    manifest: &Manifest,
+    authority: &checkpoint::Anchor,
+    stripe: &mut [u8],
+) -> Option<Cut> {
+    let shape = match da_manifest::geometry(c.parts.core.payload_len as usize, authority.layout) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let matched = rows_match(&wire, &c.body, &shape, &manifest, &mut stripe);
+    if !matched {
+        return None;
+    }
+    Some(Cut {
+        tip: Tip {
+            height: c.parts.core.context.height,
+            hash: c.parts.core.block_hash,
+            result_hash: c.qc.execution_result,
+        },
+        original: c.parts.original,
+        transactions: c.parts.transactions,
+        preimage: c.parts.preimage,
+    })
+}
+
+pub fn certified(
+    wire: &[u8],
+    used: usize,
+    parent: &checkpoint::Root,
+    authority: &checkpoint::Anchor,
+    stripe: &mut [u8],
+) -> Option<Cut> {
+    let c = match candidate(&wire, used, &parent, &authority) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    // The commit certificate under the epoch's admitted roster (checkpoint::verify_commit) and
+    // the signed payload availability (Rust verify_payload_availability): the proposer's
+    // signatures over the row table, decided together with the certificate in one pairing
+    // product; then the stored payload against every signed row.
+    let manifest = match da_manifest::verify_with_commit(
+        c.parts.core.context,
+        c.parts.core.origin_view,
+        c.parts.core.proposer as usize,
+        &c.parts.core.block_hash,
+        &c.parts.core.availability_digest,
+        c.parts.core.payload_len as usize,
         authority.layout,
         &authority.keys,
         authority.key_bytes,
+        &authority.admitted,
+        &c.qc,
+        &c.qc.execution_result,
         &wire,
-        p.table.start,
-        p.table.end,
+        c.parts.table.start,
+        c.parts.table.end,
     ) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    let shape = match da_manifest::geometry(p.core.payload_len as usize, authority.layout) {
+    let cut = available(&wire, &c, &manifest, &authority, &mut stripe);
+    cut
+}
+
+pub fn queued(
+    wire: &[u8],
+    used: usize,
+    parent: &checkpoint::Root,
+    authority: &checkpoint::Anchor,
+    stripe: &mut [u8],
+    batch: &mut bls_min_pk::CertifiedBatch,
+    full: &mut bool,
+) -> Option<Cut> {
+    full = false;
+    let c = match candidate(&wire, used, &parent, &authority) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    let available = rows_match(&wire, &body, &shape, &manifest, &mut stripe);
-    if !available {
-        return None;
-    }
-    Some(Cut {
-        tip: Tip { height: height, hash: p.core.block_hash, result_hash: qc.execution_result },
-        original: p.original,
-        transactions: p.transactions,
-        preimage: p.preimage,
-    })
+    let mut room = false;
+    let prepared = da_manifest::queue_with_commit(
+        c.parts.core.context,
+        c.parts.core.origin_view,
+        c.parts.core.proposer as usize,
+        &c.parts.core.block_hash,
+        &c.parts.core.availability_digest,
+        c.parts.core.payload_len as usize,
+        authority.layout,
+        &authority.keys,
+        authority.key_bytes,
+        &authority.admitted,
+        &c.qc,
+        &c.qc.execution_result,
+        &wire,
+        c.parts.table.start,
+        c.parts.table.end,
+        &mut batch,
+        &mut room,
+    );
+    let manifest = match prepared {
+        Some(v) => v,
+        None => {
+            full = room;
+            return None;
+        }
+    };
+    let cut = available(&wire, &c, &manifest, &authority, &mut stripe);
+    cut
 }
 
 pub fn applied(wire: &[u8], used: usize, cut: &Cut) -> Option<Applied> {

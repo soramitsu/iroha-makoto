@@ -1,3 +1,4 @@
+use checkpoint::Tip;
 use torii_http::StreamState;
 use payload::Span;
 
@@ -21,6 +22,7 @@ pub fn step(
     authority: &mut checkpoint::Anchor,
     wire: &mut [u8],
     originals: &mut [u8],
+    stripe: &mut [u8],
 ) -> Option<[u8; 32]> {
     if root.tip.height >= u64::MAX - 1 {
         return None;
@@ -33,14 +35,7 @@ pub fn step(
             return None;
         }
     };
-    let world = accept(
-        &mut root,
-        &mut authority,
-        &wire,
-        n,
-        &mut originals,
-        &mut scratch_bytes(8388608),
-    );
+    let world = accept(&mut root, &mut authority, &wire, n, &mut originals, &mut stripe);
     world
 }
 
@@ -101,6 +96,201 @@ fn accept(
     authority.parent = cut.tip.hash;
     authority.previous = cut.tip.result_hash;
     Some(world)
+}
+
+pub fn receipt(tip: &Tip) {
+    print_str("certified ");
+    print_uint(tip.height);
+    let mut i: usize = 0;
+    while i < 64
+        decreases 64 - i
+    {
+        print_str(" ");
+        print_uint(if i < 32 { tip.hash[i] } else { tip.result_hash[i - 32] } as u64);
+        i += 1;
+    }
+    println();
+}
+
+// Decide the queued blocks under the roster that admitted them and print the receipt of each
+// accepted block in height order, stopping at the first refused one. `tips` holds each pending
+// block's hash and result hash.
+fn settle(
+    batch: &bls_min_pk::CertifiedBatch,
+    authority: &checkpoint::Anchor,
+    first: u64,
+    tips: &[u8],
+    pending: usize,
+) -> bool
+    uses io
+{
+    if pending == 0 {
+        return true;
+    }
+    let decisions = qc_wire::decide_commits(&batch, &authority.admitted);
+    let mut i: usize = 0;
+    while i < pending
+        decreases pending - i
+    {
+        if !decisions.valid[i] {
+            return false;
+        }
+        let mut tip = Tip { height: first + i as u64, hash: [0u8; 32], result_hash: [0u8; 32] };
+        let mut j: usize = 0;
+        while j < 32
+            decreases 32 - j
+        {
+            tip.hash[j] = tips[64 * i + j];
+            tip.result_hash[j] = tips[64 * i + 32 + j];
+            j += 1;
+        }
+        receipt(&tip);
+        i += 1;
+    }
+    true
+}
+
+// Queue one stored block, deciding the batch first when it has no room.
+fn admit(
+    root: &checkpoint::Root,
+    authority: &checkpoint::Anchor,
+    wire: &[u8],
+    n: usize,
+    stripe: &mut [u8],
+    batch: &mut bls_min_pk::CertifiedBatch,
+    tips: &[u8],
+    pending: &mut usize,
+) -> Option<cut_wire::Cut>
+    uses io
+{
+    let mut full = false;
+    let first = cut_wire::queued(&wire, n, &root, &authority, &mut stripe, &mut batch, &mut full);
+    match first {
+        Some(v) => {
+            return Some(v);
+        },
+        None => {}
+    }
+    if !full || pending == 0 {
+        return None;
+    }
+    let decided = settle(&batch, &authority, root.tip.height + 1 - pending as u64, &tips, pending);
+    batch = bls_min_pk::new_certified_batch();
+    pending = 0;
+    if !decided {
+        return None;
+    }
+    let again = cut_wire::queued(&wire, n, &root, &authority, &mut stripe, &mut batch, &mut full);
+    again
+}
+
+// Every stored successor up to `height`, as repeated step calls with a receipt after each, except
+// that the certificates and availability statements are decided in batches
+// (qc_wire::decide_commits): at each epoch's last block before the next roster is admitted, when
+// the batch is full, at the first block that fails, and at the end. A block's receipt is printed
+// only once its decision accepts it, so the receipts and the result are the per-block replay's.
+pub fn replay(
+    root: &mut checkpoint::Root,
+    authority: &mut checkpoint::Anchor,
+    height: u64,
+    wire: &mut [u8],
+    originals: &mut [u8],
+    stripe: &mut [u8],
+) -> bool {
+    let suffix = b".wire";
+    let mut batch = bls_min_pk::new_certified_batch();
+    let mut tips = [0u8; 4096];
+    let mut pending: usize = 0;
+    while root.tip.height < height
+        decreases height - root.tip.height
+    {
+        let start = root.tip.height + 1 - pending as u64;
+        if root.tip.height >= u64::MAX - 1 {
+            settle(&batch, &authority, start, &tips, pending);
+            return false;
+        }
+        let next_input = evidence_io::read_named(3, root.tip.height + 1, &suffix, &mut wire);
+        let n = match next_input {
+            Some(v) => v,
+            None => {
+                settle(&batch, &authority, start, &tips, pending);
+                return false;
+            }
+        };
+        let admitted = admit(
+            &root,
+            &authority,
+            &wire,
+            n,
+            &mut stripe,
+            &mut batch,
+            &tips,
+            &mut pending,
+        );
+        let cut = match admitted {
+            Some(v) => v,
+            None => {
+                settle(&batch, &authority, root.tip.height + 1 - pending as u64, &tips, pending);
+                return false;
+            }
+        };
+        let world = certified_outputs::world_root(&wire, n, cut.tip.height, &cut.tip.result_hash);
+        if world == None {
+            settle(&batch, &authority, root.tip.height + 1 - pending as u64, &tips, pending);
+            return false;
+        }
+        let mut j: usize = 0;
+        while j < 32
+            decreases 32 - j
+        {
+            tips[64 * pending + j] = cut.tip.hash[j];
+            tips[64 * pending + 32 + j] = cut.tip.result_hash[j];
+            j += 1;
+        }
+        pending += 1;
+        if cut.tip.height == authority.last_height {
+            // The ending epoch's blocks are decided under its roster before the next is admitted.
+            let decided = settle(
+                &batch,
+                &authority,
+                cut.tip.height + 1 - pending as u64,
+                &tips,
+                pending,
+            );
+            batch = bls_min_pk::new_certified_batch();
+            pending = 0;
+            if !decided {
+                return false;
+            }
+            let copied = copy_span(&wire, cut.preimage, &mut originals);
+            let size = match copied {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            let epoch = match checkpoint::next_epoch(
+                &authority,
+                &cut.tip,
+                cut.original,
+                &originals,
+                size,
+            ) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            checkpoint::install_epoch(&mut authority, epoch);
+        }
+        root.tip = cut.tip;
+        root.iroha_block_hash = cut.original.hash;
+        authority.context.height = cut.tip.height + 1;
+        authority.parent = cut.tip.hash;
+        authority.previous = cut.tip.result_hash;
+    }
+    let decided = settle(&batch, &authority, root.tip.height + 1 - pending as u64, &tips, pending);
+    decided
 }
 
 fn response_code(status: u16) -> u8 {
@@ -310,6 +500,28 @@ pub fn before_target(
     wire: &mut [u8],
     originals: &mut [u8],
 ) -> Option<[u8; 32]> {
+    let found = traverse(
+        &mut root,
+        &mut authority,
+        height,
+        &mut wire,
+        &mut originals,
+        &mut scratch_bytes(8388608),
+    );
+    found
+}
+
+// One stripe buffer serves every block of the traversal.
+fn traverse(
+    root: &mut checkpoint::Root,
+    authority: &mut checkpoint::Anchor,
+    height: u64,
+    wire: &mut [u8],
+    originals: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<[u8; 32]>
+    uses io
+{
     if height < 3 || root.tip.height >= height {
         return None;
     }
@@ -348,7 +560,7 @@ pub fn before_target(
     while root.tip.height + 1 < height
         decreases height - root.tip.height
     {
-        let advanced = step(&mut root, &mut authority, &mut wire, &mut originals);
+        let advanced = step(&mut root, &mut authority, &mut wire, &mut originals, &mut stripe);
         before = match advanced {
             Some(v) => v,
             None => {

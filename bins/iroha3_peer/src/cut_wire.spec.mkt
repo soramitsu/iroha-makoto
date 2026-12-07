@@ -32,7 +32,9 @@ pub struct Cut {
 /// as Rust verify_payload_availability does: the canonical availability frame, the
 /// proposer's signatures over the row table under the epoch's layout, the length and hash
 /// of the resultless proposal, and every RS16 row of the re-encoded proposal against its
-/// signed length and hash. `stripe` is scratch for the rows of one stripe: 8 MiB holds
+/// signed length and hash. The certificate and the proposer's signatures are decided together
+/// (da_manifest::verify_with_commit): one pairing product whose weights cover both, with each
+/// decided on its own when it fails. `stripe` is scratch for the rows of one stripe: 8 MiB holds
 /// every valid layout and a buffer that is too short rejects the block. The certified
 /// max_block_bytes parameter is not tracked here; the layout's payload maximum bounds it.
 pub fn certified(
@@ -41,6 +43,21 @@ pub fn certified(
     parent: &checkpoint::Root,
     authority: &checkpoint::Anchor,
     stripe: &mut [u8],
+) -> Option<Cut>;
+
+/// certified with the pairing decision deferred: every other check runs now and the block's
+/// certificate and availability statements are queued in `batch`
+/// (da_manifest::queue_with_commit). The Cut may be used only once qc_wire::decide_commits under
+/// the same admitted roster accepts this block; with that decision the result is exactly
+/// certified's. None with `full` set means the batch had no room: decide it and call again.
+pub fn queued(
+    wire: &[u8],
+    used: usize,
+    parent: &checkpoint::Root,
+    authority: &checkpoint::Anchor,
+    stripe: &mut [u8],
+    batch: &mut bls_min_pk::CertifiedBatch,
+    full: &mut bool,
 ) -> Option<Cut>;
 
 /// Bind the executed wire and its one applied external input to the certified result.

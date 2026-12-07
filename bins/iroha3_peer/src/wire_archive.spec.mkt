@@ -2,13 +2,33 @@
 pub fn copy_span(data: &[u8], s: payload::Span, out: &mut [u8]) -> Option<usize>;
 
 /// Authenticate the next stored SignedBlockWire, its executed result and any boundary election.
-/// On success, advance both parent links and return the certified World root.
+/// On success, advance both parent links and return the certified World root. `stripe` is the
+/// caller's scratch for the rows of one stripe (8 MiB), reused for every block.
 pub fn step(
     root: &mut checkpoint::Root,
     authority: &mut checkpoint::Anchor,
     wire: &mut [u8],
     originals: &mut [u8],
+    stripe: &mut [u8],
 ) -> Option<[u8; 32]>
+    uses io;
+
+/// Print one certified receipt: height, block hash and result hash.
+pub fn receipt(tip: &checkpoint::Tip)
+    uses io;
+
+/// The successors from the archive up to `height`, each with its receipt, with the same receipts
+/// and result as repeated step calls. Certificates and availability statements are decided in
+/// batches (qc_wire::decide_commits under each epoch's admitted roster); a receipt is printed only
+/// after its block's decision accepts it, and the first refused block ends the replay.
+pub fn replay(
+    root: &mut checkpoint::Root,
+    authority: &mut checkpoint::Anchor,
+    height: u64,
+    wire: &mut [u8],
+    originals: &mut [u8],
+    stripe: &mut [u8],
+) -> bool
     uses io;
 
 /// Recover an authenticated cached block or fetch and authenticate the next canonical block.

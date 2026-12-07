@@ -26,9 +26,13 @@ the fault is the frame itself:
   availability-digest-bit  one bit of the consensus header's availability digest
   wrong-proposer           the consensus header names the next proposer seat
   payload-length-shape     the consensus header's payload length moved into another shape
+  certificate-cancel       one row signature moved by +d and the commit certificate's signature by
+                           -[r]d, where r is the weight a transcript without the certificate gives
+                           that row (needs --epoch-checkpoints): a verifier that folds the
+                           certificate into the availability product without covering it accepts
 
-The last three change the consensus block hash, so the commit certificate rejects them before
-availability is examined; they are kept because the verdicts must still agree.
+The three header faults change the consensus block hash, so the commit certificate rejects them
+before availability is examined; they are kept because the verdicts must still agree.
 """
 
 import argparse
@@ -364,6 +368,93 @@ def payload_length_shape(b):
     b.header_fields[8] = struct.pack("<I", b.payload_len() + 4 * 262144)
 
 
+# --- The certificate folded into the availability product --------------------------------------
+
+EPOCHS = []  # (first height, last height, keys in seat order, layout) from --epoch-checkpoints
+
+
+def load_epochs(paths):
+    for path in paths:
+        document = json.loads(Path(path).read_text())
+        for epoch in document["epochs"]:
+            first = epoch["first"] if document["height"] < epoch["first"] - 1 else document["height"]
+            keys = [bytes.fromhex(entry["key"]) for entry in epoch["roster"]]
+            EPOCHS.append((first, epoch["last"], keys, epoch["layout"]))
+
+
+def epoch_at(height):
+    for first, last, keys, layout in EPOCHS:
+        if first <= height <= last:
+            return keys, layout
+    raise AssertionError(f"no roster for height {height}: pass --epoch-checkpoints")
+
+
+def row_sizes(payload, layout):
+    """RS16 row widths in index order (rs16::shape and chunk_range)."""
+    k, m, maximum = layout["data_shards"], layout["parity_shards"], layout["chunk_size"]
+    capacity = k * maximum
+    stripes = 1 + (payload - 1) // capacity
+    remaining = payload - (stripes - 1) * capacity
+    terminal = 2 * (1 + (remaining - 1) // (2 * k))
+    return [maximum if index // (k + m) < stripes - 1 else terminal for index in range(stripes * (k + m))]
+
+
+def statement_digests(b, core):
+    """SHA-256 of the manifest statement and of each row statement (da_manifest::statements)."""
+    h = b.header_fields
+    instance, epoch_field = h[0][1:], h[1]
+    epoch, context = int.from_bytes(epoch_field[1:9], "little"), epoch_field[11:43]
+    height, view = int.from_bytes(h[2], "little"), int.from_bytes(h[3], "little")
+    content = h[7][1:]
+
+    def statement(kind):
+        return (b"sumeragi/availability/sign" + bytes([kind]) + instance + epoch.to_bytes(8, "big")
+                + context + height.to_bytes(8, "big") + view.to_bytes(8, "big") + core + content)
+
+    _, layout = epoch_at(height)
+    sizes = row_sizes(b.payload_len(), layout)
+    if len(sizes) != b.count():
+        raise AssertionError("the table does not have the layout's row count")
+    out = [hashlib.sha256(statement(0)).digest()]
+    prefix = statement(1)
+    for index, size in enumerate(sizes):
+        commitment = b.table[4 + 32 * index:4 + 32 * index + 32]
+        out.append(hashlib.sha256(prefix + struct.pack(">II", index, size) + commitment).digest())
+    return out
+
+
+def roster_commitment(keys):
+    c = bytes(32)
+    for key in keys:
+        c = hashlib.sha256(c + key).digest()
+    return c
+
+
+def certificate_cancel(b):
+    """Row signature s_j + d and certificate signature s_c - [r_j]d with r_j drawn from the rows only."""
+    qc_fields = fields(b.qc, 40, len(b.qc), 9)
+    core, signature = qc_fields[5][1:], qc_fields[8][1:]
+    if len(core) != 32 or len(signature) != 96 or b.qc[-96:] != signature:
+        raise AssertionError("unexpected commit certificate layout")
+    height = int.from_bytes(b.header_fields[2], "little")
+    keys, _ = epoch_at(height)
+    seat = struct.unpack("<I", b.header_fields[9])[0]
+    digests = statement_digests(b, core)
+    count = b.count() + 1
+    row = b.count()
+    at = b.signature_at(row)
+    delta = g2_decompress(b.table[b.signature_at(0):b.signature_at(0) + 96])
+    moved = g2_add(g2_decompress(b.table[at:at + 96]), delta)
+    b.table = replace(b.table, at, g2_compress(moved))
+    transcript = (b"iroha/bls/certified-rows/v1" + roster_commitment(keys) + struct.pack(">III", len(keys), seat, count))
+    for index in range(count):
+        transcript += digests[index] + b.table[b.signature_at(index):b.signature_at(index) + 96]
+    root = hashlib.sha256(transcript).digest()
+    weight = int.from_bytes(hashlib.sha256(b"iroha/bls/certified-rows-weight/v1" + root + struct.pack(">I", row)).digest()[:16], "big")
+    forged = g2_compress(g2_add(g2_decompress(signature), g2_neg(g2_mul(delta, weight))))
+    b.qc = reframe(b.qc[:40], b.qc[40:-96] + forged)
+
+
 CASES = {
     "manifest-signature-bit": manifest_signature_bit,
     "row-signature-bit": row_signature_bit,
@@ -380,6 +471,7 @@ CASES = {
     "availability-digest-bit": availability_digest_bit,
     "wrong-proposer": wrong_proposer,
     "payload-length-shape": payload_length_shape,
+    "certificate-cancel": certificate_cancel,
 }
 
 
@@ -479,6 +571,9 @@ def main():
     parser.add_argument("--expect-accept", default="", metavar="PEER:CASE,...",
                         help="peers that must certify the faulty height of a case (to show that a "
                              "deliberately weakened build accepts a forgery)")
+    parser.add_argument("--epoch-checkpoints", default="",
+                        help="checkpoint JSON files whose rosters cover the faulty heights, comma "
+                             "separated (certificate-cancel only)")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
@@ -487,6 +582,8 @@ def main():
     if any(c not in CASES for c in cases) or any(not 2 <= h <= args.through for h in heights):
         parser.error("unknown case or height outside the capture")
     weakened = {tuple(item.split(":")) for item in args.expect_accept.split(",") if item}
+    load_epochs([args.capture / "checkpoint.json"]
+                + [Path(item) for item in args.epoch_checkpoints.split(",") if item])
     evidence = json.loads((args.capture / "rust-kura-receipts.json").read_text())
     records = next(iter(evidence.values())) if isinstance(evidence, dict) else evidence
     expected = [(r["height"], r["core_hash"], r["result"]) for r in records if 1 < r["height"] <= args.through]
