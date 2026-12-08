@@ -43,13 +43,64 @@ fn header(proposal: &[u8], size: usize, network: [u8; 32]) -> Option<block_heade
     block_wire::finish(&decoder)
 }
 
+// Append the native schedule singleton after all business writes. The root
+// materializer authenticates its exact old value together with the business rows.
+fn advance_schedule(
+    height: u64,
+    network: [u8; 32],
+    parameters: &[u8],
+    params_size: usize,
+    original: &mut [u8],
+    next: &mut [u8],
+    before: &mut [u8],
+    after: &mut [u8],
+    at: usize,
+) -> u8
+    uses io
+{
+    let name = b"consensus-schedule.bare";
+    let size = input(&name, &mut original);
+    if size == 0 {
+        return 12;
+    }
+    let ok = retained_schedule::advance(
+        &original,
+        size,
+        height,
+        network,
+        &parameters,
+        params_size,
+        &mut next,
+    );
+    if !ok {
+        return 18;
+    }
+    let old_hash = match world_snapshot::value_hash(&original, 0, size) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let new_hash = match world_snapshot::value_hash(&next, 0, size) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let path = b"world.consensus_schedule";
+    let prior = world_snapshot::cell(&mut before, at, &path, old_hash);
+    let closing = world_snapshot::cell(&mut after, at, &path, new_hash);
+    if prior && closing { 0 } else { 19 }
+}
+
 fn publish(
     world: &[u8],
     used: usize,
     parent: [u8; 32],
     before: &[u8],
     after: &[u8],
-    count: usize,
+    ledger_count: usize,
+    scheduled: bool,
     scratch: &mut [u8],
     output: &mut [u8],
     root: &mut [u8; 32],
@@ -57,10 +108,19 @@ fn publish(
     uses io
 {
     // Two possible assets for each of 128 accounts, and both asset definitions.
-    let mut names = [0u8; 49794];
-    let named = ledger_writes::field_names(&before, count, &mut names);
+    let mut names = [0u8; 49987];
+    let named = ledger_writes::field_names(&before, ledger_count, &mut names);
     if !named {
         return 19;
+    }
+    let mut count = ledger_count;
+    if scheduled {
+        let path = b"world.consensus_schedule";
+        let ok = world_snapshot::field_name(&mut names, count, &path);
+        if !ok {
+            return 19;
+        }
+        count += 1;
     }
     let encoded = world_snapshot::materialize(
         &world,
@@ -81,6 +141,14 @@ fn publish(
             return 19;
         }
     };
+    if scheduled {
+        let file = b"scheduled-world.nrt";
+        let stored = evidence_io::publish_named(7, &file, &output, size);
+        if stored {
+            return 0;
+        }
+        return 12;
+    }
     let name = b"instruction-world.nrt";
     let written = evidence_io::publish_named(7, &name, &output, size);
     if written { 0 } else { 12 }
@@ -92,6 +160,7 @@ fn execute(
     parent_root: [u8; 32],
     parent_hash: [u8; 32],
     export: bool,
+    scheduled: bool,
     world: &mut [u8],
     proposal: &mut [u8],
     definition: &mut [u8],
@@ -173,8 +242,21 @@ fn execute(
             return 19;
         }
     };
-    let mut before = [0u8; 24768];
-    let mut after = [0u8; 24768];
+    // The largest supported proposal has 4096 ordinary transactions.
+    let admitted = proposal_admission::ordinary(
+        &proposal,
+        used,
+        network,
+        identity.creation_time_ms,
+        &parameters,
+        parameters_size,
+        &mut scratch_bytes(131072),
+    );
+    if !admitted {
+        return 19;
+    }
+    let mut before = [0u8; 24864];
+    let mut after = [0u8; 24864];
     let mut outcomes = [0u8; 4096];
     let mut kinds = [0u8; 4096];
     let derivation = ledger_writes::derive(
@@ -197,6 +279,25 @@ fn execute(
             return 18;
         }
     };
+    let mut writes = executed.writes;
+    if scheduled {
+        // Proposal and key-list storage are no longer needed after instruction execution.
+        let status = advance_schedule(
+            height,
+            network,
+            &parameters,
+            parameters_size,
+            &mut proposal,
+            &mut keys,
+            &mut before,
+            &mut after,
+            writes,
+        );
+        if status != 0 {
+            return status;
+        }
+        writes += 1;
+    }
     let mut root = [0u8; 32];
     if export {
         let status = publish(
@@ -206,6 +307,7 @@ fn execute(
             &before,
             &after,
             executed.writes,
+            scheduled,
             &mut scratch_bytes(33554432),
             &mut scratch_bytes(33554432),
             &mut root,
@@ -221,7 +323,7 @@ fn execute(
             parent_root,
             &before,
             &after,
-            executed.writes,
+            writes,
         ) {
             Some(v) => v,
             None => {
@@ -240,7 +342,11 @@ fn execute(
         println();
         i += 1;
     }
-    print_str("instruction-world ");
+    if scheduled {
+        print_str("scheduled-world ");
+    } else {
+        print_str("instruction-world ");
+    }
     print_uint(height);
     i = 0;
     while i < root.len()
@@ -254,7 +360,7 @@ fn execute(
     0
 }
 
-pub fn run(height: u64) -> u8 {
+pub fn run(height: u64, scheduled: bool) -> u8 {
     let mut path = [0u8; 1024];
     let path_size = os_arg(7, &mut path);
     if path_size != -2 && path_size <= 0 {
@@ -288,6 +394,7 @@ pub fn run(height: u64) -> u8 {
         parent_root,
         parent_hash,
         path_size > 0,
+        scheduled,
         &mut scratch_bytes(33554432),
         &mut scratch_bytes(16777216),
         &mut scratch_bytes(1048576),

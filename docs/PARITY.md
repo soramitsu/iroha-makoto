@@ -53,6 +53,15 @@ The validator-development branch uses the signed core candidate `d43e1cb`. The p
 
 The core comparison applies 14 accepted and 18 rejected World updates against the stock Rust decoder, accumulator and canonical encoder. The proofs cover addition and removal of a contribution modulo 65536 and preservation of the caller’s published output on materialization refusal. [Core comparison and proof commands](../libraries/iroha_core/conformance/world_updates/README.md)
 
+The retained-schedule candidate `9bd1df4` and transaction-admission candidate `7dcd94e` add block-local duplicate and timing checks and the ordinary consensus schedule transition. On the real in-process Rust chain at `4775d9d82f`, the Makoto peer derived the following World roots and full snapshot bytes from the proposal and the parent cut. The second invocation used the World snapshot emitted by the first. Each invocation still received the corresponding authenticated typed originals.
+
+| Height | Signed transactions | Certified and applied World root |
+| --- | --- | --- |
+| 2 | Accepted transfer | `53f0e405e7a59f334bf312fb72314599ba83691b9fa105ae53f9df24f02edd1b` |
+| 3 | Accepted transfer, rejected burn with retained fee | `fb107bb655def69c68169f2345c2b875769850335916c140c10273c0195b537f` |
+
+Both heights changed two asset holdings, the asset definition and the schedule singleton. Rust’s cold reconstruction after publication matched its certified execution cut at both heights. The separate schedule comparison preserved three different lagged parameter values against Rust’s validated `ConsensusSchedule::advanced` transition. [Certified comparison](../tools/check_certified_world.py)
+
 ## Performance
 
 The target is a Makoto node that is faster than the Rust node on the same hardware. The method is in [AGENTS.md](../AGENTS.md#performance). All rows were measured on an Apple M4 Max with 16 cores. The host was heavily shared on 5 December 2026, so the load average is given, CPU medians are primary and elapsed times are not comparable between rows.

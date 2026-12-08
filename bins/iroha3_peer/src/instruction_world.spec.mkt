@@ -1,5 +1,6 @@
 /// Execute the supported native instruction phase against an authenticated predecessor.
 /// The network, predecessor World root and Iroha header hash are trusted invocation inputs.
 /// Emit decisions and the resulting baseline World root only after the whole phase succeeds.
-pub fn run(height: u64) -> u8
+/// The scheduled mode also advances the authenticated native consensus window.
+pub fn run(height: u64, scheduled: bool) -> u8
     uses io;

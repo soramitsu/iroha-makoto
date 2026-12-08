@@ -29,9 +29,9 @@ def changed_hash(value):
     return raw.hex()
 
 
-def run(peer, inputs, case, output=None, **overrides):
+def run(peer, inputs, case, output=None, mode="execute-instructions", **overrides):
     args = {**case, **overrides}
-    command = [peer, "execute-instructions", inputs, args["network_id"], args["opening_root"],
+    command = [peer, mode, inputs, args["network_id"], args["opening_root"],
                args["parent_iroha_hash"], str(args["height"])]
     if output is not None:
         command.append(output)
@@ -41,12 +41,12 @@ def run(peer, inputs, case, output=None, **overrides):
     )
 
 
-def verify_output(result, case):
+def verify_output(result, case, stage="instruction-world"):
     if result.returncode:
         raise AssertionError(f"{case['case']}: Makoto exited {result.returncode}\n{result.stdout}{result.stderr}")
     root = bytes.fromhex(case["closing_root"])
     expected = [f"outcome {i} {code}" for i, code in enumerate(case["decisions"])]
-    expected.append(" ".join(["instruction-world", str(case["height"]), *map(str, root)]))
+    expected.append(" ".join([stage, str(case["height"]), *map(str, root)]))
     if result.stdout.splitlines() != expected:
         raise AssertionError(f"{case['case']}: expected {expected!r}, got {result.stdout!r}")
 
