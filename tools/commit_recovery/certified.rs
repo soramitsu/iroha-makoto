@@ -79,11 +79,20 @@ struct Replica {
 }
 
 mod leader;
+mod view_one;
 
 #[path = "successor.rs"]
 mod successor;
 
 fn main() {
+    if env::args().nth(1).as_deref() == Some("--view-one") {
+        view_one::generate(
+            Path::new(&env::args().nth(2).unwrap()),
+            Path::new(&env::args().nth(3).unwrap()),
+            Path::new(&env::args().nth(4).unwrap()),
+        );
+        return;
+    }
     let input = PathBuf::from(env::args().nth(1).expect("certified capture"));
     let out = PathBuf::from(env::args().nth(2).expect("empty output directory"));
     fs::create_dir_all(&out).unwrap();
