@@ -633,6 +633,24 @@ fn execute(
             }
         }
     }
+    if phase == Phase::Block && height == 2 && !resuming {
+        let name = b"parent.wire";
+        let genesis_size = input(&name, &mut parent_wire);
+        if genesis_size > 0 {
+            let participants = ledger.keys;
+            let accounts = ledger.accounts;
+            account_authority::bootstrap(
+                &mut ledger.originals,
+                &participants,
+                accounts,
+                &parent_wire,
+                genesis_size,
+                &world,
+                world_size,
+                expected_world,
+            );
+        }
+    }
     let opening = match ledger_writes::authenticate(
         &ledger,
         &world,

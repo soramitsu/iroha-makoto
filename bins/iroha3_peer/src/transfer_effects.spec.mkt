@@ -9,6 +9,7 @@ pub struct Holdings {
 
 #[derive(Copy)]
 pub struct Ledger {
+    pub originals: account_originals::Book,
     pub parent_height: u64,
     pub parent_hash: [u8; 32],
     pub parent_result: [u8; 32],
