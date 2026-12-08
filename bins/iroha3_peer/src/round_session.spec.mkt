@@ -22,3 +22,13 @@ pub fn observe(
     channel: &mut credit_session::Channel,
 ) -> u8
     uses io;
+
+/// Process consecutive locally executed offers and their certified cuts on the same enrolled connection. Acquire signed availability rows and recover from the previously verified Kura tip.
+pub fn service(
+    history: &mut next_round::History,
+    through: u64,
+    profile: &peer_profile::Profile,
+    store: usize,
+    channel: &mut credit_session::Channel,
+) -> u8
+    uses io;

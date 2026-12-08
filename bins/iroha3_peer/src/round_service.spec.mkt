@@ -6,3 +6,10 @@ pub fn select(held: u64, committed: bool, first: u64, count: u16) -> Option<bool
     ensures result == None <==> first < held && count != 0
     ensures count == 0 ==> result == Some(false)
     ensures first > held ==> result == Some(false);
+
+/// Advance only once a certified range reply or buffered successor is ready, and previous outgoing credit and queued replies are drained.
+pub fn release(committed: bool, served: bool, buffered: bool, credit: bool, queued: usize) -> bool
+    ensures result <==> committed && (served || buffered) && !credit && queued == 0
+    ensures !committed ==> !result
+    ensures credit || queued != 0 ==> !result
+    ensures !served && !buffered ==> !result;

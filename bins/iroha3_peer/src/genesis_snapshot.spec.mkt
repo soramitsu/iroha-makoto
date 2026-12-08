@@ -42,3 +42,7 @@ pub fn root_arg(index: usize) -> Option<[u8; 32]>
 /// Write the canonical independently constructed World to the operator's output directory.
 pub fn export_world(genesis: &mut [u8], world: &mut [u8]) -> u8
     uses io;
+
+/// The explicit launch selector for execution from the signed deployment block.
+pub fn selects_genesis(index: usize) -> bool
+    uses io;
