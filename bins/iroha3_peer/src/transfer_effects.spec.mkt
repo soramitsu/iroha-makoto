@@ -46,6 +46,7 @@ pub enum Original {
 }
 
 /// Return a selected Ed25519 key in opening order.
+pub fn definition_owner(ledger: &Ledger) -> Option<[u8; 32]>;
 pub fn key_at(ledger: &Ledger, index: usize) -> [u8; 32];
 /// Read one selected opening holding in account order. The caller checks the account index.
 pub fn selected_balance(ledger: &Ledger, index: usize) -> Option<Quantity>;

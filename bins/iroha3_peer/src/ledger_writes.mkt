@@ -107,6 +107,9 @@ pub fn authenticate(
         params_size,
         &state.originals,
         state.chain_discriminant,
+        &state.keys,
+        state.accounts,
+        transfer_effects::definition_owner(&state),
     ) {
         Some(v) => v,
         None => {

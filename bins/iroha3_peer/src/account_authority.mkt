@@ -1,3 +1,4 @@
+use asset_amount_isi::Kind;
 use payload::Span;
 
 pub fn bootstrap(
@@ -122,5 +123,38 @@ pub fn row(book: &account_originals::Book, key: [u8; 32], claims: &mut [u8], at:
             let placed = asset_rows::default_account(&mut claims, at, key);
             placed
         }
+    }
+}
+
+pub fn index(keys: &[u8], count: usize, key: [u8; 32]) -> Option<usize> {
+    if count > 128 || count > keys.len() / 32 {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let mut j: usize = 0;
+        while j < 32 && keys[32 * i + j] == key[j]
+            decreases 32 - j
+        {
+            j += 1;
+        }
+        if j == 32 {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+pub fn owns_asset(
+    owner: Option<[u8; 32]>,
+    signer: [u8; 32],
+    leg: asset_amount_isi::Instruction,
+) -> bool {
+    match leg.kind {
+        Kind::Mint => owner == Some(signer),
+        Kind::Burn => leg.asset.holder == signer || owner == Some(signer),
+        Kind::Transfer => leg.asset.holder == signer,
     }
 }

@@ -6,6 +6,7 @@ pub struct Overlay {
     pub removed: ordinary_events::Removed,
     count: usize,
     checked: [bool; 128],
+    supply_signers: [bool; 128],
     chain: u32,
     keys: [u8; 4096],
     original: [bool; 128],
@@ -27,6 +28,9 @@ pub fn prepare(
     params: usize,
     book: &account_originals::Book,
     chain: u32,
+    keys: &[u8],
+    accounts: usize,
+    owner: Option<[u8; 32]>,
 ) -> Option<Overlay>;
 
 /// Apply the native Initial executor's authorization before the ledger existence check.
@@ -47,3 +51,13 @@ pub fn set_value(
     change: account_metadata::Change,
     signer: [u8; 32],
 ) -> Option<u8>;
+
+/// Return the ordinary supply decision only for the direct permission set opened for
+/// this signed authority in the prepared proposal. The initial executor admits
+/// definition-wide grants and exact account or asset grants.
+pub fn supply_allowed(
+    staged: &Overlay,
+    signer_index: usize,
+    signer: [u8; 32],
+    leg: asset_amount_isi::Instruction,
+) -> Option<bool>;

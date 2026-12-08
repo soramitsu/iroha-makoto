@@ -13,11 +13,13 @@ from check_instruction_world import require_refusal
 from tamper_replay import Block, compact, reframe
 
 
-def check(peer, fixtures, work, supply, shared=False):
+def check(peer, fixtures, work, supply, shared=False, grants=False):
     names = (("mint-receiver", "burn-payer", "close-payer", "reopen-payer", "reject-burn")
              if supply else ("transfer", "reject-and-transfer", "fee-only"))
     if shared:
         names = ("mint-receiver", "burn-payer", "rollback-burn", "mint-payer", "settle-payer")
+    if grants:
+        names = ("mint-receiver", "mint-payer", "burn-receiver", "burn-payer")
     genesis, checkpoint = work / "genesis", work / "checkpoint.json"
     first, _ = bootstrap(fixtures / names[0], genesis, checkpoint)
     archive = work / "committed"
@@ -64,6 +66,17 @@ def check(peer, fixtures, work, supply, shared=False):
             parent.write_bytes(reframe(parent.read_bytes(), compact(*parts)))
             require_refusal(run("draft-round", *anchor, corrupted, app, draft), "substituted retained fee incarnation")
             assert not list(draft.iterdir())
+            if grants:
+                original = next(archive.glob("*.state"))
+                parts = list(bank_fields(original))
+                book = bytearray(parts[3])
+                marker = b"CanMintAsset" if b"CanMintAsset" in book else b"CanReadCertifiedOriginals"
+                at = book.index(marker)
+                book[at] ^= 1
+                parts[3] = bytes(book)
+                parent.write_bytes(reframe(original.read_bytes(), compact(*parts)))
+                require_refusal(run("draft-round", *anchor, corrupted, app, draft), "altered direct grant")
+                assert not list(draft.iterdir())
 
         qualified = run("draft-round", *anchor, archive, app, draft)
         assert qualified.returncode == 0, (height, qualified.returncode, qualified.stderr)
@@ -90,6 +103,7 @@ if __name__ == "__main__":
     parser.add_argument("--fixtures", type=Path, required=True)
     parser.add_argument("--supply", action="store_true", help="Compare ordinary mint and burn blocks")
     parser.add_argument("--shared", action="store_true", help="Use the fee currency for mint and burn")
+    parser.add_argument("--grants", action="store_true", help="Compare direct supply authorization")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="separate-assets-") as tmp:
-        check(args.peer.resolve(), args.fixtures.resolve(), Path(tmp), args.supply, args.shared)
+        check(args.peer.resolve(), args.fixtures.resolve(), Path(tmp), args.supply, args.shared, args.grants)

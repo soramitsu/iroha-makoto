@@ -60,16 +60,7 @@ pub fn key_at(ledger: &Ledger, index: usize) -> [u8; 32] {
 }
 
 fn account(ledger: &Ledger, key: [u8; 32]) -> Option<usize> {
-    let mut i: usize = 0;
-    while i < ledger.accounts
-        decreases ledger.accounts - i
-    {
-        if key_at(&ledger, i) == key {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
+    account_authority::index(&ledger.keys, ledger.accounts, key)
 }
 
 fn balance(h: &Holdings, index: usize) -> Option<Quantity> {
@@ -461,22 +452,22 @@ struct LocalOutcome {
     gas: u64,
 }
 
+pub fn definition_owner(ledger: &Ledger) -> Option<[u8; 32]> {
+    if ledger.owner_known { Some(ledger.owner) } else { None }
+}
+
 fn ordinary_authority(
     ledger: &Ledger,
     signer: [u8; 32],
     leg: asset_amount_isi::Instruction,
 ) -> bool {
-    if leg.kind == Kind::Mint {
-        ledger.owner_known && ledger.owner == signer
-    } else {
-        leg.asset.holder == signer
-            || (leg.kind == Kind::Burn && ledger.owner_known && ledger.owner == signer)
-    }
+    account_authority::owns_asset(definition_owner(&ledger), signer, leg)
 }
 
 fn apply_asset(
     leg: asset_amount_isi::Instruction,
     signer_key: [u8; 32],
+    registry: &account_changes::Overlay,
     ledger: &mut Ledger,
     staged: &mut Holdings,
     total: &mut Quantity,
@@ -494,7 +485,7 @@ fn apply_asset(
         }
     };
     if !ordinary_authority(&ledger, signer_key, leg) {
-        if leg.kind == Kind::Transfer || !ledger.capture_permissions {
+        if leg.kind == Kind::Transfer {
             return None;
         }
         let signer = match account(&ledger, signer_key) {
@@ -503,14 +494,30 @@ fn apply_asset(
                 return None;
             }
         };
-        let added = delegated_supply::require(
-            &mut ledger.grants,
-            signer,
-            from,
-            leg.kind == Kind::Mint,
-        );
-        if !added {
-            return None;
+        if ledger.capture_permissions {
+            let added = delegated_supply::require(
+                &mut ledger.grants,
+                signer,
+                from,
+                leg.kind == Kind::Mint,
+            );
+            if !added {
+                return None;
+            }
+        } else {
+            match account_changes::supply_allowed(&registry, signer, signer_key, leg) {
+                Some(allowed) => {
+                    if !allowed {
+                        if outcome != 1 {
+                            return Some(outcome);
+                        }
+                        return if leg.kind == Kind::Mint { Some(137u8) } else { Some(138u8) };
+                    }
+                }
+                None => {
+                    return None;
+                }
+            }
         }
     }
     if leg.kind != Kind::Transfer {
@@ -625,9 +632,11 @@ fn transaction(
                     Kind::Mint => 2u8,
                     Kind::Burn => 3u8,
                 };
+                let previous = outcome;
                 let applied = apply_asset(
                     leg,
                     batch.authority,
+                    &registrations,
                     &mut ledger,
                     &mut staged,
                     &mut total,
@@ -640,6 +649,9 @@ fn transaction(
                         return None;
                     }
                 };
+                if previous == 1 && (outcome == 137 || outcome == 138) {
+                    rejected_instruction = (batch.count - batch.remaining) as u32;
+                }
             }
             None => {
                 match account_registration::decode(&data, wrapped) {

@@ -24,3 +24,10 @@ pub fn allows(
     chain: u32,
 ) -> bool;
 pub fn row(book: &account_originals::Book, key: [u8; 32], claims: &mut [u8], at: usize) -> bool;
+
+pub fn index(keys: &[u8], count: usize, key: [u8; 32]) -> Option<usize>;
+pub fn owns_asset(
+    owner: Option<[u8; 32]>,
+    signer: [u8; 32],
+    leg: asset_amount_isi::Instruction,
+) -> bool;
