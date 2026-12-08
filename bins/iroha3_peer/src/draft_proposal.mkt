@@ -243,8 +243,8 @@ fn assemble_inputs(
     let mut path = [0u8; 1024];
     let mut arg: usize = 8;
     let mut requested = os_arg(arg, &mut path);
-    while arg < 10 && requested != -2
-        decreases 10 - arg
+    while arg < 136 && requested != -2
+        decreases 136 - arg
     {
         let read = evidence_io::file_arg(arg, 0, &mut frame);
         let n = match read {

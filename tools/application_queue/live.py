@@ -14,7 +14,7 @@ from check_initial_round import bootstrap
 from tamper_replay import Block
 
 
-def check(peer, oracle, fixtures, custody, work):
+def check(peer, oracle, fixtures, custody, work, count):
     opening, checkpoint = work / "genesis", work / "genesis.json"
     case, _ = bootstrap(fixtures, opening, checkpoint)
     anchor = [opening, checkpoint, case["opening_root"]]
@@ -28,9 +28,9 @@ def check(peer, oracle, fixtures, custody, work):
     def run(*command):
         subprocess.run([peer, *command], env={**os.environ, "PATH": ""}, check=True,
                        capture_output=True, cwd=work, timeout=300)
-    subprocess.run([oracle, exchange, "--issue-queue-input"], check=True, timeout=180)
+    subprocess.run([oracle, exchange, "--issue-queue-input", str(count)], check=True, timeout=180)
     def build():
-        run("build-round", *anchor, archive, "2", exchange, exchange / "input.nrt")
+        run("build-round", *anchor, archive, "2", exchange, *(exchange / f"input-{i}.nrt" for i in range(count)))
     build()
     body = (exchange / "block.nrt").read_bytes()
     result = (exchange / "result.bin").read_bytes()
@@ -38,7 +38,7 @@ def check(peer, oracle, fixtures, custody, work):
     (exchange / "result.bin").unlink()
     build()
     assert (exchange / "block.nrt").read_bytes() == body and (exchange / "result.bin").read_bytes() == result
-    subprocess.run([oracle, exchange, "--check-queue-application"], check=True, timeout=180)
+    subprocess.run([oracle, exchange, "--check-queue-application", str(count)], check=True, timeout=180)
     leader = json.loads((exchange / "proposal/manifest.json").read_bytes())["leader"]
     installation = work / "leader"
     shutil.copytree(custody / f"genesis-seat-{leader}", installation)
@@ -56,13 +56,14 @@ def check(peer, oracle, fixtures, custody, work):
     run("finalize-round", *anchor, qc, archive)
     assert (archive / "2.wire").read_bytes() == committed
     assert bank_fields(archive / f"{result.hex()}.state")[9] == (exchange / "world.nrt").read_bytes()
-    print(f"Current-clock H2: {len(body)} Makoto application bytes, elected proposal, R {result.hex()}, "
+    print(f"Current-clock H2: {count} signed inputs, {len(body)} Makoto application bytes, elected proposal, R {result.hex()}, "
           f"complete World and {len(committed)} certified bytes match Rust.")
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     for arg in ("peer", "oracle", "fixtures", "custody"):
         p.add_argument("--" + arg, type=Path, required=True)
+    p.add_argument("--inputs", type=int, default=1, choices=range(1, 129))
     args = p.parse_args()
     with tempfile.TemporaryDirectory(prefix="live-queue-") as tmp:
-        check(args.peer.resolve(), args.oracle.resolve(), args.fixtures.resolve(), args.custody.resolve(), Path(tmp))
+        check(args.peer.resolve(), args.oracle.resolve(), args.fixtures.resolve(), args.custody.resolve(), Path(tmp), args.inputs)

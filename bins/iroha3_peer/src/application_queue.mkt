@@ -3,21 +3,39 @@ use proposal_fields::number;
 use proposal_fields::octets;
 
 pub fn empty() -> Selection {
-    let unused = Item {
-        digest: [0u8; 32],
-        envelope: Span { start: 0, end: 0 },
-        creation_time: 0,
-        ttl: 0,
-    };
-    Selection { count: 0, used: 0, first: unused, second: unused, bytes: [0u8; 4096] }
+    Selection {
+        count: 0,
+        used: 0,
+        offsets: [0u16; 129],
+        digests: [0u8; 4096],
+        times: [0u64; 128],
+        ttls: [0u64; 128],
+        bytes: [0u8; 4096],
+    }
 }
 
 fn at(selected: &Selection, i: usize) -> Item {
-    if i == 0 { selected.first } else { selected.second }
+    let mut digest = [0u8; 32];
+    let mut j: usize = 0;
+    while j < 32
+        decreases 32 - j
+    {
+        digest[j] = selected.digests[i * 32 + j];
+        j += 1;
+    }
+    Item {
+        digest: digest,
+        envelope: Span {
+            start: selected.offsets[i] as usize,
+            end: selected.offsets[i + 1] as usize,
+        },
+        creation_time: selected.times[i],
+        ttl: selected.ttls[i],
+    }
 }
 
 pub fn insert(selected: &mut Selection, input: &[u8], used: usize, network: [u8; 32]) -> bool {
-    if selected.count >= 2 || selected.used > selected.bytes.len() {
+    if selected.count >= selected.times.len() || selected.used > selected.bytes.len() {
         return false;
     }
     let name = b"iroha_data_model::transaction::signed::model::SignedTransaction";
@@ -57,9 +75,18 @@ pub fn insert(selected: &mut Selection, input: &[u8], used: usize, network: [u8;
         }
     };
     let n = envelope.end - envelope.start;
-    if n > selected.bytes.len() - selected.used
-        || (selected.count == 1 && selected.first.digest == hash) {
+    if n > selected.bytes.len() - selected.used {
         return false;
+    }
+    let mut position: usize = 0;
+    while position < selected.count
+        decreases selected.count - position
+    {
+        let original = at(&selected, position);
+        if original.digest == hash {
+            return false;
+        }
+        position += 1;
     }
     let start = selected.used;
     let mut i: usize = 0;
@@ -70,23 +97,23 @@ pub fn insert(selected: &mut Selection, input: &[u8], used: usize, network: [u8;
         i += 1;
     }
     selected.used += n;
-    let next = Item {
-        digest: hash,
-        envelope: Span { start: start, end: selected.used },
-        creation_time: time.creation_time_ms,
-        ttl: ttl,
-    };
-    if selected.count == 0 {
-        selected.first = next;
-    } else {
-        selected.second = next;
+    let index = selected.count;
+    selected.times[index] = time.creation_time_ms;
+    selected.ttls[index] = ttl;
+    selected.offsets[index + 1] = selected.used as u16;
+    i = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        selected.digests[index * 32 + i] = hash[i];
+        i += 1;
     }
     selected.count += 1;
     true
 }
 
 pub fn payable(selected: &Selection, now: u64) -> bool {
-    if selected.count == 0 || selected.count > 2 {
+    if selected.count == 0 || selected.count > selected.times.len() {
         return false;
     }
     let mut i: usize = 0;
@@ -151,7 +178,7 @@ fn execution_context(selected: &Selection, out: &mut [u8]) -> Option<usize> {
     let external = encoder::begin_field(&mut w, &mut out);
     encoder::write_count(&mut w, &mut out, selected.count as u64);
     let mut i: usize = 0;
-    while i < selected.count && i < 2
+    while i < selected.count
         decreases selected.count - i
     {
         let row = encoder::begin_field(&mut w, &mut out);
@@ -252,7 +279,7 @@ pub fn build(
             return None;
         }
     };
-    let mut context = [0u8; 512];
+    let mut context = [0u8; 4096];
     let ctx = execution_context(&selected, &mut context);
     let cn = match ctx {
         Some(v) => v,

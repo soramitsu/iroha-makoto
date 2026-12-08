@@ -608,8 +608,20 @@ fn common(
     };
     let mut txs = reader(&proposal, at(&proposal, p, 1));
     let count = compact_record::count(&proposal, &mut txs);
+    let all = Span { start: 0, end: params_used };
+    let block_params = at(&parameters, all, 1);
+    let cap = match fastpq_capacity::network_limit(
+        &parameters,
+        at(&parameters, block_params, 2),
+        at(&parameters, block_params, 3),
+    ) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
     count > 0
-        && count <= 2
+        && count <= cap as usize
         && used <= 4096
         && ordinary_parameters(&parameters, params_used)
         && seed_keys(&contract_keys, keys_used)

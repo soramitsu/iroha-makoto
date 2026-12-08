@@ -121,7 +121,7 @@ pub fn copy_body(draft: &Draft, out: &mut [u8]) -> Option<usize> {
 pub fn command(assemble: bool) -> u8 {
     let mut arg = [0u8; 1024];
     let dest = os_arg(7, &mut arg);
-    let max = if assemble { 10usize } else { 8usize };
+    let max = if assemble { 136usize } else { 8usize };
     let extra = os_arg(max, &mut arg);
     let first = os_arg(8, &mut arg);
     if dest <= 0 || extra != -2 || (assemble && first <= 0) {
