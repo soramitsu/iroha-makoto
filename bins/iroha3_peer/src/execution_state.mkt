@@ -122,7 +122,14 @@ fn definition_field(
 ) -> usize {
     let id = if fee { ledger.fees.asset } else { ledger.definition };
     let total = transfer_effects::total(&ledger, fee);
-    let written = fee_supply::materialize_total(&original, used, id, total, &mut scratch);
+    let written = fee_supply::materialize_issuance(
+        &original,
+        used,
+        id,
+        total,
+        transfer_effects::budget(&ledger, fee),
+        &mut scratch,
+    );
     let n = match written {
         Some(v) => v,
         None => {

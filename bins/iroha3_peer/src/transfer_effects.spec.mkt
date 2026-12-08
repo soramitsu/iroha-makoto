@@ -13,7 +13,7 @@ pub struct AssetTerms {
     issuer_subjects: issuer_policy::Subjects,
     owner_known: bool,
     owner: [u8; 32],
-    infinite: bool,
+    budget: u64,
 }
 
 #[derive(Copy)]
@@ -58,6 +58,9 @@ pub fn key_at(ledger: &Ledger, index: usize) -> [u8; 32];
 pub fn selected_balance(ledger: &Ledger, index: usize) -> Option<Quantity>;
 /// Read the direct-fee holding at a selected account index.
 pub fn fee_balance(ledger: &Ledger, index: usize) -> Option<Quantity>;
+/// Return the current definition's canonical issuance word.
+pub fn budget(ledger: &Ledger, fees: bool) -> u64;
+
 /// Read the current supply of the selected or fee definition.
 pub fn total(ledger: &Ledger, fees: bool) -> Quantity;
 /// Return the exact opening World row used to authenticate this definition.
