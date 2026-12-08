@@ -37,6 +37,7 @@ pub fn open(
     };
     let checked = present(
         &authority,
+        None,
         anchor.tip,
         anchor.iroha_block_hash,
         anchor.network,
@@ -51,6 +52,7 @@ pub fn open(
 
 pub fn present(
     base: &ordinary_topology::Initial,
+    prior: Option<qc_wire::AdmittedRoster>,
     tip: checkpoint::Tip,
     parent_iroha: [u8; 32],
     network: [u8; 32],
@@ -70,6 +72,7 @@ pub fn present(
         &message,
         message_len,
         &base,
+        prior,
         tip.hash,
         tip.result_hash,
         view,

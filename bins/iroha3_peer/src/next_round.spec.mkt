@@ -98,6 +98,8 @@ pub fn command() -> u8
 /// Contiguous committed history from the independent genesis checkpoint.
 #[derive(Copy)]
 pub struct History {
+    world_root: [u8; 32],
+    prior_roster: qc_wire::AdmittedRoster,
     genesis: checkpoint::Root,
     parent: checkpoint::Root,
     current: ordinary_topology::Initial,
