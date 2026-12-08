@@ -42,6 +42,33 @@ pub fn open(
             return None;
         }
     };
+    let opened = present(
+        &initial,
+        authority,
+        committed,
+        parent_iroha,
+        network,
+        &message,
+        message_len,
+        &block,
+        block_len,
+        &mut stripe,
+    );
+    opened
+}
+
+fn present(
+    parent: &ordinary_topology::Initial,
+    authority: ordinary_topology::Initial,
+    committed: checkpoint::Tip,
+    parent_iroha: [u8; 32],
+    network: [u8; 32],
+    message: &[u8],
+    message_len: usize,
+    block: &[u8],
+    block_len: usize,
+    stripe: &mut [u8],
+) -> Option<round_proposal::Opening> {
     let key = match qc_wire::roster_key(&authority.admitted, authority.leader as u32) {
         Some(v) => v,
         None => {
@@ -58,7 +85,7 @@ pub fn open(
         authority.leader as u32,
         key,
         authority.max_block_bytes as u32,
-        initial.admitted,
+        parent.admitted,
     ) {
         Some(v) => v,
         None => {
@@ -85,7 +112,9 @@ pub fn open(
             return None;
         }
     };
-    if identity.height != 3 || identity.parent != parent_iroha || identity.view != 0 {
+    if identity.height != authority.context.height
+        || identity.parent != parent_iroha
+        || identity.view != 0 {
         return None;
     }
     Some(round_proposal::Opening {
@@ -119,6 +148,85 @@ pub fn load(
     message: &mut [u8],
     stripe: &mut [u8],
 ) -> Option<Loaded> {
+    let loaded = load_selected(
+        None,
+        genesis,
+        &mut world,
+        &mut schedule,
+        &mut parameters,
+        &mut wire,
+        &mut state,
+        &mut preimage,
+        &mut app,
+        &mut message,
+        &mut stripe,
+    );
+    loaded
+}
+
+pub fn load_at(
+    target: u64,
+    genesis: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    message: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Loaded> {
+    let loaded = load_selected(
+        Some(target),
+        genesis,
+        &mut world,
+        &mut schedule,
+        &mut parameters,
+        &mut wire,
+        &mut state,
+        &mut preimage,
+        &mut app,
+        &mut message,
+        &mut stripe,
+    );
+    loaded
+}
+
+fn load_selected(
+    wanted: Option<u64>,
+    genesis: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    message: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Loaded>
+    uses io
+{
+    let message_name = b"proposal-message.nrt";
+    let message_len = input(6, &message_name, &mut message);
+    let target = match sync_wire::proposal_height(&message, message_len) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if target < 3 || target == u64::MAX {
+        return None;
+    }
+    match wanted {
+        Some(v) => {
+            if v != target {
+                return None;
+            }
+        },
+        None => {}
+    }
     let mut config = [0u8; 65535];
     let c = evidence_io::file_arg(3, 0, &mut config);
     let count = match c {
@@ -164,121 +272,167 @@ pub fn load(
             return None;
         }
     };
-    let got_name = b".wire";
-    let got = evidence_io::read_named(5, 2, &got_name, &mut wire);
-    let wire_len = match got {
-        Some(v) => v,
-        None => {
+    let mut parent = root;
+    let mut current = initial;
+    let mut height = 2u64;
+    while height < target
+        invariant 2 <= height && height <= target
+        decreases target - height
+    {
+        let got_name = b".wire";
+        let got = evidence_io::read_named(5, height, &got_name, &mut wire);
+        let wire_len = match got {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let certified = cut_wire::certified_fresh(&wire, wire_len, &parent, &current, &mut stripe);
+        let cut = match certified {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let post = match certified_outputs::world_root(
+            &wire,
+            wire_len,
+            height,
+            &cut.tip.result_hash,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let got_state = round_store::read_state(5, cut.tip.result_hash, &mut state);
+        let state_len = match got_state {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let fields = match execution_state::open(&state, state_len, root.network, height, post) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let executed_len = execution_state::copy(&state, fields.executed, &mut app);
+        if !round_block::same_archived_parent(
+            &app,
+            executed_len,
+            &wire,
+            wire_len,
+            &state,
+            fields.preimage,
+        ) {
             return None;
         }
-    };
-    let certified = cut_wire::certified_initial(&wire, wire_len, &root, &initial, &mut stripe);
-    let cut = match certified {
-        Some(v) => v,
-        None => {
-            return None;
+        let preimage_len = execution_state::copy(&state, fields.preimage, &mut preimage);
+        let world_len = execution_state::copy(&state, fields.world, &mut world);
+        let schedule_len = execution_state::copy(&state, fields.schedule, &mut schedule);
+        let params_len = execution_state::copy(&state, fields.parameters, &mut parameters);
+        let next = match ordinary_topology::after_fresh(
+            &current,
+            cut.tip.hash,
+            cut.tip.result_hash,
+            &cut.certificate,
+            &preimage,
+            preimage_len,
+            root.network,
+            asset_rows::baseline_schema(),
+            &world,
+            world_len,
+            &schedule,
+            schedule_len,
+            &parameters,
+            params_len,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if height + 1 == target {
+            let block_len_name = b"block.nrt";
+            let block_len = input(6, &block_len_name, &mut app);
+            if message_len == 0 || block_len == 0 {
+                return None;
+            }
+            let checked_round = present(
+                &current,
+                next,
+                cut.tip,
+                cut.original.hash,
+                root.network,
+                &message,
+                message_len,
+                &app,
+                block_len,
+                &mut stripe,
+            );
+            let opened = match checked_round {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            return Some(Loaded {
+                genesis: root,
+                parent: cut.tip,
+                certificate: cut.certificate,
+                parent_leader: current.leader as u32,
+                identity: cut.original,
+                post_world: post,
+                state_inputs: fields,
+                state_len: state_len,
+                wire_len: wire_len,
+                preimage_len: preimage_len,
+                world_len: world_len,
+                schedule_len: schedule_len,
+                params_len: params_len,
+                block_len: block_len,
+                message_len: message_len,
+                opening: opened,
+            });
         }
-    };
-    let post = match certified_outputs::world_root(&wire, wire_len, 2, &cut.tip.result_hash) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let got_state = round_store::read_state(5, cut.tip.result_hash, &mut state);
-    let state_len = match got_state {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let fields = match execution_state::open(&state, state_len, root.network, 2, post) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let executed_len = execution_state::copy(&state, fields.executed, &mut app);
-    if !round_block::same_archived_parent(
-        &app,
-        executed_len,
-        &wire,
-        wire_len,
-        &state,
-        fields.preimage,
-    ) {
-        return None;
+        parent.tip = cut.tip;
+        parent.iroha_block_hash = cut.original.hash;
+        current = next;
+        height += 1;
     }
-    let preimage_len = execution_state::copy(&state, fields.preimage, &mut preimage);
-    let world_len = execution_state::copy(&state, fields.world, &mut world);
-    let schedule_len = execution_state::copy(&state, fields.schedule, &mut schedule);
-    let params_len = execution_state::copy(&state, fields.parameters, &mut parameters);
-    let message_len_name = b"proposal-message.nrt";
-    let message_len = input(6, &message_len_name, &mut message);
-    let block_len_name = b"block.nrt";
-    let block_len = input(6, &block_len_name, &mut app);
-    if message_len == 0 || block_len == 0 {
-        return None;
-    }
-    let checked_round = open(
-        &initial,
-        cut.tip,
-        cut.original.hash,
-        &cut.certificate,
-        &preimage,
-        preimage_len,
-        root.network,
-        &world,
-        world_len,
-        &schedule,
-        schedule_len,
-        &parameters,
-        params_len,
-        &message,
-        message_len,
-        &app,
-        block_len,
-        &mut stripe,
-    );
-    let opened = match checked_round {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    Some(Loaded {
-        genesis: root,
-        parent: cut.tip,
-        certificate: cut.certificate,
-        parent_leader: initial.leader as u32,
-        identity: cut.original,
-        post_world: post,
-        state_inputs: fields,
-        state_len: state_len,
-        wire_len: wire_len,
-        preimage_len: preimage_len,
-        world_len: world_len,
-        schedule_len: schedule_len,
-        params_len: params_len,
-        block_len: block_len,
-        message_len: message_len,
-        opening: opened,
-    })
+    None
 }
 
 pub fn command() -> u8 {
     let mut arg = [0u8; 1024];
-    let extra = os_arg(7, &mut arg);
+    let extra = os_arg(8, &mut arg);
     if extra != -2 {
         return 64;
     }
+    let size = os_arg(7, &mut arg);
+    let height: Option<u64> = if size == -2 {
+        None
+    } else {
+        if size <= 0 {
+            return 64;
+        }
+        match operator_json::decimal(&arg, payload::Span { start: 0, end: size as usize }) {
+            Some(v) => Some(v),
+            None => {
+                return 64;
+            }
+        }
+    };
     let root = match evidence_io::hash_arg(4) {
         Some(v) => v,
         None => {
             return 64;
         }
     };
-    let loaded = load(
+    let loaded = load_selected(
+        height,
         root,
         &mut scratch_bytes(33554432),
         &mut scratch_bytes(1048576),

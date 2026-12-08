@@ -55,6 +55,17 @@ pub fn certified_initial(
     stripe: &mut [u8],
 ) -> Option<Cut>;
 
+/// Open a contiguous fresh-view archive entry under its independently derived
+/// ordinary authority. The original proposer and complete payload must satisfy
+/// the scheduled authority, and all committed skipped-leader lists are empty.
+pub fn certified_fresh(
+    wire: &[u8],
+    used: usize,
+    parent: &checkpoint::Root,
+    initial: &ordinary_topology::Initial,
+    stripe: &mut [u8],
+) -> Option<Cut>;
+
 /// Bind the executed wire and its one applied external input to the certified result.
 pub fn applied(wire: &[u8], used: usize, cut: &Cut) -> Option<Applied>;
 

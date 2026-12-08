@@ -317,8 +317,14 @@ fn opening_signature(
         statement[133 + i] = attachments[i];
         i += 1;
     }
-    // This opening path accepts epoch zero, view zero and precisely heights two and three.
-    statement[92] = core.context.height as u8;
+    // Epoch and fresh view are zero; the signed height is an unsigned big-endian u64.
+    i = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        statement[85 + i] = (core.context.height >> (8 * (7 - i) as u32)) as u8;
+        i += 1;
+    }
     let digest = sha2::digest(&statement);
     bls_min_pk::verify_aggregate(&key, 48, &digest, &signature)
 }
@@ -352,7 +358,7 @@ pub fn following_proposal(
     max_block_bytes: u32,
     prior: qc_wire::AdmittedRoster,
 ) -> Option<OpeningProposal> {
-    if expected.height != 3 {
+    if expected.height < 3 {
         return None;
     }
     fresh(
@@ -369,21 +375,13 @@ pub fn following_proposal(
     )
 }
 
-fn fresh(
-    data: &[u8],
-    used: usize,
-    expected: Context,
-    parent: [u8; 32],
-    previous: [u8; 32],
-    seats: usize,
-    leader: u32,
-    leader_key: [u8; 48],
-    max_block_bytes: u32,
-    prior: Option<qc_wire::AdmittedRoster>,
-) -> Option<OpeningProposal> {
-    if expected.epoch != 0 || !sumeragi::global_size(seats) || leader as usize >= seats {
-        return None;
-    }
+#[derive(Copy)]
+struct Envelope {
+    signed: Span,
+    availability: Span,
+}
+
+fn proposal_message(data: &[u8], used: usize) -> Option<Envelope> {
     let contents = match message(&data, used, 0) {
         Some(v) => v,
         None => {
@@ -403,6 +401,45 @@ fn fresh(
     if !complete(&envelope) {
         return None;
     }
+    Some(Envelope { signed: signed, availability: avail })
+}
+
+pub fn proposal_height(data: &[u8], used: usize) -> Option<u64> {
+    let envelope = match proposal_message(&data, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(envelope.signed);
+    let instance = hash32(&data, &mut r);
+    let height = word(&data, &mut r, 8);
+    if r.ok { Some(height) } else { None }
+}
+
+fn fresh(
+    data: &[u8],
+    used: usize,
+    expected: Context,
+    parent: [u8; 32],
+    previous: [u8; 32],
+    seats: usize,
+    leader: u32,
+    leader_key: [u8; 48],
+    max_block_bytes: u32,
+    prior: Option<qc_wire::AdmittedRoster>,
+) -> Option<OpeningProposal> {
+    if expected.epoch != 0 || !sumeragi::global_size(seats) || leader as usize >= seats {
+        return None;
+    }
+    let envelope = match proposal_message(&data, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let signed = envelope.signed;
+    let avail = envelope.availability;
     let mut r = reader(signed);
     let instance = hash32(&data, &mut r);
     let height = word(&data, &mut r, 8);
@@ -443,7 +480,7 @@ fn fresh(
             }
             let qc = qc_wire::decode(&data, item.start, item.end);
             let mut parent_context = expected;
-            parent_context.height = 2;
+            parent_context.height = expected.height - 1;
             match round_parent::attachment(parent_context, &roster, parent, previous, false, qc) {
                 Some(v) => v,
                 None => {
