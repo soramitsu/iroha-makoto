@@ -1,0 +1,97 @@
+pub fn command(join: bool) -> u8 {
+    let opening = match timeout_authority::opening() {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let ctx = timeout_authority::context(&opening);
+    let roster = timeout_authority::roster(&opening);
+    let mut pool = match qc_wire::timeout_pool(ctx, 0, &roster) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let out = if join { 9usize } else { 6usize };
+    let mut path = [0u8; 1024];
+    let output_arg = os_arg(out, &mut path);
+    if output_arg <= 0 {
+        return 64;
+    }
+    let mut i: usize = 0;
+    let mut done = false;
+    while i < 32 && !done
+        decreases 33 - i
+    {
+        let arg = out + 1 + i;
+        let path_n = os_arg(arg, &mut path);
+        if path_n == -2 {
+            done = true;
+        } else {
+            if path_n <= 0 {
+                return 64;
+            }
+            let mut bytes = [0u8; 1024];
+            let loaded = evidence_io::file_arg(arg, 0, &mut bytes);
+            let n = match loaded {
+                Some(v) => v,
+                None => {
+                    return 12;
+                }
+            };
+            let vote = match qc_wire::decode_fresh_timeout_share(&bytes, n) {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            let inserted = qc_wire::add_timeout(&mut pool, &vote);
+            if !inserted {
+                return 19;
+            }
+        }
+        i += 1;
+    }
+    let mut bytes = [0u8; 1064];
+    if join {
+        let local = match round_signer::local_at(6) {
+            Some(v) => v,
+            None => {
+                return 64;
+            }
+        };
+        let vote = match commit_custody::join_timeout(
+            &opening,
+            &pool,
+            local.seat,
+            &local.directory,
+            local.used,
+            &local.id,
+        ) {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let loaded = qc_wire::encode_fresh_timeout_share(&vote, &mut bytes);
+        let n = match loaded {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let name = b"timeout.nrt";
+        if evidence_io::publish_named(out, &name, &bytes, n) { 0 } else { 12 }
+    } else {
+        let loaded = qc_wire::form_fresh_timeout(&pool, &mut bytes);
+        let n = match loaded {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let name = b"timeout-cert.nrt";
+        if evidence_io::publish_named(out, &name, &bytes, n) { 0 } else { 12 }
+    }
+}

@@ -3,6 +3,7 @@ mod commit_custody;
 mod custody_history;
 mod evidence_io;
 mod instruction_world;
+mod timeout_authority;
 
 fn main() -> u8
     uses io

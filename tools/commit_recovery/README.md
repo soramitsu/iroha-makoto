@@ -117,3 +117,19 @@ lean tools/commit_recovery/Proposal.lean
 The custody actor installs the original payload at `<SHA256(payload)>.body`, synchronizes it, then atomically reserves the exact block and parent certificate in the stock record. It signs the canonical manifest and rows, checks first-publication admission and signs the proposal. Before releasing the result it synchronizes the complete share table at `<block_hash>.rows` and the successful stock record. A process may stop at any of these boundaries. An unsigned reservation still needs fresh admission. A matching successful proposal may be recovered with the online key removed, including after the local Prepare and lock. Recovery verifies the stored manifest and row signatures over the same original payload and preserves every subsequent voting field.
 
 The stock `Core` comparison drives both first-publication decisions from its own local build request, application control, real RS16 authoring and original application owner. The genuine rejection retains the unsigned reservation. Its successful branch supplies the two durable record generations, every availability signature and the complete published ProposalMessage for each height. The local check starts all four installed stores at genesis without a supplied successful leader slot. It follows every new proposal through Prepare, Commit and Kura publication. `Proposal.lean` proves that release requires a successful physical generation and that retries preserve its original value, signature and availability evidence in the modeled slot.
+
+### First fallback view
+
+At H2, `join-timeout` accepts at least f+1 distinct authenticated reports from other seats before quorum. The committed directory must still be at genesis. The local record must be its untouched installation or the same stock timed-out generation. The peer syncs the timeout record before signing. `form-timeout` combines exactly one quorum of distinct reports under the parent roster. It writes `timeout-cert.nrt`. `round-packet` wraps these votes and certificates for Rust. The join accepts both the typed vote and its original boxed network message.
+
+The original admitted H2/view-one proposal binds the preceding no-high TimeoutCert, elected seat, availability and local execution. Preparing it preserves the timeout and the full justification. A signer named in the TimeoutCert must have retained its own timeout. The leader must already hold its successful proposal record. The stock generator obtains that leader record by driving Core's actual build, control and availability actions. A later Commit requires the exact signed local Prepare and the matching durable PrepareQC.
+
+Generate the two sides of this offline comparison with the same stock capture and checked peer.
+
+```sh
+python3 tools/commit_recovery/view_one.py --iroha "$IROHA" --core "$CORE" --capture "$FALLBACK" --output "$STOCK"
+python3 tools/commit_recovery/check_view_one.py --peer "$PEER" --capture "$FALLBACK" --stock "$STOCK"
+lean tools/commit_recovery/FirstTimeout.lean
+```
+
+The stock run emits local pacemaker timeouts from all four installations and independently repeats the f+1 peer-triggered transition. The Makoto check exercises peer-triggered joining, retries after key unavailability, exact boxed messages, quorum construction, WAL restoration, member selection and final Kura publication. The Lean model checks the release threshold, persistent timeout and vote/lock prerequisites.

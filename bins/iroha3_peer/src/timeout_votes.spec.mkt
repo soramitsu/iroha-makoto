@@ -1,0 +1,4 @@
+/// Read canonical stock TimeoutVote frames and the parent-authenticated roster.
+/// Join f+1 reports in an installed store or form the quorum TimeoutCert.
+pub fn command(join: bool) -> u8
+    uses io;

@@ -34,6 +34,14 @@ def build_driver(kamotsu, work, crash=False):
     signature = (PEER / "src/custody_history.spec.mkt").read_text()
     (source / "custody_history.spec.mkt").write_text(signature)
     (source / "custody_history.mkt").write_text(signature[:signature.rindex("uses io")].rstrip() + " { None }\n")
+    # The view-zero vote suite has no authenticated fallback opening.
+    shutil.copy(PEER / "src/timeout_authority.spec.mkt", source)
+    (source / "timeout_authority.mkt").write_text("""
+pub fn opening()->Option<Opening> {None}
+pub fn context(owner:&Opening)->sumeragi::Context {owner.context}
+pub fn roster(owner:&Opening)->qc_wire::AdmittedRoster {owner.roster}
+pub fn active(owner:&Opening)->bool {false}
+""")
     # Vote-only package: there is no application draft issuer. Keep the real
     # custody implementation type-checked without providing a signing capability.
     (source / "author_round.spec.mkt").write_text((

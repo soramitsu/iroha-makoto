@@ -20,7 +20,7 @@ POINTS = {
     "A": "    let closed = os_close(dir);\n    durable",
     "B": "    durable && removed && closed == 0",
     "C": "    let secret_name = b\"validator.key\";",
-    "D": "        state.state = Preparation::Signed;",
+    "D": "        state.state = Preparation::Signed;\n        state.signature = signed.signature;",
     "E": "    Some(signed)\n}",
 }
 

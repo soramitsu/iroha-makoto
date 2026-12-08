@@ -55,6 +55,11 @@ pub(super) fn generate(capture: &Path, output: &Path, result_file: &Path) {
         norito::encode_canonical(&tc).unwrap(),
         fs::read(source.join("timeout.nrt")).unwrap()
     );
+    fs::write(
+        output.join("timeout-cert.wire"),
+        WireMessage::Tc(Box::new(tc.clone())).encode().unwrap(),
+    )
+    .unwrap();
     assert!(tc.entries.iter().all(|e| e.hq.is_none()) && tc.high_pqc.is_none());
     let schedule: ConsensusSchedule =
         norito::codec::decode_adaptive(&fs::read(capture.join("consensus-schedule.bare")).unwrap())
