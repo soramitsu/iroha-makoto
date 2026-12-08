@@ -12,6 +12,8 @@ pub struct Opening {
 pub struct Projection {
     pub transactions: usize,
     pub writes: usize,
+    /// Prior typed values for successful metadata removals in native event order.
+    pub removed: ordinary_events::Removed,
     /// One-based original position for a typed account refusal; zero for all other outcomes.
     pub rejected_instruction: [u32; 4096],
 }

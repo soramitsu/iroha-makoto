@@ -31,6 +31,14 @@ DELEGATED_CASES = (
     ("delegated-replace", [1], "7582bbd04018edab9b743d860a8912306f1781349d9253b56de9b2328bb6134d"),
 )
 
+REMOVAL_CASES = (
+    ("seed", [1, 1], "d04832e53bde368402e2aa623158fe88878ef368a59d847433d7492ce5974bdf"),
+    ("delegated-and-denied", [1, 135], "11d7366d6405e705f1a1d266afe5b59dbd6e01fdf2b32f8acb27edae99d3c1a5"),
+    ("rollback-and-remove", [136, 1], "1eebd14c836f433399c3bd768a74d2743afabab108e9d1a8c042feec0ca0971b"),
+    ("missing-and-reserved", [136, 134], "090e2a90fec0d245dfc693cac0748dbf1006250fb9121928fca116e1c5a0d83b"),
+    ("set-remove", [1], "d51c975ee7ba13cd4c7b50231eeb2684f25f25ad320fc817ced57bf071186f41"),
+)
+
 
 def check(peer, fixtures, work, cases=CASES):
     previous = membership = None
@@ -56,9 +64,12 @@ def check(peer, fixtures, work, cases=CASES):
         assert not any(store.iterdir())
 
         if cases is not CASES and height == 3:
-            marker = b"rank" if cases is DELEGATED_CASES else b"level"
-            grant = b"CanModifyAccountMetadata" if cases is DELEGATED_CASES else b"CanReadCertifiedOriginals"
-            for label, marker in (("account details", marker), ("permission set", grant)):
+            marker = b"rank" if cases in (DELEGATED_CASES, REMOVAL_CASES) else b"level"
+            grant = b"CanModifyAccountMetadata" if cases in (DELEGATED_CASES, REMOVAL_CASES) else b"CanReadCertifiedOriginals"
+            controls = [("account details", marker), ("permission set", grant)]
+            if cases is REMOVAL_CASES:
+                controls.append(("removed JSON", b"delegated"))
+            for label, marker in controls:
                 retained = bank_fields(previous)
                 holdings = bytearray(retained[3])
                 start = holdings.index(marker)
@@ -82,9 +93,12 @@ def check(peer, fixtures, work, cases=CASES):
         assert fields[8] == (native / "closing-consensus-schedule.bare").read_bytes()
         assert fields[9] == (native / "applied.nrt").read_bytes() == (native / "closing.nrt").read_bytes()
         if cases is not CASES:
-            subject = 1 if cases is DELEGATED_CASES else 0
-            current = (native / f"account-after-{subject}.bare").read_bytes()
-            assert current in fields[3]
+            accounts = json.loads((native / "opening.json").read_bytes())["accounts"]
+            subjects = (0, 1) if cases is REMOVAL_CASES else (1,) if cases is DELEGATED_CASES else (0,)
+            for subject in subjects:
+                current = (native / f"account-after-{subject}.bare").read_bytes()
+                key = bytes.fromhex(accounts[subject]["key"])
+                assert b"\0" + key + len(current).to_bytes(2, "little") + current in fields[3]
         assert fields[12] == (native / "executed.wire").read_bytes()
         assert fields[16] == preimage
         previous, membership = state, expected_membership
@@ -101,6 +115,8 @@ def main():
                        help="compare the --account-metadata stock corpus")
     modes.add_argument("--metadata-grant", dest="cases", action="store_const", const=DELEGATED_CASES,
                        help="compare the --metadata-grant stock corpus")
+    modes.add_argument("--remove-metadata", dest="cases", action="store_const", const=REMOVAL_CASES,
+                       help="compare the --remove-metadata stock corpus")
     parser.set_defaults(cases=CASES)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="iroha-account-execution-") as folder:

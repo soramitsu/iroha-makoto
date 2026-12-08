@@ -314,7 +314,12 @@ pub fn derive(
     capture = candidate;
     next.originals = registry.values;
     closing = next;
-    Some(Projection { transactions: count, writes: writes, rejected_instruction: rejected })
+    Some(Projection {
+        transactions: count,
+        writes: writes,
+        rejected_instruction: rejected,
+        removed: registry.removed,
+    })
 }
 
 // Materialize only the named business table positions produced by this executor.

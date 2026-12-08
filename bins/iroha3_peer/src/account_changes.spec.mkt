@@ -3,6 +3,7 @@
 pub struct Overlay {
     pub before_values: account_originals::Book,
     pub values: account_originals::Book,
+    pub removed: ordinary_events::Removed,
     count: usize,
     checked: [bool; 128],
     chain: u32,

@@ -6,6 +6,7 @@ pub fn empty() -> Overlay {
     Overlay {
         before_values: account_originals::empty(),
         values: account_originals::empty(),
+        removed: ordinary_events::no_removals(),
         checked: [false; 128],
         chain: 0,
         count: 0,
@@ -127,11 +128,14 @@ pub fn prepare(
     }
     let register = b"iroha.register";
     let metadata = b"iroha.set_key_value";
+    let removal = b"iroha.remove_key_value";
     let mut staged = empty();
     staged.before_values = book;
     staged.values = book;
     staged.chain = chain;
-    if !contains(&proposal, used, &register) && !contains(&proposal, used, &metadata) {
+    if !contains(&proposal, used, &register)
+        && !contains(&proposal, used, &metadata)
+        && !contains(&proposal, used, &removal) {
         return Some(staged);
     }
     let entries = match transfer_input::entries(&proposal, used) {
@@ -334,7 +338,7 @@ pub fn set_value(
         return None;
     }
     if !account_authority::allows(&staged.before_values, signer, change.target, staged.chain) {
-        return Some(133u8);
+        return if change.remove { Some(135u8) } else { Some(133u8) };
     }
     if change.native {
         return Some(134u8);
@@ -346,9 +350,50 @@ pub fn set_value(
     let mut length: Option<usize> = None;
     match account_originals::get(&staged.values, change.target, 0) {
         Some(span) => {
+            if change.remove {
+                let read = account_details::prior_value(
+                    &staged.values.wire,
+                    span,
+                    &data,
+                    change.name,
+                );
+                let original = match read {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                if original.start == original.end {
+                    return Some(136u8);
+                }
+                // Only the erased original is copied across the mutable ledger borrow.
+                let n = original.end - original.start;
+                let mut value = [0u8; 1040];
+                if n > value.len() {
+                    return None;
+                }
+                let mut j: usize = 0;
+                while j < n
+                    decreases n - j
+                {
+                    value[j] = staged.values.wire[original.start + j];
+                    j += 1;
+                }
+                let kept = ordinary_events::remember(
+                    &mut staged.removed,
+                    &value,
+                    payload::Span { start: 0, end: n },
+                );
+                if !kept {
+                    return None;
+                }
+            }
             length = account_details::set(&staged.values.wire, span, &data, change, &mut out);
         }
         None => {
+            if change.remove {
+                return Some(136u8);
+            }
             let initial = account_details::initial();
             length = account_details::set(
                 &initial,
