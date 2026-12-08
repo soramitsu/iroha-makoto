@@ -48,7 +48,7 @@ pub fn run(prepare: bool, next: bool) -> u8 {
                 return 19;
             }
         };
-        let qc = match qc_wire::decode_frame(&bytes, n) {
+        let qc = match sync_wire::certificate(&bytes, n) {
             Some(v) => v,
             None => {
                 return 19;

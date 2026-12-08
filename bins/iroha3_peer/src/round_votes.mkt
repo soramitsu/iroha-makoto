@@ -69,7 +69,7 @@ pub fn form(following: bool) -> u8 {
                 return 12;
             }
         };
-        match qc_wire::decode_vote_frame(&frame, size) {
+        match sync_wire::vote(&frame, size) {
             Some(vote) => {
                 let counted = qc_wire::insert_vote(&mut pool, &vote);
             }
@@ -100,5 +100,33 @@ pub fn form(following: bool) -> u8 {
         let ok = evidence_io::publish_named(dest_arg, &name, &frame, size);
         ok
     };
+    if saved { 0 } else { 12 }
+}
+
+pub fn packet() -> u8 {
+    let mut path = [0u8; 1024];
+    let output = os_arg(3, &mut path);
+    let extra = os_arg(4, &mut path);
+    if output <= 0 || extra != -2 {
+        return 64;
+    }
+    let mut record = [0u8; 512];
+    let read = evidence_io::file_arg(2, 0, &mut record);
+    let used = match read {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    let mut out = [0u8; 512];
+    let packet = sync_wire::control(&record, used, &mut out);
+    let n = match packet {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let name = b"round-message.nrt";
+    let saved = evidence_io::publish_named(3, &name, &out, n);
     if saved { 0 } else { 12 }
 }

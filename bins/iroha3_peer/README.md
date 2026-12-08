@@ -4,7 +4,7 @@ The checked-native `iroha3_peer` executable connects to operator-pinned Rust val
 
 ## Ordinary validator rounds
 
-The validator candidate accepts the original signed Sumeragi proposal and its available application in `proposal-message.nrt` and `block.nrt`. For the first round, supply the authenticated genesis checkpoint, genesis World root, and ledger originals from that genesis. An installed committee member can produce votes using the custody candidate. The peer can also ingest original Rust votes.
+The validator candidate accepts the original signed Sumeragi proposal and its available application in `proposal-message.nrt` and `block.nrt`. For the first round, supply the authenticated genesis checkpoint, genesis World root, and ledger originals from that genesis. An installed committee member can produce votes using the custody candidate. The peer can ingest local vote records and canonical Rust Sumeragi network votes. `round-packet VOTE_OR_QC OUTPUT_DIR` produces a `round-message.nrt` ready for Sumeragi transport. `commit-round` and `finalize-round` accept either a typed certificate or its network message.
 
 ```sh
 iroha3_peer execute-round "$GENESIS_INPUT" "$CHECKPOINT" "$GENESIS_WORLD"

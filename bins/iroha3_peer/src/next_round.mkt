@@ -227,6 +227,125 @@ fn load_selected(
         },
         None => {}
     }
+    let first = begin_history(genesis, &mut world, &mut schedule, &mut parameters);
+    let mut history = match first {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let target_cut = walk_to(
+        &mut history,
+        target,
+        &mut world,
+        &mut schedule,
+        &mut parameters,
+        &mut wire,
+        &mut state,
+        &mut preimage,
+        &mut app,
+        &message,
+        message_len,
+        &mut scratch_bytes(16777216),
+        &mut stripe,
+    );
+    target_cut
+}
+
+fn walk_to(
+    history: &mut History,
+    target: u64,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    message: &[u8],
+    message_len: usize,
+    sidecar: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Loaded>
+    uses io
+{
+    let mut height = history.current.context.height;
+    while height < target
+        decreases target - height
+    {
+        let advanced = advance(
+            &mut history,
+            5,
+            &mut world,
+            &mut schedule,
+            &mut parameters,
+            &mut wire,
+            &mut state,
+            &mut preimage,
+            &mut app,
+            &mut sidecar,
+            &mut stripe,
+        );
+        let step = match advanced {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if step.tip.height + 1 == target {
+            let block_len_name = b"block.nrt";
+            let block_len = input(6, &block_len_name, &mut app);
+            if message_len == 0 || block_len == 0 {
+                return None;
+            }
+            let checked_round = present(
+                &step.authority,
+                step.next,
+                step.tip,
+                step.identity.hash,
+                history.genesis.network,
+                &message,
+                message_len,
+                &app,
+                block_len,
+                &mut stripe,
+            );
+            let opened = match checked_round {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            return Some(Loaded {
+                genesis: history.genesis,
+                parent: step.tip,
+                certificate: step.certificate,
+                parent_leader: step.leader,
+                identity: step.identity,
+                post_world: step.post_world,
+                state_inputs: step.state_inputs,
+                state_len: step.state_len,
+                wire_len: step.wire_len,
+                preimage_len: step.preimage_len,
+                world_len: step.world_len,
+                schedule_len: step.schedule_len,
+                params_len: step.params_len,
+                block_len: block_len,
+                message_len: message_len,
+                opening: opened,
+            });
+        }
+        height += 1;
+    }
+    None
+}
+
+pub fn begin_history(
+    genesis: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+) -> Option<History> {
     let mut config = [0u8; 65535];
     let c = evidence_io::file_arg(3, 0, &mut config);
     let count = match c {
@@ -272,137 +391,124 @@ fn load_selected(
             return None;
         }
     };
-    let mut parent = root;
-    let mut current = initial;
-    let mut height = 2u64;
-    while height < target
-        invariant 2 <= height && height <= target
-        decreases target - height
-    {
-        let got_name = b".wire";
-        let got = evidence_io::read_named(5, height, &got_name, &mut wire);
-        let wire_len = match got {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-        let certified = cut_wire::certified_fresh(&wire, wire_len, &parent, &current, &mut stripe);
-        let cut = match certified {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-        let post = match certified_outputs::world_root(
-            &wire,
-            wire_len,
-            height,
-            &cut.tip.result_hash,
-        ) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-        let got_state = round_store::read_state(5, cut.tip.result_hash, &mut state);
-        let state_len = match got_state {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-        let fields = match execution_state::open(&state, state_len, root.network, height, post) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-        let executed_len = execution_state::copy(&state, fields.executed, &mut app);
-        if !round_block::same_archived_parent(
-            &app,
-            executed_len,
-            &wire,
-            wire_len,
-            &state,
-            fields.preimage,
-        ) {
+    Some(History { genesis: root, parent: root, current: initial })
+}
+
+pub fn history_authority(history: &History) -> ordinary_topology::Initial {
+    history.current
+}
+
+pub fn advance(
+    history: &mut History,
+    directory: usize,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    archived_proposal: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Committed> {
+    let current = history.current;
+    let parent = history.parent;
+    let height = current.context.height;
+    let got_name = b".wire";
+    let got = evidence_io::read_named(directory, height, &got_name, &mut wire);
+    let wire_len = match got {
+        Some(v) => v,
+        None => {
             return None;
         }
-        let preimage_len = execution_state::copy(&state, fields.preimage, &mut preimage);
-        let world_len = execution_state::copy(&state, fields.world, &mut world);
-        let schedule_len = execution_state::copy(&state, fields.schedule, &mut schedule);
-        let params_len = execution_state::copy(&state, fields.parameters, &mut parameters);
-        let next = match ordinary_topology::after_fresh(
-            &current,
-            cut.tip.hash,
-            cut.tip.result_hash,
-            &cut.certificate,
-            &preimage,
-            preimage_len,
-            root.network,
-            asset_rows::baseline_schema(),
-            &world,
-            world_len,
-            &schedule,
-            schedule_len,
-            &parameters,
-            params_len,
-        ) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-        if height + 1 == target {
-            let block_len_name = b"block.nrt";
-            let block_len = input(6, &block_len_name, &mut app);
-            if message_len == 0 || block_len == 0 {
-                return None;
-            }
-            let checked_round = present(
-                &current,
-                next,
-                cut.tip,
-                cut.original.hash,
-                root.network,
-                &message,
-                message_len,
-                &app,
-                block_len,
-                &mut stripe,
-            );
-            let opened = match checked_round {
-                Some(v) => v,
-                None => {
-                    return None;
-                }
-            };
-            return Some(Loaded {
-                genesis: root,
-                parent: cut.tip,
-                certificate: cut.certificate,
-                parent_leader: current.leader as u32,
-                identity: cut.original,
-                post_world: post,
-                state_inputs: fields,
-                state_len: state_len,
-                wire_len: wire_len,
-                preimage_len: preimage_len,
-                world_len: world_len,
-                schedule_len: schedule_len,
-                params_len: params_len,
-                block_len: block_len,
-                message_len: message_len,
-                opening: opened,
-            });
+    };
+    let certified = cut_wire::certified_fresh(&wire, wire_len, &parent, &current, &mut stripe);
+    let cut = match certified {
+        Some(v) => v,
+        None => {
+            return None;
         }
-        parent.tip = cut.tip;
-        parent.iroha_block_hash = cut.original.hash;
-        current = next;
-        height += 1;
+    };
+    let post = match certified_outputs::world_root(&wire, wire_len, height, &cut.tip.result_hash) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let got_state = round_store::read_state(directory, cut.tip.result_hash, &mut state);
+    let state_len = match got_state {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fields = match execution_state::open(
+        &state,
+        state_len,
+        history.genesis.network,
+        height,
+        post,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let executed_len = execution_state::copy(&state, fields.executed, &mut app);
+    if !round_block::same_archived_parent(
+        &app,
+        executed_len,
+        &wire,
+        wire_len,
+        &state,
+        fields.preimage,
+    ) {
+        return None;
     }
-    None
+    let preimage_len = execution_state::copy(&state, fields.preimage, &mut preimage);
+    let world_len = execution_state::copy(&state, fields.world, &mut world);
+    let schedule_len = execution_state::copy(&state, fields.schedule, &mut schedule);
+    let params_len = execution_state::copy(&state, fields.parameters, &mut parameters);
+    let next = match ordinary_topology::after_fresh(
+        &current,
+        cut.tip.hash,
+        cut.tip.result_hash,
+        &cut.certificate,
+        &preimage,
+        preimage_len,
+        history.genesis.network,
+        asset_rows::baseline_schema(),
+        &world,
+        world_len,
+        &schedule,
+        schedule_len,
+        &parameters,
+        params_len,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    history.parent.tip = cut.tip;
+    history.parent.iroha_block_hash = cut.original.hash;
+    history.current = next;
+    Some(Committed {
+        authority: current,
+        tip: cut.tip,
+        certificate: cut.certificate,
+        leader: current.leader as u32,
+        identity: cut.original,
+        next: next,
+        post_world: post,
+        state_inputs: fields,
+        state_len: state_len,
+        wire_len: wire_len,
+        preimage_len: preimage_len,
+        world_len: world_len,
+        schedule_len: schedule_len,
+        params_len: params_len,
+    })
 }
 
 pub fn command() -> u8 {
