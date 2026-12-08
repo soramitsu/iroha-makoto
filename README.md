@@ -4,7 +4,7 @@ An independent implementation of the Hyperledger Iroha 3 node, written in [Makot
 
 ## Current state
 
-The network peer runs as a **nonvoting observer**. It authenticates Rust validators, follows certified blocks and committee changes, and verifies signed RS16 availability. The validator candidate executes ordinary Global asset transactions and commits their local State and certified Kura bytes. An installed leader can now turn a resultless application into a signed view-zero proposal with its own RS16 commitments and signatures. Installed seats verify the application and sign Prepare and Commit votes. Tests compare the full envelopes, certificates, and durable records with Rust. The builder assembles ordinary Global applications from independently submitted signed transactions. A local Rust peer has received Makoto’s PrepareQC and CommitQC over signed relay streams at two successive heights. Continuous validator sessions, local timeout scheduling, general ledger and IVM execution, and Torii service are still in development. Stock validators require the complete baseline IVM host `abi.v1` for direct SoraNet admission. The signed Torii subscription works today.
+The network peer runs as a **nonvoting observer**. It authenticates Rust validators, follows certified blocks and committee changes, and verifies signed RS16 availability. The validator candidate executes ordinary Global asset transactions and commits their local State and certified Kura bytes. An installed leader can now turn a resultless application into a signed view-zero proposal with its own RS16 commitments and signatures. At the first fallback, installed seats can expire their own idle deadlines, form a timeout certificate, and elect a leader to propose in view one. Installed seats verify the application and sign Prepare and Commit votes. Across disconnects, an authenticated session can recover signed votes, form a quorum, and durably publish the block and State before returning the commit certificate. Tests compare the full envelopes, certificates, and durable records with Rust. The builder assembles ordinary Global applications from independently submitted signed transactions. A local Rust peer has received Makoto’s PrepareQC and CommitQC over signed relay streams at two successive heights. Continuous validator sessions, local timeout scheduling, general ledger and IVM execution, and Torii service are still in development. Stock validators require the complete baseline IVM host `abi.v1` for direct SoraNet admission. The signed Torii subscription works today.
 
 [What is implemented, what is open and how it compares with Rust](docs/PARITY.md)
 
@@ -55,9 +55,9 @@ Stage the blst C library as described in section 6.4 of `kotowari/01-language.md
 Before committing, run the complete check. It verifies every library pin, stages the pinned library sources under `target/check` so that local changes in `libraries/` cannot affect the result, then format-checks and builds both packages and runs the peer suite. Set `KAMOTSU` to try another compiler.
 
 ```sh
-tools/check.sh --revision blst=375527d --revision iroha_core=b7251fc \
-    --revision iroha_crypto=77c213a --revision iroha_data_model=efe14c8 \
-    --revision iroha_p2p=731a6b9 --revision iroha_sumeragi=0abb503 --revision ivm=c604fcd
+tools/check.sh --revision blst=375527d --revision iroha_core=27e00cb \
+    --revision iroha_crypto=77c213a --revision iroha_data_model=b84c8c0 \
+    --revision iroha_p2p=731a6b9 --revision iroha_sumeragi=fad7b93 --revision ivm=c604fcd
 ```
 
 `tools/bench_replay.py` compares certified block replay with the Rust node, and `tools/profile_sample.py` summarises a macOS `sample` profile of a Makoto build by source function. [Performance](docs/PARITY.md#performance)
