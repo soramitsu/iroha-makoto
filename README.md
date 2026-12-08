@@ -34,7 +34,7 @@ git clone ../makoto .toolchain/makoto
 ```
 
 ```sh
-mkdir -p .toolchain/observer-src && git -C .toolchain/makoto archive origin/codex/iroha3-observer-toolchain | tar -x -C .toolchain/observer-src
+mkdir -p .toolchain/observer-src && git -C .toolchain/makoto archive 2c550b87c9ae0bc527ab4a4d9906accc339ff3358a435b2e45f13162bdbbda75 | tar -x -C .toolchain/observer-src
 ```
 
 ```sh
@@ -58,6 +58,12 @@ tools/check.sh
 ```
 
 `tools/bench_replay.py` compares certified block replay with the Rust node, and `tools/profile_sample.py` summarises a macOS `sample` profile of a Makoto build by source function. [Performance](docs/PARITY.md#performance)
+
+To compare the pinned Rust history offline, run the check below with the BLS-enabled Rust data model built from the same Iroha checkout as the fixtures. It compares both successor receipts and the last accepted height for incomplete and out-of-order histories.
+
+```sh
+python3 tools/check_first_release_replay.py --rust-model-lib "$RUST_MODEL_RLIB"
+```
 
 The checks that compare the node with running Rust validators are in the Rust repository. Run them from a sibling `iroha` checkout as described in `../iroha/tests/interop/makoto/README.md`.
 

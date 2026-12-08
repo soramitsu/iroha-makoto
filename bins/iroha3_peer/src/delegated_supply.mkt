@@ -562,7 +562,6 @@ pub fn verify(
         // so a target here is never a transfer.
         let target = supply_permission::Target {
             mint: requests.mint[i],
-            transfer: false,
             holder: holder,
             definition: definition,
             chain: chain,

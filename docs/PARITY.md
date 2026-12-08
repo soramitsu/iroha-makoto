@@ -8,7 +8,7 @@ This page records what the Makoto node does today against the Rust node, what bl
 | --- | --- | --- | --- |
 | Norito wire formats | Complete | Uncompressed fixed, compact and dense frames. 102 frames and 18 rejections match Rust. | Compressed, columnar and streaming forms where the node consumes them. |
 | Transaction authentication | Complete | Ed25519, secp256k1 and SM2 single-authority signatures on stock transactions. **Gap:** `signed_payload` frames payload fields 2–8 by length without a typed decode before it hashes them and checks the signature, so a correctly signed payload whose instruction bytes do not decode passes this check, while Rust rejects it. The peer decodes only the fields its transfer, contract and proof paths read. | Typed decoding of payload fields 2–8 before admission (the tx-decode stream, in `iroha_data_model` and `norito`); remaining authority variants, metadata and attachments. |
-| Certificates and availability | Complete | BLS PrepareQC, CommitQC and TimeoutCert verification with exact quorum, proofs of possession, signed RS16 manifests and row reconstruction. A block's commit certificate and its seven availability signatures are decided in one pairing product, and the replay decides up to 64 blocks in one product with an exact per-block decision when it fails. Certificates formed from recorded votes match Rust byte for byte. A streaming vote intake over a committee admitted once per epoch gives Rust's pools, certificates and equivocation reports on recorded, crowded and interleaved votes. | A streaming timeout intake, and RS16 production with manifest signing for a proposing node. |
+| Certificates and availability | Complete | BLS PrepareQC, CommitQC and TimeoutCert verification with exact quorum, proofs of possession, signed RS16 manifests and row reconstruction. The pinned peer verifies a block’s commit certificate and each availability signature before advancing its checkpoint. Integration candidate `ef48b8b` batches up to 64 blocks with unpublished library revisions (see Performance). Certificates formed from recorded votes match Rust byte for byte. A streaming vote intake over a committee admitted once per epoch gives Rust's pools, certificates and equivocation reports on recorded, crowded and interleaved votes. | A streaming timeout intake, and RS16 production with manifest signing for a proposing node. |
 | Block sync | Complete | Over the signed Torii subscription from stock validators, with failover, restart and checkpoint export. Direct SoraNet transport works against a control profile. | **Direct SoraNet admission.** Stock validators require the complete baseline IVM host `abi.v1` and refuse the node's honest declaration. |
 | Committee changes | Complete | Follows 4→7→4 rotations and later elections from one trusted checkpoint. | None for observation. |
 | IVM | Complete | Baseline scalar, memory, vector and cryptographic instructions, five default-host system calls and several deployed-contract context calls. Matches Rust on the compared programs. | The remaining `abi.v1` system calls, pointer types, nested contract calls and ZK execution. |
@@ -18,6 +18,17 @@ This page records what the Makoto node does today against the Rust node, what bl
 | Storage | Kura | An observer history with atomic publication and offline replay. | A complete State store and recovery from an authenticated checkpoint. |
 | Torii, CLI, telemetry | Complete | A signed read client only. | Server-side API, operator CLI and telemetry. |
 | Targets | Linux and macOS | arm64 macOS through the C11 back end. | Linux arm64 and x86-64. |
+
+## First-release interoperability checks
+
+On 8 December 2026 the checked observer build passed all 652 native comparisons using the 76 library revisions and source digests in `libraries/sources.toml`. Offline replay used the three-block first-release fixture in Rust revision `f852713cfd6939f2358b1f01ffc2a8550804ef40`. Makoto and Rust’s `SumeragiFinalityVerifier` agreed on both successor receipts and the accepted prefix when either successor was truncated or height 3 appeared in position 2. [Offline replay check](../tools/check_first_release_replay.py)
+
+Two signed library revisions were tested separately from the published pins.
+
+| Candidate | Rust comparison |
+| --- | --- |
+| `iroha_data_model` `f331977` | Streamed compact payloads now check the width of creation time and the exact optional, nonzero encodings of TTL and nonce. Both implementations accepted 13 payloads and rejected 25. Executable, fee, metadata and attachment decoding remain partial. |
+| `ivm` `7a3c78b` | Baseline EXIT and ABORT agree with Rust for retirement and gas at the funding boundary. A signed contract that exits before the protected return produces no public Unit result, even if its guest stores initialized the result word. The comparison covers 56 standalone termination cases and 57 signed-entry cases and controls. |
 
 ## Performance
 
