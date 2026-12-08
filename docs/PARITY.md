@@ -12,7 +12,7 @@ This page records what the Makoto node does today against the Rust node, what bl
 | Block sync | Complete | Over the signed Torii subscription from stock validators, with failover, restart and checkpoint export. Direct SoraNet transport works against a control profile. | **Direct SoraNet admission.** Stock validators require the complete baseline IVM host `abi.v1` and refuse the node's honest declaration. |
 | Committee changes | Complete | Follows 4→7→4 rotations and later elections from one trusted checkpoint. | None for observation. |
 | IVM | Complete | Baseline scalar, memory, vector and cryptographic instructions, five default-host system calls and several deployed-contract context calls. Matches Rust on the compared programs. | The remaining `abi.v1` system calls, pointer types, nested contract calls and ZK execution. |
-| Ledger execution | Complete | Replays the `VerifyProof` registry and independently executes ordinary Global asset transfers, mint, burn and fee debits. The candidate independently reproduces the full World, executed block, five-write witness and consensus result on two consecutive certified Rust blocks, including restart from locally computed State. | Independent execution of every instruction, triggers, queries and publication of the full State commitment. |
+| Ledger execution | Complete | Replays the `VerifyProof` registry and independently executes ordinary Global asset transfers, mint, burn and fee debits. The candidate independently reproduces the full World, executed block, five-write witness and consensus result on three consecutive certified Rust blocks, including two restarts from locally computed State. | Independent execution of every instruction, triggers, queries and publication of the full State commitment. |
 | Confidential proofs | Complete | Verifies all five stock native PIPA-R relations. | Admission, fee accounting and retention inside ledger execution. |
 | Consensus voting | Complete | Reducer rules match 360 Lean model decisions. The vote intake (`certificate::open_intake`, `offer_vote`) replaces the core's vote verification, pool insertion and certificate formation. The durable signing record exists as a store package. The node does not vote. | In order: execution of every instruction, for the execution result each vote signs; BLS signing in Makoto under validator key custody; a driver that runs the reducer (`reducer::start`, `step`, `next_wakeup`) over the intake, timers and the signing record; codecs for votes, timeout votes, proposals and evidence; consensus transport, which needs direct SoraNet admission (Block sync); block proposal. |
 | Storage | Kura | An observer history with atomic publication and offline replay. | A complete State store and recovery from an authenticated checkpoint. |
@@ -59,6 +59,7 @@ The retained-schedule candidate `9bd1df4` and transaction-admission candidate `7
 | --- | --- | --- |
 | 2 | Accepted transfer | `53f0e405e7a59f334bf312fb72314599ba83691b9fa105ae53f9df24f02edd1b` |
 | 3 | Accepted transfer, rejected burn with retained fee | `fb107bb655def69c68169f2345c2b875769850335916c140c10273c0195b537f` |
+| 4 | Rejected transfer with retained fee, accepted Log | `91d4b749271105fcaa9c0be86eeab805c3cd4eb0436bac15e1d4c52504b15323` |
 
 Both heights changed two asset holdings, the asset definition and the schedule singleton. Rust’s cold reconstruction after publication matched its certified execution cut at both heights. The separate schedule comparison preserved three different lagged parameter values against Rust’s validated `ConsensusSchedule::advanced` transition. [Certified comparison](../tools/check_certified_world.py)
 
@@ -70,8 +71,11 @@ The peer also reconstructed each complete Sumeragi execution-result preimage. It
 | --- | ---: | --- |
 | 2 | 10,463 | `286aaa5420e027ea4e1cfef298c3883cea6955059cfbd7094aad810048f8c262` |
 | 3 | 10,463 | `ff0829cbc0965fd4cbcab64cf84c94e3e02f045700e9fdcb3e531eafb406fc59` |
+| 4 | 10,463 | `87a19667893d78411534253aad3c00e386f677d8852ad5c6377374c3ece227e1` |
 
-This comparison covers ordinary Global transfers, direct fees and the rejected burn on the retained single-lane configuration. The result is ready before a committee certificate exists. [Certified comparison](../tools/check_certified_world.py)
+At height four the provisional transfer left too little for its fee. Both implementations rolled it back, charged 183 against the opening balance, and charged 18 for the following Log. The five events, empty transfer transcript map and complete 3,033-byte executed block agreed. The result is ready before a committee certificate exists. [Certified comparison](../tools/check_certified_world.py)
+
+The peer also consumes the original signed round proposal at Global height two and view zero. It derives the leader and committee from the genesis World and retained schedule, verifies the leader signature, authenticates the RS16 availability table, and executes the available payload. Rust’s fresh proposal had leader seat 2. The peer matched its block hash, World and execution result. The comparison refused a signature from a different installed validator, a corrupted signature, availability from a different proposer, a substituted application block, a changed predecessor World root and a changed genesis execution result. [Fresh proposal comparison](../tools/check_initial_round.py)
 
 ## Performance
 

@@ -459,6 +459,7 @@ fn execute(
     phase: Phase,
     resuming: bool,
     membership_pin: [u8; 32],
+    round: Option<checkpoint::Root>,
     arena: &mut [u8],
     hashes: &mut [u8],
     bank: &mut [u8],
@@ -560,6 +561,45 @@ fn execute(
     if identity.height != height || identity.parent != parent_hash {
         return 19;
     }
+    let mut held: Option<round_proposal::Opening> = None;
+    match round {
+        Some(anchor) => {
+            if identity.view != 0
+                || anchor.network != network
+                || ledger.parent_hash != anchor.tip.hash
+                || ledger.parent_result != anchor.tip.result_hash {
+                return 19;
+            }
+            let ss = original(Part::Schedule, cached, &bank, &mut next_schedule);
+            let name = b"proposal-message.nrt";
+            let ms = input(&name, &mut parent_wire);
+            if ss == 0 || ms == 0 {
+                return 12;
+            }
+            held = round_proposal::open(
+                anchor,
+                parent_root,
+                &world,
+                world_size,
+                &next_schedule,
+                ss,
+                &parameters,
+                parameters_size,
+                &parent_wire,
+                ms,
+                &proposal,
+                used,
+                &mut bank,
+            );
+            match held {
+                Some(v) => {}
+                None => {
+                    return 19;
+                }
+            }
+        }
+        None => {}
+    }
     let opening = match ledger_writes::authenticate(
         &ledger,
         &world,
@@ -584,6 +624,7 @@ fn execute(
         &parameters,
         parameters_size,
         &mut hashes,
+        phase == Phase::Block,
     );
     if !admitted {
         return 19;
@@ -729,6 +770,15 @@ fn execute(
                 return 19;
             }
         };
+        match held {
+            Some(v) => {
+                if identity.creation_time_ms < previous_ms
+                    || identity.creation_time_ms - previous_ms < v.authority.block_time_ms {
+                    return 19;
+                }
+            }
+            None => {}
+        }
         match cached {
             Some(previous) => {
                 let archived = execution_state::copy(&bank, previous.executed, &mut executed_wire);
@@ -1104,6 +1154,16 @@ fn execute(
         print_uint(result_size as u64);
         print_digest(result_hash);
     }
+    match held {
+        Some(v) => {
+            print_str("round-proposal ");
+            print_uint(height);
+            print_str(" ");
+            print_uint(v.core.proposer as u64);
+            print_digest(v.core.block_hash);
+        }
+        None => {}
+    }
     0
 }
 
@@ -1148,15 +1208,74 @@ pub fn run(height: u64, phase: Phase) -> u8 {
             return 64;
         }
     };
+    dispatch(height, network, parent_root, parent_hash, path_size > 0, phase, extra > 0, pin, None)
+}
+
+pub fn run_round() -> u8 {
+    let mut path = [0u8; 1];
+    let extra = os_arg(5, &mut path);
+    if extra != -2 {
+        return 64;
+    }
+    let world = match evidence_io::hash_arg(4) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let mut raw = [0u8; 65535];
+    let loaded = evidence_io::file_arg(3, 0, &mut raw);
+    let length = match loaded {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    let anchor = match checkpoint::root(&raw, length) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    if anchor.tip.height != 1 {
+        return 19;
+    }
+    dispatch(
+        2,
+        anchor.network,
+        world,
+        anchor.iroha_block_hash,
+        false,
+        Phase::Block,
+        false,
+        [0u8; 32],
+        Some(anchor),
+    )
+}
+
+fn dispatch(
+    height: u64,
+    network: [u8; 32],
+    parent_root: [u8; 32],
+    parent_hash: [u8; 32],
+    export: bool,
+    phase: Phase,
+    resuming: bool,
+    pin: [u8; 32],
+    round: Option<checkpoint::Root>,
+) -> u8
+    uses io
+{
     let status = execute(
         height,
         network,
         parent_root,
         parent_hash,
-        path_size > 0,
+        export,
         phase,
-        extra > 0,
+        resuming,
         pin,
+        round,
         &mut scratch_bytes(16777216),
         &mut scratch_bytes(131072),
         &mut scratch_bytes(58720256),

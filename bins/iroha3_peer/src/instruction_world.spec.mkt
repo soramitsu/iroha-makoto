@@ -12,6 +12,10 @@ pub enum Phase {
 pub fn run(height: u64, phase: Phase) -> u8
     uses io;
 
+/// Authenticate an original signed round message and execute its available proposal at height two.
+pub fn run_round() -> u8
+    uses io;
+
 /// Local worker capability for a complete verified execution at the selected consensus
 /// context. A signer needs the original available body as well as both vote digests.
 /// Only the worker may construct this value after verifying the full result.
