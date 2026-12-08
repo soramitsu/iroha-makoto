@@ -468,6 +468,8 @@ fn apply_asset(
     signer_key: [u8; 32],
     registry: &account_changes::Overlay,
     invocation: &mut Option<execution_journal::Invocation>,
+    groups: &mut transfer_transcripts::Groups,
+    slots: &mut [u8],
     ledger: &mut Ledger,
     staged: &mut Holdings,
     total: &mut Quantity,
@@ -585,6 +587,27 @@ fn apply_asset(
                     if !staged.present[to] {
                         created = true;
                     }
+                    match invocation {
+                        Some(original) => {
+                            let mut next_invocation = original;
+                            let captured = execution_journal::transfer(
+                                &mut next_invocation,
+                                &mut groups,
+                                &mut slots,
+                                signer_key,
+                                leg,
+                                amount_at(&staged, from),
+                                v.source,
+                                amount_at(&staged, to),
+                                v.destination,
+                            );
+                            if !captured {
+                                return None;
+                            }
+                            invocation = Some(next_invocation);
+                        }
+                        None => {}
+                    }
                     store(&mut staged, from, v.source_present, v.source);
                     store(&mut staged, to, true, v.destination);
                 }
@@ -618,6 +641,8 @@ fn transaction(
     registry: &mut account_changes::Overlay,
     invocation: &mut Option<execution_journal::Invocation>,
     creation_bits: &mut [u8],
+    groups: &mut transfer_transcripts::Groups,
+    slots: &mut [u8],
 ) -> Option<LocalOutcome> {
     if batch.count == 0 {
         return None;
@@ -661,6 +686,8 @@ fn transaction(
                     batch.authority,
                     &registrations,
                     &mut invocation,
+                    &mut groups,
+                    &mut slots,
                     &mut ledger,
                     &mut staged,
                     &mut total,
@@ -786,6 +813,7 @@ fn apply(
     let mut slots = [0u8; 0];
     let mut no_capture: Option<execution_journal::Capture> = None;
     let mut unavailable = account_changes::empty();
+    let mut groups = transfer_transcripts::empty();
     let mut no_failure = [0u32; 0];
     let applied = apply_block(
         &mut ledger,
@@ -797,6 +825,7 @@ fn apply(
         &mut unused,
         false,
         &mut no_capture,
+        &mut groups,
         &mut slots,
         &mut unavailable,
         &mut no_failure,
@@ -813,6 +842,7 @@ pub fn apply_selected(
     kinds: &mut [u8],
     created: &mut [u8],
     capture: &mut Option<execution_journal::Capture>,
+    groups: &mut transfer_transcripts::Groups,
     transcript_slots: &mut [u8],
     registry: &mut account_changes::Overlay,
     rejected: &mut [u32],
@@ -829,6 +859,7 @@ pub fn apply_selected(
         &mut created,
         true,
         &mut capture,
+        &mut groups,
         &mut transcript_slots,
         &mut registry,
         &mut rejected,
@@ -846,91 +877,6 @@ fn amount_at(h: &Holdings, index: usize) -> Quantity {
     }
 }
 
-// A transaction's business balance changes precede its fee. A fee-settlement
-// failure can roll back a completed business overlay before that fee is charged.
-fn record_execution(
-    capture: &mut execution_journal::Capture,
-    data: &[u8],
-    invocation: execution_journal::Invocation,
-    input: Batch,
-    ledger: &Ledger,
-    before: &Holdings,
-    staged: &Holdings,
-    code: u8,
-    kind: u8,
-    fee: Quantity,
-    facts: fastpq_source::Facts,
-    index: usize,
-    slots: &mut [u8],
-) -> bool {
-    let hash = invocation.entry.input;
-    let mut committed = facts;
-    let mut business: Option<asset_amount_isi::Instruction> = None;
-    let mut transcript = false;
-    if code == 1 && kind == 1 {
-        if input.count != 1 {
-            return false;
-        }
-        let mut batch = input;
-        let next = asset_amount_isi::next(&data, &mut batch);
-        let leg = match next {
-            Some(v) => v,
-            None => {
-                return false;
-            }
-        };
-        let from = match account(&ledger, leg.asset.holder) {
-            Some(v) => v,
-            None => {
-                return false;
-            }
-        };
-        let to = match account(&ledger, leg.recipient) {
-            Some(v) => v,
-            None => {
-                return false;
-            }
-        };
-        committed.source_before = amount_at(&before, from);
-        committed.source_after = amount_at(&staged, from);
-        committed.destination_before = amount_at(&before, to);
-        committed.destination_after = amount_at(&staged, to);
-        transcript = transfer_transcripts::record(
-            &mut slots,
-            index,
-            hash,
-            leg,
-            committed.source_before,
-            committed.source_after,
-            committed.destination_before,
-            committed.destination_after,
-        );
-        if !transcript {
-            return false;
-        }
-        business = Some(leg);
-    } else if code == 1 && (kind < 2 || kind > 7) {
-        return false;
-    }
-    if !transcript {
-        let absent = transfer_transcripts::omit(&mut slots, index);
-        if !absent {
-            return false;
-        }
-    }
-    let ok = execution_journal::record(
-        &mut capture,
-        invocation,
-        code == 1,
-        input.authority,
-        business,
-        ledger.fees.asset,
-        fee,
-        committed,
-    );
-    ok
-}
-
 fn apply_block(
     ledger: &mut Ledger,
     data: &[u8],
@@ -941,6 +887,7 @@ fn apply_block(
     created: &mut [u8],
     selected_signers: bool,
     capture: &mut Option<execution_journal::Capture>,
+    groups: &mut transfer_transcripts::Groups,
     transcript_slots: &mut [u8],
     registry: &mut account_changes::Overlay,
     rejected: &mut [u32],
@@ -1008,7 +955,7 @@ fn apply_block(
         let mut invocation: Option<execution_journal::Invocation> = None;
         match candidate {
             Some(current) => {
-                invocation = execution_journal::open(current, &data, envelope);
+                invocation = execution_journal::open(current, &data, envelope, i);
                 if invocation == None {
                     return None;
                 }
@@ -1024,6 +971,8 @@ fn apply_block(
             &mut registrations,
             &mut invocation,
             &mut created,
+            &mut groups,
+            &mut transcript_slots,
         );
         let execution = match outcome {
             Some(v) => v,
@@ -1139,20 +1088,20 @@ fn apply_block(
                         return None;
                     }
                 };
-                let captured = record_execution(
+                if code != 1 {
+                    let discarded = transfer_transcripts::rollback(&mut groups, i);
+                    if !discarded {
+                        return None;
+                    }
+                }
+                let captured = execution_journal::record(
                     &mut next,
-                    &data,
                     original,
-                    input,
-                    &ledger,
-                    &before,
-                    &staged,
-                    code,
-                    execution.kind,
+                    code == 1,
+                    input.authority,
+                    ledger.fees.asset,
                     fee,
                     facts,
-                    i,
-                    &mut transcript_slots,
                 );
                 if !captured {
                     return None;

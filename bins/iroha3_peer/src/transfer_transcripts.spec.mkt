@@ -1,10 +1,18 @@
 use quantity::Quantity;
 
-/// Capture one committed, ordinary single-delta FASTPQ transcript as a canonical map entry.
-/// The four quantities are the transaction's balance overlay immediately before and after
-/// the business transfer, before the fee burn. Each transaction has one 1024-byte slot.
-/// Failed business instructions use an empty slot.
+/// Contiguous original transcript fields for each executed input. The transaction
+/// count follows the peer's proposal capacity. The caller owns the byte arena.
+#[derive(Copy)]
+pub struct Groups {
+    used: usize,
+    starts: [u32; 4096],
+    sizes: [u32; 4096],
+    counts: [u32; 4096],
+}
+pub fn empty() -> Groups;
+/// Append one original transfer in execution order to the active transaction.
 pub fn record(
+    groups: &mut Groups,
     slots: &mut [u8],
     index: usize,
     batch_hash: [u8; 32],
@@ -15,9 +23,9 @@ pub fn record(
     to_after: Quantity,
 ) -> bool;
 
-/// Mark a transaction that emitted no ordinary transfer transcript.
-pub fn omit(slots: &mut [u8], index: usize) -> bool;
+/// Discard a failed transaction’s trailing originals and reclaim their arena space.
+pub fn rollback(groups: &mut Groups, index: usize) -> bool;
 
 /// Produce the compact bare BTreeMap in Rust's lexicographic Hash order.
 /// Refuse duplicates, truncated input slots or an insufficient destination.
-pub fn pack(slots: &[u8], count: usize, out: &mut [u8]) -> Option<usize>;
+pub fn pack(groups: &Groups, slots: &[u8], count: usize, out: &mut [u8]) -> Option<usize>;

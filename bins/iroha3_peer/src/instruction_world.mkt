@@ -831,6 +831,7 @@ fn execute(
     let mut after = [0u8; 24864];
     let mut outcomes = [0u8; 4096];
     let mut kinds = [0u8; 4096];
+    let mut groups = transfer_transcripts::empty();
     let derivation = ledger_writes::derive(
         &opening,
         &proposal,
@@ -846,6 +847,7 @@ fn execute(
         &mut kinds,
         &mut creation_bits,
         &mut capture,
+        &mut groups,
         &mut successor,
         &mut ledger,
     );
@@ -1091,6 +1093,7 @@ fn execute(
         // The parent carrier has been authenticated and consumed. Reuse its
         // workspace for the original sorted map passed to executed-block encoding.
         let packed = transfer_transcripts::pack(
+            &groups,
             &successor,
             executed.transactions,
             &mut parent_wire,

@@ -2,7 +2,9 @@ use payload::Layout;
 use encoder::Writer;
 use asset_amount_isi::Kind;
 
-const SLOT: usize = 1024;
+pub fn empty() -> Groups {
+    Groups { used: 0, starts: [0u32; 4096], sizes: [0u32; 4096], counts: [0u32; 4096] }
+}
 
 fn append(out: &mut [u8], at: usize, bytes: &[u8], used: usize) -> Option<usize> {
     if used > bytes.len() || at > out.len() || used > out.len() - at {
@@ -96,6 +98,7 @@ fn witness(w: &mut Writer, wire: &mut [u8]) {
 }
 
 pub fn record(
+    groups: &mut Groups,
     slots: &mut [u8],
     index: usize,
     batch_hash: [u8; 32],
@@ -105,7 +108,7 @@ pub fn record(
     to_before: Quantity,
     to_after: Quantity,
 ) -> bool {
-    if index >= slots.len() / SLOT
+    if index >= groups.counts.len()
         || leg.kind != Kind::Transfer
         || leg.asset.holder == leg.recipient
         || batch_hash[31] & 1 != 1 {
@@ -129,9 +132,6 @@ pub fn record(
     let signer = authority(&from);
     let mut wire = [0u8; 1152];
     let mut w = encoder::start(Layout::Compact, 8);
-    encoder::write_field(&mut w, &mut wire, &batch_hash);
-    let transcripts = encoder::begin_field(&mut w, &mut wire);
-    encoder::write_count(&mut w, &mut wire, 1);
     let transcript = encoder::begin_field(&mut w, &mut wire);
     encoder::write_field(&mut w, &mut wire, &batch_hash);
     let deltas = encoder::begin_field(&mut w, &mut wire);
@@ -157,7 +157,6 @@ pub fn record(
     encoder::write_option(&mut w, &mut wire, true, &digest);
     encoder::finish_field(&mut w, &mut wire, some);
     encoder::finish_field(&mut w, &mut wire, transcript);
-    encoder::finish_field(&mut w, &mut wire, transcripts);
     let schema = [0u8; 16];
     let sealed = encoder::seal(&w, &mut wire, &schema);
     let end = match sealed {
@@ -167,43 +166,92 @@ pub fn record(
         }
     };
     let start = frame::payload_start(Layout::Compact, 8);
-    if start > end || end - start > SLOT - 2 {
+    let written = append_original(&mut groups, &mut slots, index, batch_hash, &wire, start, end);
+    written
+}
+fn append_original(
+    groups: &mut Groups,
+    bytes: &mut [u8],
+    index: usize,
+    key: [u8; 32],
+    original: &[u8],
+    start: usize,
+    end: usize,
+) -> bool {
+    if index >= groups.counts.len()
+        || key[31] & 1 == 0
+        || start >= end
+        || end > original.len()
+        || groups.used > bytes.len()
+        || bytes.len() > u32::MAX as usize
+        || end - start > bytes.len() - groups.used
+        || groups.counts[index] == u32::MAX {
         return false;
     }
     let n = end - start;
-    let at = index * SLOT;
+    let mut at = groups.used;
     let mut i: usize = 0;
+    if groups.counts[index] == 0 {
+        if bytes.len() - at - n < 32 {
+            return false;
+        }
+        groups.starts[index] = at as u32;
+        while i < 32
+            decreases 32 - i
+        {
+            bytes[at + i] = key[i];
+            i += 1;
+        }
+        at += 32;
+    } else {
+        let start = groups.starts[index] as usize;
+        if start + 32 + groups.sizes[index] as usize != at {
+            return false;
+        }
+        while i < 32
+            decreases 32 - i
+        {
+            if bytes[start + i] != key[i] {
+                return false;
+            }
+            i += 1;
+        }
+    }
+    i = 0;
     while i < n
         decreases n - i
     {
-        slots[at + 2 + i] = wire[start + i];
+        bytes[at + i] = original[start + i];
         i += 1;
     }
-    slots[at] = (n & 255) as u8;
-    slots[at + 1] = (n >> 8) as u8;
+    groups.sizes[index] += n as u32;
+    groups.counts[index] += 1;
+    groups.used = at + n;
     true
 }
-
-pub fn omit(slots: &mut [u8], index: usize) -> bool {
-    if index >= slots.len() / SLOT {
+pub fn rollback(groups: &mut Groups, index: usize) -> bool {
+    if index >= groups.counts.len() {
         return false;
     }
-    slots[index * SLOT] = 0;
-    slots[index * SLOT + 1] = 0;
+    if groups.counts[index] != 0 {
+        let start = groups.starts[index] as usize;
+        if start + 32 + groups.sizes[index] as usize != groups.used {
+            return false;
+        }
+        groups.used = start;
+        groups.sizes[index] = 0;
+        groups.counts[index] = 0;
+    }
     true
 }
 
-fn length(slots: &[u8], slot: usize) -> usize {
-    slots[slot * SLOT] as usize + 256 * slots[slot * SLOT + 1] as usize
-}
-
-fn compare(slots: &[u8], left: usize, right: usize) -> i32 {
+fn compare(groups: &Groups, bytes: &[u8], left: usize, right: usize) -> i32 {
     let mut i: usize = 0;
     while i < 32
         decreases 32 - i
     {
-        let a = slots[left * SLOT + 3 + i];
-        let b = slots[right * SLOT + 3 + i];
+        let a = bytes[groups.starts[left] as usize + i];
+        let b = bytes[groups.starts[right] as usize + i];
         if a < b {
             return -1;
         }
@@ -215,8 +263,8 @@ fn compare(slots: &[u8], left: usize, right: usize) -> i32 {
     0
 }
 
-pub fn pack(slots: &[u8], count: usize, out: &mut [u8]) -> Option<usize> {
-    if count > 4096 || count > slots.len() / SLOT || out.len() < 8 {
+pub fn pack(groups: &Groups, slots: &[u8], count: usize, out: &mut [u8]) -> Option<usize> {
+    if count > groups.counts.len() || groups.used > slots.len() || out.len() < 8 {
         return None;
     }
     let mut order = [0u16; 4096];
@@ -226,13 +274,15 @@ pub fn pack(slots: &[u8], count: usize, out: &mut [u8]) -> Option<usize> {
     while i < count
         decreases count - i
     {
-        let n = length(&slots, i);
-        if n != 0 {
-            if n <= 33
-                || n > SLOT - 2
-                || n > out.len() - total
-                || slots[i * SLOT + 2] != 32
-                || slots[i * SLOT + 34] & 1 != 1 {
+        let members = groups.counts[i];
+        if members != 0 {
+            let begin = groups.starts[i] as usize;
+            let size = groups.sizes[i] as usize;
+            let n = 33 + payload::length_size(Layout::Compact, 8 + size as u64) + 8 + size;
+            if begin > groups.used
+                || size + 32 > groups.used - begin
+                || size == 0
+                || n > out.len() - total {
                 return None;
             }
             let mut lo: usize = 0;
@@ -241,7 +291,7 @@ pub fn pack(slots: &[u8], count: usize, out: &mut [u8]) -> Option<usize> {
                 decreases hi - lo
             {
                 let mid = lo + (hi - lo) / 2;
-                let cmp = compare(&slots, order[mid] as usize, i);
+                let cmp = compare(&groups, &slots, order[mid] as usize, i);
                 if cmp == 0 {
                     return None;
                 }
@@ -274,43 +324,76 @@ pub fn pack(slots: &[u8], count: usize, out: &mut [u8]) -> Option<usize> {
         decreases used - i
     {
         let slot = order[i] as usize;
-        let n = length(&slots, slot);
+        let begin = groups.starts[slot] as usize;
+        let size = groups.sizes[slot] as usize;
+        out[at] = 32;
         let mut j: usize = 0;
-        while j < n
-            decreases n - j
+        while j < 32
+            decreases 32 - j
         {
-            out[at + j] = slots[slot * SLOT + 2 + j];
+            out[at + 1 + j] = slots[begin + j];
             j += 1;
         }
-        at += n;
+        let prefix = payload::write_length(&mut out, at + 33, Layout::Compact, 8 + size as u64);
+        at = match prefix {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let header = payload::write_count(
+            &mut out,
+            at,
+            Layout::Compact,
+            groups.counts[slot] as u64,
+        );
+        at = match header {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        j = 0;
+        while j < size
+            decreases size - j
+        {
+            out[at + j] = slots[begin + 32 + j];
+            j += 1;
+        }
+        at += size;
         i += 1;
     }
     Some(at)
 }
 
 #[test]
-fn ordered_map_rejects_duplicate_calls_and_counts_only_recorded_slots() {
-    let mut slots = [0u8; 3072];
-    // Minimal synthetic slot entries exercise sorting independently of execution.
-    slots[0] = 34;
-    slots[2] = 32;
-    slots[3] = 9;
-    slots[34] = 1;
-    slots[2048] = 34;
-    slots[2050] = 32;
-    slots[2051] = 3;
-    slots[2082] = 1;
-    let mut output = [0u8; 76];
-    let packed = pack(&slots, 3, &mut output);
-    assert packed == Some(76usize);
-    assert output[0] == 2 && output[9] == 3 && output[43] == 9;
-    let mut short = [77u8; 75];
-    let exhausted = pack(&slots, 3, &mut short);
-    assert exhausted == None && short == [77u8; 75];
-    slots[2051] = 9;
-    let duplicate = pack(&slots, 3, &mut output);
-    assert duplicate == None;
-    let removed = omit(&mut slots, 2);
-    let single = pack(&slots, 3, &mut output);
-    assert removed && single == Some(42usize) && output[0] == 1;
+fn grouped_transfers_sort_calls_preserve_original_order_and_reclaim_rollback() {
+    let mut groups = empty();
+    let mut bytes = [0u8; 96];
+    let first = [9u8; 32];
+    let second = [3u8; 32];
+    let a = [1u8, 19u8];
+    let b = [1u8, 21u8];
+    let one = append_original(&mut groups, &mut bytes, 0, first, &a, 0, 2);
+    let two = append_original(&mut groups, &mut bytes, 0, first, &b, 0, 2);
+    let three = append_original(&mut groups, &mut bytes, 1, second, &b, 0, 2);
+    let earlier = rollback(&mut groups, 0);
+    let mut wire = [0u8; 98];
+    let packed = pack(&groups, &bytes, 2, &mut wire);
+    assert one && two && three && !earlier && packed == Some(98usize);
+    assert wire[0] == 2
+        && wire[9] == 3
+        && wire[42] == 1
+        && wire[51] == 21
+        && wire[53] == 9
+        && wire[86] == 2
+        && wire[95] == 19
+        && wire[97] == 21;
+    let mut short = [77u8; 97];
+    let refused = pack(&groups, &bytes, 2, &mut short);
+    assert refused == None && short == [77u8; 97];
+    let removed = rollback(&mut groups, 1);
+    let duplicate = append_original(&mut groups, &mut bytes, 1, first, &b, 0, 2);
+    let collision = pack(&groups, &bytes, 2, &mut wire);
+    assert removed && duplicate && collision == None;
 }

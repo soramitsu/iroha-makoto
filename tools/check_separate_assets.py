@@ -13,7 +13,7 @@ from check_instruction_world import require_refusal
 from tamper_replay import Block, compact, reframe
 
 
-def check(peer, fixtures, work, supply, shared=False, grants=False, batches=False):
+def check(peer, fixtures, work, supply, shared=False, grants=False, batches=False, mixed=False):
     names = (("mint-receiver", "burn-payer", "close-payer", "reopen-payer", "reject-burn")
              if supply else ("transfer", "reject-and-transfer", "fee-only"))
     if shared:
@@ -22,6 +22,8 @@ def check(peer, fixtures, work, supply, shared=False, grants=False, batches=Fals
         names = ("mint-receiver", "mint-payer", "burn-receiver", "burn-payer")
     if batches:
         names = ("mint-burn-recreate", "rollback-after-credit", "two-originals")
+    if mixed:
+        names = ("ordered-transfers", "rollback-transfers", "two-transfer-sets")
     genesis, checkpoint = work / "genesis", work / "checkpoint.json"
     first, _ = bootstrap(fixtures / names[0], genesis, checkpoint)
     archive = work / "committed"
@@ -107,6 +109,7 @@ if __name__ == "__main__":
     parser.add_argument("--shared", action="store_true", help="Use the fee currency for mint and burn")
     parser.add_argument("--grants", action="store_true", help="Compare direct supply authorization")
     parser.add_argument("--batches", action="store_true", help="Compare ordered supply batches and rollback")
+    parser.add_argument("--mixed", action="store_true", help="Compare interleaved transfer, mint and burn")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="separate-assets-") as tmp:
-        check(args.peer.resolve(), args.fixtures.resolve(), Path(tmp), args.supply, args.shared, args.grants, args.batches)
+        check(args.peer.resolve(), args.fixtures.resolve(), Path(tmp), args.supply, args.shared, args.grants, args.batches, args.mixed)

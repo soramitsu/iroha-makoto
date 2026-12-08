@@ -26,15 +26,32 @@ pub fn start(
 #[derive(Copy)]
 pub struct Invocation {
     pub entry: fastpq_source::Entry,
+    pub index: usize,
     asset_inc: [u8; 32],
     journal: fastpq_source::Journal,
 }
-pub fn open(capture: Capture, data: &[u8], envelope: payload::Span) -> Option<Invocation>;
+pub fn open(
+    capture: Capture,
+    data: &[u8],
+    envelope: payload::Span,
+    index: usize,
+) -> Option<Invocation>;
 pub fn change(
     invocation: &mut Invocation,
     signer: [u8; 32],
     leg: asset_amount_isi::Instruction,
     facts: fastpq_source::SupplyFacts,
+) -> bool;
+pub fn transfer(
+    invocation: &mut Invocation,
+    groups: &mut transfer_transcripts::Groups,
+    slots: &mut [u8],
+    signer: [u8; 32],
+    leg: asset_amount_isi::Instruction,
+    from_before: quantity::Quantity,
+    from_after: quantity::Quantity,
+    to_before: quantity::Quantity,
+    to_after: quantity::Quantity,
 ) -> bool;
 /// Append the completed original invocation. The caller supplies only retained business
 /// quantities and the subsequent direct fee burn, including charges on rejected transactions.
@@ -43,7 +60,6 @@ pub fn record(
     invocation: Invocation,
     accepted: bool,
     payer: [u8; 32],
-    transfer: Option<asset_amount_isi::Instruction>,
     fee_asset: [u8; 16],
     fee: quantity::Quantity,
     facts: fastpq_source::Facts,
