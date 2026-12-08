@@ -11,3 +11,19 @@ pub enum Phase {
 /// prior header time and membership, computes transaction events and stages a resumable local cut.
 pub fn run(height: u64, phase: Phase) -> u8
     uses io;
+
+/// Local worker capability for a complete verified execution at the selected consensus
+/// context. A signer needs the original available body as well as both vote digests.
+/// Only the worker may construct this value after verifying the full result.
+#[derive(Copy)]
+pub struct VerifiedExecution {
+    context: sumeragi::Context,
+    block: [u8; 32],
+    result_digest: [u8; 32],
+    body: [u8; 32],
+}
+
+pub fn verified_context(owner: &VerifiedExecution) -> sumeragi::Context;
+pub fn verified_block(owner: &VerifiedExecution) -> [u8; 32];
+pub fn verified_result(owner: &VerifiedExecution) -> [u8; 32];
+pub fn verified_body(owner: &VerifiedExecution) -> [u8; 32];

@@ -1,0 +1,23 @@
+use quantity::Quantity;
+
+/// Capture one committed, ordinary single-delta FASTPQ transcript as a canonical map entry.
+/// The four quantities are the transaction's balance overlay immediately before and after
+/// the business transfer, before the fee burn. Each transaction has one 1024-byte slot.
+/// Failed business instructions use an empty slot.
+pub fn record(
+    slots: &mut [u8],
+    index: usize,
+    batch_hash: [u8; 32],
+    leg: asset_amount_isi::Instruction,
+    from_before: Quantity,
+    from_after: Quantity,
+    to_before: Quantity,
+    to_after: Quantity,
+) -> bool;
+
+/// Mark a transaction that emitted no ordinary transfer transcript.
+pub fn omit(slots: &mut [u8], index: usize) -> bool;
+
+/// Produce the compact bare BTreeMap in Rust's lexicographic Hash order.
+/// Refuse duplicates, truncated input slots or an insufficient destination.
+pub fn pack(slots: &[u8], count: usize, out: &mut [u8]) -> Option<usize>;

@@ -43,7 +43,8 @@ def run(peer, inputs, case, output=None, mode="execute-instructions", parent_sta
     )
 
 
-def verify_output(result, case, stage="instruction-world", events=False, membership=None, execution=None):
+def verify_output(result, case, stage="instruction-world", events=False, membership=None, execution=None,
+                  transcripts=None):
     if result.returncode:
         raise AssertionError(f"{case['case']}: Makoto exited {result.returncode}\n{result.stdout}{result.stderr}")
     root = bytes.fromhex(case["closing_root"])
@@ -61,6 +62,9 @@ def verify_output(result, case, stage="instruction-world", events=False, members
             digest = bytes.fromhex(execution[f"{direction}_root"])
             count = len(execution[f"{direction}_hashes"])
             expected.append(" ".join([f"transaction-{direction}", str(case["height"]), str(count), *map(str, digest)]))
+    if transcripts is not None:
+        size, digest = transcripts
+        expected.append(" ".join(["transfer-transcripts", str(case["height"]), str(size), *map(str, digest)]))
     if result.stdout.splitlines() != expected:
         raise AssertionError(f"{case['case']}: expected {expected!r}, got {result.stdout!r}")
 

@@ -214,6 +214,8 @@ pub fn derive(
     verdicts: &mut [u8],
     kinds: &mut [u8],
     created: &mut [u8],
+    capture_transcripts: bool,
+    transcript_slots: &mut [u8],
     closing: &mut Ledger,
 ) -> Option<Projection> {
     let parent = opening.ledger;
@@ -226,6 +228,8 @@ pub fn derive(
         &mut verdicts,
         &mut kinds,
         &mut created,
+        capture_transcripts,
+        &mut transcript_slots,
     );
     let count = match execution {
         Some(n) => n,

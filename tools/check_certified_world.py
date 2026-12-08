@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Execute consecutive proposals against a certified Rust chain and compare the materialized World."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 
-from tamper_replay import compact, fields as compact_fields, reframe
+from tamper_replay import compact, fields as compact_fields, reframe, varint
 from check_instruction_world import INPUTS, ROOT, require_refusal, run, verify_output
 
 
@@ -24,6 +25,18 @@ def bank_fields(path):
     if len(data) < 40 or data[:4] != b"NRT0":
         raise AssertionError("invalid state frame")
     return compact_fields(data, 40, len(data), 12)
+
+
+def transfer_map(directory):
+    wire = (directory / "executed.wire").read_bytes()
+    result = compact_fields(wire, 41, len(wire), 4)[2]
+    size, start = varint(result, 1)
+    if result[0] != 1 or start + size != len(result):
+        raise AssertionError("missing or truncated executed BlockResult")
+    rows = compact_fields(result, start, len(result), 7)[3]
+    digest = bytearray(hashlib.blake2b(rows, digest_size=32).digest())
+    digest[-1] |= 1
+    return len(rows), digest
 
 
 def check(peer, fixtures, work):
@@ -65,7 +78,7 @@ def check(peer, fixtures, work):
                     membership=MEMBERSHIP.get(height - 1))
         execution = json.loads((directory / "execution.json").read_bytes())
         verify_output(block, case, stage="scheduled-world", events=True, membership=MEMBERSHIP[height],
-                      execution=execution)
+                      execution=execution, transcripts=transfer_map(directory))
         saved = block_store / "ordinary-state.nrt"
         fields = bank_fields(saved)
         if fields[2].hex() != root or fields[8] != (directory / "closing-consensus-schedule.bare").read_bytes() or fields[9] != world:

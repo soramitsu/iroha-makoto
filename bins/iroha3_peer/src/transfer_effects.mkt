@@ -673,6 +673,7 @@ fn apply(
     kinds: &mut [u8],
 ) -> Option<usize> {
     let mut unused = [0u8; 0];
+    let mut slots = [0u8; 0];
     let applied = apply_block(
         &mut ledger,
         &data,
@@ -682,6 +683,8 @@ fn apply(
         &mut kinds,
         &mut unused,
         false,
+        false,
+        &mut slots,
     );
     applied
 }
@@ -694,6 +697,8 @@ pub fn apply_selected(
     verdicts: &mut [u8],
     kinds: &mut [u8],
     created: &mut [u8],
+    capture_transcripts: bool,
+    transcript_slots: &mut [u8],
 ) -> Option<usize> {
     let mut staged: Ledger = ledger;
     staged.capture_permissions = false;
@@ -706,11 +711,83 @@ pub fn apply_selected(
         &mut kinds,
         &mut created,
         true,
+        capture_transcripts,
+        &mut transcript_slots,
     );
     if projected != None {
         ledger = staged;
     }
     projected
+}
+
+fn amount_at(h: &Holdings, index: usize) -> Quantity {
+    match balance(&h, index) {
+        Some(v) => v,
+        None => quantity::zero(),
+    }
+}
+
+// The materialized transcript sees the just-applied business overlay. The
+// same transaction may still lose all its business effects to fee settlement.
+fn record_transfer(
+    data: &[u8],
+    envelope: Span,
+    input: Batch,
+    ledger: &Ledger,
+    before: &Holdings,
+    after: &Holdings,
+    index: usize,
+    slots: &mut [u8],
+) -> bool {
+    if input.count != 1 {
+        return false;
+    }
+    let mut batch = input;
+    let next = asset_amount_isi::next(&data, &mut batch);
+    let leg = match next {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if leg.asset.holder != batch.authority {
+        return false;
+    }
+    let from = match account(&ledger, leg.asset.holder) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let to = match account(&ledger, leg.recipient) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut r = compact_record::reader(&data, envelope);
+    let signature = compact_record::field(&data, &mut r);
+    let body = compact_record::field(&data, &mut r);
+    if !r.ok {
+        return false;
+    }
+    let hash = match transaction::external_hash(&data, body) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let ok = transfer_transcripts::record(
+        &mut slots,
+        index,
+        hash,
+        leg,
+        amount_at(&before, from),
+        amount_at(&after, from),
+        amount_at(&before, to),
+        amount_at(&after, to),
+    );
+    ok
 }
 
 fn apply_block(
@@ -722,6 +799,8 @@ fn apply_block(
     kinds: &mut [u8],
     created: &mut [u8],
     selected_signers: bool,
+    capture_transcripts: bool,
+    transcript_slots: &mut [u8],
 ) -> Option<usize> {
     let entries = match transfer_input::entries(&data, used) {
         Some(s) => s,
@@ -775,6 +854,7 @@ fn apply_block(
         if selected_signers && account(&ledger, batch.authority) == None {
             return None;
         }
+        let input = batch;
         let before = staged;
         let initial_total = total;
         let outcome = transaction(&data, &mut batch, &mut ledger, &mut staged, &mut total);
@@ -851,6 +931,27 @@ fn apply_block(
                 }
             };
             store(&mut funds, payer, after != quantity::zero(), after);
+        }
+        if capture_transcripts {
+            let ok = if code == 1 && execution.kind == 1 {
+                let wrote = record_transfer(
+                    &data,
+                    envelope,
+                    input,
+                    &ledger,
+                    &before,
+                    &staged,
+                    i,
+                    &mut transcript_slots,
+                );
+                wrote
+            } else {
+                let empty = transfer_transcripts::omit(&mut transcript_slots, i);
+                empty
+            };
+            if !ok {
+                return None;
+            }
         }
         // The fee burn follows the committed supply effects, or their complete rollback.
         let before_burn = if shared { total } else { fee_total };

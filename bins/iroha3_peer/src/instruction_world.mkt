@@ -455,6 +455,8 @@ fn execute(
         &mut outcomes,
         &mut kinds,
         &mut created,
+        phase == Phase::Block,
+        &mut successor,
         &mut ledger,
     );
     let executed = match derivation {
@@ -468,6 +470,8 @@ fn execute(
     let mut input_root = [0u8; 32];
     let mut output_root = [0u8; 32];
     let mut events = 0u64;
+    let mut transcript_hash = [0u8; 32];
+    let mut transcript_size: usize = 0;
     let mut membership_root = [0u8; 32];
     let mut cursor = [0u8; 88];
     let mut extent: usize = 0;
@@ -553,6 +557,20 @@ fn execute(
         if !complete {
             return 18;
         }
+        // The parent carrier has been authenticated and consumed. Reuse its
+        // workspace for the original sorted map passed to executed-block encoding.
+        let packed = transfer_transcripts::pack(
+            &successor,
+            executed.transactions,
+            &mut parent_wire,
+        );
+        transcript_size = match packed {
+            Some(n) => n,
+            None => {
+                return 18;
+            }
+        };
+        transcript_hash = iroha_hash::hash_prefix(&parent_wire, transcript_size);
     }
     let mut schedule_size: usize = 0;
     let mut writes = executed.writes;
@@ -689,6 +707,11 @@ fn execute(
         print_str(" ");
         print_uint(executed.transactions as u64);
         print_digest(output_root);
+        print_str("transfer-transcripts ");
+        print_uint(height);
+        print_str(" ");
+        print_uint(transcript_size as u64);
+        print_digest(transcript_hash);
     }
     0
 }
@@ -757,4 +780,20 @@ pub fn run(height: u64, phase: Phase) -> u8 {
         &mut scratch_bytes(1048576),
     );
     status
+}
+
+pub fn verified_context(owner: &VerifiedExecution) -> sumeragi::Context {
+    owner.context
+}
+
+pub fn verified_block(owner: &VerifiedExecution) -> [u8; 32] {
+    owner.block
+}
+
+pub fn verified_result(owner: &VerifiedExecution) -> [u8; 32] {
+    owner.result_digest
+}
+
+pub fn verified_body(owner: &VerifiedExecution) -> [u8; 32] {
+    owner.body
 }
