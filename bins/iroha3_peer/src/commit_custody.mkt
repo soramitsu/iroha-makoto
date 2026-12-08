@@ -1,15 +1,14 @@
+use qc_wire::Preparation;
+use qc_wire::PrepareRecord;
 use payload::Layout;
 use hex::LetterCase;
 use qc_wire::Certificate;
 use qc_wire::SignedVote;
 use sumeragi::VoteKind;
 
-fn open_child(dir: &[u8], used: usize, name: &[u8], mode: u8) -> i64
-    uses io
-{
-    let mut path = [0u8; 1024];
+fn child_path(dir: &[u8], used: usize, name: &[u8], path: &mut [u8; 1024]) -> usize {
     if used == 0 || used > dir.len() || used >= path.len() || name.len() >= path.len() - used {
-        return -1;
+        return 0;
     }
     let mut i: usize = 0;
     while i < used
@@ -26,7 +25,15 @@ fn open_child(dir: &[u8], used: usize, name: &[u8], mode: u8) -> i64
         path[used + 1 + i] = name[i];
         i += 1;
     }
-    os_open(&path, used + 1 + name.len(), mode)
+    used + 1 + name.len()
+}
+
+fn open_child(dir: &[u8], used: usize, name: &[u8], mode: u8) -> i64
+    uses io
+{
+    let mut path = [0u8; 1024];
+    let n = child_path(&dir, used, &name, &mut path);
+    if n == 0 { -1 } else { os_open(&path, n, mode) }
 }
 
 // File handles are opened from the prepared private directory while its sole
@@ -80,15 +87,20 @@ fn matches_id(bytes: &[u8], n: usize, expected: &[u8; 16]) -> bool {
     true
 }
 
-fn read_record(
+#[derive(Copy)]
+struct RecordPath {
+    path: [u8; 1024],
+    size: usize,
+    dir: [u8; 1024],
+    dir_size: usize,
+}
+
+fn record_path(
     directory: &[u8],
     used: usize,
     instance: &[u8; 32],
     key: &[u8; 48],
-    bytes: &mut [u8],
-) -> Option<usize>
-    uses io
-{
+) -> Option<RecordPath> {
     let mut instance_name = [0u8; 64];
     let mut name = [0u8; 64];
     let digest = iroha_hash::hash_bytes(&key);
@@ -97,33 +109,92 @@ fn read_record(
     if !a || !b {
         return None;
     }
-    let child = open_child(&directory, used, &instance_name, 2);
-    if child < 0 {
-        return None;
-    }
+    let mut d = [0u8; 1024];
+    let ds = child_path(&directory, used, &instance_name, &mut d);
+    let mut f = [0u8; 71];
     let suffix = b".record";
-    let mut rel = [0u8; 136];
     let mut i: usize = 0;
     while i < 64
         decreases 64 - i
     {
-        rel[i] = instance_name[i];
-        rel[65 + i] = name[i];
+        f[i] = name[i];
         i += 1;
     }
-    rel[64] = 47;
     i = 0;
     while i < 7
         decreases 7 - i
     {
-        rel[129 + i] = suffix[i];
+        f[64 + i] = suffix[i];
         i += 1;
     }
-    let record = open_child(&directory, used, &rel, 0);
-    let loaded = read_durable(record, &mut bytes);
-    let sync = os_sync(child);
-    let closed = os_close(child);
-    if sync == 0 && closed == 0 { loaded } else { None }
+    let mut path = [0u8; 1024];
+    let n = child_path(&d, ds, &f, &mut path);
+    if n == 0 { None } else { Some(RecordPath { path: path, size: n, dir: d, dir_size: ds }) }
+}
+
+fn read_record(path: &RecordPath, bytes: &mut [u8]) -> Option<usize>
+    uses io
+{
+    let directory = os_open(&path.dir, path.dir_size, 2);
+    if directory < 0 {
+        return None;
+    }
+    let file = os_open(&path.path, path.size, 0);
+    let loaded = read_durable(file, &mut bytes);
+    let synced = os_sync(directory);
+    let closed = os_close(directory);
+    if synced == 0 && closed == 0 { loaded } else { None }
+}
+
+fn write_stage(path: &[u8], n: usize, bytes: &[u8], used: usize) -> bool
+    uses io
+{
+    if used > bytes.len() {
+        return false;
+    }
+    let fd = os_open(&path, n, 1);
+    if fd < 0 {
+        return false;
+    }
+    let mut at: usize = 0;
+    let mut ok = true;
+    while at < used && ok
+        decreases used - at
+    {
+        let wrote = os_write(fd, &bytes, at, used - at);
+        if wrote <= 0 || wrote as usize > used - at {
+            ok = false;
+        } else {
+            at += wrote as usize;
+        }
+    }
+    let synced = os_sync(fd);
+    let closed = os_close(fd);
+    ok && synced == 0 && closed == 0
+}
+
+fn install_record(path: &RecordPath, bytes: &[u8], used: usize) -> bool
+    uses io
+{
+    let mut stage = [0u8; 1024];
+    let temp = b".makoto-prepare-stage";
+    let n = child_path(&path.dir, path.dir_size, &temp, &mut stage);
+    if n == 0 {
+        return false;
+    }
+    let dir = os_open(&path.dir, path.dir_size, 2);
+    if dir < 0 {
+        return false;
+    }
+    // Only the installed key's canonical record path grants signing authority.
+    // After interruption a staging name may hold either generation or partial data.
+    let cleanup = os_unlink(&stage, n);
+    let ready = (cleanup == 0 || cleanup == -2) && write_stage(&stage, n, &bytes, used);
+    let exchanged = ready && os_exchange(&stage, n, &path.path, path.size) == 0;
+    let durable = exchanged && os_sync(dir) == 0;
+    let removed = durable && os_unlink(&stage, n) == 0;
+    let closed = os_close(dir);
+    durable && removed && closed == 0
 }
 
 fn body_matches(fd: i64, expected: &[u8; 32]) -> bool
@@ -181,7 +252,8 @@ fn body_matches(fd: i64, expected: &[u8; 32]) -> bool
 }
 
 fn sign(
-    lock: &Certificate,
+    owner: &instruction_world::VerifiedExecution,
+    desired: &Certificate,
     key: &[u8; 48],
     sk: &[u8; 32],
     seat: u32,
@@ -197,11 +269,13 @@ fn sign(
     if proved != 96 || !bls_min_pk::verify(&key, &key, &possession, &pop_domain, &empty) {
         return None;
     }
-    let mut desired = lock;
-    desired.subject.kind = VoteKind::Commit;
     let digest = qc_wire::vote_digest(&desired);
     let dst = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
     let mut sig = [0u8; 96];
+    if desired.subject.kind == VoteKind::Prepare
+        && !instruction_world::permits_first_prepare(&owner, seat) {
+        return None;
+    }
     let signed = os_bls_sign(&sk, &digest, 32, &dst, &empty, &mut sig);
     if signed != 96 {
         return None;
@@ -224,11 +298,13 @@ fn locked(
     used: usize,
     handle: i64,
     store_id: &[u8; 16],
+    first_prepare: bool,
 ) -> Option<SignedVote>
     uses io
 {
     let ctx = instruction_world::verified_context(&owner);
-    if ctx.height != 2 {
+    if ctx.height != 2
+        || (first_prepare && !instruction_world::initial_prepare_seat(&owner, seat)) {
         return None;
     }
     let key = match qc_wire::roster_key(&roster, seat) {
@@ -251,7 +327,13 @@ fn locked(
         return None;
     }
     let mut bytes = [0u8; 4096];
-    let loaded = read_record(&directory, used, &ctx.instance, &key, &mut bytes);
+    let path = match record_path(&directory, used, &ctx.instance, &key) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let loaded = read_record(&path, &mut bytes);
     let n = match loaded {
         Some(v) => v,
         None => {
@@ -260,43 +342,126 @@ fn locked(
     };
     let block = instruction_world::verified_block(&owner);
     let execution = instruction_world::verified_result(&owner);
-    let lock = match qc_wire::recover_initial_lock(
-        &bytes,
-        n,
-        ctx,
-        &roster,
-        seat,
-        &block,
-        &execution,
-    ) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
     let body = instruction_world::verified_body(&owner);
     let body_name = b"proposal.body";
     let original = open_child(&directory, used, &body_name, 0);
     if !body_matches(original, &body) || os_sync(handle) != 0 {
         return None;
     }
+    let mut desired = Certificate {
+        subject: sumeragi::Qc { kind: VoteKind::Prepare, context: ctx, view: 0 },
+        block_hash: block,
+        execution_result: execution,
+        bitmap: [0u8; 4],
+        bitmap_bytes: 0,
+        signature: [0u8; 96],
+    };
+    let mut state = PrepareRecord { state: Preparation::Reserved, signature: [0u8; 96] };
+    if first_prepare {
+        let record = match qc_wire::read_initial_prepare(
+            &bytes,
+            n,
+            ctx,
+            &roster,
+            seat,
+            &block,
+            &execution,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if record.state == Preparation::Signed {
+            return Some(SignedVote {
+                subject: desired.subject,
+                block_hash: block,
+                execution_result: execution,
+                signer: seat,
+                signature: record.signature,
+            });
+        }
+        if record.state == Preparation::Fresh {
+            let encoded = qc_wire::initial_record(
+                ctx,
+                &key,
+                &block,
+                &execution,
+                &state,
+                &mut bytes,
+            );
+            let size = match encoded {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if !install_record(&path, &bytes, size) {
+                return None;
+            }
+        }
+    } else {
+        let locked = qc_wire::recover_initial_lock(
+            &bytes,
+            n,
+            ctx,
+            &roster,
+            seat,
+            &block,
+            &execution,
+        );
+        if locked == None {
+            return None;
+        }
+        desired.subject.kind = VoteKind::Commit;
+    }
     let secret_name = b"validator.key";
     let secret_file = open_child(&directory, used, &secret_name, 4);
     let mut secret = [0u8; 32];
     let got = read_durable(secret_file, &mut secret);
-    let vote = if got == Some(32) { sign(&lock, &key, &secret, seat, &roster) } else { None };
+    let vote = if got == Some(32) {
+        sign(&owner, &desired, &key, &secret, seat, &roster)
+    } else {
+        None
+    };
     let wiped = os_wipe(&mut secret);
-    if wiped == 0 { vote } else { None }
+    if wiped != 0 {
+        return None;
+    }
+    let signed = match vote {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if first_prepare {
+        state.state = Preparation::Signed;
+        state.signature = signed.signature;
+        let encoded = qc_wire::initial_record(ctx, &key, &block, &execution, &state, &mut bytes);
+        let size = match encoded {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if !install_record(&path, &bytes, size) {
+            return None;
+        }
+    }
+    Some(signed)
 }
 
-pub fn resume(
+fn dispatch(
     owner: &instruction_world::VerifiedExecution,
     roster: &qc_wire::AdmittedRoster,
     seat: u32,
     directory: &[u8],
     used: usize,
     store_id: &[u8; 16],
-) -> Option<SignedVote> {
+    first_prepare: bool,
+) -> Option<SignedVote>
+    uses io
+{
     if used == 0 || used > directory.len() {
         return None;
     }
@@ -307,7 +472,16 @@ pub fn resume(
     let name = b"signer.lock";
     let guard = open_child(&directory, used, &name, 3);
     let vote = if guard >= 0 {
-        let recovered = locked(&owner, &roster, seat, &directory, used, handle, &store_id);
+        let recovered = locked(
+            &owner,
+            &roster,
+            seat,
+            &directory,
+            used,
+            handle,
+            &store_id,
+            first_prepare,
+        );
         let closed = os_close(guard);
         if closed == 0 { recovered } else { None }
     } else {
@@ -315,6 +489,28 @@ pub fn resume(
     };
     let closed = os_close(handle);
     if closed == 0 { vote } else { None }
+}
+
+pub fn resume(
+    owner: &instruction_world::VerifiedExecution,
+    roster: &qc_wire::AdmittedRoster,
+    seat: u32,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+) -> Option<SignedVote> {
+    dispatch(&owner, &roster, seat, &directory, used, &store_id, false)
+}
+
+pub fn prepare(
+    owner: &instruction_world::VerifiedExecution,
+    roster: &qc_wire::AdmittedRoster,
+    seat: u32,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+) -> Option<SignedVote> {
+    dispatch(&owner, &roster, seat, &directory, used, &store_id, true)
 }
 
 #[test]

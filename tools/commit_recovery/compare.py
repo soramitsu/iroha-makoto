@@ -1,5 +1,6 @@
-"""Compare the candidate H2 Commit recovery gate with the stock Rust startup state machine."""
+"""Compare H2 first Prepare and Commit recovery with Rust's live, offline round state machine."""
 import argparse
+import crash_cuts
 import fcntl
 import os
 from pathlib import Path
@@ -22,12 +23,14 @@ def build_reference(core, iroha, binary):
     compile_reference(core, iroha, binary, HERE / "reference.rs", extra=["iroha_allocation", "iroha_sumeragi"])
 
 
-def build_driver(kamotsu, work):
+def build_driver(kamotsu, work, crash=False):
     source = work / "src"
     source.mkdir()
     for name in ("commit_custody", "evidence_io"):
         for suffix in (".mkt", ".spec.mkt"):
             shutil.copy(PEER / "src" / (name + suffix), source)
+    if crash:
+        crash_cuts.instrument(source / "commit_custody.mkt")
     manifest = ['[package]', 'name = "commit_recovery"', 'version = "0.1.0"', 'edition = "2027"',
                 '[toolchain]', 'makoto = "0.1.0"', '[capabilities]', 'io = true', '[dependencies]']
     for dep in ("iroha_sumeragi", "norito", "sha2", "blst", "iroha_crypto", "hex", "tempfile"):
@@ -52,7 +55,7 @@ def compare(driver, files):
                         expected, f"{seat}{mode}"], check=True)
         checks += 1
 
-    for base in sorted(p for p in files.iterdir() if p.is_dir()):
+    for base in sorted(p for p in files.iterdir() if p.is_dir() and not p.name.startswith("prepare-")):
         seat, case = base.name.split("-", 1)
         run(base, seat, "v", case == "locked")
         if case != "locked":
@@ -81,6 +84,67 @@ def compare(driver, files):
     print(f"{checks} stock recovery, admission, durable-file and restart checks passed.")
 
 
+def first_prepare(driver, crashing_driver, reference, files):
+    checks = 0
+    def invocation(binary, base, mode, active, accepted):
+        seat = base.name.split("-")[1]
+        wanted = base / ("rust-vote.nrt" if accepted else "expect-no-vote")
+        if accepted:
+            assert wanted.is_file()
+        return [binary, base / "records", files / "keys", files / "pops", base / "id",
+                wanted, seat + mode, str(int(active)), base / "block-hash"]
+
+    def check(base, mode, active, accepted, record):
+        nonlocal checks
+        subprocess.run(invocation(driver, base, mode, active, accepted), check=True)
+        canonical = list((base / "records").glob("*/*.record"))
+        if record is None:
+            assert not canonical
+        else:
+            assert len(canonical) == 1
+            assert canonical[0].read_bytes() == (base / f"{record}.record").read_bytes()
+        checks += 1
+
+    positive = None
+    for base in sorted(files.glob("prepare-*")):
+        active = (base / "reserved.record").is_file()
+        accepted = (base / "rust-vote.nrt").is_file()
+        fresh = base.name.endswith("fresh")
+        check(base, "v" if fresh else "s", active, accepted,
+              "signed" if accepted else "reserved" if active else "initial")
+        if not accepted:
+            continue
+        positive = base
+        records = base / "records"
+        current = next(records.glob("*/*.record"))
+        current.write_bytes((base / "initial.record").read_bytes())
+        for mode in ("a", "o", "i", "h"):
+            check(base, mode, True, False, "initial")
+        with (records / "signer.lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            check(base, "v", True, False, "initial")
+        current.unlink()
+        check(base, "v", True, False, None)
+        current.write_bytes((base / "initial.record").read_bytes())
+        check(base, "s", True, False, "reserved")
+        for mode in ("b", "r", "s"):
+            check(base, mode, True, False, "reserved")
+        key = records / "validator.key"
+        key.rename(records / "unavailable-key")
+        check(base, "v", True, False, "reserved")
+        (records / "unavailable-key").rename(key)
+        check(base, "v", True, True, "signed")
+        key.rename(records / "unavailable-key")
+        # Retransmission of an authenticated durable share has no fresh-signer dependency.
+        check(base, "s", True, True, "signed")
+        (records / "unavailable-key").rename(key)
+        for mode in ("b", "r"):
+            check(base, mode, True, False, "signed")
+    assert positive is not None
+    cuts = crash_cuts.run(driver, crashing_driver, reference, positive, invocation)
+    print(f"{checks} stock first-Prepare decisions and {cuts} process-death/restart comparisons passed.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--core", type=Path, required=True)
@@ -93,7 +157,12 @@ def main():
         files.mkdir()
         build_reference(args.core.resolve(), args.iroha.resolve(), work / "reference")
         subprocess.run([work / "reference", files], check=True)
-        compare(build_driver(args.kamotsu.resolve(), work), files)
+        driver = build_driver(args.kamotsu.resolve(), work)
+        compare(driver, files)
+        crash = work / "crash"
+        crash.mkdir()
+        instrumented = build_driver(args.kamotsu.resolve(), crash, crash=True)
+        first_prepare(driver, instrumented, work / "reference", files)
 
 
 if __name__ == "__main__":

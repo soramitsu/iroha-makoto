@@ -18,3 +18,18 @@ pub fn resume(
     store_id: &[u8; 16],
 ) -> Option<qc_wire::SignedVote>
     uses io;
+
+/// First Prepare for an already explicitly installed active Global H2/view-zero key.
+/// Require the original valid local worker admission, current eligible held proposal,
+/// and durably stored original body. Reserve the exact value before first signing and
+/// persist its successful bytes before returning them. A reservation with no successful
+/// signature requires rechecking the worker admission at each first signing attempt.
+pub fn prepare(
+    owner: &instruction_world::VerifiedExecution,
+    roster: &qc_wire::AdmittedRoster,
+    seat: u32,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+) -> Option<qc_wire::SignedVote>
+    uses io;

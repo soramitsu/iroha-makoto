@@ -1,6 +1,6 @@
 // Only the conformance executable compiles this issuer. Its inputs name public
 // fixtures with constant identities, including the simulated worker mismatches.
-pub fn fixture(mode: u8) -> VerifiedExecution {
+pub fn fixture(mode: u8, block: &[u8; 32], active: bool) -> VerifiedExecution {
     let original = b"public original ordinary-worker body for the recovery contract";
     let mut owner = VerifiedExecution {
         context: sumeragi::Context {
@@ -10,9 +10,16 @@ pub fn fixture(mode: u8) -> VerifiedExecution {
             height: 2,
         },
         block: [3u8; 32],
+        active: active && mode != 97,
+        fresh: mode != 115,
         result_digest: [4u8; 32],
         body: sha2::digest(&original),
     };
+    let mut i: usize = 0;
+    while i < 32 decreases 32 - i {
+        owner.block[i] = block[i];
+        i += 1;
+    }
     if mode == 98 {
         owner.block[1] ^= 1;
     }
@@ -39,4 +46,12 @@ pub fn verified_result(owner: &VerifiedExecution) -> [u8; 32] {
 }
 pub fn verified_body(owner: &VerifiedExecution) -> [u8; 32] {
     owner.body
+}
+
+pub fn initial_prepare_seat(owner: &VerifiedExecution, seat: u32) -> bool {
+    owner.active && seat < 4
+}
+
+pub fn permits_first_prepare(owner: &VerifiedExecution, seat: u32) -> bool {
+    owner.fresh && initial_prepare_seat(&owner, seat)
 }

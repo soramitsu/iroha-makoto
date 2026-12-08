@@ -1,4 +1,5 @@
 //! A fresh physical stock record store and genuine Commit emitted during Core R4 restart.
+mod first_prepare;
 use iroha_core::sumeragi::{
     crypto::{BlsCrypto, KeyPairSigner, core_key},
     driver::traits::RecordStore,
@@ -41,6 +42,10 @@ fn main() {
         (c, Committee::new(keys).unwrap())
     };
     let (crypto, committee) = backend();
+    if let Some(seat) = env::args().nth(2) {
+        first_prepare::observe(out, &pairs[seat.parse::<usize>().unwrap()].0, &crypto);
+        return;
+    }
     let mut keys = 4u32.to_be_bytes().to_vec();
     for (k, _) in &pairs {
         keys.extend(48u16.to_be_bytes());
@@ -76,6 +81,7 @@ fn main() {
     let bh = Hash32([3; 32]);
     let result = Hash32([4; 32]);
     let body = b"public original ordinary-worker body for the recovery contract";
+    first_prepare::run(out, &pairs, &config, &backend, instance, body);
     let votes = pairs
         .iter()
         .enumerate()
