@@ -47,7 +47,7 @@ Build on arm64 macOS from this repository's root. Fetch the pinned libraries int
 .toolchain/target-observer/release/kamotsu --package bins/iroha3_peer test --native
 ```
 
-The first command writes the checked executable to `bins/iroha3_peer/target/debug/iroha3_peer`. A checked build keeps a runtime safety check at each fault site and has no Ofuda; it is not a release. The second runs the 650 tests and examples in the interpreter and compares each with the native build.
+The first command writes the checked executable to `bins/iroha3_peer/target/debug/iroha3_peer`. A checked build keeps runtime safety checks at each fault site. The second runs the tests and examples from the selected library revisions in the interpreter and compares each result with the native build.
 
 `tools/check.sh` verifies every library pin, stages the pinned sources under `target/check`, then format-checks and builds both node packages and runs this suite. Library checkouts with local changes do not affect it. Run it before each commit. The node does not yet build with the newest compiler. [Toolchain](../../docs/PARITY.md#toolchain)
 
@@ -210,6 +210,8 @@ The peer verifies the P2P history, binds the executed block to its certificate, 
 ## Replay ordinary transfer effects
 
 The native peer verifies a proposed opening balance table and the subsequent transfer effects against the World roots certified by the validators. Use a trusted checkpoint at or before the opening parent and a contiguous P2P archive from its successor.
+
+With the ordinary Log candidate, the same command can replay ordinary Log instructions alone or alongside asset operations. A Log leaves business balances unchanged and costs eight gas plus one gas per UTF-8 message byte. A later instruction failure rolls back business balance changes. A charged rollback debits the fee from the opening balance. A message beginning with `iroha:retail_fee:assessment:v1:` requires the deferred retail assessment context and stops this replay. [Candidate revisions and Rust comparisons](../../docs/PARITY.md#first-release-interoperability-checks)
 
 ```sh
 "$peer" transfer-effects checkpoint.json ./observer-history "$THROUGH" opening.json ./evidence

@@ -21,14 +21,31 @@ This page records what the Makoto node does today against the Rust node, what bl
 
 ## First-release interoperability checks
 
-On 8 December 2026 the checked observer build passed all 652 native comparisons using the 76 library revisions and source digests in `libraries/sources.toml`. Offline replay used the three-block first-release fixture in Rust revision `f852713cfd6939f2358b1f01ffc2a8550804ef40`. Makoto and Rust’s `SumeragiFinalityVerifier` agreed on both successor receipts and the accepted prefix when either successor was truncated or height 3 appeared in position 2. [Offline replay check](../tools/check_first_release_replay.py)
+On 8 December 2026 the checked observer build passed all 652 native comparisons using the 76 library revisions and source digests in `libraries/sources.toml`. Offline replay used the three-block first-release fixture in Rust revision `f852713cfd6939f2358b1f01ffc2a8550804ef40`. Makoto and Rust’s `SumeragiFinalityVerifier` agreed on both successor receipts and the accepted prefix when either successor was truncated or height 3 appeared in position 2. The exported height-2 checkpoint matched Rust’s core hash, execution result and Iroha header hash. The peer resumed from it and reproduced the height-3 receipt. [Offline replay check](../tools/check_first_release_replay.py)
 
-Two signed library revisions were tested separately from the published pins.
+The stock Rust Kura writer and Makoto shadow follower also agreed at heights 1–3. The follower rejected 20 invalid histories and ignored an unpublished tail. The peer recovered both certified payloads across disconnect, catch-up and offline restart using the Rust loopback adapter. [Shadow comparison](../../iroha/tests/interop/makoto/check_shadow.py) · [Peer comparison](../../iroha/tests/interop/makoto/check_peer.py)
+
+Five Rust-generated committee histories cover replacement with four or seven seats, contraction to four, a full 4→7→4 rotation, and retention of the incumbent four. The pinned peer matched all 18 Rust receipts through both archived sync responses and executed block wires. The candidate peer matched all 18 from the executed wires. With the final wire truncated, both builds stopped at the last complete receipt in every history. These fixtures have Rust-signed certificates and availability manifests with synthetic execution roots and beacon outputs. [Epoch comparison](../../iroha/tests/interop/makoto/check_epoch_boundary.py)
+
+The following signed revisions were tested together in a checked build. All 655 peer and 415 shadow tests and examples agreed between native execution and the interpreter.
 
 | Candidate | Rust comparison |
 | --- | --- |
-| `iroha_data_model` `f331977` | Streamed compact payloads now check the width of creation time and the exact optional, nonzero encodings of TTL and nonce. Both implementations accepted 13 payloads and rejected 25. Executable, fee, metadata and attachment decoding remain partial. |
+| `iroha_data_model` `f331977`, proof `dcdb84e` | Streamed compact payloads check the width of creation time and the optional, nonzero encodings of TTL and nonce. Both implementations accepted 13 payloads and rejected 25. Lean checked all six obligations for the representation of accepted optional integers. Executable, fee, metadata and attachment decoding remain partial. |
 | `ivm` `7a3c78b` | Baseline EXIT and ABORT agree with Rust for retirement and gas at the funding boundary. A signed contract that exits before the protected return produces no public Unit result, even if its guest stores initialized the result word. The comparison covers 56 standalone termination cases and 57 signed-entry cases and controls. |
+| Node `701452b` and `iroha_data_model` `53d359b` (includes the timing proof) | Ordinary Log instructions can appear alone or alongside transfer, mint and burn. Ten stock Rust-signed proposals exercise wire encoding, metered gas and fee receipts. Rust's native instruction handlers provide the balance and rollback results for the supported operations. Rust accepts the domain-registration control while the peer stops at the boundary of its supported instructions. Another 548 asset-instruction checks matched Rust. [Log comparison](../tools/check_log_replay.py) |
+
+The cumulative data-model candidate is `d54b71e`. It includes the package formatting in `09109a2` and the corrected Rust fixture command. All 42 source files pass the formatter and all 372 native checks match the interpreter. Formatting preserved all 8,048 proof obligation IDs and goal digests. The six timing goals above were the scope of the proof run.
+
+To repeat the Log comparison, check out the listed library candidates, set `MAKOTO_BLST_PREFIX` for the checked build, and pass the path to the sibling Rust checkout’s built `libiroha_core-*.rlib`.
+
+```sh
+python3 tools/check_log_replay.py --rust-core-lib "$RUST_CORE_RLIB"
+```
+
+The comparison also led to two protocol specification corrections on Rust branch `codex/makoto-spec-parity`. Numeric syscall instruction words differ between baseline v1 and C10. The 29-test Rust numeric syscall suite passed, including the new comparison across both profiles (`69409f4c8e`). An ordinary Log preserves State. Its reserved deferred retail assessment form can consume its authenticated pending marker once. Rust's executor and the Lean model both implement that distinction (`09d04e5903`). [Lean Log model](../../iroha/formal/lean/Iroha/Isi/Kernel.lean)
+
+Rust's fixture generator requires both `test-fixtures` and `transparent_api`. The corrected Cargo manifest and invocation expose that requirement. The epoch checker now exercises executed wires and the acceptance of the incumbent quorum under a signed retention decision.
 
 ## Performance
 
