@@ -241,12 +241,12 @@ fn materialize(
     after: &[u8],
     ledger_count: usize,
     scheduled: bool,
+    names: &mut [u8],
     scratch: &mut [u8],
     output: &mut [u8],
     root: &mut [u8; 32],
 ) -> Option<usize> {
-    // Two possible assets for each of 128 accounts, and both asset definitions.
-    let mut names = [0u8; 49987];
+    // Up to 128 ordinary accounts, their direct permissions, both holdings, two definitions and one schedule.
     let named = ledger_writes::field_names(&before, ledger_count, &mut names);
     if !named {
         return None;
@@ -958,8 +958,8 @@ fn execute(
             }
         }
     }
-    let mut before = [0u8; 24864];
-    let mut after = [0u8; 24864];
+    let mut before = [0u8; 49440];
+    let mut after = [0u8; 49440];
     let mut outcomes = [0u8; 4096];
     let mut kinds = [0u8; 4096];
     let mut groups = transfer_transcripts::empty();
@@ -1304,6 +1304,7 @@ fn execute(
             &after,
             executed.writes,
             scheduled,
+            &mut scratch_bytes(99395),
             &mut bank,
             &mut successor,
             &mut root,

@@ -6,6 +6,7 @@ pub struct Overlay {
     pub removed: ordinary_events::Removed,
     count: usize,
     checked: [bool; 128],
+    permissions: [bool; 128],
     supply_signers: [bool; 128],
     chain: u32,
     keys: [u8; 4096],
@@ -61,3 +62,12 @@ pub fn supply_allowed(
     signer: [u8; 32],
     leg: asset_amount_isi::Instruction,
 ) -> Option<bool>;
+
+/// Stage an ordinary direct metadata grant or revocation. The governed scope, account
+/// membership and complete predecessor permission set were opened during prepare.
+pub fn change_permission(
+    staged: &mut Overlay,
+    data: &[u8],
+    change: grant_history::Direct,
+    signer: [u8; 32],
+) -> Option<u8>;

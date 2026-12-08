@@ -158,3 +158,28 @@ pub fn owns_asset(
         Kind::Transfer => leg.asset.holder == signer,
     }
 }
+
+pub fn permission_row(
+    book: &account_originals::Book,
+    key: [u8; 32],
+    claims: &mut [u8],
+    at: usize,
+) -> bool {
+    match account_originals::get(&book, key, 1) {
+        Some(s) => {
+            let ok = supply_authority::permission_row(&mut claims, at, key, &book.wire, s);
+            ok
+        }
+        None => {
+            let empty = [0u8; 8];
+            let ok = supply_authority::permission_row(
+                &mut claims,
+                at,
+                key,
+                &empty,
+                Span { start: 0, end: 8 },
+            );
+            ok
+        }
+    }
+}

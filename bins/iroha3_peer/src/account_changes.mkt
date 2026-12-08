@@ -1,3 +1,4 @@
+use grant_history::Status;
 use asset_amount_isi::Kind;
 use compact_record::reader;
 use compact_record::field;
@@ -9,6 +10,7 @@ pub fn empty() -> Overlay {
         values: account_originals::empty(),
         removed: ordinary_events::no_removals(),
         checked: [false; 128],
+        permissions: [false; 128],
         supply_signers: [false; 128],
         chain: 0,
         count: 0,
@@ -172,6 +174,8 @@ pub fn prepare(
     let register = b"iroha.register";
     let metadata = b"iroha.set_key_value";
     let removal = b"iroha.remove_key_value";
+    let grant = b"iroha.grant";
+    let revoke = b"iroha.revoke";
     let mut staged = empty();
     staged.before_values = book;
     staged.values = book;
@@ -182,7 +186,9 @@ pub fn prepare(
         && !contains(&proposal, used, &burn)
         && !contains(&proposal, used, &register)
         && !contains(&proposal, used, &metadata)
-        && !contains(&proposal, used, &removal) {
+        && !contains(&proposal, used, &removal)
+        && !contains(&proposal, used, &grant)
+        && !contains(&proposal, used, &revoke) {
         return Some(staged);
     }
     let entries = match transfer_input::entries(&proposal, used) {
@@ -225,6 +231,61 @@ pub fn prepare(
                     return None;
                 }
             };
+            match grant_history::direct_instruction(&proposal, wrapped) {
+                Some(change) => {
+                    let known = select(
+                        &mut staged,
+                        &mut queries,
+                        &proposal,
+                        change.target,
+                        change.id,
+                        false,
+                    );
+                    if !known {
+                        return None;
+                    }
+                    let slot = match find(&staged, change.target) {
+                        Some(v) => v,
+                        None => {
+                            return None;
+                        }
+                    };
+                    if !staged.permissions[slot] {
+                        let opened = direct_context(
+                            &mut staged,
+                            &mut governed_context,
+                            &parameters,
+                            params,
+                            chain,
+                            &world,
+                            size,
+                            root,
+                            change.target,
+                        );
+                        let mut claim = [0u8; 96];
+                        let exact = account_authority::permission_row(
+                            &book,
+                            change.target,
+                            &mut claim,
+                            0,
+                        );
+                        if !opened
+                            || !exact
+                            || !world_snapshot::verify(
+                                &world,
+                                size,
+                                asset_rows::baseline_schema(),
+                                root,
+                                &claim,
+                                1,
+                            ) {
+                            return None;
+                        }
+                        staged.permissions[slot] = true;
+                    }
+                }
+                None => {}
+            }
             match account_registration::decode(&proposal, wrapped) {
                 Some(op) => {
                     let ok = select(&mut staged, &mut queries, &proposal, op.key, op.id, false);
@@ -394,7 +455,7 @@ pub fn set_value(
     if !staged.checked[i] {
         return None;
     }
-    if !account_authority::allows(&staged.before_values, signer, change.target, staged.chain) {
+    if !account_authority::allows(&staged.values, signer, change.target, staged.chain) {
         return if change.remove { Some(135u8) } else { Some(133u8) };
     }
     if change.native {
@@ -523,6 +584,30 @@ pub fn changes(
                 at += 1;
             }
         }
+        if staged.permissions[i] {
+            let key = key_at(&staged, i);
+            let was = account_authority::permission_row(
+                &staged.before_values,
+                key,
+                &mut before,
+                at,
+            );
+            let now = account_authority::permission_row(&staged.values, key, &mut after, at);
+            if !was || !now {
+                return None;
+            }
+            let mut j: usize = 64;
+            let mut changed = false;
+            while j < 96
+                decreases 96 - j
+            {
+                changed = changed || before[at * 96 + j] != after[at * 96 + j];
+                j += 1;
+            }
+            if changed {
+                at += 1;
+            }
+        }
         i += 1;
     }
     Some(at)
@@ -545,8 +630,85 @@ pub fn supply_allowed(
         definition: leg.asset.definition,
         chain: staged.chain,
     };
-    match account_originals::get(&staged.before_values, signer, 1) {
-        Some(s) => Some(supply_permission::contains(&staged.before_values.wire, s, target)),
+    match account_originals::get(&staged.values, signer, 1) {
+        Some(s) => Some(supply_permission::contains(&staged.values.wire, s, target)),
         None => Some(false),
+    }
+}
+
+pub fn change_permission(
+    staged: &mut Overlay,
+    data: &[u8],
+    change: grant_history::Direct,
+    signer: [u8; 32],
+) -> Option<u8> {
+    let slot = match find(&staged, change.target) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !staged.permissions[slot] {
+        return None;
+    }
+    let owner = account_details::metadata_owner(&data, change.token, staged.chain);
+    if owner == None {
+        return None;
+    }
+    if owner != Some(signer) {
+        return Some(141u8);
+    }
+    if !staged.current[slot] {
+        return None;
+    }
+    let mut output = [0u8; 16384];
+    let mut mutation: Option<grant_history::Mutation> = None;
+    match account_originals::get(&staged.values, change.target, 1) {
+        Some(v) => {
+            mutation = grant_history::update_permissions(
+                &staged.values.wire,
+                v,
+                &data,
+                change.token,
+                change.remove,
+                &mut output,
+            );
+        }
+        None => {
+            let empty = [0u8; 8];
+            mutation = grant_history::update_permissions(
+                &empty,
+                payload::Span { start: 0, end: 8 },
+                &data,
+                change.token,
+                change.remove,
+                &mut output,
+            );
+        }
+    }
+    let done = match mutation {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    match done.status {
+        Status::Duplicate => Some(139u8),
+        Status::Missing => Some(140u8),
+        Status::Applied => {
+            let mut kept = false;
+            if done.size == 8 {
+                kept = account_originals::remove(&mut staged.values, change.target, 1);
+            } else {
+                kept = account_originals::set(
+                    &mut staged.values,
+                    change.target,
+                    1,
+                    &output,
+                    payload::Span { start: 0, end: done.size },
+                );
+            }
+            if kept { Some(1u8) } else { None }
+        }
     }
 }

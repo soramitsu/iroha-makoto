@@ -761,14 +761,41 @@ fn transaction(
                                 }
                             }
                         }
-                        None => {
-                            let id = b"\x09iroha.log";
-                            let name = b"iroha_data_model::isi::transparent::Log";
-                            if transfer_input::typed_box(&data, wrapped, &id, &name) == None {
-                                return None;
+                        None => match grant_history::direct_instruction(&data, wrapped) {
+                            Some(change) => {
+                                tag = 8;
+                                if gas > u64::MAX - 96 {
+                                    return None;
+                                }
+                                gas += 96;
+                                if outcome == 1 {
+                                    let applied = account_changes::change_permission(
+                                        &mut registrations,
+                                        &data,
+                                        change,
+                                        batch.authority,
+                                    );
+                                    outcome = match applied {
+                                        Some(v) => v,
+                                        None => {
+                                            return None;
+                                        }
+                                    };
+                                    if outcome != 1 {
+                                        rejected_instruction = (batch.count
+                                            - batch.remaining) as u32;
+                                    }
+                                }
                             }
-                            has_log = true;
-                        }
+                            None => {
+                                let id = b"\x09iroha.log";
+                                let name = b"iroha_data_model::isi::transparent::Log";
+                                if transfer_input::typed_box(&data, wrapped, &id, &name) == None {
+                                    return None;
+                                }
+                                has_log = true;
+                            }
+                        },
                     },
                 }
             }

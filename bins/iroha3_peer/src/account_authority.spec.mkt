@@ -31,3 +31,11 @@ pub fn owns_asset(
     signer: [u8; 32],
     leg: asset_amount_isi::Instruction,
 ) -> bool;
+
+/// Authenticate the exact direct-permission row, including absence for an empty set.
+pub fn permission_row(
+    book: &account_originals::Book,
+    key: [u8; 32],
+    claims: &mut [u8],
+    at: usize,
+) -> bool;

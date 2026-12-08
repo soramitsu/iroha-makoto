@@ -1,3 +1,4 @@
+/// Untouched registered asset definitions remain part of the authenticated World.
 use payload::Span;
 
 /// First ordinary proposal under an authenticated genesis. The caller supplies

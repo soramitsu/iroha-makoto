@@ -31,6 +31,25 @@ fn position(book: &Book, key: [u8; 32], kind: u8) -> Option<Span> {
 pub fn get(book: &Book, key: [u8; 32], kind: u8) -> Option<Span> {
     position(&book, key, kind)
 }
+pub fn remove(book: &mut Book, key: [u8; 32], kind: u8) -> bool {
+    let prior = match position(&book, key, kind) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let start = prior.start - 35;
+    let width = prior.end - start;
+    let mut i = prior.end;
+    while i < book.size
+        decreases book.size - i
+    {
+        book.wire[i - width] = book.wire[i];
+        i += 1;
+    }
+    book.size -= width;
+    true
+}
 pub fn set(book: &mut Book, key: [u8; 32], kind: u8, source: &[u8], original: Span) -> bool {
     if kind > 1
         || original.start >= original.end

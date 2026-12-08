@@ -335,11 +335,13 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
     let assets = b"world.assets";
     let definitions = b"world.asset_definitions";
     let accounts = b"world.accounts";
-    let mut tables = [0u8; 288];
+    let permissions = b"world.account_permissions";
+    let mut tables = [0u8; 384];
     let a = world_snapshot::table_count(&mut tables, 0, &assets, 0);
     let d = world_snapshot::table_count(&mut tables, 1, &definitions, 0);
     let k = world_snapshot::table_count(&mut tables, 2, &accounts, 0);
-    if !a || !d || !k {
+    let g = world_snapshot::table_count(&mut tables, 3, &permissions, 0);
+    if !a || !d || !k || !g {
         return false;
     }
     let mut i: usize = 0;
@@ -349,6 +351,7 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
         let mut asset = true;
         let mut definition = true;
         let mut account = true;
+        let mut permission = true;
         let mut j: usize = 0;
         while j < 32
             decreases 32 - j
@@ -356,6 +359,7 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
             asset = asset && before[i * 96 + j] == tables[j];
             definition = definition && before[i * 96 + j] == tables[96 + j];
             account = account && before[i * 96 + j] == tables[192 + j];
+            permission = permission && before[i * 96 + j] == tables[288 + j];
             j += 1;
         }
         if asset {
@@ -370,6 +374,11 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
             }
         } else if account {
             let ok = world_snapshot::field_name(&mut names, i, &accounts);
+            if !ok {
+                return false;
+            }
+        } else if permission {
+            let ok = world_snapshot::field_name(&mut names, i, &permissions);
             if !ok {
                 return false;
             }

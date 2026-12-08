@@ -509,8 +509,10 @@ fn static_world(
         171,
         135,
     ];
-    let expected_definitions = if separate_fee_asset { 2usize } else { 1usize };
-    selected == expected_definitions
+    // Execution authenticates the full definition and incarnation of each currency it touches.
+    // Other registered definitions survive unchanged, including in account-only transactions.
+    let used_definitions = if separate_fee_asset { 2usize } else { 1usize };
+    selected >= used_definitions
         && checkpoints == 1
         && parameter_matches
         && initialized

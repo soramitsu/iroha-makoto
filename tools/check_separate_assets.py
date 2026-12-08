@@ -8,12 +8,14 @@ import subprocess
 import tempfile
 
 from check_certified_world import bank_fields
+from check_genesis_ledger import DERIVED
 from check_initial_round import bootstrap
 from check_instruction_world import require_refusal
 from tamper_replay import Block, compact, reframe
 
 
-def check(peer, fixtures, work, supply, shared=False, grants=False, batches=False, mixed=False):
+def check(peer, fixtures, work, supply, shared=False, grants=False, batches=False, mixed=False,
+          permissions=False, former_permissions=None, delegation=False):
     names = (("mint-receiver", "burn-payer", "close-payer", "reopen-payer", "reject-burn")
              if supply else ("transfer", "reject-and-transfer", "fee-only"))
     if shared:
@@ -24,8 +26,16 @@ def check(peer, fixtures, work, supply, shared=False, grants=False, batches=Fals
         names = ("mint-burn-recreate", "rollback-after-credit", "two-originals")
     if mixed:
         names = ("ordered-transfers", "rollback-transfers", "two-transfer-sets")
+    if permissions:
+        names = ("grant", "duplicate", "revoke", "missing", "rollback-grant", "foreign-grant", "foreign-revoke")
+    if delegation:
+        names = ("grant-and-use", "revoke-and-deny", "reciprocal-grants", "partial-revoke")
+    account_only = permissions or delegation
     genesis, checkpoint = work / "genesis", work / "checkpoint.json"
     first, _ = bootstrap(fixtures / names[0], genesis, checkpoint)
+    if account_only:
+        for name in DERIVED:
+            (genesis / name).unlink(missing_ok=True)
     archive = work / "committed"
     archive.mkdir()
     anchor = (genesis, checkpoint, first["opening_root"])
@@ -45,7 +55,7 @@ def check(peer, fixtures, work, supply, shared=False, grants=False, batches=Fals
         shutil.copyfile(case / "fresh-proposal/payload.nrt", app / "block.nrt")
         shutil.copyfile(case / "fresh-proposal/message.nrt", app / "proposal-message.nrt")
 
-        if height == 2 and not shared:
+        if height == 2 and not shared and not account_only:
             for fee, business in (("fee-definition.bare", "definition.bare"),
                                   ("fee-asset-incarnation.bare", "asset-incarnation.bare")):
                 fee_file = genesis / fee
@@ -61,7 +71,7 @@ def check(peer, fixtures, work, supply, shared=False, grants=False, batches=Fals
             shutil.copytree(archive, corrupted)
             parent = next(corrupted.glob("*.state"))
             parts = list(bank_fields(parent))
-            if shared:
+            if shared or account_only:
                 assert parts[14] == parts[15]
                 parts[15] = bytes([parts[15][0] ^ 1]) + parts[15][1:]
             else:
@@ -70,11 +80,12 @@ def check(peer, fixtures, work, supply, shared=False, grants=False, batches=Fals
             parent.write_bytes(reframe(parent.read_bytes(), compact(*parts)))
             require_refusal(run("draft-round", *anchor, corrupted, app, draft), "substituted retained fee incarnation")
             assert not list(draft.iterdir())
-            if grants:
+            if grants or account_only:
                 original = next(archive.glob("*.state"))
                 parts = list(bank_fields(original))
                 book = bytearray(parts[3])
-                marker = b"CanMintAsset" if b"CanMintAsset" in book else b"CanReadCertifiedOriginals"
+                marker = (b"CanModifyAccountMetadata" if account_only else
+                          b"CanMintAsset" if b"CanMintAsset" in book else b"CanReadCertifiedOriginals")
                 at = book.index(marker)
                 book[at] ^= 1
                 parts[3] = bytes(book)
@@ -84,18 +95,31 @@ def check(peer, fixtures, work, supply, shared=False, grants=False, batches=Fals
 
         qualified = run("draft-round", *anchor, archive, app, draft)
         assert qualified.returncode == 0, (height, qualified.returncode, qualified.stderr)
-        assert (draft / "result.bin").read_bytes().hex() == expected["result"]
+        result = (draft / "result.bin").read_bytes().hex()
+        assert result == expected["result"], (height, result, expected["result"])
         assert (draft / "core-header.nrt").read_bytes() == (case / "core-header.nrt").read_bytes()
         qc = work / f"{height}.qc"
         qc.write_bytes(Block(wire).qc)
         commit = (("finalize-round", *anchor, qc, archive) if height == 2 else
                   ("finalize-next-round", *anchor, archive, app, qc, archive))
+        if former_permissions and height <= 4:
+            former = (former_permissions / name / f"{height}.wire").read_bytes()
+            if height < 4:
+                assert former == wire
+            else:
+                assert Block(former).proposal == Block(wire).proposal and former != wire
+                retained = {p.name: p.read_bytes() for p in archive.iterdir() if p.is_file()}
+                qc.write_bytes(Block(former).qc)
+                require_refusal(run(*commit), "certificate for a retained empty permission row")
+                assert retained == {p.name: p.read_bytes() for p in archive.iterdir() if p.is_file()}
+                qc.write_bytes(Block(wire).qc)
         finalized = run(*commit)
         assert finalized.returncode == 0, (height, finalized.returncode, finalized.stderr)
         assert (archive / f"{height}.wire").read_bytes() == wire
         state = bank_fields(archive / (expected["result"] + ".state"))
         assert state[9] == (case / "closing.nrt").read_bytes()
-        assert b"\x20" + state[14] == (case / "asset-incarnation.bare").read_bytes()
+        business_inc = "fee-asset-incarnation.bare" if account_only else "asset-incarnation.bare"
+        assert b"\x20" + state[14] == (case / business_inc).read_bytes()
         fee_inc = "asset-incarnation.bare" if shared else "fee-asset-incarnation.bare"
         assert b"\x20" + state[15] == (case / fee_inc).read_bytes()
         print(f"H{height} {name}: complete World, R {expected['result']} and {len(wire)} Kura bytes agree.", flush=True)
@@ -110,6 +134,12 @@ if __name__ == "__main__":
     parser.add_argument("--grants", action="store_true", help="Compare direct supply authorization")
     parser.add_argument("--batches", action="store_true", help="Compare ordered supply batches and rollback")
     parser.add_argument("--mixed", action="store_true", help="Compare interleaved transfer, mint and burn")
+    parser.add_argument("--permissions", action="store_true", help="Compare sparse direct permission changes")
+    parser.add_argument("--former-permissions", type=Path, help="Compare certificates from before the Rust sparse-row fix")
+    parser.add_argument("--delegation", action="store_true", help="Compare permission use by two independently signing accounts")
     args = parser.parse_args()
+    if args.former_permissions and not args.permissions:
+        parser.error("--former-permissions requires --permissions")
     with tempfile.TemporaryDirectory(prefix="separate-assets-") as tmp:
-        check(args.peer.resolve(), args.fixtures.resolve(), Path(tmp), args.supply, args.shared, args.grants, args.batches, args.mixed)
+        check(args.peer.resolve(), args.fixtures.resolve(), Path(tmp), args.supply, args.shared, args.grants,
+              args.batches, args.mixed, args.permissions, args.former_permissions, args.delegation)

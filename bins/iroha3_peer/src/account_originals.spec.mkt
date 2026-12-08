@@ -11,3 +11,6 @@ pub fn get(book: &Book, key: [u8; 32], kind: u8) -> Option<Span>;
 pub fn set(book: &mut Book, key: [u8; 32], kind: u8, source: &[u8], original: Span) -> bool;
 pub fn restore(input: &[u8], span: Span) -> Option<Book>;
 pub fn save(book: &Book, out: &mut [u8], at: usize) -> Option<usize>;
+
+/// Reclaim a retained original after the last direct permission is revoked.
+pub fn remove(book: &mut Book, key: [u8; 32], kind: u8) -> bool;
