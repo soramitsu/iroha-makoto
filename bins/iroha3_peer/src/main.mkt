@@ -23,6 +23,7 @@ mod transfer_transcripts;
 mod ledger_writes;
 mod instruction_world;
 mod commit_custody;
+mod custody_history;
 mod genesis_route;
 mod application_h2;
 mod application_window;

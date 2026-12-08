@@ -72,7 +72,7 @@ iroha3_peer commit-next-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT CO
 iroha3_peer form-next-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT commit OUTPUT_DIR VOTE_FILE...
 ```
 
-Each new H3 record includes the entire local H2 commit certificate. A retained H3 record authenticates its original parent certificate against the local parent value. A retained leader signature authenticates the attachments of that exact record. An active key that appears in the parent quorum must still have its successful matching H2 Prepare and durable H2 lock. The stock R3 classifier marks an older, checksummed H2 Prepare-only generation as past by height. The Makoto store additionally refuses this generation when the authenticated H2 quorum proves that the same key signed a later H2 Commit. The conformance driver checks this deliberate local recovery difference. A prior-height request cannot overwrite an H3 record.
+Each new H3 record includes the entire local H2 commit certificate. A retained H3 record authenticates its original parent certificate against the local parent value. A retained leader signature authenticates the attachments of that exact record. An active key that appears in the parent quorum must still have its successful matching H2 Prepare and durable H2 lock. The stock R3 classifier marks an older, checksummed H2 Prepare-only generation as past by height. The Makoto store additionally refuses this generation when the authenticated H2 quorum proves that the same key signed a later H2 Commit. The conformance driver checks this deliberate local recovery difference. Iroha’s Sumeragi specification §7.4, “Record provenance”, and invariant SR33 assume that a present file is the latest durable record for its instance and key. Backups exclude these files. The R3 rule advances beyond committed heights under that assumption. The Lean model in `formal/lean/Sumeragi/RestartSigning.lean` uses a summary of the actual durable prefix. Substituting an older checksummed generation falls outside this failure model. Process death at a durability barrier is covered by the separate crash tests. A prior-height request cannot overwrite an H3 record.
 
 Generate the H3 reference from the certified execution capture, then run both heights through the normal peer. Supply an empty output directory to retain locally signed votes and certificates.
 
@@ -85,3 +85,20 @@ lean tools/commit_recovery/HeightAdvance.lean
 The stock Core restarts on its actual committed H2 header and certificate, consumes the fresh H3 proposal, dispatches execution and signs the independently derived H3 result. The comparison checks phase decisions, exact durable records, both complete aggregates, and reopening after process death. HeightAdvance.lean proves monotonic durable height and preservation of the selected value and parent throughout a same-height trace in the transition model.
 
 Pass `--successor "$FIXTURES/fresh-height-4"` after the H3 successor argument to capture the next two stock voting phases as well. The H4 originals appear in `$STOCK_CUSTODY/height-4`.
+
+## Recovering a previously inactive member
+
+At H4 of the stock capture, the participating seats are 3, 0 and 2. Seat 2 last wrote a nonempty record as the H2 leader. It was outside the H3 opening quorum. The signer resolves that public key against each retained height’s actual committee, authenticates its old proposal, vote and lock, and checks for any later observable participation before advancing. A record that predates a later certified local proposal or a Commit signed by the same key refuses. The history walk must reach the worker’s exact local parent certificate. Reopening a current same-epoch slot verifies its own parent and signatures directly.
+
+```sh
+python3 tools/commit_recovery/check_heights.py --peer "$PEER" --kamotsu "$KAMOTSU" --fixtures "$FIXTURES" --custody "$STOCK_CUSTODY" --output "$LOCAL_OUTPUT"
+```
+
+To verify H2 through H6, append each certified successor in height order to the generator and retain all four local key stores throughout the native test. At every height the test compares the local Prepare and Commit votes, safety records, both aggregate certificates and the complete published Kura block with Rust.
+
+```sh
+python3 tools/commit_recovery/certified.py --iroha "$IROHA" --core "$IROHA_CORE_RLIB" --capture-dir "$FIXTURES" --successor "$FIXTURES/fresh-height-3" --successor "$FIXTURES/fresh-height-4" --successor "$FIXTURES/fresh-height-5" --successor "$FIXTURES/fresh-height-6" --output "$STOCK_CUSTODY"
+python3 tools/commit_recovery/check_heights.py --peer "$PEER" --fixtures "$FIXTURES" --custody "$STOCK_CUSTODY" --through 6 --output "$LOCAL_OUTPUT"
+```
+
+The current execution worker admits continuous ordinary view-zero history within its authenticated genesis epoch. Certificate admission accepts distinct current and prior committees once a worker can authenticate both sides of a change.

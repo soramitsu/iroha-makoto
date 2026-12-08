@@ -19,11 +19,11 @@ pub fn resume(
 ) -> Option<qc_wire::SignedVote>
     uses io;
 
-/// Sign the first Prepare for a previously installed active H2 or H3 key at view zero.
-/// At H2 a follower may advance the exact untouched H1 installation. At H3 the
-/// worker must own the locally sealed H2 tip. Preserve its known local authorship
-/// and any participation proven by that CommitQC. A nonparticipating key may still
-/// hold an untouched H1 record. Every H3 reservation retains the complete parent
+/// Sign the first Prepare for a previously installed active key at an ordinary fresh view zero.
+/// At H2 a follower may advance the exact untouched H1 installation. At subsequent heights the worker must own the
+/// local committed tip. Preserve all local authorship and every participation proven
+/// by the authenticated intervening CommitQCs. A nonparticipating key may still
+/// hold an untouched H1 record. Every post-H2 reservation retains the complete parent
 /// certificate. The current leader must retain its original proposal signature.
 /// Require the original valid local worker admission, current eligible held proposal,
 /// and durably stored original body. Reserve the exact value before first signing and
@@ -39,7 +39,7 @@ pub fn prepare(
 ) -> Option<qc_wire::SignedVote>
     uses io;
 
-/// Install an authenticated opening-view H2 or H3 PrepareQC on this eligible key's previously signed
+/// Install an authenticated opening-view PrepareQC on this eligible key's previously signed
 /// value and sync it before releasing the Commit. A recovered matching durable lock
 /// keeps its original signer set. The original worker and active store remain mandatory.
 pub fn commit(

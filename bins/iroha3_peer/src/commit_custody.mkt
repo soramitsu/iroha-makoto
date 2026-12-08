@@ -314,7 +314,7 @@ fn can_advance(
         return false;
     }
     let old_lock = qc_wire::record_lock(&bytes, n);
-    if participating && old_lock == None {
+    if participating && (old_lock == None || parent.subject.view != 0) {
         return false;
     }
     let record = qc_wire::read_round_record(
@@ -348,12 +348,12 @@ fn locked(
     uses io
 {
     let ctx = instruction_world::verified_context(&owner);
-    let stage_zero = first_prepare || proposed_lock != None;
+    let opening_vote = first_prepare || proposed_lock != None;
     let local_parent = instruction_world::verified_parent_commit(&owner);
-    if (ctx.height != 2 && ctx.height != 3)
-        || (ctx.height == 3 && !stage_zero)
-        || (local_parent != None) != (ctx.height == 3)
-        || (stage_zero && !instruction_world::initial_prepare_seat(&owner, seat)) {
+    if ctx.height < 2
+        || (ctx.height > 2 && !opening_vote)
+        || (local_parent != None) != (ctx.height >= 3)
+        || (opening_vote && !instruction_world::initial_prepare_seat(&owner, seat)) {
         return None;
     }
     let key = match qc_wire::roster_key(&roster, seat) {
@@ -408,50 +408,91 @@ fn locked(
     let mut state = PrepareRecord { state: Preparation::Reserved, signature: [0u8; 96] };
     let proposal = instruction_world::local_proposal(&owner, seat);
     let mut target_parent = local_parent;
-    if stage_zero {
-        let stored_parent = qc_wire::record_parent(&bytes, n);
-        if ctx.height == 3 {
-            match stored_parent {
-                Some(stored) => {
-                    let local = match local_parent {
-                        Some(v) => v,
-                        None => {
-                            return None;
-                        }
-                    };
-                    if stored.subject.context != local.subject.context
-                        || stored.block_hash != local.block_hash
-                        || stored.execution_result != local.execution_result {
+    if opening_vote {
+        let record_height = match qc_wire::record_height(&bytes, n) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if record_height > ctx.height {
+            return None;
+        }
+        let same_height = record_height == ctx.height;
+        let stored_parent = if same_height { qc_wire::record_parent(&bytes, n) } else { None };
+        let retained_lock = if same_height { qc_wire::record_lock(&bytes, n) } else { None };
+        let mut historical_roster: Option<qc_wire::AdmittedRoster> = None;
+        if ctx.height >= 3 {
+            let anchored = match local_parent {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if ctx.height >= 4 && !same_height
+                || anchored.subject.context.epoch != ctx.epoch
+                || anchored.subject.context.epoch_context != ctx.epoch_context {
+                let historical = custody_history::authenticate(
+                    &owner,
+                    &key,
+                    &bytes,
+                    n,
+                    record_height,
+                );
+                if historical == None {
+                    return None;
+                }
+                historical_roster = historical;
+            }
+            if same_height {
+                let stored = match stored_parent {
+                    Some(v) => v,
+                    None => {
                         return None;
                     }
-                    target_parent = Some(stored);
+                };
+                if stored.subject.context != anchored.subject.context
+                    || stored.block_hash != anchored.block_hash
+                    || stored.execution_result != anchored.execution_result {
+                    return None;
                 }
-                None => {}
-            };
+                target_parent = Some(stored);
+            }
         }
-        let retained_lock = if ctx.height == 3 && stored_parent == None {
-            None
-        } else {
-            qc_wire::record_lock(&bytes, n)
-        };
         if first_prepare && retained_lock != None {
             return None;
         }
-        let record = match qc_wire::read_anchored_record(
-            &bytes,
-            n,
-            ctx,
-            &roster,
-            seat,
-            &block,
-            &execution,
-            proposal,
-            retained_lock,
-            target_parent,
-        ) {
+        let current = match historical_roster {
+            Some(parent_roster) => qc_wire::read_scheduled_record(
+                &bytes,
+                n,
+                ctx,
+                &roster,
+                seat,
+                &block,
+                &execution,
+                proposal,
+                retained_lock,
+                target_parent,
+                &parent_roster,
+            ),
+            None => qc_wire::read_anchored_record(
+                &bytes,
+                n,
+                ctx,
+                &roster,
+                seat,
+                &block,
+                &execution,
+                proposal,
+                retained_lock,
+                target_parent,
+            ),
+        };
+        let record = match current {
             Some(v) => v,
             None => {
-                if !first_prepare || proposal != None {
+                if !first_prepare || proposal != None || same_height {
                     return None;
                 }
                 let can_start = match local_parent {
@@ -463,7 +504,11 @@ fn locked(
                                 return None;
                             }
                         };
-                        can_advance(&bytes, n, &roster, seat, &parent, leader)
+                        if ctx.height >= 4 {
+                            historical_roster != None
+                        } else {
+                            can_advance(&bytes, n, &roster, seat, &parent, leader)
+                        }
                     }
                 };
                 if !can_start {

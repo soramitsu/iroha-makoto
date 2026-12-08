@@ -29,6 +29,11 @@ def build_driver(kamotsu, work, crash=False):
     for name in ("commit_custody", "evidence_io"):
         for suffix in (".mkt", ".spec.mkt"):
             shutil.copy(PEER / "src" / (name + suffix), source)
+    # This focused H2 driver has no on-disk chain to walk. All later-height
+    # requests refuse here and run instead through the normal full archive tests.
+    signature = (PEER / "src/custody_history.spec.mkt").read_text()
+    (source / "custody_history.spec.mkt").write_text(signature)
+    (source / "custody_history.mkt").write_text(signature[:signature.rindex("uses io")].rstrip() + " { None }\n")
     if crash:
         crash_cuts.instrument(source / "commit_custody.mkt")
     manifest = ['[package]', 'name = "commit_recovery"', 'version = "0.1.0"', 'edition = "2027"',
