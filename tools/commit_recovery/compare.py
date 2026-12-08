@@ -26,7 +26,7 @@ def build_reference(core, iroha, binary):
 def build_driver(kamotsu, work, crash=False):
     source = work / "src"
     source.mkdir()
-    for name in ("commit_custody", "evidence_io"):
+    for name in ("commit_custody", "custody_records", "evidence_io"):
         for suffix in (".mkt", ".spec.mkt"):
             shutil.copy(PEER / "src" / (name + suffix), source)
     # This focused H2 driver has no on-disk chain to walk. All later-height

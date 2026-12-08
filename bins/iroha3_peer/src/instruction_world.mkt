@@ -1,3 +1,5 @@
+use execution_clock::Evidence;
+use sumeragi::VoteKind;
 use payload::Layout;
 use transaction_history::Status;
 // All eight required originals have nonempty encodings, including empty vectors.
@@ -326,6 +328,9 @@ enum Purpose {
     Author,
     Report,
     Authorize,
+    Local,
+    CollectPrepare,
+    CollectCommit,
     Finalize,
 }
 
@@ -683,6 +688,52 @@ fn execute(
     if !admitted {
         return 19;
     }
+    let mut expected_result: Option<[u8; 32]> = None;
+    match held {
+        Some(opened) => {
+            let size = match prior_cut {
+                Some(prior) => prior.wire_len,
+                None => {
+                    let name = b"parent.wire";
+                    let n = input(&name, &mut parent_wire);
+                    n
+                }
+            };
+            let previous = match parent_time(&parent_wire, size, height - 1, expected_hash) {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            // Signed inputs already precede creation_time_ms. Parent cadence is
+            // deterministic even while the local wall clock is behind.
+            if !round_time::parent_elapsed(
+                previous,
+                identity.creation_time_ms,
+                opened.authority.block_time_ms,
+            ) {
+                return 19;
+            }
+            let evidence = match purpose {
+                Purpose::Local => Evidence::Installed,
+                Purpose::CollectPrepare => Evidence::PrepareVotes,
+                Purpose::CollectCommit => Evidence::CommitVotes,
+                Purpose::Finalize => Evidence::Certified,
+                _ => Evidence::Fresh,
+            };
+            let clock = execution_clock::admit(
+                &opened,
+                identity.creation_time_ms,
+                fresh_successor,
+                evidence,
+                &mut expected_result,
+            );
+            if clock != 0 {
+                return clock;
+            }
+        }
+        None => {}
+    };
     let mut capture: Option<execution_journal::Capture> = None;
     let mut amx_size: usize = 0;
     let mut asset_inc = [0u8; 32];
@@ -911,11 +962,12 @@ fn execute(
                 if !admitted {
                     return 19;
                 }
-                if !round_time::parent_elapsed(
-                    previous_ms,
-                    identity.creation_time_ms,
-                    authority.block_time_ms,
-                ) {
+                if held == None
+                    && !round_time::parent_elapsed(
+                        previous_ms,
+                        identity.creation_time_ms,
+                        authority.block_time_ms,
+                    ) {
                     return 19;
                 }
             }
@@ -1179,6 +1231,14 @@ fn execute(
                 }
             };
         }
+        match expected_result {
+            Some(v) => {
+                if v != result_hash {
+                    return 19;
+                }
+            },
+            None => {}
+        };
         let published = if !export && purpose != Purpose::Finalize {
             true
         } else if phase == Phase::Block {
@@ -1332,7 +1392,14 @@ fn execute(
         });
         return 0;
     }
-    if purpose == Purpose::Authorize {
+    let issuing = match purpose {
+        Purpose::Authorize => true,
+        Purpose::Local => true,
+        Purpose::CollectPrepare => true,
+        Purpose::CollectCommit => true,
+        _ => false,
+    };
+    if issuing {
         let authorized = match held {
             Some(v) => v,
             None => {
@@ -1569,6 +1636,24 @@ pub fn next(finalize: bool) -> u8 {
     let mut owner: Option<VerifiedRound> = None;
     let purpose = if finalize { Purpose::Finalize } else { Purpose::Report };
     open_round(purpose, true, &mut owner)
+}
+
+pub fn verify_installed(owner: &mut Option<VerifiedRound>, following: bool) -> u8 {
+    owner = None;
+    open_round(Purpose::Local, following, &mut owner)
+}
+pub fn verify_voters(
+    owner: &mut Option<VerifiedRound>,
+    following: bool,
+    kind: sumeragi::VoteKind,
+) -> u8 {
+    owner = None;
+    let purpose = if kind == VoteKind::Prepare {
+        Purpose::CollectPrepare
+    } else {
+        Purpose::CollectCommit
+    };
+    open_round(purpose, following, &mut owner)
 }
 
 pub fn verify_next_round(owner: &mut Option<VerifiedRound>) -> u8 {

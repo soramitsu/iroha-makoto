@@ -119,3 +119,16 @@ pub fn candidate_body(draft: &VerifiedCandidate, bytes: &[u8]) -> Option<usize>;
 
 /// Result commitment computed by the same full worker that admits this source.
 pub fn candidate_result(candidate: &VerifiedCandidate) -> [u8; 32];
+
+/// On a cold clock rewind, a matching previous successful Prepare in this
+/// installed store can authorize reconstruction of its exact execution result.
+pub fn verify_installed(owner: &mut Option<VerifiedRound>, following: bool) -> u8
+    uses io;
+/// A complete quorum of matching incoming votes can authorize reconstruction
+/// of the certified original for certificate formation.
+pub fn verify_voters(
+    owner: &mut Option<VerifiedRound>,
+    following: bool,
+    kind: sumeragi::VoteKind,
+) -> u8
+    uses io;
