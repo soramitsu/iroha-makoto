@@ -1455,6 +1455,7 @@ fn execute(
             result_digest: result_hash,
             body: body,
             eligible: authorized.authority.eligible_mask,
+            proxy_tail: authorized.proxy_tail,
             leader: authorized.core.proposer,
             proposal_signature: authorized.signature,
             creation_time_ms: identity.creation_time_ms,
@@ -1778,6 +1779,10 @@ fn dispatch(
         &mut scratch_bytes(1048576),
     );
     status
+}
+
+pub fn proxy_tail(owner: &VerifiedExecution) -> u32 {
+    owner.proxy_tail
 }
 
 pub fn verified_view(owner: &VerifiedExecution) -> u64 {

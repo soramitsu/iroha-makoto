@@ -47,6 +47,8 @@ mod proposal_vote;
 mod round_signer;
 mod round_votes;
 mod round_relay;
+mod round_session;
+mod round_stream;
 mod round_store;
 mod next_round;
 mod round_seal;
@@ -2765,6 +2767,18 @@ fn main() -> u8
 {
     let mut mode = [0u8; 24];
     let n = os_arg(1, &mut mode);
+    let session = b"run-round-session";
+    if n == session.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: session.len() }, &session) {
+        let code = round_relay::session(false);
+        return code;
+    }
+    let next_session = b"run-next-session";
+    if n == next_session.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: next_session.len() }, &next_session) {
+        let code = round_relay::session(true);
+        return code;
+    }
     let relay = b"replay-round-relays";
     let next = b"replay-next-relays";
     if n == relay.len() as i64

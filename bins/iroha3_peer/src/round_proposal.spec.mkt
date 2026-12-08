@@ -1,6 +1,7 @@
 /// The authenticated header and the original scheduled round that authorized it.
 #[derive(Copy)]
 pub struct Opening {
+    pub proxy_tail: u32,
     /// Original core header and availability table in the authenticated proposal message.
     pub message_len: usize,
     /// Bare, fully verified TC in the same original message, empty at view zero.
