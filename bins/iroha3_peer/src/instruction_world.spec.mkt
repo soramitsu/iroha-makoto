@@ -40,6 +40,7 @@ pub struct VerifiedExecution {
     eligible: u32,
     leader: u32,
     proposal_signature: [u8; 96],
+    message_digest: [u8; 32],
     creation_time_ms: u64,
     drift_ms: u64,
 }
@@ -112,3 +113,6 @@ pub fn verify_author(draft: &mut Option<VerifiedCandidate>) -> u8
 
 /// Result commitment computed by the same full worker that admits this source.
 pub fn candidate_result(candidate: &VerifiedCandidate) -> [u8; 32];
+
+/// Check every byte of the available proposal previously authorized by the full worker.
+pub fn original_message(owner: &VerifiedExecution, data: &[u8], size: usize) -> bool;

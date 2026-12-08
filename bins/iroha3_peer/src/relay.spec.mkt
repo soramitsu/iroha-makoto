@@ -19,3 +19,15 @@ pub fn decode(
     instance: &[u8; 32],
     class_id: u8,
 ) -> Option<usize>;
+
+/// Decode a detached stock origin-signed proposal, vote or quorum receipt. Both endpoint
+/// identities and the instance come from the caller's authenticated local committee.
+pub fn captured(
+    out: &mut [u8],
+    data: &[u8],
+    used: usize,
+    local: &[u8; 48],
+    remote: &[u8; 48],
+    instance: &[u8; 32],
+    class_id: u8,
+) -> Option<usize>;

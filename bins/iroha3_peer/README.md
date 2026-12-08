@@ -289,3 +289,12 @@ With an output directory the peer publishes `ordinary-state.nrt` as one complete
 The [eight-process Rust comparison](../../../iroha/tests/interop/makoto/README.md#live-four-to-seven-to-four-sync) starts from a four-seat genesis, follows seven seats from height 129 and returns to four at height 193. It compares each of the 192 native P2P receipts with independently verified Rust Kura and replays the history offline. The [later-checkpoint rotation test](../../../iroha/tests/interop/makoto/check_late_rotation.py) verifies the same archive from checkpoints immediately before and at both committee handoffs.
 
 The fixture tests in `../iroha/tests/interop/makoto/check_peer.py` also feed deterministic wire messages to the byte-stream verifier. The older `sync.py` and Rust transport example support those adapter-based comparisons.
+
+
+## Replay signed consensus traffic
+
+`replay-round-relays INPUTS CHECKPOINT GENESIS_WORLD ORIGIN_SEAT RECIPIENT_SEAT PORT` executes an available H2 proposal and connects to one loopback capture endpoint. For a successor, use `replay-next-relays INPUTS CHECKPOINT GENESIS_WORLD COMMITTED NEXT_INPUTS ORIGIN_SEAT RECIPIENT_SEAT PORT`. Both seats must name distinct keys in the authenticated current committee.
+
+The endpoint sends one stock direct origin-signed relay containing the original proposal, a one-byte vote count (1–31), a signed relay for each original vote, and a signed relay containing a quorum certificate. Each record starts with the one-byte receive-credit traffic class and four-byte little-endian length, followed by the original receive-credit payload. The endpoint closes its sending half after the last record. The worker checks the complete available proposal, independently executes it, verifies each signature and quorum against its own epoch, block hash, execution result, phase and view, and returns its canonically encoded `WireMessage::Qc` on the same stream. A refused capture receives no response.
+
+The capture endpoint supplies original signed evidence, and the command has no signing key. Live validator admission still requires the committed host profiles and matching confidential verification. The current release retains its implemented capability declaration. See `tools/consensus_relay/check.py` for the cross-implementation check and the stock Rust `makoto_signed_relay_capture` example for the loopback endpoint.

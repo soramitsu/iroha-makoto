@@ -37,6 +37,7 @@ mod produce_round;
 mod proposal_vote;
 mod round_signer;
 mod round_votes;
+mod round_relay;
 mod round_store;
 mod next_round;
 mod round_seal;
@@ -2755,6 +2756,18 @@ fn main() -> u8
 {
     let mut mode = [0u8; 24];
     let n = os_arg(1, &mut mode);
+    let relay = b"replay-round-relays";
+    let next = b"replay-next-relays";
+    if n == relay.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: relay.len() }, &relay) {
+        let code = round_relay::run(false);
+        return code;
+    }
+    if n == next.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: next.len() }, &next) {
+        let code = round_relay::run(true);
+        return code;
+    }
     let execute = b"execute-instructions";
     let window = b"execute-scheduled";
     let author = b"author-round";

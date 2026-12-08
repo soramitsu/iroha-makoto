@@ -1,0 +1,7 @@
+/// Read an origin-signed one-peer relay capture from one local loopback stream. Resolve both
+/// endpoint seats in the same authenticated epoch as the local worker. The
+/// first record must reproduce the original available proposal byte for byte.
+/// Each vote and the final QC must authenticate at the locally executed subject.
+/// Emit the locally formed canonical WireMessage::Qc on the same stream.
+pub fn run(following: bool) -> u8
+    uses io;
