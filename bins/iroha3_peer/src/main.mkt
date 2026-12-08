@@ -60,6 +60,7 @@ mod round_votes;
 mod round_relay;
 mod round_session;
 mod service_start;
+mod participant;
 mod service_body;
 mod service_rows;
 mod round_service;
@@ -2916,6 +2917,31 @@ fn main() -> u8
 {
     let mut mode = [0u8; 24];
     let n = os_arg(1, &mut mode);
+    let participate = b"participate";
+    if n == participate.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: participate.len() }, &participate) {
+        let mut extra = [0u8; 1];
+        let count = os_arg(11, &mut extra);
+        let port = target_arg(9, false);
+        let until = target_arg(10, true);
+        let p = match port {
+            Some(v) => v,
+            None => {
+                return 64;
+            }
+        };
+        let bound = match until {
+            Some(v) => v,
+            None => {
+                return 64;
+            }
+        };
+        if count != -2 || p == 0 || p > 65535 || bound < 2 {
+            return 64;
+        }
+        let code = participant::run(p as u16, bound);
+        return code;
+    }
     let service = b"serve";
     if n == service.len() as i64
         && operator_json::same(&mode, Span { start: 0, end: service.len() }, &service) {

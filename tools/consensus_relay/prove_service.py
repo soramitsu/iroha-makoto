@@ -1,4 +1,4 @@
-"""Discharge the receive-side certificate release rule from the exact production module."""
+"""Discharge the observer and voting certificate release conditions from the exact production module."""
 import argparse
 from pathlib import Path
 import shutil

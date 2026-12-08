@@ -1,0 +1,10 @@
+/// Connect to the configured local relay and process bounded view-zero rounds up to through.
+/// Start from signed genesis and reopen the contiguous archive. Each input is length-prefixed.
+/// Verify signed origins, availability and the local application result before accepting votes.
+/// A fresh active seat retains the body and sends its durable Prepare. Verify a matching quorum
+/// before locking and emitting the PrepareQC and Commit. An optional leading PrepareQC resumes
+/// an already signed subject without releasing a fresh Prepare. A passive seat emits an empty
+/// frame. All seats must locally assemble a CommitQC and reopen the same published subject
+/// before acknowledging it. The relay has no authority to assert a State, install a key or elect a seat.
+pub fn run(port: u16, through: u64) -> u8
+    uses io;

@@ -13,3 +13,16 @@ pub fn release(committed: bool, served: bool, buffered: bool, credit: bool, queu
     ensures !committed ==> !result
     ensures credit || queued != 0 ==> !result
     ensures !served && !buffered ==> !result;
+
+/// A publication acknowledgement identifies exactly the durable cut just reopened.
+pub fn acknowledge(
+    reopened: bool,
+    voted: u64,
+    stored: u64,
+    block: bool,
+    result_matches: bool,
+) -> bool
+    ensures result <==> reopened && voted == stored && block && result_matches
+    ensures !reopened ==> !result
+    ensures voted != stored ==> !result
+    ensures !block || !result_matches ==> !result;

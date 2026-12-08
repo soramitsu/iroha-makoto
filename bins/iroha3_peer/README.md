@@ -14,6 +14,35 @@ The enrolled remote and local service identities operate as observers. After che
 
 `tools/consensus_relay/check_service.py` drives the command on loopback against the stock Rust `makoto_observer_round` example, with supplied Rust certified originals and the stock vote exporter from `tools/timeout_round/reference.rs`.
 
+## Run an installed voting seat
+
+```sh
+iroha3_peer participate "$GENESIS_INPUT" "$CHECKPOINT" genesis "$ARCHIVE" \
+  "$RECORDS" "$STORE_ID" "$SEAT" "$PORT" "$THROUGH"
+```
+
+This command connects to an operator relay on IPv4 loopback and handles consecutive ordinary view-zero rounds through the requested height. Each payload has a four-byte little-endian length. Proposals, votes and certificates use the Rust Sumeragi `WireMessage` encoding. The relay connection itself is local and unencrypted. Committee signatures authenticate the messages. Keep this socket on a trusted host. The command leaves direct validator enrollment over SoraNet disabled while the full Baseline runtime remains incomplete.
+
+1. Send the elected signed proposal and the original application body as two frames. Each seat checks signed availability, executes independently and opens its own installed custody directory. An eligible seat returns its durable Prepare. A passive seat returns an empty frame.
+2. Forward the distinct Prepare votes to each active seat. After authenticating a quorum on its own result and persisting the lock, each returns the PrepareQC and its Commit.
+3. Forward distinct Commit votes to every seat. Each forms a CommitQC and publishes the certified block and State. It returns the certificate only after reopening the same height, block and execution result from disk.
+
+The relay can stop progress. It cannot install a signer, select the committee or substitute an execution result. Restart with the same files. After a saved Prepare, repeat the proposal and body. After locking, prefix those two frames with the PrepareQC. The signer verifies that certificate against its existing signed subject and returns the certificate and Commit. This recovery path cannot issue a fresh Prepare. A published height is recovered from the archive on startup.
+
+The mixed test uses one Rust voting Core and three native seats. The command uses the same `makoto_certified_world_execution` example that generates the ordinary H2 and H3 captures. Use the stock checkout containing the participant support module and the matching Core rlib.
+
+```sh
+(cd "$IROHA" && cargo build -p iroha_core --features dev-tools,iroha-core-tests \
+  --example makoto_certified_world_execution)
+"$EXAMPLE" "$FIXTURES"
+python3 tools/commit_recovery/certified.py --iroha "$IROHA" --core "$IROHA_CORE_RLIB" \
+  --capture-dir "$FIXTURES" --output "$STOCK_CUSTODY"
+python3 tools/consensus_relay/check_participant.py --peer "$PEER" --participant "$EXAMPLE" \
+  --stock "$FIXTURES" --custody "$STOCK_CUSTODY"
+```
+
+Supply the built example executable as `EXAMPLE`. The test starts with the signed genesis deployment and untouched H1 safety records. Makoto authors both proposals over the fixture transactions. The Rust fixture runs the real execution worker, voting Core, durable safety store and publication worker. It reopens the voting Core and store at H3 while keeping its applied chain alive. The test interrupts native signers at both phases, restarts all native processes across heights, compares both complete Worlds and certified wires, and checks refusal of altered signatures, a different leader, altered payload bytes, a wrong-phase certificate and duplicate votes. Rust independently verifies the individual Makoto votes and rebuilds each quorum certificate before delivering it to Core. Add `--continuous` for an uninterrupted two-height run. The independent `prove_service.py` check covers the publication acknowledgement condition and existing observer release rules.
+
 ## Ordinary validator rounds
 
 The validator candidate accepts the original signed Sumeragi proposal and its available application in `proposal-message.nrt` and `block.nrt`. For the first round, supply the authenticated genesis checkpoint, the independently pinned genesis World root and the original files described below. An installed committee member can produce votes using the custody candidate. The peer can ingest local vote records and canonical Rust Sumeragi network votes. `round-packet VOTE_OR_QC OUTPUT_DIR` produces a `round-message.nrt` ready for Sumeragi transport. `commit-round` and `finalize-round` accept either a typed certificate or its network message.
