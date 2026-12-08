@@ -1,0 +1,9 @@
+pub fn select(held: u64, committed: bool, first: u64, count: u16) -> Option<bool> {
+    if count == 0 {
+        return Some(false);
+    }
+    if first < held {
+        return None;
+    }
+    Some(committed && first == held)
+}

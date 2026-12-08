@@ -42,6 +42,8 @@ pub struct VerifiedExecution {
     proxy_tail: u32,
     proposal_signature: [u8; 96],
     message_digest: [u8; 32],
+    manifest_header: payload::Span,
+    manifest_table: payload::Span,
     creation_time_ms: u64,
     drift_ms: u64,
 }
@@ -145,5 +147,31 @@ pub fn publish_session(
     following: bool,
     cert: &qc_wire::Certificate,
     writer: &round_store::Writer,
+) -> u8
+    uses io;
+
+/// Original compact manifest spans after authenticating the complete held ProposalMessage.
+#[derive(Copy)]
+pub struct ManifestSpans {
+    pub header: payload::Span,
+    pub table: payload::Span,
+}
+pub fn manifest(owner: &VerifiedExecution, data: &[u8], used: usize) -> Option<ManifestSpans>;
+
+/// Execute the full signed proposal delivered by the remote service against the local availability body and retained World.
+pub fn verify_received(
+    following: bool,
+    message: &mut [u8],
+    used: usize,
+    owner: &mut Option<VerifiedRound>,
+) -> u8
+    uses io;
+/// Reexecute the durable received proposal and publish its complete local state and certified wire under the owned writer.
+pub fn publish_received(
+    following: bool,
+    cert: &qc_wire::Certificate,
+    writer: &round_store::Writer,
+    message: &mut [u8],
+    used: usize,
 ) -> u8
     uses io;

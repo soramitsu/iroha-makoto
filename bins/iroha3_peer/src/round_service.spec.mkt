@@ -1,0 +1,8 @@
+/// Select the response for a service handling a single height. Some(true) releases
+/// the certified manifest, Some(false) serves an empty range, and None directs
+/// older ranges to the full history service. The first entry can exceed a byte budget.
+pub fn select(held: u64, committed: bool, first: u64, count: u16) -> Option<bool>
+    ensures result == Some(true) <==> first == held && committed && count != 0
+    ensures result == None <==> first < held && count != 0
+    ensures count == 0 ==> result == Some(false)
+    ensures first > held ==> result == Some(false);
