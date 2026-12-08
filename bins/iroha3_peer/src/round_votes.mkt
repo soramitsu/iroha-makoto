@@ -1,8 +1,12 @@
 use sumeragi::VoteKind;
 
-pub fn form() -> u8 {
+pub fn form(following: bool) -> u8 {
+    let phase_arg = if following { 7usize } else { 5usize };
+    let dest_arg = phase_arg + 1;
+    let start = dest_arg + 1;
+    let end = start + 31;
     let mut arg = [0u8; 1024];
-    let n = os_arg(5, &mut arg);
+    let n = os_arg(phase_arg, &mut arg);
     if n <= 0 {
         return 64;
     }
@@ -16,14 +20,20 @@ pub fn form() -> u8 {
     } else {
         return 64;
     };
-    let out = os_arg(6, &mut arg);
-    let first = os_arg(7, &mut arg);
-    let surplus = os_arg(38, &mut arg);
+    let out = os_arg(dest_arg, &mut arg);
+    let first = os_arg(start, &mut arg);
+    let surplus = os_arg(end, &mut arg);
     if out <= 0 || first <= 0 || surplus != -2 {
         return 64;
     }
     let mut owner: Option<instruction_world::VerifiedRound> = None;
-    let status = instruction_world::verify_round(&mut owner);
+    let status = if following {
+        let verified = instruction_world::verify_next_round(&mut owner);
+        verified
+    } else {
+        let verified = instruction_world::verify_round(&mut owner);
+        verified
+    };
     if status != 0 {
         return status;
     }
@@ -47,10 +57,10 @@ pub fn form() -> u8 {
         }
     };
     let mut frame = [0u8; 512];
-    let mut i: usize = 7;
+    let mut i: usize = start;
     let mut path = first;
-    while i < 38 && path != -2
-        decreases 38 - i
+    while i < end && path != -2
+        decreases end - i
     {
         let loaded = evidence_io::file_arg(i, 0, &mut frame);
         let size = match loaded {
@@ -83,11 +93,11 @@ pub fn form() -> u8 {
     };
     let saved = if kind == VoteKind::Prepare {
         let name = b"prepare-qc.nrt";
-        let ok = evidence_io::publish_named(6, &name, &frame, size);
+        let ok = evidence_io::publish_named(dest_arg, &name, &frame, size);
         ok
     } else {
         let name = b"commit-qc.nrt";
-        let ok = evidence_io::publish_named(6, &name, &frame, size);
+        let ok = evidence_io::publish_named(dest_arg, &name, &frame, size);
         ok
     };
     if saved { 0 } else { 12 }

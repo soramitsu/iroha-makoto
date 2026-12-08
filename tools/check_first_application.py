@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare Makoto's ordinary first-height application checks with the stock certified Rust worker."""
+"""Compare Makoto's ordinary opening and successor application checks with the stock certified Rust worker."""
 import argparse
 import hashlib
 import json
@@ -84,7 +84,8 @@ def check(executable, fixtures):
     root = bytes.fromhex(case["opening_root"])
     amx = read("genesis-amx.bare")
     reference = [read("block.nrt"), read("genesis.wire"), read("opening.nrt"), amx,
-                 read("contract-keys.bare"), read("parameters.bare"), root, marked(amx)]
+                 read("contract-keys.bare"), read("parameters.bare"), root, marked(amx), b"", hashlib.sha256(read("genesis.wire")).digest(),
+                 read("fresh-proposal/signing-preimage.bin")[13:45]]
     fixed = profile(read("default-world.nrt"))
     if fixed != profile(reference[2]):
         raise ValueError("native ordinary genesis differs from the stock empty maintenance profile")
@@ -127,7 +128,34 @@ def check(executable, fixtures):
         if has_parameters:
             changes["i5"] = read(base + "/parameters.bare")
         attempt(name, expected, **changes)
-    print(f"Matched {count} ordinary first-height and refused proposal/state cases.")
+    for case_name in ("height-3", "height-4", "fresh-height-3"):
+        directory = fixtures / case_name
+        original = (directory / "block.nrt").read_bytes()
+        trusted = json.loads((directory / "manifest.json").read_bytes())
+        values = {
+            "i2": (directory / "opening.nrt").read_bytes(),
+            "i6": bytes.fromhex(trusted["opening_root"]),
+            "i8": (directory / "parent.wire").read_bytes(),
+        }
+        attempt(f"{case_name} original", True, i0=original, **values)
+        attempt(f"{case_name} wrong parent", False, i0=original, **{**values, "i8": reference[1]})
+        for name, expected in (
+            ("other-parent-quorum", True), ("wrong-parent-result", False),
+            ("small-parent-quorum", False), ("missing-parent-service", False),
+            ("wrong-da-policy", False), ("wrong-confidential-features", False),
+        ):
+            if expected:
+                assert len(bytes.fromhex((directory / f"{name}.result").read_text())) == 32
+            else:
+                assert "Ok(Some(Invalid))" in (directory / f"{name}.txt").read_text()
+            attempt(f"{case_name} {name}", expected, i0=(directory / f"{name}.nrt").read_bytes(), **values)
+        if case_name == "fresh-height-3":
+            # Both certified H2 histories have identical Iroha roots and different
+            # Sumeragi block identities. The service must select the exact parent.
+            attempt("other H2 service certificate", False, i0=read("height-3/block.nrt"), **values)
+            attempt("other H2 retained certificate", False, i0=original,
+                    **{**values, "i8": read("height-3/parent.wire")})
+    print(f"Matched {count} ordinary application admission cases at heights 2–4.")
 
 
 def main():

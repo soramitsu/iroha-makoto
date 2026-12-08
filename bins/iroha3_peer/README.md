@@ -1,6 +1,20 @@
-# Nonvoting Makoto Iroha 3 peer
+# Makoto Iroha 3 peer
 
 The checked-native `iroha3_peer` executable connects to operator-pinned Rust validators, requests committed history, and stores the evidence for each verified height. Makoto implements the P2P handshake, signed identity exchange, receive-credit flow control, relay envelopes, certificate and availability checks, and history publication. The native runtime uses OS file and socket calls, OpenSSL 3.5+, and the blst C signing primitive. The observer has a dedicated BLS-normal identity outside the committee.
+
+## Ordinary validator rounds
+
+The validator candidate accepts the original signed Sumeragi proposal and its available application in `proposal-message.nrt` and `block.nrt`. For the first round, supply the authenticated genesis checkpoint, genesis World root, and ledger originals from that genesis. An installed committee member can produce votes using the custody candidate. The peer can also ingest original Rust votes.
+
+```sh
+iroha3_peer execute-round "$GENESIS_INPUT" "$CHECKPOINT" "$GENESIS_WORLD"
+iroha3_peer form-round "$GENESIS_INPUT" "$CHECKPOINT" "$GENESIS_WORLD" commit "$VOTES_OUT" "$VOTE1" "$VOTE2" "$VOTE3"
+iroha3_peer finalize-round "$GENESIS_INPUT" "$CHECKPOINT" "$GENESIS_WORLD" "$VOTES_OUT/commit-qc.nrt" "$STORE"
+iroha3_peer execute-next-round "$GENESIS_INPUT" "$CHECKPOINT" "$GENESIS_WORLD" "$STORE" "$NEXT_INPUT"
+iroha3_peer finalize-next-round "$GENESIS_INPUT" "$CHECKPOINT" "$GENESIS_WORLD" "$STORE" "$NEXT_INPUT" "$NEXT_COMMIT_QC" "$STORE"
+```
+
+Use existing directories for the store and outputs. Finalization first durably writes the complete State as `<result hash>.state`. It then publishes the certified block as `<height>.wire`. Retrying the same proposal and certificate recovers an interrupted publication. At height three the peer reopens its height-two files, authenticates the inner service certificate, and rebuilds the membership frontier from the certified history before it accepts new transactions. This path covers the ordinary single-lane asset and fee profile described in the parity report. [Validator execution coverage](../../docs/PARITY.md)
 
 ## Current validator admission
 

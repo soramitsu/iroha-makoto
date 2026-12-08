@@ -5,8 +5,8 @@ use payload::Span;
 /// verified Global World root. Round admission separately verifies signatures,
 /// clock, roster, transaction admission, ordinary ledger scope and the result.
 /// This profile requires static primary-lane DA and the release confidential
-/// configuration. A single ordinary transaction fits a 4096-byte proposal,
-/// uses Ed25519 admitted by committed Parameters, and opens the sole, transparent
+/// configuration. Up to two ordinary transactions fit a 4096-byte proposal,
+/// use Ed25519 admitted by committed Parameters, and open the sole, transparent
 /// asset definition for the business instruction and fees. Output and FASTPQ
 /// capacities have their release bootstrap values. The stock initial World
 /// determines every maintenance and registry row outside initialized ledger and
@@ -29,4 +29,28 @@ pub fn verify(
     keys_used: usize,
     parameters: &[u8],
     params_used: usize,
+) -> bool;
+
+/// The next two ordinary application heights reuse the signed genesis policy and
+/// authenticate the actual parent-header link and the proposed inner CommitQC.
+/// The caller supplies the certified parent, its complete post-World and the
+/// unchanged ordinary epoch roster admitted by round consensus.
+pub fn successor(
+    proposal: &[u8],
+    used: usize,
+    genesis: &[u8],
+    genesis_used: usize,
+    parent_wire: &[u8],
+    parent_used: usize,
+    world: &[u8],
+    world_size: usize,
+    parent_root: [u8; 32],
+    amx: &[u8],
+    amx_used: usize,
+    amx_hash: [u8; 32],
+    contract_keys: &[u8],
+    keys_used: usize,
+    parameters: &[u8],
+    params_used: usize,
+    roster: &qc_wire::AdmittedRoster,
 ) -> bool;

@@ -1,0 +1,15 @@
+/// Authenticate the complete streamed application header against its deployment.
+pub fn header(proposal: &[u8], size: usize, network: [u8; 32]) -> Option<block_header::Identity>;
+
+/// Compare the retained execution with the result-bearing committed carrier and
+/// require its exact local commitment preimage.
+pub fn same_archived_parent(
+    local: &[u8],
+    used: usize,
+    parent: &[u8],
+    size: usize,
+    bank: &[u8],
+    preimage: payload::Span,
+) -> bool;
+
+pub fn same_bytes(left: &[u8], x: payload::Span, right: &[u8], y: payload::Span) -> bool;

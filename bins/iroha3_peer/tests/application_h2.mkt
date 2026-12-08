@@ -34,6 +34,55 @@ fn block_data(out: &mut [u8]) -> usize
     n
 }
 
+fn roster(
+    genesis: &[u8],
+    size: usize,
+    pin: [u8; 32],
+    instance: [u8; 32],
+) -> Option<qc_wire::AdmittedRoster> {
+    let r = match genesis_roster::read(&genesis, size, pin) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let policy = match genesis_consensus::initial(&genesis, size) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let epoch = match genesis_epoch::global(&r, &policy) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut keys = [0u8; 1554];
+    keys[3] = r.count as u8;
+    let mut i: usize = 0;
+    while i < r.count
+        decreases r.count - i
+    {
+        keys[5 + 50 * i] = 48;
+        let mut j: usize = 0;
+        while j < 48
+            decreases 48 - j
+        {
+            keys[6 + 50 * i + j] = r.keys[48 * i + j];
+            j += 1;
+        }
+        i += 1;
+    }
+    let ctx = sumeragi::Context {
+        instance: instance,
+        epoch: 0,
+        epoch_context: epoch.context,
+        height: 2,
+    };
+    qc_wire::prepare_roster(ctx, &keys, 4 + 50 * r.count, &r.proofs, 96 * r.count)
+}
+
 fn run(
     proposal: &mut [u8],
     genesis: &mut [u8],
@@ -41,6 +90,7 @@ fn run(
     amx: &mut [u8],
     keys: &mut [u8],
     params: &mut [u8],
+    parent: &mut [u8],
 ) -> bool
     uses io
 {
@@ -54,13 +104,28 @@ fn run(
     let mut digest = [0u8; 32];
     let x = block_data(&mut root);
     let y = block_data(&mut digest);
-    x == 32
-        && y == 32
-        && application_h2::verify(
+    let previous = block_data(&mut parent);
+    let mut pin = [0u8; 32];
+    let ns = block_data(&mut pin);
+    let mut instance = [0u8; 32];
+    let ni = block_data(&mut instance);
+    if x != 32 || y != 32 || ns != 32 || ni != 32 {
+        return false;
+    }
+    if previous > 0 {
+        let keys_of_epoch = match roster(&genesis, b, pin, instance) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        return application_h2::successor(
             &proposal,
             a,
             &genesis,
             b,
+            &parent,
+            previous,
             &world,
             c,
             root,
@@ -71,7 +136,25 @@ fn run(
             e,
             &params,
             f,
-        )
+            &keys_of_epoch,
+        );
+    }
+    application_h2::verify(
+        &proposal,
+        a,
+        &genesis,
+        b,
+        &world,
+        c,
+        root,
+        &amx,
+        d,
+        digest,
+        &keys,
+        e,
+        &params,
+        f,
+    )
 }
 
 fn main() -> u8
@@ -81,6 +164,7 @@ fn main() -> u8
         &mut scratch_bytes(1048576),
         &mut scratch_bytes(1048576),
         &mut scratch_bytes(2097152),
+        &mut scratch_bytes(1048576),
         &mut scratch_bytes(1048576),
         &mut scratch_bytes(1048576),
         &mut scratch_bytes(1048576),
