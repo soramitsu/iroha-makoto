@@ -16,7 +16,8 @@ def main():
     parser.add_argument("--core", type=Path, required=True)
     parser.add_argument("--capture-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--successor", type=Path, help="emit the first H3 votes from this real certified successor")
+    parser.add_argument("--successor", action="append", default=[], type=Path,
+                        help="supply each successive H3 and H4 execution capture in height order")
     args = parser.parse_args()
     build = runpy.run_path(str(ROOT / "libraries/iroha_data_model/conformance/proposal_admission/compare.py"))["compile_reference"]
     with tempfile.TemporaryDirectory(prefix="stock-first-round-") as temp:
@@ -24,11 +25,11 @@ def main():
         build(args.core.resolve(), args.iroha.resolve(), executable, HERE / "certified.rs",
               ["iroha_allocation", "iroha_sumeragi"])
         command = [executable, args.capture_dir.resolve(), args.output.resolve()]
-        if args.successor:
-            capture = args.successor.resolve()
+        for height, successor in enumerate(args.successor, 3):
+            capture = successor.resolve()
             result = bytes.fromhex(json.loads((capture / "manifest.json").read_text())["result"])
             assert len(result) == 32
-            path = Path(temp) / "successor.result"
+            path = Path(temp) / f"height-{height}.result"
             path.write_bytes(result)
             command.extend([capture, path])
         subprocess.run(command, check=True)

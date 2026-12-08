@@ -456,16 +456,30 @@ fn main() {
         norito::encode_canonical(&cqc).unwrap(),
     )
     .unwrap();
-    if let Some(source) = env::args().nth(3) {
-        let result = fs::read(env::args().nth(4).expect("H3 capture result")).unwrap();
-        successor::generate(
-            &input,
+    let mut history = vec![h.clone()];
+    let mut current = cqc;
+    let mut prior_custody = out.clone();
+    let mut arguments = env::args().skip(3);
+    while let Some(source) = arguments.next() {
+        let result = fs::read(arguments.next().expect("successor capture result")).unwrap();
+        let height = current.height + 1;
+        let destination = if height == 3 {
+            out.join("successor")
+        } else {
+            out.join(format!("height-{height}"))
+        };
+        let (header, commit) = successor::generate(
+            &history,
             &PathBuf::from(source),
-            &out,
-            &cqc,
+            &prior_custody,
+            &destination,
+            &current,
             Hash32(result.try_into().unwrap()),
             window,
         );
+        history.push(header);
+        current = commit;
+        prior_custody = destination;
     }
     println!(
         "leader {leader}, eligible seats {:?}, block {bh:?}, result {result:?}",

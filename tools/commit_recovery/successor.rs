@@ -1,18 +1,22 @@
-//! Restore the actual locally signed H2 histories under its committed tip, then
-//! dispatch the funded H3 proposal, execution and PrepareQC through stock Core.
+//! Restore each actual local safety history at its committed tip, then dispatch the
+//! next funded proposal, execution and PrepareQC through stock Core.
 use super::*;
 use iroha_sumeragi::message::{BlockHeader, Qc};
 use iroha_sumeragi::topology::initial_stage;
 
 pub(super) fn generate(
-    initial: &Path,
-    h3: &Path,
-    out: &Path,
+    history: &[BlockHeader],
+    capture: &Path,
+    prior_custody: &Path,
+    output: &Path,
     parent_qc: &Qc,
     result: Hash32,
     window: u64,
-) {
-    let source = h3.join("fresh-proposal");
+) -> (BlockHeader, Qc) {
+    let header = history.last().expect("committed predecessor header");
+    let height = parent_qc.height.checked_add(1).unwrap();
+    assert!((3..=4).contains(&height));
+    let source = capture.join("fresh-proposal");
     let mut message = {
         let wire = fs::read(source.join("message.nrt")).unwrap();
         WireMessage::decode(&wire, wire.len()).unwrap()
@@ -20,25 +24,24 @@ pub(super) fn generate(
     let budget = AllocationBudget::new(1 << 27);
     message.admit_owned_bytes(&budget).unwrap();
     let WireMessage::Proposal(proposal) = message else {
-        panic!("expected H3 proposal")
+        panic!("expected fresh successor proposal")
     };
     let h = &proposal.proposal.header;
     let instance = h.instance;
-    assert_eq!((h.height, h.origin_view, proposal.proposal.view), (3, 0, 0));
+    assert_eq!(
+        (h.height, h.origin_view, proposal.proposal.view),
+        (height, 0, 0)
+    );
     assert_eq!(proposal.proposal.parent_qc.as_ref(), Some(parent_qc));
     assert!(proposal.proposal.justify.is_none());
     assert_eq!(
         (h.parent_hash, h.parent_result),
         (parent_qc.block_hash, parent_qc.result)
     );
-    let header: BlockHeader = norito::decode_canonical(
-        &fs::read(initial.join("fresh-proposal/core-header.nrt")).unwrap(),
-    )
-    .unwrap();
     let schedule: ConsensusSchedule =
-        norito::codec::decode_adaptive(&fs::read(h3.join("consensus-schedule.bare")).unwrap())
+        norito::codec::decode_adaptive(&fs::read(capture.join("consensus-schedule.bare")).unwrap())
             .unwrap();
-    let slot = schedule.ready(3).unwrap();
+    let slot = schedule.ready(height).unwrap();
     let cfg = slot.height_config().unwrap();
     let make_crypto = || {
         let c = BlsCrypto::new();
@@ -64,8 +67,8 @@ pub(super) fn generate(
             &[],
         )
     };
-    let stage = initial_stage(&topo(2), Some(parent_qc));
-    let topology = topo(3);
+    let stage = initial_stage(&topo(parent_qc.height), Some(parent_qc));
+    let topology = topo(height);
     let leader = topology.leader(0);
     assert_eq!(h.proposer, leader);
     verifier
@@ -73,18 +76,17 @@ pub(super) fn generate(
         .unwrap();
     let keys = fixture_keys();
     let author = KeyPairSigner::new(&keys[leader as usize]).unwrap();
-    let payload = fs::read(h3.join("block.nrt")).unwrap();
+    let payload = fs::read(capture.join("block.nrt")).unwrap();
     let mut bytes = PayloadBytes::from_untrusted(payload.clone()).unwrap();
     bytes.admit(&budget).unwrap();
     let body = PayloadAuthoring::new(h.clone(), bytes)
         .complete(instance, &cfg, &budget, &crypto, &author)
-        .unwrap_or_else(|(_, err)| panic!("H3 availability: {err:?}"))
+        .unwrap_or_else(|(_, err)| panic!("H{height} availability: {err:?}"))
         .body;
     assert_eq!(body.header(), h);
     assert_eq!(body.availability(), &proposal.availability);
     let block = body.hash(&crypto);
-    let output = out.join("successor");
-    fs::create_dir(&output).unwrap();
+    fs::create_dir(output).unwrap();
     fs::write(output.join("block-hash"), block.0).unwrap();
     fs::write(output.join("result.bin"), result.0).unwrap();
     let mut replicas = Vec::new();
@@ -96,7 +98,7 @@ pub(super) fn generate(
         let base = output.join(format!("seat-{seat}"));
         let dir = base.join("records");
         fs::create_dir_all(&dir).unwrap();
-        let original = out.join(format!("seat-{seat}"));
+        let original = prior_custody.join(format!("seat-{seat}"));
         let store = FileRecordStore::open(&dir, base.join("installation.log")).unwrap();
         register_generated_key(&store, key).unwrap();
         install(
@@ -111,15 +113,22 @@ pub(super) fn generate(
         .unwrap();
         let prior = if original.join("locked.record").is_file() {
             fs::read(original.join("locked.record")).unwrap()
+        } else if height == 3 {
+            fs::read(prior_custody.join(format!("genesis-seat-{seat}/initial.record"))).unwrap()
         } else {
-            fs::read(out.join(format!("genesis-seat-{seat}/initial.record"))).unwrap()
+            fs::read(original.join("initial.record")).unwrap()
         };
         fs::write(base.join("prior.record"), &prior).unwrap();
         let starting = if seat == leader {
             // This elected author already sent the original proposal. Restore its
             // real signed bytes in the exact structure retained by the stock signer.
-            let mut record =
-                SafetyRecord::fresh(instance, h.epoch, key.clone(), 3, Some(parent_qc.clone()));
+            let mut record = SafetyRecord::fresh(
+                instance,
+                h.epoch,
+                key.clone(),
+                height,
+                Some(parent_qc.clone()),
+            );
             record.proposal = Some(RecordedProposal {
                 view: 0,
                 block_hash: block,
@@ -153,7 +162,7 @@ pub(super) fn generate(
             log: Mutex::new(vec![]),
         });
         assert_eq!(signer.public_key(), key);
-        let configs = (2..=4)
+        let configs = (parent_qc.height..=height + 1)
             .map(|n| {
                 (
                     n,
@@ -168,14 +177,14 @@ pub(super) fn generate(
             demotion_window: window,
             nonce: 123,
             tip: CommittedTip {
-                height: 2,
+                height: parent_qc.height,
                 block_hash: parent_qc.block_hash,
                 result: parent_qc.result,
                 header: Some(header.clone()),
                 commit_qc: Some(parent_qc.clone()),
             },
             configs,
-            recent_headers: vec![header.clone()],
+            recent_headers: history.to_vec(),
         };
         let (mut core, mut actions) = Core::new(
             LocalParams::default(),
@@ -217,7 +226,7 @@ pub(super) fn generate(
                 result,
                 instance,
                 epoch: h.epoch,
-                height: 3,
+                height,
             },
             (),
         );
@@ -238,7 +247,7 @@ pub(super) fn generate(
             kind: VoteKind::Prepare,
             instance,
             epoch: h.epoch,
-            height: 3,
+            height,
             view: 0,
             block_hash: block,
             result,
@@ -290,7 +299,8 @@ pub(super) fn generate(
     )
     .unwrap();
     println!(
-        "H3 leader {leader}, initial stage {stage}, actual signer seats {:?}, R {result:?}",
+        "H{height} leader {leader}, initial stage {stage}, actual signer seats {:?}, R {result:?}",
         commits.iter().map(|vote| vote.signer).collect::<Vec<_>>()
     );
+    (h.clone(), cqc)
 }
