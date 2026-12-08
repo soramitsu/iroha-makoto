@@ -1,0 +1,24 @@
+/// Dispatch consecutive Proposal, Vote and Qc records from an enrolled source to an enrolled local seat.
+/// The exact executed original opens the session. Recover the same addressed and signed packets from a
+/// height-indexed, exclusively locked journal. Authenticate every vote and QC against the local result.
+/// Fsync a newly accepted event before a response. Publish the certified State and Kura wire before releasing a CommitQC. Only the elected proxy tail announces a locally
+/// formed quorum. Replaying the admitted proposal retrieves the latest such durable announcement.
+pub fn run(
+    round: &instruction_world::VerifiedRound,
+    endpoints: &round_stream::Endpoints,
+    local: u32,
+    store: usize,
+    wire: &mut [u8],
+    original: &mut [u8],
+) -> u8
+    uses io;
+
+/// Handle a directly authenticated observer service, persist native signed consensus originals and serve the certified range from the local cut.
+pub fn observe(
+    following: bool,
+    instance: [u8; 32],
+    profile: &peer_profile::Profile,
+    store: usize,
+    channel: &mut credit_session::Channel,
+) -> u8
+    uses io;

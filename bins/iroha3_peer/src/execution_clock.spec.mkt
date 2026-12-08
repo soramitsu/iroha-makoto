@@ -17,3 +17,6 @@ pub fn admit(
     expected: &mut Option<[u8; 32]>,
 ) -> u8
     uses io;
+
+/// An independently verified current-view CommitQC fixes the expected local execution result.
+pub fn certified_result(opened: &Opening, qc: &qc_wire::Certificate) -> Option<[u8; 32]>;

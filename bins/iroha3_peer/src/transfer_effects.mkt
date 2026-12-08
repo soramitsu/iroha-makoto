@@ -60,16 +60,7 @@ pub fn key_at(ledger: &Ledger, index: usize) -> [u8; 32] {
 }
 
 fn account(ledger: &Ledger, key: [u8; 32]) -> Option<usize> {
-    let mut i: usize = 0;
-    while i < ledger.accounts
-        decreases ledger.accounts - i
-    {
-        if key_at(&ledger, i) == key {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
+    account_authority::index(&ledger.keys, ledger.accounts, key)
 }
 
 fn balance(h: &Holdings, index: usize) -> Option<Quantity> {
@@ -455,10 +446,13 @@ fn change_supply(
 #[derive(Copy)]
 struct LocalOutcome {
     rejected_instruction: u32,
-    destination_created: bool,
     code: u8,
     kind: u8,
     gas: u64,
+}
+
+pub fn definition_owner(ledger: &Ledger) -> Option<[u8; 32]> {
+    if ledger.owner_known { Some(ledger.owner) } else { None }
 }
 
 fn ordinary_authority(
@@ -466,17 +460,16 @@ fn ordinary_authority(
     signer: [u8; 32],
     leg: asset_amount_isi::Instruction,
 ) -> bool {
-    if leg.kind == Kind::Mint {
-        ledger.owner_known && ledger.owner == signer
-    } else {
-        leg.asset.holder == signer
-            || (leg.kind == Kind::Burn && ledger.owner_known && ledger.owner == signer)
-    }
+    account_authority::owns_asset(definition_owner(&ledger), signer, leg)
 }
 
 fn apply_asset(
     leg: asset_amount_isi::Instruction,
     signer_key: [u8; 32],
+    registry: &account_changes::Overlay,
+    invocation: &mut Option<execution_journal::Invocation>,
+    groups: &mut transfer_transcripts::Groups,
+    slots: &mut [u8],
     ledger: &mut Ledger,
     staged: &mut Holdings,
     total: &mut Quantity,
@@ -494,7 +487,7 @@ fn apply_asset(
         }
     };
     if !ordinary_authority(&ledger, signer_key, leg) {
-        if leg.kind == Kind::Transfer || !ledger.capture_permissions {
+        if leg.kind == Kind::Transfer {
             return None;
         }
         let signer = match account(&ledger, signer_key) {
@@ -503,14 +496,30 @@ fn apply_asset(
                 return None;
             }
         };
-        let added = delegated_supply::require(
-            &mut ledger.grants,
-            signer,
-            from,
-            leg.kind == Kind::Mint,
-        );
-        if !added {
-            return None;
+        if ledger.capture_permissions {
+            let added = delegated_supply::require(
+                &mut ledger.grants,
+                signer,
+                from,
+                leg.kind == Kind::Mint,
+            );
+            if !added {
+                return None;
+            }
+        } else {
+            match account_changes::supply_allowed(&registry, signer, signer_key, leg) {
+                Some(allowed) => {
+                    if !allowed {
+                        if outcome != 1 {
+                            return Some(outcome);
+                        }
+                        return if leg.kind == Kind::Mint { Some(137u8) } else { Some(138u8) };
+                    }
+                }
+                None => {
+                    return None;
+                }
+            }
         }
     }
     if leg.kind != Kind::Transfer {
@@ -519,6 +528,11 @@ fn apply_asset(
             ledger.mint_targets[from] = true;
         }
         if outcome == 1 {
+            if leg.kind == Kind::Mint && balance(&staged, from) == None {
+                created = true;
+            }
+            let balance_before = amount_at(&staged, from);
+            let supply_before = total;
             let changed = change_supply(&ledger, leg, from, &mut staged, &mut total);
             outcome = match changed {
                 Some(v) => v,
@@ -526,6 +540,25 @@ fn apply_asset(
                     return None;
                 }
             };
+            if outcome == 1 {
+                match invocation {
+                    Some(original) => {
+                        let mut next = original;
+                        let facts = fastpq_source::SupplyFacts {
+                            balance_before: balance_before,
+                            balance_after: amount_at(&staged, from),
+                            supply_before: supply_before,
+                            supply_after: total,
+                        };
+                        let captured = execution_journal::change(&mut next, signer_key, leg, facts);
+                        if !captured {
+                            return None;
+                        }
+                        invocation = Some(next);
+                    }
+                    None => {}
+                }
+            }
         }
     } else {
         let to = match account(&ledger, leg.recipient) {
@@ -553,6 +586,27 @@ fn apply_asset(
                 Some(v) => {
                     if !staged.present[to] {
                         created = true;
+                    }
+                    match invocation {
+                        Some(original) => {
+                            let mut next_invocation = original;
+                            let captured = execution_journal::transfer(
+                                &mut next_invocation,
+                                &mut groups,
+                                &mut slots,
+                                signer_key,
+                                leg,
+                                amount_at(&staged, from),
+                                v.source,
+                                amount_at(&staged, to),
+                                v.destination,
+                            );
+                            if !captured {
+                                return None;
+                            }
+                            invocation = Some(next_invocation);
+                        }
+                        None => {}
                     }
                     store(&mut staged, from, v.source_present, v.source);
                     store(&mut staged, to, true, v.destination);
@@ -585,6 +639,10 @@ fn transaction(
     state: &mut Holdings,
     supply: &mut Quantity,
     registry: &mut account_changes::Overlay,
+    invocation: &mut Option<execution_journal::Invocation>,
+    creation_bits: &mut [u8],
+    groups: &mut transfer_transcripts::Groups,
+    slots: &mut [u8],
 ) -> Option<LocalOutcome> {
     if batch.count == 0 {
         return None;
@@ -598,7 +656,6 @@ fn transaction(
     let mut registrations = registry;
     let mut rejected_instruction = 0u32;
     let mut has_log = false;
-    let mut created = false;
     while batch.remaining > 0
         decreases batch.remaining
     {
@@ -622,9 +679,15 @@ fn transaction(
                     Kind::Mint => 2u8,
                     Kind::Burn => 3u8,
                 };
+                let previous = outcome;
+                let mut created = false;
                 let applied = apply_asset(
                     leg,
                     batch.authority,
+                    &registrations,
+                    &mut invocation,
+                    &mut groups,
+                    &mut slots,
                     &mut ledger,
                     &mut staged,
                     &mut total,
@@ -637,6 +700,18 @@ fn transaction(
                         return None;
                     }
                 };
+                if outcome == 1 && created && creation_bits.len() > 0 {
+                    let marked = ordinary_events::record_creation(
+                        &mut creation_bits,
+                        wrapped.start,
+                    );
+                    if !marked {
+                        return None;
+                    }
+                }
+                if previous == 1 && (outcome == 137 || outcome == 138) {
+                    rejected_instruction = (batch.count - batch.remaining) as u32;
+                }
             }
             None => {
                 match account_registration::decode(&data, wrapped) {
@@ -723,7 +798,6 @@ fn transaction(
         code: outcome,
         kind: kind,
         gas: gas,
-        destination_created: created,
     })
 }
 
@@ -739,6 +813,7 @@ fn apply(
     let mut slots = [0u8; 0];
     let mut no_capture: Option<execution_journal::Capture> = None;
     let mut unavailable = account_changes::empty();
+    let mut groups = transfer_transcripts::empty();
     let mut no_failure = [0u32; 0];
     let applied = apply_block(
         &mut ledger,
@@ -750,6 +825,7 @@ fn apply(
         &mut unused,
         false,
         &mut no_capture,
+        &mut groups,
         &mut slots,
         &mut unavailable,
         &mut no_failure,
@@ -766,6 +842,7 @@ pub fn apply_selected(
     kinds: &mut [u8],
     created: &mut [u8],
     capture: &mut Option<execution_journal::Capture>,
+    groups: &mut transfer_transcripts::Groups,
     transcript_slots: &mut [u8],
     registry: &mut account_changes::Overlay,
     rejected: &mut [u32],
@@ -782,6 +859,7 @@ pub fn apply_selected(
         &mut created,
         true,
         &mut capture,
+        &mut groups,
         &mut transcript_slots,
         &mut registry,
         &mut rejected,
@@ -799,103 +877,6 @@ fn amount_at(h: &Holdings, index: usize) -> Quantity {
     }
 }
 
-// A transaction's business balance changes precede its fee. A fee-settlement
-// failure can roll back a completed business overlay before that fee is charged.
-fn record_execution(
-    capture: &mut execution_journal::Capture,
-    data: &[u8],
-    envelope: Span,
-    input: Batch,
-    ledger: &Ledger,
-    before: &Holdings,
-    staged: &Holdings,
-    code: u8,
-    kind: u8,
-    fee: Quantity,
-    facts: fastpq_source::Facts,
-    index: usize,
-    slots: &mut [u8],
-) -> bool {
-    let mut r = compact_record::reader(&data, envelope);
-    let signature = compact_record::field(&data, &mut r);
-    let body = compact_record::field(&data, &mut r);
-    if !r.ok {
-        return false;
-    }
-    let hash = match transaction::external_hash(&data, body) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let mut committed = facts;
-    let mut transfer: Option<asset_amount_isi::Instruction> = None;
-    if code == 1 && kind == 1 {
-        if input.count != 1 {
-            return false;
-        }
-        let mut batch = input;
-        let next = asset_amount_isi::next(&data, &mut batch);
-        let leg = match next {
-            Some(v) => v,
-            None => {
-                return false;
-            }
-        };
-        if leg.kind != Kind::Transfer || leg.asset.holder != batch.authority {
-            return false;
-        }
-        let from = match account(&ledger, leg.asset.holder) {
-            Some(v) => v,
-            None => {
-                return false;
-            }
-        };
-        let to = match account(&ledger, leg.recipient) {
-            Some(v) => v,
-            None => {
-                return false;
-            }
-        };
-        committed.source_before = amount_at(&before, from);
-        committed.source_after = amount_at(&staged, from);
-        committed.destination_before = amount_at(&before, to);
-        committed.destination_after = amount_at(&staged, to);
-        let ok = transfer_transcripts::record(
-            &mut slots,
-            index,
-            hash,
-            leg,
-            committed.source_before,
-            committed.source_after,
-            committed.destination_before,
-            committed.destination_after,
-        );
-        if !ok {
-            return false;
-        }
-        transfer = Some(leg);
-    } else {
-        if code == 1 && kind != 5 && kind != 6 && kind != 7 {
-            return false;
-        }
-        let absent = transfer_transcripts::omit(&mut slots, index);
-        if !absent {
-            return false;
-        }
-    }
-    let ok = execution_journal::record(
-        &mut capture,
-        hash,
-        input.authority,
-        transfer,
-        ledger.fees.asset,
-        fee,
-        committed,
-    );
-    ok
-}
-
 fn apply_block(
     ledger: &mut Ledger,
     data: &[u8],
@@ -906,6 +887,7 @@ fn apply_block(
     created: &mut [u8],
     selected_signers: bool,
     capture: &mut Option<execution_journal::Capture>,
+    groups: &mut transfer_transcripts::Groups,
     transcript_slots: &mut [u8],
     registry: &mut account_changes::Overlay,
     rejected: &mut [u32],
@@ -923,7 +905,8 @@ fn apply_block(
         }
     };
     if (selected_signers
-        && (count.value > created.len() as u64 || count.value > rejected.len() as u64))
+        && (used / 8 + (if used % 8 == 0 { 0usize } else { 1usize }) > created.len()
+            || count.value > rejected.len() as u64))
         || count.value == 0
         || count.value > verdicts.len() as u64
         || count.value > kinds.len() as u64 {
@@ -969,6 +952,16 @@ fn apply_block(
         let before = staged;
         let initial_total = total;
         let prior_registrations = registrations;
+        let mut invocation: Option<execution_journal::Invocation> = None;
+        match candidate {
+            Some(current) => {
+                invocation = execution_journal::open(current, &data, envelope, i);
+                if invocation == None {
+                    return None;
+                }
+            }
+            None => {}
+        }
         let outcome = transaction(
             &data,
             &mut batch,
@@ -976,6 +969,10 @@ fn apply_block(
             &mut staged,
             &mut total,
             &mut registrations,
+            &mut invocation,
+            &mut created,
+            &mut groups,
+            &mut transcript_slots,
         );
         let execution = match outcome {
             Some(v) => v,
@@ -1085,20 +1082,26 @@ fn apply_block(
                     supply_before: before_burn,
                     supply_after: fee_total,
                 };
-                let captured = record_execution(
+                let original = match invocation {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                if code != 1 {
+                    let discarded = transfer_transcripts::rollback(&mut groups, i);
+                    if !discarded {
+                        return None;
+                    }
+                }
+                let captured = execution_journal::record(
                     &mut next,
-                    &data,
-                    envelope,
-                    input,
-                    &ledger,
-                    &before,
-                    &staged,
-                    code,
-                    execution.kind,
+                    original,
+                    code == 1,
+                    input.authority,
+                    ledger.fees.asset,
                     fee,
                     facts,
-                    i,
-                    &mut transcript_slots,
                 );
                 if !captured {
                     return None;
@@ -1115,7 +1118,6 @@ fn apply_block(
         verdicts[i] = code;
         if selected_signers {
             rejected[i] = execution.rejected_instruction;
-            created[i] = if code == 1 && execution.destination_created { 1 } else { 0 };
         }
         at = entry.end;
         i += 1;
@@ -1922,4 +1924,105 @@ pub fn decode_holdings(input: &[u8], used: usize, height: u64) -> Option<Ledger>
         }
     };
     Some(ledger)
+}
+
+pub fn cold(
+    data: &[u8],
+    inventory: &genesis_assets::Inventory,
+    selected: usize,
+    fee: usize,
+    scale: u32,
+    network: [u8; 32],
+    result_hash: [u8; 32],
+    requested: Option<Ledger>,
+    chain: u32,
+) -> Option<Ledger> {
+    let id = match genesis_assets::asset(&inventory, selected) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut rebuilt = empty();
+    rebuilt.definition = id;
+    rebuilt.max_scale = scale;
+    rebuilt.parent_height = 1;
+    rebuilt.parent_hash = network;
+    rebuilt.parent_result = result_hash;
+    rebuilt.chain_discriminant = chain;
+    rebuilt.capture_permissions = true;
+    let mut n = inventory.accounts;
+    match requested {
+        Some(v) => {
+            if v.parent_height != 1
+                || v.parent_hash != network
+                || v.parent_result != result_hash
+                || v.definition != id
+                || v.max_scale != scale {
+                return None;
+            }
+            n = v.accounts;
+        }
+        None => {}
+    }
+    if n == 0 || n > 128 {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let key = match requested {
+            Some(book) => key_at(&book, i),
+            None => match genesis_assets::account(&inventory, i) {
+                Some(k) => k,
+                None => {
+                    return None;
+                }
+            },
+        };
+        let mut row: usize = 0;
+        while row < inventory.accounts && genesis_assets::account(&inventory, row) != Some(key)
+            decreases inventory.accounts - row
+        {
+            row += 1;
+        }
+        if row >= inventory.accounts {
+            return None;
+        }
+        let business = match genesis_assets::balance(&data, &inventory, selected, row) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let fees = match genesis_assets::balance(&data, &inventory, fee, row) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let present = business != quantity::zero();
+        match requested {
+            Some(book) => {
+                let expected = if present { Some(business) } else { None };
+                if selected_balance(&book, i) != expected {
+                    return None;
+                }
+            }
+            None => {}
+        }
+        let mut j: usize = 0;
+        while j < 32
+            decreases 32 - j
+        {
+            rebuilt.keys[i * 32 + j] = key[j];
+            j += 1;
+        }
+        store(&mut rebuilt.holdings, i, present, business);
+        store(&mut rebuilt.fee_holdings, i, fees != quantity::zero(), fees);
+        i += 1;
+    }
+    rebuilt.accounts = n;
+    Some(rebuilt)
 }

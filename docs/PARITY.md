@@ -97,6 +97,16 @@ The same store then processed the next three elected proposals. The whole Kura b
 
 Rust and Makoto produced byte-identical Sumeragi network frames for six votes and both corresponding certificates. The normal validator commands counted network votes, durably installed a network PrepareQC, and published the original Kura bytes using a network CommitQC. The comparison verifies message kind, truncated framing, duplicate voters and phase separation. [Consensus network frame comparison](../tools/round_wire/check.py)
 
+### Supply, custody and fallback rounds
+
+At five consecutive heights Makoto independently derived the same complete World, Sumeragi execution result and Kura bytes as Rust for ordinary Global mint and burn. H2 minted 40 to a different account. H4 removed an exhausted holding, H5 recreated it, and H6 retained the 153-unit fee after an overdrawn burn. A second five-height run used the fee currency for the business operation. It reproduced the H4 rollback when the successful business debit left too little for the fee and removed the payer’s holding at H6 when the two debits exhausted it exactly. Ten kernel-checked obligations cover atomic failure and ordinal advancement when appending each physical effect. [Reproducible supply comparison](../tools/check_separate_assets.py)
+
+Twelve further certified blocks tested account-specific grants, definition-wide grants, and an authority with neither grant. Both implementations returned the same typed mint and burn refusals, charged the same fees, and rejected a substituted permission set on restart.
+
+Four local Makoto seats advanced an idle H2 round into view one. The first two timed out independently. The other two joined on receipt of signed reports. Rust and Makoto both withheld the idle report at 7,199 ms and released it at 7,200 ms. The elected leader’s proposal, six votes, prepare and commit certificates and all 14,348 Kura bytes matched Rust. The authenticated session also restored the first quorum across disconnects and published the certified block before responding. [Idle deadline comparison](../tools/commit_recovery/check_idle_deadline.py) · [Session recovery comparison](../tools/consensus_relay/check_session.py)
+
+A signed contract using `SYSVAR_CONTRACT_SUBJECT` consumed 166 gas. Rust’s WSV host rejected it when funded with exactly 166 because the syscall reservation exceeded the charge. After Rust fix `c3b822ca70`, the WSV host, production CoreHost and Makoto all accepted 166 and rejected 165. The correction concerns the WSV host’s reservation. [Makoto IVM source](../libraries/ivm)
+
 ## Performance
 
 The target is a Makoto node that is faster than the Rust node on the same hardware. The method is in [AGENTS.md](../AGENTS.md#performance). All rows were measured on an Apple M4 Max with 16 cores. The host was heavily shared on 5 December 2026, so the load average is given, CPU medians are primary and elapsed times are not comparable between rows.

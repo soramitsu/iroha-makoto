@@ -136,6 +136,7 @@ pub fn proposal_view(data: &[u8], used: usize) -> Option<u64>;
 #[derive(Copy)]
 pub struct Origin {
     pub proposal: OpeningProposal,
+    pub proxy_tail: u32,
     pub leader: u32,
     pub set_a: u32,
 }
@@ -149,3 +150,22 @@ pub fn fresh_origin(
     previous: [u8; 32],
     origin: u64,
 ) -> Option<Origin>;
+
+/// Read a canonical current-instance stock range request.
+#[derive(Copy)]
+pub struct Requested {
+    pub height: u64,
+    pub count: u16,
+}
+pub fn requested(data: &[u8], used: usize, instance: &[u8; 32]) -> Option<Requested>;
+pub fn empty_response(instance: &[u8; 32], out: &mut [u8]) -> Option<usize>;
+/// Encode one committed block and its authenticated original availability as a stock SyncResponse.
+pub fn committed_response(
+    instance: &[u8; 32],
+    original: &[u8],
+    used: usize,
+    header: Span,
+    table: Span,
+    certificate: &qc_wire::Certificate,
+    out: &mut [u8],
+) -> Option<usize>;

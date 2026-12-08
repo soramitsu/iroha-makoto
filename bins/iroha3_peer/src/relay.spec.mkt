@@ -31,3 +31,24 @@ pub fn captured(
     instance: &[u8; 32],
     class_id: u8,
 ) -> Option<usize>;
+
+/// Accept signed round originals and sync requests delivered on the authenticated pinned observer channel.
+pub fn observer_round(
+    out: &mut [u8],
+    data: &[u8],
+    used: usize,
+    local: &[u8; 48],
+    remote: &[u8; 48],
+    instance: &[u8; 32],
+    class_id: u8,
+) -> Option<usize>;
+
+/// Address an authenticated SyncResponse back to the pinned direct observer service.
+pub fn serve(
+    out: &mut [u8],
+    local: &[u8; 48],
+    remote: &[u8; 48],
+    instance: &[u8; 32],
+    wire: &[u8],
+    used: usize,
+) -> Option<usize>;

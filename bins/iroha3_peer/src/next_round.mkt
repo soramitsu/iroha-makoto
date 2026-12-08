@@ -140,6 +140,37 @@ fn load_selected(
 {
     let message_name = b"proposal-message.nrt";
     let message_len = input(6, &message_name, &mut message);
+    let checked = load_supplied(
+        wanted,
+        message_len,
+        genesis,
+        &mut world,
+        &mut schedule,
+        &mut parameters,
+        &mut wire,
+        &mut state,
+        &mut preimage,
+        &mut app,
+        &mut message,
+        &mut stripe,
+    );
+    checked
+}
+
+pub fn load_supplied(
+    wanted: Option<u64>,
+    message_len: usize,
+    genesis: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    message: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Loaded> {
     let target = match sync_wire::proposal_height(&message, message_len) {
         Some(v) => v,
         None => {
@@ -300,7 +331,10 @@ pub fn begin_history(
     let s_name = b"consensus-schedule.bare";
     let s = input(2, &s_name, &mut schedule);
     let p_name = b"parameters.bare";
-    let p = input(2, &p_name, &mut parameters);
+    let mut p = input(2, &p_name, &mut parameters);
+    if p == 0 {
+        p = genesis_opening::parameters(root.network, &mut parameters, &mut scratch_bytes(8388608));
+    }
     let initial = match ordinary_topology::initial(
         root.instance,
         root.network,

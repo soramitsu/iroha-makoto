@@ -323,6 +323,12 @@ struct Previous {
     leader: u32,
 }
 
+#[derive(Copy)]
+struct SessionCommit {
+    certificate: qc_wire::Certificate,
+    writer: round_store::Writer,
+}
+
 enum Purpose {
     Assemble,
     Author,
@@ -345,6 +351,8 @@ fn execute(
     membership_pin: [u8; 32],
     round: Option<checkpoint::Root>,
     purpose: Purpose,
+    session_commit: Option<SessionCommit>,
+    received_len: usize,
     owner: &mut Option<VerifiedRound>,
     draft_output: &mut Option<VerifiedCandidate>,
     original_body: &mut [u8],
@@ -363,6 +371,7 @@ fn execute(
     fee_definition: &mut [u8],
     parameters: &mut [u8],
     keys: &mut [u8],
+    creation_bits: &mut [u8],
 ) -> u8
     uses io
 {
@@ -437,18 +446,45 @@ fn execute(
         expected_hash = source.parent.iroha_block_hash;
         draft = Some(source);
     } else if fresh_successor {
-        let loaded = next_round::load(
-            parent_root,
-            &mut world,
-            &mut next_schedule,
-            &mut parameters,
-            &mut parent_wire,
-            &mut bank,
-            &mut executed_wire,
-            &mut proposal,
-            &mut message,
-            &mut successor,
-        );
+        let loaded = if received_len > 0 {
+            let copied = execution_state::copy(
+                &original_body,
+                payload::Span { start: 0, end: received_len },
+                &mut message,
+            );
+            if copied != received_len {
+                return 19;
+            }
+            let checked = next_round::load_supplied(
+                None,
+                copied,
+                parent_root,
+                &mut world,
+                &mut next_schedule,
+                &mut parameters,
+                &mut parent_wire,
+                &mut bank,
+                &mut executed_wire,
+                &mut proposal,
+                &mut message,
+                &mut successor,
+            );
+            checked
+        } else {
+            let checked = next_round::load(
+                parent_root,
+                &mut world,
+                &mut next_schedule,
+                &mut parameters,
+                &mut parent_wire,
+                &mut bank,
+                &mut executed_wire,
+                &mut proposal,
+                &mut message,
+                &mut successor,
+            );
+            checked
+        };
         let previous = match loaded {
             Some(v) => v,
             None => {
@@ -498,27 +534,91 @@ fn execute(
             }
         }
     }
-    let size = original(Part::Holdings, cached, &bank, &mut executed_wire);
-    if size == 0 {
-        return 12;
+    let world_size = original(Part::World, cached, &bank, &mut world);
+    let mut cold: Option<genesis_opening::Opening> = None;
+    if phase == Phase::Block && height == 2 && !resuming {
+        match round {
+            Some(anchor) => {
+                let name = b"parent.wire";
+                let size = input(&name, &mut parent_wire);
+                let source_size = match draft {
+                    Some(source) => {
+                        let saved = execution_state::copy(
+                            &original_body,
+                            payload::Span { start: 0, end: source.used },
+                            &mut proposal,
+                        );
+                        saved
+                    }
+                    None => {
+                        let body = b"block.nrt";
+                        let saved = input(&body, &mut proposal);
+                        saved
+                    }
+                };
+                if size == 0 || source_size == 0 {
+                    return 12;
+                }
+                cold = genesis_opening::derive(
+                    &parent_wire,
+                    size,
+                    network,
+                    anchor.tip.result_hash,
+                    &world,
+                    world_size,
+                    parent_root,
+                    &proposal,
+                    source_size,
+                    &mut definition,
+                    &mut fee_definition,
+                    &mut parameters,
+                    &mut executed_wire,
+                );
+                match cold {
+                    Some(v) => {}
+                    None => {
+                        return 19;
+                    }
+                }
+            }
+            None => {}
+        }
     }
-    let decoded = if resuming {
-        transfer_effects::decode_holdings(&executed_wire, size, height - 1)
-    } else {
-        transfer_effects::opening(&executed_wire, size)
-    };
-    let mut ledger = match decoded {
-        Some(v) => v,
+    let mut definition_size: usize = 0;
+    let mut parameters_size: usize = 0;
+    let mut fee_size: usize = 0;
+    let mut ledger = match cold {
+        Some(v) => {
+            definition_size = v.definition;
+            parameters_size = v.parameters;
+            fee_size = v.fee;
+            v.ledger
+        }
         None => {
-            return 19;
+            let size = original(Part::Holdings, cached, &bank, &mut executed_wire);
+            if size == 0 {
+                return 12;
+            }
+            let decoded = if resuming {
+                transfer_effects::decode_holdings(&executed_wire, size, height - 1)
+            } else {
+                transfer_effects::opening(&executed_wire, size)
+            };
+            let original_ledger = match decoded {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            definition_size = original(Part::Definition, cached, &bank, &mut definition);
+            parameters_size = original(Part::Parameters, cached, &bank, &mut parameters);
+            fee_size = original(Part::FeeDefinition, cached, &bank, &mut fee_definition);
+            original_ledger
         }
     };
     if ledger.parent_height != height - 1 {
         return 19;
     }
-    let definition_size = original(Part::Definition, cached, &bank, &mut definition);
-    let parameters_size = original(Part::Parameters, cached, &bank, &mut parameters);
-    let fee_size = original(Part::FeeDefinition, cached, &bank, &mut fee_definition);
     if definition_size == 0 || parameters_size == 0 || fee_size == 0 {
         return 12;
     }
@@ -532,7 +632,7 @@ fn execute(
     if !asset_bound || !schedule_bound || !fee_bound {
         return 19;
     }
-    if !resuming {
+    if !resuming && cold == None {
         let holdings_file = b"fee-holdings.json";
         let holdings = input(&holdings_file, &mut proposal);
         if holdings == 0 {
@@ -543,8 +643,22 @@ fn execute(
             return 19;
         }
     }
-    let keys_size = original(Part::Keys, cached, &bank, &mut keys);
-    let world_size = original(Part::World, cached, &bank, &mut world);
+    let keys_size: usize = match cold {
+        Some(v) => {
+            let computed = genesis_opening::keys(&mut keys, &mut executed_wire);
+            match computed {
+                Some(n) => n,
+                None => {
+                    return 19;
+                }
+            }
+        }
+        None => {
+            let n = original(Part::Keys, cached, &bank, &mut keys);
+            n
+        }
+    };
+
     if keys_size == 0 || world_size == 0 {
         return 12;
     }
@@ -606,7 +720,20 @@ fn execute(
                             }
                             let ss = original(Part::Schedule, cached, &bank, &mut next_schedule);
                             let name = b"proposal-message.nrt";
-                            let ms = input(&name, &mut message);
+                            let ms = if received_len > 0 {
+                                let copied = execution_state::copy(
+                                    &original_body,
+                                    payload::Span { start: 0, end: received_len },
+                                    &mut message,
+                                );
+                                if copied != received_len {
+                                    return 19;
+                                }
+                                copied
+                            } else {
+                                let n = input(&name, &mut message);
+                                n
+                            };
                             if ss == 0 || ms == 0 {
                                 return 12;
                             }
@@ -721,13 +848,22 @@ fn execute(
                 Purpose::Finalize => Evidence::Certified,
                 _ => Evidence::Fresh,
             };
-            let clock = execution_clock::admit(
-                &opened,
-                identity.creation_time_ms,
-                fresh_successor,
-                evidence,
-                &mut expected_result,
-            );
+            let clock = match session_commit {
+                Some(c) => {
+                    expected_result = execution_clock::certified_result(&opened, &c.certificate);
+                    if expected_result == None { 19u8 } else { 0u8 }
+                }
+                None => {
+                    let status = execution_clock::admit(
+                        &opened,
+                        identity.creation_time_ms,
+                        fresh_successor,
+                        evidence,
+                        &mut expected_result,
+                    );
+                    status
+                }
+            };
             if clock != 0 {
                 return clock;
             }
@@ -744,7 +880,13 @@ fn execute(
         if amx_size == 0 {
             return 12;
         }
-        let selected = incarnation(cached, &bank, false);
+        let selected = match cold {
+            Some(v) => Some(v.asset_inc),
+            None => {
+                let found = incarnation(cached, &bank, false);
+                found
+            }
+        };
         asset_inc = match selected {
             Some(v) => v,
             None => {
@@ -753,7 +895,13 @@ fn execute(
         };
         fee_inc = asset_inc;
         if ledger.definition != ledger.fees.asset {
-            let fees = incarnation(cached, &bank, true);
+            let fees = match cold {
+                Some(v) => Some(v.fee_inc),
+                None => {
+                    let found = incarnation(cached, &bank, true);
+                    found
+                }
+            };
             fee_inc = match fees {
                 Some(v) => v,
                 None => {
@@ -814,7 +962,7 @@ fn execute(
     let mut after = [0u8; 24864];
     let mut outcomes = [0u8; 4096];
     let mut kinds = [0u8; 4096];
-    let mut created = [0u8; 4096];
+    let mut groups = transfer_transcripts::empty();
     let derivation = ledger_writes::derive(
         &opening,
         &proposal,
@@ -828,8 +976,9 @@ fn execute(
         &mut after,
         &mut outcomes,
         &mut kinds,
-        &mut created,
+        &mut creation_bits,
         &mut capture,
+        &mut groups,
         &mut successor,
         &mut ledger,
     );
@@ -1043,7 +1192,8 @@ fn execute(
             fee_size,
             ledger.fees,
             &outcomes,
-            &created,
+            &creation_bits,
+            true,
             executed.transactions,
             previous_ms,
             identity.creation_time_ms,
@@ -1074,6 +1224,7 @@ fn execute(
         // The parent carrier has been authenticated and consumed. Reuse its
         // workspace for the original sorted map passed to executed-block encoding.
         let packed = transfer_transcripts::pack(
+            &groups,
             &successor,
             executed.transactions,
             &mut parent_wire,
@@ -1294,7 +1445,17 @@ fn execute(
                 };
                 let mut cert = [0u8; 512];
                 let qc_arg = if fresh_successor { 7usize } else { 5usize };
-                let loaded = evidence_io::file_arg(qc_arg, 0, &mut cert);
+                let loaded = match session_commit {
+                    Some(c) => {
+                        let mut framed = [0u8; 512];
+                        let encoded = qc_wire::encode_frame(&c.certificate, &mut framed);
+                        match encoded {
+                            Some(n) => sync_wire::control(&framed, n, &mut cert),
+                            None => None,
+                        }
+                    },
+                    None => evidence_io::file_arg(qc_arg, 0, &mut cert),
+                };
                 let qc_size = match loaded {
                     Some(v) => v,
                     None => {
@@ -1320,18 +1481,36 @@ fn execute(
                         return 19;
                     }
                 };
-                let saved = round_store::publish(
-                    qc_arg + 1,
-                    height,
-                    result_hash,
-                    &bank,
-                    state_size,
-                    &successor,
-                    certified_size,
-                    &message,
-                    if opened.core.origin_view == 0 { 0usize } else { opened.message_len },
-                );
-                saved
+                match session_commit {
+                    Some(c) => {
+                        let saved = round_store::publish_locked(
+                            &c.writer,
+                            height,
+                            result_hash,
+                            &bank,
+                            state_size,
+                            &successor,
+                            certified_size,
+                            &message,
+                            if opened.core.origin_view == 0 { 0usize } else { opened.message_len },
+                        );
+                        saved
+                    },
+                    None => {
+                        let saved = round_store::publish(
+                            qc_arg + 1,
+                            height,
+                            result_hash,
+                            &bank,
+                            state_size,
+                            &successor,
+                            certified_size,
+                            &message,
+                            if opened.core.origin_view == 0 { 0usize } else { opened.message_len },
+                        );
+                        saved
+                    },
+                }
             } else {
                 let name = b"ordinary-state.nrt";
                 let saved = evidence_io::publish_named(7, &name, &bank, state_size);
@@ -1448,6 +1627,8 @@ fn execute(
         };
         let execution = VerifiedExecution {
             message_digest: raw_digest(&message, authorized.message_len),
+            manifest_header: authorized.original,
+            manifest_table: authorized.table,
             timeout: timeout,
             timeout_len: timeout_len,
             parent_leader: parent_leader,
@@ -1461,12 +1642,16 @@ fn execute(
             result_digest: result_hash,
             body: body,
             eligible: authorized.authority.eligible_mask,
+            proxy_tail: authorized.proxy_tail,
             leader: authorized.core.proposer,
             proposal_signature: authorized.signature,
             creation_time_ms: identity.creation_time_ms,
             drift_ms: authorized.authority.drift_ms,
         };
         owner = Some(VerifiedRound { execution: execution, roster: authorized.authority.admitted });
+        return 0;
+    }
+    if session_commit != None {
         return 0;
     }
     let mut i: usize = 0;
@@ -1599,6 +1784,8 @@ pub fn run(height: u64, phase: Phase) -> u8 {
         pin,
         None,
         Purpose::Report,
+        None,
+        0,
         &mut owner,
         &mut no_draft,
         &mut empty,
@@ -1676,7 +1863,7 @@ pub fn verify_author(
     draft = None;
     let mut no_vote: Option<VerifiedRound> = None;
     let purpose = if assemble { Purpose::Assemble } else { Purpose::Author };
-    open_worker(purpose, false, &mut no_vote, &mut draft, &mut original_body)
+    open_worker(purpose, None, 0, false, &mut no_vote, &mut draft, &mut original_body)
 }
 
 fn open_round(purpose: Purpose, following: bool, owner: &mut Option<VerifiedRound>) -> u8
@@ -1684,11 +1871,71 @@ fn open_round(purpose: Purpose, following: bool, owner: &mut Option<VerifiedRoun
 {
     let mut no_draft: Option<VerifiedCandidate> = None;
     let mut empty = [0u8; 1];
-    open_worker(purpose, following, &mut owner, &mut no_draft, &mut empty)
+    open_worker(purpose, None, 0, following, &mut owner, &mut no_draft, &mut empty)
+}
+
+pub fn publish_session(
+    following: bool,
+    cert: &qc_wire::Certificate,
+    writer: &round_store::Writer,
+) -> u8 {
+    let custody = SessionCommit { certificate: cert, writer: writer };
+    let mut no_round: Option<VerifiedRound> = None;
+    let mut no_draft: Option<VerifiedCandidate> = None;
+    let mut empty = [0u8; 1];
+    open_worker(
+        Purpose::Finalize,
+        Some(custody),
+        0,
+        following,
+        &mut no_round,
+        &mut no_draft,
+        &mut empty,
+    )
+}
+
+pub fn verify_received(
+    following: bool,
+    message: &mut [u8],
+    used: usize,
+    owner: &mut Option<VerifiedRound>,
+) -> u8 {
+    owner = None;
+    if used == 0 || used > message.len() {
+        return 19;
+    }
+    let mut no_draft: Option<VerifiedCandidate> = None;
+    open_worker(Purpose::Authorize, None, used, following, &mut owner, &mut no_draft, &mut message)
+}
+
+pub fn publish_received(
+    following: bool,
+    cert: &qc_wire::Certificate,
+    writer: &round_store::Writer,
+    message: &mut [u8],
+    used: usize,
+) -> u8 {
+    if used == 0 || used > message.len() {
+        return 19;
+    }
+    let custody = SessionCommit { certificate: cert, writer: writer };
+    let mut no_round: Option<VerifiedRound> = None;
+    let mut no_draft: Option<VerifiedCandidate> = None;
+    open_worker(
+        Purpose::Finalize,
+        Some(custody),
+        used,
+        following,
+        &mut no_round,
+        &mut no_draft,
+        &mut message,
+    )
 }
 
 fn open_worker(
     purpose: Purpose,
+    session_commit: Option<SessionCommit>,
+    received_len: usize,
     following: bool,
     owner: &mut Option<VerifiedRound>,
     draft: &mut Option<VerifiedCandidate>,
@@ -1730,6 +1977,8 @@ fn open_worker(
         [0u8; 32],
         Some(anchor),
         purpose,
+        session_commit,
+        received_len,
         &mut owner,
         &mut draft,
         &mut original_body,
@@ -1747,6 +1996,8 @@ fn dispatch(
     pin: [u8; 32],
     round: Option<checkpoint::Root>,
     purpose: Purpose,
+    session_commit: Option<SessionCommit>,
+    received_len: usize,
     owner: &mut Option<VerifiedRound>,
     draft: &mut Option<VerifiedCandidate>,
     original_body: &mut [u8],
@@ -1764,6 +2015,8 @@ fn dispatch(
         pin,
         round,
         purpose,
+        session_commit,
+        received_len,
         &mut owner,
         &mut draft,
         &mut original_body,
@@ -1782,8 +2035,13 @@ fn dispatch(
         &mut scratch_bytes(1048576),
         &mut scratch_bytes(1048576),
         &mut scratch_bytes(1048576),
+        &mut scratch_bytes(2097152),
     );
     status
+}
+
+pub fn proxy_tail(owner: &VerifiedExecution) -> u32 {
+    owner.proxy_tail
 }
 
 pub fn verified_view(owner: &VerifiedExecution) -> u64 {
@@ -1918,4 +2176,11 @@ pub fn candidate_result(candidate: &VerifiedCandidate) -> [u8; 32] {
 
 pub fn original_message(owner: &VerifiedExecution, data: &[u8], size: usize) -> bool {
     size > 0 && size <= data.len() && raw_digest(&data, size) == owner.message_digest
+}
+
+pub fn manifest(owner: &VerifiedExecution, data: &[u8], used: usize) -> Option<ManifestSpans> {
+    if !original_message(&owner, &data, used) {
+        return None;
+    }
+    Some(ManifestSpans { header: owner.manifest_header, table: owner.manifest_table })
 }

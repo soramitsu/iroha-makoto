@@ -23,6 +23,7 @@ iroha_core_zk = { path = "../../libraries/iroha_core_zk" }
 iroha_core = { path = "../../libraries/iroha_core" }
 iroha_data_model = { path = "../../libraries/iroha_data_model" }
 iroha_genesis = { path = "../../libraries/iroha_genesis" }
+blake3 = { path = "../../libraries/blake3" }
 iroha_p2p = { path = "../../libraries/iroha_p2p" }
 iroha_observer_store = { path = "../../libraries/iroha_observer_store" }
 blake2 = { path = "../../libraries/blake2" }

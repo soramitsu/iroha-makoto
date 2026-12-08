@@ -13,9 +13,19 @@ from check_instruction_world import require_refusal
 from tamper_replay import Block, compact, reframe
 
 
-def check(peer, fixtures, work):
+def check(peer, fixtures, work, supply, shared=False, grants=False, batches=False, mixed=False):
+    names = (("mint-receiver", "burn-payer", "close-payer", "reopen-payer", "reject-burn")
+             if supply else ("transfer", "reject-and-transfer", "fee-only"))
+    if shared:
+        names = ("mint-receiver", "burn-payer", "rollback-burn", "mint-payer", "settle-payer")
+    if grants:
+        names = ("mint-receiver", "mint-payer", "burn-receiver", "burn-payer")
+    if batches:
+        names = ("mint-burn-recreate", "rollback-after-credit", "two-originals")
+    if mixed:
+        names = ("ordered-transfers", "rollback-transfers", "two-transfer-sets")
     genesis, checkpoint = work / "genesis", work / "checkpoint.json"
-    first, _ = bootstrap(fixtures / "transfer", genesis, checkpoint)
+    first, _ = bootstrap(fixtures / names[0], genesis, checkpoint)
     archive = work / "committed"
     archive.mkdir()
     anchor = (genesis, checkpoint, first["opening_root"])
@@ -24,7 +34,7 @@ def check(peer, fixtures, work):
         return subprocess.run([peer, *args], env={**os.environ, "PATH": ""}, cwd=work,
                               timeout=300, capture_output=True, text=True)
 
-    for height, name in enumerate(("transfer", "reject-and-transfer", "fee-only"), 2):
+    for height, name in enumerate(names, 2):
         case = fixtures / name
         expected = json.loads((case / "manifest.json").read_bytes())
         wire = (case / f"{height}.wire").read_bytes()
@@ -35,7 +45,7 @@ def check(peer, fixtures, work):
         shutil.copyfile(case / "fresh-proposal/payload.nrt", app / "block.nrt")
         shutil.copyfile(case / "fresh-proposal/message.nrt", app / "proposal-message.nrt")
 
-        if height == 2:
+        if height == 2 and not shared:
             for fee, business in (("fee-definition.bare", "definition.bare"),
                                   ("fee-asset-incarnation.bare", "asset-incarnation.bare")):
                 fee_file = genesis / fee
@@ -51,11 +61,26 @@ def check(peer, fixtures, work):
             shutil.copytree(archive, corrupted)
             parent = next(corrupted.glob("*.state"))
             parts = list(bank_fields(parent))
-            assert parts[14] != parts[15]
-            parts[15] = parts[14]
+            if shared:
+                assert parts[14] == parts[15]
+                parts[15] = bytes([parts[15][0] ^ 1]) + parts[15][1:]
+            else:
+                assert parts[14] != parts[15]
+                parts[15] = parts[14]
             parent.write_bytes(reframe(parent.read_bytes(), compact(*parts)))
             require_refusal(run("draft-round", *anchor, corrupted, app, draft), "substituted retained fee incarnation")
             assert not list(draft.iterdir())
+            if grants:
+                original = next(archive.glob("*.state"))
+                parts = list(bank_fields(original))
+                book = bytearray(parts[3])
+                marker = b"CanMintAsset" if b"CanMintAsset" in book else b"CanReadCertifiedOriginals"
+                at = book.index(marker)
+                book[at] ^= 1
+                parts[3] = bytes(book)
+                parent.write_bytes(reframe(original.read_bytes(), compact(*parts)))
+                require_refusal(run("draft-round", *anchor, corrupted, app, draft), "altered direct grant")
+                assert not list(draft.iterdir())
 
         qualified = run("draft-round", *anchor, archive, app, draft)
         assert qualified.returncode == 0, (height, qualified.returncode, qualified.stderr)
@@ -71,7 +96,8 @@ def check(peer, fixtures, work):
         state = bank_fields(archive / (expected["result"] + ".state"))
         assert state[9] == (case / "closing.nrt").read_bytes()
         assert b"\x20" + state[14] == (case / "asset-incarnation.bare").read_bytes()
-        assert b"\x20" + state[15] == (case / "fee-asset-incarnation.bare").read_bytes()
+        fee_inc = "asset-incarnation.bare" if shared else "fee-asset-incarnation.bare"
+        assert b"\x20" + state[15] == (case / fee_inc).read_bytes()
         print(f"H{height} {name}: complete World, R {expected['result']} and {len(wire)} Kura bytes agree.", flush=True)
 
 
@@ -79,6 +105,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--peer", type=Path, required=True)
     parser.add_argument("--fixtures", type=Path, required=True)
+    parser.add_argument("--supply", action="store_true", help="Compare ordinary mint and burn blocks")
+    parser.add_argument("--shared", action="store_true", help="Use the fee currency for mint and burn")
+    parser.add_argument("--grants", action="store_true", help="Compare direct supply authorization")
+    parser.add_argument("--batches", action="store_true", help="Compare ordered supply batches and rollback")
+    parser.add_argument("--mixed", action="store_true", help="Compare interleaved transfer, mint and burn")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="separate-assets-") as tmp:
-        check(args.peer.resolve(), args.fixtures.resolve(), Path(tmp))
+        check(args.peer.resolve(), args.fixtures.resolve(), Path(tmp), args.supply, args.shared, args.grants, args.batches, args.mixed)

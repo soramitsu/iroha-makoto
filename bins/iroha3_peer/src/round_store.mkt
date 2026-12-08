@@ -28,6 +28,35 @@ pub fn read_state(dir_arg: usize, execution: [u8; 32], out: &mut [u8]) -> Option
     read
 }
 
+pub fn open_writer(dir_arg: usize) -> Option<Writer> {
+    let mut path = [0u8; 1024];
+    let n = os_arg(dir_arg, &mut path);
+    if n <= 0 {
+        return None;
+    }
+    let directory = os_open(&path, n as usize, 2);
+    if directory < 0 {
+        return None;
+    }
+    let lock_name = b".evidence.lock";
+    let lock_path = evidence_io::named_input(dir_arg, 0, &lock_name, &mut path);
+    let lock = match lock_path {
+        Some(v) => os_open(&path, v, 3),
+        None => -1,
+    };
+    if lock < 0 {
+        let closed = os_close(directory);
+        return None;
+    }
+    Some(Writer { argument: dir_arg, directory: directory, lock: lock })
+}
+
+pub fn close_writer(writer: &Writer) -> bool {
+    let unlocked = os_close(writer.lock);
+    let closed = os_close(writer.directory);
+    unlocked == 0 && closed == 0
+}
+
 pub fn publish(
     dir_arg: usize,
     height: u64,
@@ -39,72 +68,84 @@ pub fn publish(
     message: &[u8],
     message_len: usize,
 ) -> bool {
-    let mut path = [0u8; 1024];
-    let n = os_arg(dir_arg, &mut path);
-    if height == 0 || n <= 0 {
-        return false;
-    }
-    let directory = os_open(&path, n as usize, 2);
-    if directory < 0 {
-        return false;
-    }
-    let lock_name = b".evidence.lock";
-    let lock_path = evidence_io::named_input(dir_arg, 0, &lock_name, &mut path);
-    let lock = match lock_path {
-        Some(v) => os_open(&path, v, 3),
-        None => -1,
-    };
-    let mut published = false;
-    if lock >= 0 {
-        let suffix = state_name(execution);
-        let dst = evidence_io::named_input(dir_arg, 0, &suffix, &mut path);
-        let state_saved = match dst {
-            Some(v) => {
-                let saved = evidence_io::immutable(dir_arg, directory, &path, v, &state, state_len);
-                saved
-            }
-            None => false,
-        };
-        let proposal_saved = if state_saved && message_len > 0 {
-            let suffix = b".proposal.nrt";
-            let dst = evidence_io::named_input(dir_arg, height, &suffix, &mut path);
-            match dst {
-                Some(v) => {
-                    let saved = evidence_io::immutable(
-                        dir_arg,
-                        directory,
-                        &path,
-                        v,
-                        &message,
-                        message_len,
-                    );
-                    saved
-                },
-                None => false,
-            }
-        } else {
-            state_saved
-        };
-        if proposal_saved {
-            let wire_suffix = b".wire";
-            let marker = evidence_io::named_input(dir_arg, height, &wire_suffix, &mut path);
-            match marker {
-                Some(v) => {
-                    published = evidence_io::immutable(
-                        dir_arg,
-                        directory,
-                        &path,
-                        v,
-                        &wire,
-                        wire_len,
-                    );
-                }
-                None => {}
-            }
+    let opened = open_writer(dir_arg);
+    let writer = match opened {
+        Some(v) => v,
+        None => {
+            return false;
         }
-        let closed = os_close(lock);
-        published = published && closed == 0;
+    };
+    let saved = publish_locked(
+        &writer,
+        height,
+        execution,
+        &state,
+        state_len,
+        &wire,
+        wire_len,
+        &message,
+        message_len,
+    );
+    let closed = close_writer(&writer);
+    saved && closed
+}
+
+pub fn publish_locked(
+    writer: &Writer,
+    height: u64,
+    execution: [u8; 32],
+    state: &[u8],
+    state_len: usize,
+    wire: &[u8],
+    wire_len: usize,
+    message: &[u8],
+    message_len: usize,
+) -> bool {
+    if height == 0 {
+        return false;
     }
-    let closed = os_close(directory);
-    published && closed == 0
+    let dir_arg = writer.argument;
+    let directory = writer.directory;
+    let mut path = [0u8; 1024];
+    let mut published = false;
+    let suffix = state_name(execution);
+    let dst = evidence_io::named_input(dir_arg, 0, &suffix, &mut path);
+    let state_saved = match dst {
+        Some(v) => {
+            let saved = evidence_io::immutable(dir_arg, directory, &path, v, &state, state_len);
+            saved
+        }
+        None => false,
+    };
+    let proposal_saved = if state_saved && message_len > 0 {
+        let suffix = b".proposal.nrt";
+        let dst = evidence_io::named_input(dir_arg, height, &suffix, &mut path);
+        match dst {
+            Some(v) => {
+                let saved = evidence_io::immutable(
+                    dir_arg,
+                    directory,
+                    &path,
+                    v,
+                    &message,
+                    message_len,
+                );
+                saved
+            },
+            None => false,
+        }
+    } else {
+        state_saved
+    };
+    if proposal_saved {
+        let wire_suffix = b".wire";
+        let marker = evidence_io::named_input(dir_arg, height, &wire_suffix, &mut path);
+        match marker {
+            Some(v) => {
+                published = evidence_io::immutable(dir_arg, directory, &path, v, &wire, wire_len);
+            }
+            None => {}
+        }
+    }
+    published
 }

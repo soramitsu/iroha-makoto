@@ -5,3 +5,7 @@
 /// Emit the locally formed canonical WireMessage::Qc on the same stream.
 pub fn run(following: bool) -> u8
     uses io;
+
+/// Dispatch consecutive original proposals, individual votes and QCs, recovering verified prior intake from local custody.
+pub fn session(following: bool) -> u8
+    uses io;

@@ -113,6 +113,7 @@ pub fn present(
         return None;
     }
     Some(Opening {
+        proxy_tail: elected.proxy_tail,
         message_len: message_len,
         timeout: original.timeout,
         original: original.original,

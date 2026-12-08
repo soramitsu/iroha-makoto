@@ -1,0 +1,275 @@
+use payload::Span;
+// Absence permits independent reconstruction. A present, unreadable original is a refusal.
+fn hint(name: &[u8], out: &mut [u8]) -> Option<usize>
+    uses io
+{
+    let mut path = [0u8; 1024];
+    let named = evidence_io::named_input(2, 0, &name, &mut path);
+    let length = match named {
+        Some(v) => v,
+        None => {
+            return Some(usize::MAX);
+        }
+    };
+    let fd = os_open(&path, length, 0);
+    if fd == -2 {
+        return None;
+    }
+    if fd < 0 {
+        return Some(usize::MAX);
+    }
+    let read = evidence_io::read_file(fd, &mut out);
+    let closed = os_close(fd);
+    if closed != 0 {
+        return Some(usize::MAX);
+    }
+    match read {
+        Some(v) => Some(v),
+        None => Some(usize::MAX),
+    }
+}
+fn supplied(name: &[u8], value: &[u8], used: usize, scratch: &mut [u8]) -> bool
+    uses io
+{
+    let file = hint(&name, &mut scratch);
+    match file {
+        Some(n) => n == used
+            && round_block::same_bytes(
+                &scratch,
+                Span { start: 0, end: n },
+                &value,
+                Span { start: 0, end: used },
+            ),
+        None => true,
+    }
+}
+fn supplied_inc(name: &[u8], hash: [u8; 32], scratch: &mut [u8]) -> bool
+    uses io
+{
+    let mut v = [0u8; 33];
+    v[0] = 32;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        v[1 + i] = hash[i];
+        i += 1;
+    }
+    let ok = supplied(&name, &v, 33, &mut scratch);
+    ok
+}
+pub fn derive(
+    genesis: &[u8],
+    used: usize,
+    network: [u8; 32],
+    parent_result: [u8; 32],
+    world: &[u8],
+    world_size: usize,
+    root: [u8; 32],
+    proposal: &[u8],
+    proposal_size: usize,
+    definition: &mut [u8],
+    fee_definition: &mut [u8],
+    parameters: &mut [u8],
+    scratch: &mut [u8],
+) -> Option<Opening> {
+    let program = match genesis_program::open(&genesis, used, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let rebuilt = genesis_parameters::derive(&genesis, used, &program, &mut parameters);
+    let params = match rebuilt {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut claim = [0u8; 96];
+    let schedule = root_fee_policy::claim(&parameters, params, &mut claim, 0);
+    let policy = match schedule {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let inventory = match genesis_assets::replay(&genesis, &program) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !genesis_world::ledger(&genesis, &inventory, network, &world, world_size, root) {
+        return None;
+    }
+    let name = b"opening.json";
+    let input = hint(&name, &mut scratch);
+    let mut requested: Option<transfer_effects::Ledger> = None;
+    match input {
+        Some(n) => {
+            requested = transfer_effects::opening(&scratch, n);
+            if requested == None {
+                return None;
+            }
+        }
+        None => {}
+    }
+    let asset = match requested {
+        Some(v) => v.definition,
+        None => match genesis_assets::selected(&proposal, proposal_size, network, policy.asset) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        },
+    };
+    let selected = match genesis_assets::index(&inventory, asset) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fee = match genesis_assets::index(&inventory, policy.asset) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let wrote = genesis_assets::definition(&genesis, &inventory, selected, &mut definition);
+    let ds = match wrote {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let wrote_fee = genesis_assets::definition(&genesis, &inventory, fee, &mut fee_definition);
+    let fs = match wrote_fee {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fields = match asset_rows::definition_fields(&definition, ds, asset) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let chain = match root_fee_policy::account_context(&parameters, params) {
+        Some(v) => v as u32,
+        None => {
+            return None;
+        }
+    };
+    let admission = transfer_effects::cold(
+        &genesis,
+        &inventory,
+        selected,
+        fee,
+        fields.scale,
+        network,
+        parent_result,
+        requested,
+        chain,
+    );
+    let ledger = match admission {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let definitions = b"definition.bare";
+    let fees = b"fee-definition.bare";
+    let policy_file = b"parameters.bare";
+    let selected_ok = supplied(&definitions, &definition, ds, &mut scratch);
+    let fee_ok = supplied(&fees, &fee_definition, fs, &mut scratch);
+    let parameters_ok = supplied(&policy_file, &parameters, params, &mut scratch);
+    if !selected_ok || !fee_ok || !parameters_ok {
+        return None;
+    }
+    let holdings_name = b"fee-holdings.json";
+    let provided = hint(&holdings_name, &mut scratch);
+    match provided {
+        Some(n) => {
+            let mut hints = ledger;
+            let valid = transfer_effects::bind_fee_holdings(&mut hints, &scratch, n);
+            if !valid {
+                return None;
+            }
+            let mut i: usize = 0;
+            while i < ledger.accounts
+                decreases ledger.accounts - i
+            {
+                if transfer_effects::fee_balance(&ledger, i)
+                    != transfer_effects::fee_balance(&hints, i) {
+                    return None;
+                }
+                i += 1;
+            }
+        }
+        None => {}
+    }
+    let asset_inc = match genesis_assets::incarnation(&genesis, &inventory, selected, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fee_inc = match genesis_assets::incarnation(&genesis, &inventory, fee, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let selection = b"asset-incarnation.bare";
+    let fee_selection = b"fee-asset-incarnation.bare";
+    let selected_inc = supplied_inc(&selection, asset_inc, &mut scratch);
+    let fee_inc_ok = supplied_inc(&fee_selection, fee_inc, &mut scratch);
+    if !selected_inc || !fee_inc_ok {
+        return None;
+    }
+    Some(Opening {
+        ledger: ledger,
+        definition: ds,
+        fee: fs,
+        parameters: params,
+        asset_inc: asset_inc,
+        fee_inc: fee_inc,
+    })
+}
+
+pub fn parameters(network: [u8; 32], out: &mut [u8], original: &mut [u8]) -> usize {
+    let name = b"parent.wire";
+    let input = evidence_io::read_named(2, 0, &name, &mut original);
+    let n = match input {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    let program = match genesis_program::open(&original, n, network) {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    let wrote = genesis_parameters::derive(&original, n, &program, &mut out);
+    match wrote {
+        Some(v) => v,
+        None => 0,
+    }
+}
+
+pub fn keys(out: &mut [u8], scratch: &mut [u8]) -> Option<usize> {
+    let encoded = genesis_contracts::keys(&mut out);
+    let n = match encoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let path = b"contract-keys.bare";
+    let matches = supplied(&path, &out, n, &mut scratch);
+    if matches { Some(n) } else { None }
+}

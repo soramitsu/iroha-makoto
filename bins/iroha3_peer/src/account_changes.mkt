@@ -1,3 +1,4 @@
+use asset_amount_isi::Kind;
 use compact_record::reader;
 use compact_record::field;
 use compact_record::done;
@@ -8,6 +9,7 @@ pub fn empty() -> Overlay {
         values: account_originals::empty(),
         removed: ordinary_events::no_removals(),
         checked: [false; 128],
+        supply_signers: [false; 128],
         chain: 0,
         count: 0,
         keys: [0u8; 4096],
@@ -111,6 +113,44 @@ fn contains(data: &[u8], used: usize, name: &[u8]) -> bool {
     }
     false
 }
+fn direct_context(
+    staged: &mut Overlay,
+    governed_context: &mut bool,
+    parameters: &[u8],
+    params: usize,
+    chain: u32,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    signer: [u8; 32],
+) -> bool {
+    if !governed_context {
+        let decoded = root_fee_policy::account_context(&parameters, params);
+        let native = match decoded {
+            Some(v) => v as u32,
+            None => {
+                return false;
+            }
+        };
+        if chain < 65536 && chain != native {
+            return false;
+        }
+        staged.chain = native;
+        governed_context = true;
+    }
+    let empty_roles = b"world.roles";
+    let assigned = b"world.account_roles";
+    let mut roles = [0u8; 192];
+    let k = world_snapshot::table_count(&mut roles, 0, &empty_roles, 0);
+    let a = world_snapshot::table_count(&mut roles, 1, &assigned, 0);
+    if !k
+        || !a
+        || !world_snapshot::verify(&world, size, asset_rows::baseline_schema(), root, &roles, 2)
+        || !account_authority::matches(&world, size, root, &staged.before_values, signer) {
+        return false;
+    }
+    true
+}
 pub fn prepare(
     proposal: &[u8],
     used: usize,
@@ -122,6 +162,9 @@ pub fn prepare(
     params: usize,
     book: &account_originals::Book,
     chain: u32,
+    keys: &[u8],
+    accounts: usize,
+    owner: Option<[u8; 32]>,
 ) -> Option<Overlay> {
     if used > proposal.len() {
         return None;
@@ -133,7 +176,11 @@ pub fn prepare(
     staged.before_values = book;
     staged.values = book;
     staged.chain = chain;
-    if !contains(&proposal, used, &register)
+    let mint = b"iroha.mint";
+    let burn = b"iroha.burn";
+    if !contains(&proposal, used, &mint)
+        && !contains(&proposal, used, &burn)
+        && !contains(&proposal, used, &register)
         && !contains(&proposal, used, &metadata)
         && !contains(&proposal, used, &removal) {
         return Some(staged);
@@ -199,47 +246,57 @@ pub fn prepare(
                             return None;
                         }
                         if change.target != batch.authority {
-                            if !governed_context {
-                                let decoded = root_fee_policy::account_context(&parameters, params);
-                                let native = match decoded {
-                                    Some(v) => v as u32,
-                                    None => {
-                                        return None;
-                                    }
-                                };
-                                if chain < 65536 && chain != native {
-                                    return None;
-                                }
-                                staged.chain = native;
-                                governed_context = true;
-                            }
-                            let empty_roles = b"world.roles";
-                            let assigned = b"world.account_roles";
-                            let mut roles = [0u8; 192];
-                            let k = world_snapshot::table_count(&mut roles, 0, &empty_roles, 0);
-                            let a = world_snapshot::table_count(&mut roles, 1, &assigned, 0);
-                            if !k
-                                || !a
-                                || !world_snapshot::verify(
-                                    &world,
-                                    size,
-                                    asset_rows::baseline_schema(),
-                                    root,
-                                    &roles,
-                                    2,
-                                )
-                                || !account_authority::matches(
-                                    &world,
-                                    size,
-                                    root,
-                                    &book,
-                                    batch.authority,
-                                ) {
+                            let checked = direct_context(
+                                &mut staged,
+                                &mut governed_context,
+                                &parameters,
+                                params,
+                                chain,
+                                &world,
+                                size,
+                                root,
+                                batch.authority,
+                            );
+                            if !checked {
                                 return None;
                             }
                         }
                     }
-                    None => {}
+                    None => match asset_amount_isi::decode(&proposal, wrapped) {
+                        Some(leg) => {
+                            if leg.kind != Kind::Transfer
+                                && !account_authority::owns_asset(owner, batch.authority, leg) {
+                                let signer = match account_authority::index(
+                                    &keys,
+                                    accounts,
+                                    batch.authority,
+                                ) {
+                                    Some(v) => v,
+                                    None => {
+                                        return None;
+                                    }
+                                };
+                                if !staged.supply_signers[signer] {
+                                    let checked = direct_context(
+                                        &mut staged,
+                                        &mut governed_context,
+                                        &parameters,
+                                        params,
+                                        chain,
+                                        &world,
+                                        size,
+                                        root,
+                                        batch.authority,
+                                    );
+                                    if !checked {
+                                        return None;
+                                    }
+                                    staged.supply_signers[signer] = true;
+                                }
+                            }
+                        }
+                        None => {}
+                    },
                 },
             }
         }
@@ -469,4 +526,27 @@ pub fn changes(
         i += 1;
     }
     Some(at)
+}
+
+pub fn supply_allowed(
+    staged: &Overlay,
+    signer_index: usize,
+    signer: [u8; 32],
+    leg: asset_amount_isi::Instruction,
+) -> Option<bool> {
+    if signer_index >= staged.supply_signers.len()
+        || !staged.supply_signers[signer_index]
+        || leg.kind == Kind::Transfer {
+        return None;
+    }
+    let target = supply_permission::Target {
+        mint: leg.kind == Kind::Mint,
+        holder: leg.asset.holder,
+        definition: leg.asset.definition,
+        chain: staged.chain,
+    };
+    match account_originals::get(&staged.before_values, signer, 1) {
+        Some(s) => Some(supply_permission::contains(&staged.before_values.wire, s, target)),
+        None => Some(false),
+    }
 }

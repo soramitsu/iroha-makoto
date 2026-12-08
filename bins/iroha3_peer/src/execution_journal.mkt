@@ -41,42 +41,121 @@ pub fn start(
         census: fastpq_source::census(network, height, count as u32),
     })
 }
-pub fn record(
-    capture: &mut Capture,
-    input: [u8; 32],
-    payer: [u8; 32],
-    transfer: Option<asset_amount_isi::Instruction>,
-    fee_asset: [u8; 16],
-    fee: quantity::Quantity,
-    facts: fastpq_source::Facts,
-) -> bool {
+pub fn open(
+    capture: Capture,
+    data: &[u8],
+    envelope: payload::Span,
+    index: usize,
+) -> Option<Invocation> {
+    let mut r = compact_record::reader(&data, envelope);
+    let signature = compact_record::field(&data, &mut r);
+    let body = compact_record::field(&data, &mut r);
+    if !r.ok {
+        return None;
+    }
+    let input = match transaction::external_hash(&data, body) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     let entry = fastpq_source::Entry {
         network: capture.network,
         height: capture.height,
         lane_incarnation: capture.lane,
         input: input,
     };
-    let mut journal = fastpq_source::begin(entry);
-    match transfer {
-        Some(leg) => {
-            if leg.kind != Kind::Transfer || leg.asset.holder != payer {
-                return false;
-            }
-            let applied = fastpq_source::transfer(
-                &mut journal,
-                leg.asset.definition,
-                capture.asset_inc,
-                payer,
-                leg.recipient,
-                leg.amount,
-                facts,
-            );
-            if !applied {
-                return false;
-            }
-        }
-        None => {}
+    Some(Invocation {
+        index: index,
+        entry: entry,
+        asset_inc: capture.asset_inc,
+        journal: fastpq_source::begin(entry),
+    })
+}
+pub fn change(
+    invocation: &mut Invocation,
+    signer: [u8; 32],
+    leg: asset_amount_isi::Instruction,
+    facts: fastpq_source::SupplyFacts,
+) -> bool {
+    if leg.kind == Kind::Transfer {
+        return false;
     }
+    let incarnation = invocation.asset_inc;
+    let applied = fastpq_source::supply(
+        &mut invocation.journal,
+        leg.asset.definition,
+        incarnation,
+        signer,
+        leg.asset.holder,
+        leg.amount,
+        facts,
+        leg.kind == Kind::Mint,
+    );
+    applied
+}
+pub fn transfer(
+    invocation: &mut Invocation,
+    groups: &mut transfer_transcripts::Groups,
+    slots: &mut [u8],
+    signer: [u8; 32],
+    leg: asset_amount_isi::Instruction,
+    from_before: quantity::Quantity,
+    from_after: quantity::Quantity,
+    to_before: quantity::Quantity,
+    to_after: quantity::Quantity,
+) -> bool {
+    if leg.kind != Kind::Transfer || signer != leg.asset.holder {
+        return false;
+    }
+    let zero = quantity::zero();
+    let facts = fastpq_source::Facts {
+        source_before: from_before,
+        source_after: from_after,
+        destination_before: to_before,
+        destination_after: to_after,
+        fee_before: zero,
+        fee_after: zero,
+        supply_before: zero,
+        supply_after: zero,
+    };
+    let incarnation = invocation.asset_inc;
+    let applied = fastpq_source::transfer(
+        &mut invocation.journal,
+        leg.asset.definition,
+        incarnation,
+        signer,
+        leg.recipient,
+        leg.amount,
+        facts,
+    );
+    if !applied {
+        return false;
+    }
+    let recorded = transfer_transcripts::record(
+        &mut groups,
+        &mut slots,
+        invocation.index,
+        invocation.entry.input,
+        leg,
+        from_before,
+        from_after,
+        to_before,
+        to_after,
+    );
+    recorded
+}
+pub fn record(
+    capture: &mut Capture,
+    invocation: Invocation,
+    accepted: bool,
+    payer: [u8; 32],
+    fee_asset: [u8; 16],
+    fee: quantity::Quantity,
+    facts: fastpq_source::Facts,
+) -> bool {
+    let entry = invocation.entry;
+    let mut journal = if accepted { invocation.journal } else { fastpq_source::begin(entry) };
     if fee != quantity::zero() {
         let burned = fastpq_source::fee(
             &mut journal,

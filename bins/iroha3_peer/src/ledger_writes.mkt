@@ -107,6 +107,9 @@ pub fn authenticate(
         params_size,
         &state.originals,
         state.chain_discriminant,
+        &state.keys,
+        state.accounts,
+        transfer_effects::definition_owner(&state),
     ) {
         Some(v) => v,
         None => {
@@ -235,6 +238,7 @@ pub fn derive(
     kinds: &mut [u8],
     created: &mut [u8],
     capture: &mut Option<execution_journal::Capture>,
+    groups: &mut transfer_transcripts::Groups,
     transcript_slots: &mut [u8],
     closing: &mut Ledger,
 ) -> Option<Projection> {
@@ -252,6 +256,7 @@ pub fn derive(
         &mut kinds,
         &mut created,
         &mut candidate,
+        &mut groups,
         &mut transcript_slots,
         &mut registry,
         &mut rejected,

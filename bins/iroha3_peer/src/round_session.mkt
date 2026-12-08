@@ -1,0 +1,942 @@
+use sumeragi::VoteKind;
+use qc_wire::Certificate;
+
+#[derive(Copy)]
+struct Phase {
+    pool: qc_wire::VotePool,
+    mask: u32,
+    certificate: Certificate,
+    valid: bool,
+    formed: bool,
+}
+
+#[derive(Copy)]
+struct Session {
+    opened: bool,
+    prepare: Phase,
+    commit: Phase,
+}
+
+#[derive(Copy)]
+struct Decision {
+    retain: bool,
+    answer: u8,
+}
+
+fn phase(round: &instruction_world::VerifiedRound, kind: VoteKind) -> Option<Phase> {
+    let subject = sumeragi::Qc {
+        kind: kind,
+        context: instruction_world::verified_context(&round.execution),
+        view: instruction_world::verified_view(&round.execution),
+    };
+    let bh = instruction_world::verified_block(&round.execution);
+    let value = instruction_world::verified_result(&round.execution);
+    let empty = Certificate {
+        subject: subject,
+        block_hash: bh,
+        execution_result: value,
+        bitmap: [0u8; 4],
+        bitmap_bytes: 0,
+        signature: [0u8; 96],
+    };
+    match qc_wire::start_votes(&round.roster, subject, &bh, &value) {
+        Some(pool) => Some(Phase {
+            pool: pool,
+            mask: 0,
+            certificate: empty,
+            valid: false,
+            formed: false,
+        }),
+        None => None,
+    }
+}
+
+fn announce(phase: &Phase) -> u8 {
+    if !phase.formed {
+        0
+    } else if phase.certificate.subject.kind == VoteKind::Prepare {
+        1
+    } else {
+        2
+    }
+}
+
+fn voted(
+    round: &instruction_world::VerifiedRound,
+    phase: &mut Phase,
+    vote: &qc_wire::SignedVote,
+    terminal: bool,
+) -> Option<Decision> {
+    if vote.signer > 30
+        || vote.subject.context != instruction_world::verified_context(&round.execution)
+        || vote.subject.view != instruction_world::verified_view(&round.execution)
+        || vote.block_hash != instruction_world::verified_block(&round.execution)
+        || vote.execution_result != instruction_world::verified_result(&round.execution) {
+        return None;
+    }
+    let bit = 1u32 << vote.signer;
+    if terminal || (phase.mask & bit) != 0 || phase.valid {
+        if !qc_wire::verify_vote_admitted(&vote, &round.roster) {
+            return None;
+        }
+        return Some(Decision {
+            retain: false,
+            answer: if terminal { 0 } else { announce(&phase) },
+        });
+    }
+    let inserted = qc_wire::insert_vote(&mut phase.pool, &vote);
+    if !inserted {
+        return None;
+    }
+    phase.mask |= bit;
+    let formed = qc_wire::form_votes(&phase.pool);
+    match formed {
+        Some(v) => {
+            phase.certificate = v;
+            phase.valid = true;
+            phase.formed = true;
+        },
+        None => {}
+    }
+    Some(Decision { retain: true, answer: announce(&phase) })
+}
+
+fn certify(
+    round: &instruction_world::VerifiedRound,
+    phase: &mut Phase,
+    cert: &Certificate,
+    terminal: bool,
+) -> Option<Decision> {
+    let ctx = instruction_world::verified_context(&round.execution);
+    let view = instruction_world::verified_view(&round.execution);
+    let bh = instruction_world::verified_block(&round.execution);
+    let value = instruction_world::verified_result(&round.execution);
+    if cert.subject.view != view {
+        return None;
+    }
+    let ok = if cert.subject.kind == VoteKind::Prepare {
+        qc_wire::verify_prepare_admitted(&cert, ctx, view, &round.roster, &bh, &value)
+    } else {
+        qc_wire::verify_commit_admitted(&cert, ctx, &round.roster, &bh, &value)
+    };
+    if !ok {
+        return None;
+    }
+    let fresh = !terminal && !phase.valid;
+    if fresh {
+        phase.certificate = cert;
+        phase.valid = true;
+    }
+    Some(Decision { retain: fresh, answer: 0 })
+}
+
+fn apply(
+    round: &instruction_world::VerifiedRound,
+    current: &mut Session,
+    wire: &[u8],
+    size: usize,
+) -> Option<Decision> {
+    if instruction_world::original_message(&round.execution, &wire, size) {
+        let fresh = !current.opened;
+        current.opened = true;
+        let reply = if current.commit.valid {
+            announce(&current.commit)
+        } else {
+            announce(&current.prepare)
+        };
+        return Some(Decision { retain: fresh, answer: reply });
+    }
+    if !current.opened {
+        return None;
+    }
+    let vote = sync_wire::vote(&wire, size);
+    match vote {
+        Some(v) => {
+            if v.subject.kind == VoteKind::Commit {
+                return voted(&round, &mut current.commit, &v, false);
+            }
+            let ended = current.commit.valid;
+            return voted(&round, &mut current.prepare, &v, ended);
+        }
+        None => {}
+    }
+    let cert = match sync_wire::certificate(&wire, size) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if cert.subject.kind == VoteKind::Commit {
+        return certify(&round, &mut current.commit, &cert, false);
+    }
+    let ended = current.commit.valid;
+    certify(&round, &mut current.prepare, &cert, ended)
+}
+
+fn name(store: usize, height: u64, index: usize, live: bool, path: &mut [u8]) -> Option<usize>
+    uses io
+{
+    if index >= 65 {
+        return None;
+    }
+    let mut suffix = [46u8, 114, 101, 108, 97, 121, 45, 48, 48];
+    if live {
+        suffix[1] = 112;
+        suffix[2] = 101;
+        suffix[3] = 101;
+        suffix[4] = 114;
+        suffix[5] = 115;
+    }
+    suffix[7] = 48u8 + (index / 10) as u8;
+    suffix[8] = 48u8 + (index % 10) as u8;
+    evidence_io::named_input(store, height, &suffix, &mut path)
+}
+
+fn restore(
+    round: &instruction_world::VerifiedRound,
+    endpoints: &round_stream::Endpoints,
+    store: usize,
+    live: bool,
+    current: &mut Session,
+    wire: &mut [u8],
+    original: &mut [u8],
+) -> Option<usize>
+    uses io
+{
+    let ctx = instruction_world::verified_context(&round.execution);
+    let mut count: usize = 0;
+    let mut path = [0u8; 1024];
+    let mut i: usize = 0;
+    while i < 65
+        decreases 65 - i
+    {
+        let named = name(store, ctx.height, i, live, &mut path);
+        let n = match named {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let fd = os_open(&path, n, 0);
+        if fd >= 0 {
+            let read = evidence_io::read_file(fd, &mut original);
+            let closed = os_close(fd);
+            if i != count || closed != 0 {
+                return None;
+            }
+            let size = match read {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let decision = if live {
+                let accepted = apply(&round, &mut current, &original, size);
+                accepted
+            } else {
+                let class = if i == 0 { 2u8 } else { 0u8 };
+                let parsed = relay::captured(
+                    &mut wire,
+                    &original,
+                    size,
+                    &endpoints.recipient,
+                    &endpoints.source,
+                    &endpoints.instance,
+                    class,
+                );
+                let used = match parsed {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                let accepted = apply(&round, &mut current, &wire, used);
+                accepted
+            };
+            match decision {
+                Some(v) => {
+                    if !v.retain {
+                        return None;
+                    }
+                },
+                None => {
+                    return None;
+                }
+            }
+            count += 1;
+        } else if fd != -2 {
+            return None;
+        }
+        i += 1;
+    }
+    Some(count)
+}
+
+fn write_bytes(fd: i64, data: &[u8], size: usize) -> bool
+    uses io
+{
+    let mut at: usize = 0;
+    while at < size
+        decreases size - at
+    {
+        let n = os_write(fd, &data, at, size - at);
+        if n <= 0 || n as usize > size - at {
+            return false;
+        }
+        at += n as usize;
+    }
+    true
+}
+
+fn reply(fd: i64, cert: &Certificate) -> bool
+    uses io
+{
+    let mut frame = [0u8; 512];
+    let mut packet = [0u8; 512];
+    let encoded = qc_wire::encode_frame(&cert, &mut frame);
+    let n = match encoded {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let wrapped = sync_wire::control(&frame, n, &mut packet);
+    let size = match wrapped {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let length = [(size & 255) as u8, ((size >> 8) & 255) as u8, 0u8, 0u8];
+    let prefix = write_bytes(fd, &length, 4);
+    if !prefix {
+        return false;
+    }
+    write_bytes(fd, &packet, size)
+}
+
+fn stored_proposal(store: usize, height: u64, out: &mut [u8]) -> Option<usize>
+    uses io
+{
+    let mut path = [0u8; 1024];
+    let named = name(store, height, 0, true, &mut path);
+    let len = match named {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fd = os_open(&path, len, 0);
+    if fd < 0 {
+        return None;
+    }
+    let read = evidence_io::read_file(fd, &mut out);
+    let closed = os_close(fd);
+    if closed == 0 { read } else { None }
+}
+
+fn publish_live(
+    store: usize,
+    height: u64,
+    certificate: &Certificate,
+    writer: &round_store::Writer,
+    input: &mut [u8],
+) -> u8
+    uses io
+{
+    let source = stored_proposal(store, height, &mut input);
+    let n = match source {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    instruction_world::publish_received(height > 2, &certificate, &writer, &mut input, n)
+}
+
+fn persist(
+    live: bool,
+    store: usize,
+    height: u64,
+    index: usize,
+    original: &[u8],
+    size: usize,
+    commit: Option<Certificate>,
+) -> u8
+    uses io
+{
+    let opened = round_store::open_writer(store);
+    let writer = match opened {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    let mut status: u8 = 0;
+    if size > 0 {
+        let mut path = [0u8; 1024];
+        let named = name(store, height, index, live, &mut path);
+        let retained = match named {
+            Some(n) => evidence_io::immutable(store, writer.directory, &path, n, &original, size),
+            None => false,
+        };
+        if !retained {
+            status = 12;
+        }
+    }
+    if status == 0 {
+        match commit {
+            Some(c) => {
+                if live {
+                    status = publish_live(store, height, &c, &writer, &mut scratch_bytes(16777216));
+                } else {
+                    status = instruction_world::publish_session(height > 2, &c, &writer);
+                }
+            }
+            None => {}
+        }
+    }
+    let closed = round_store::close_writer(&writer);
+    if closed { status } else { 12 }
+}
+
+fn dispatch(
+    round: &instruction_world::VerifiedRound,
+    endpoints: &round_stream::Endpoints,
+    local: u32,
+    store: usize,
+    wire: &mut [u8],
+    original: &mut [u8],
+) -> u8
+    uses io
+{
+    let prepare = match phase(&round, VoteKind::Prepare) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let commit = match phase(&round, VoteKind::Commit) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let mut current = Session { opened: false, prepare: prepare, commit: commit };
+    let recovered = restore(
+        &round,
+        &endpoints,
+        store,
+        false,
+        &mut current,
+        &mut wire,
+        &mut original,
+    );
+    let mut count = match recovered {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let ctx = instruction_world::verified_context(&round.execution);
+    if current.commit.valid {
+        let saved = persist(
+            false,
+            store,
+            ctx.height,
+            count,
+            &original,
+            0,
+            Some(current.commit.certificate),
+        );
+        if saved != 0 {
+            return saved;
+        }
+    }
+    let mut remaining: u64 = 0xffffffffffffffffu64;
+    while remaining > 0
+        decreases remaining
+    {
+        let received = round_stream::receive(&endpoints, &mut wire, &mut original);
+        let packet = match received {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        if packet.original == 0 {
+            return 0;
+        }
+        let committed = current.commit.valid;
+        let accepted = apply(&round, &mut current, &wire, packet.used);
+        let decision = match accepted {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        if decision.retain {
+            let final_qc = if !committed && current.commit.valid {
+                Some(current.commit.certificate)
+            } else {
+                None
+            };
+            let saved = persist(
+                false,
+                store,
+                ctx.height,
+                count,
+                &original,
+                packet.original,
+                final_qc,
+            );
+            if saved != 0 {
+                return saved;
+            }
+            count += 1;
+        }
+        if local == instruction_world::proxy_tail(&round.execution) && decision.answer != 0 {
+            let answer = if decision.answer == 1 {
+                current.prepare.certificate
+            } else {
+                current.commit.certificate
+            };
+            let sent = reply(endpoints.stream, &answer);
+            if !sent {
+                return 14;
+            }
+        }
+        remaining -= 1;
+    }
+    0
+}
+
+pub fn run(
+    round: &instruction_world::VerifiedRound,
+    endpoints: &round_stream::Endpoints,
+    local: u32,
+    store: usize,
+    wire: &mut [u8],
+    original: &mut [u8],
+) -> u8 {
+    let ctx = instruction_world::verified_context(&round.execution);
+    let mut path = [0u8; 1024];
+    let suffix = b".relay.lock";
+    let named = evidence_io::named_input(store, ctx.height, &suffix, &mut path);
+    let lock = match named {
+        Some(n) => os_open(&path, n, 3),
+        None => -1,
+    };
+    if lock < 0 {
+        return 12;
+    }
+    let status = dispatch(&round, &endpoints, local, store, &mut wire, &mut original);
+    let closed = os_close(lock);
+    if closed == 0 { status } else { 12 }
+}
+
+// Credit classes have separate lanes. A control packet may arrive before the proposal or while a reply awaits its grant.
+struct Inbox {
+    bytes: [u8; 33280],
+    sizes: [u16; 65],
+    head: usize,
+    count: usize,
+}
+fn enqueue(inbox: &mut Inbox, data: &[u8], size: usize) -> bool {
+    if size == 0 || size > 512 || size > data.len() || inbox.count >= 65 {
+        return false;
+    }
+    let slot = (inbox.head + inbox.count) % 65;
+    let mut i = 0usize;
+    while i < size
+        decreases size - i
+    {
+        inbox.bytes[slot * 512 + i] = data[i];
+        i += 1;
+    }
+    inbox.sizes[slot] = size as u16;
+    inbox.count += 1;
+    true
+}
+fn dequeue(inbox: &mut Inbox, out: &mut [u8]) -> Option<usize> {
+    if inbox.count == 0 || inbox.head >= 65 {
+        return None;
+    }
+    let size = inbox.sizes[inbox.head] as usize;
+    if size == 0 || size > 512 || size > out.len() {
+        return None;
+    }
+    let mut i = 0usize;
+    while i < size
+        decreases size - i
+    {
+        out[i] = inbox.bytes[inbox.head * 512 + i];
+        i += 1;
+    }
+    inbox.head = (inbox.head + 1) % 65;
+    inbox.count -= 1;
+    Some(size)
+}
+
+fn live_loop(
+    round: &instruction_world::VerifiedRound,
+    endpoints: &round_stream::Endpoints,
+    store: usize,
+    proposal: &[u8],
+    proposal_len: usize,
+    inbox: &mut Inbox,
+    channel: &mut credit_session::Channel,
+    wire: &mut [u8],
+    original: &mut [u8],
+) -> u8
+    uses io
+{
+    let prepare = match phase(&round, VoteKind::Prepare) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let commit = match phase(&round, VoteKind::Commit) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let mut current = Session { opened: false, prepare: prepare, commit: commit };
+    let recovered = restore(
+        &round,
+        &endpoints,
+        store,
+        true,
+        &mut current,
+        &mut wire,
+        &mut original,
+    );
+    let mut count = match recovered {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let ctx = instruction_world::verified_context(&round.execution);
+    let opened = apply(&round, &mut current, &proposal, proposal_len);
+    let decision = match opened {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    if decision.retain {
+        if count != 0 {
+            return 19;
+        }
+        let saved = persist(true, store, ctx.height, count, &proposal, proposal_len, None);
+        if saved != 0 {
+            return saved;
+        }
+        count += 1;
+    }
+    if current.commit.valid {
+        let saved = persist(
+            true,
+            store,
+            ctx.height,
+            count,
+            &original,
+            0,
+            Some(current.commit.certificate),
+        );
+        if saved != 0 {
+            return saved;
+        }
+    }
+    let mut sent_cut = false;
+    let mut left = 0xffffffffffffffffu64;
+    while left > 0
+        decreases left
+    {
+        let incoming = if inbox.count > 0 && !credit_session::pending(&channel) {
+            let next = dequeue(&mut inbox, &mut wire);
+            next
+        } else {
+            let received = credit_session::poll(&mut channel, &mut original);
+            let packet = match received {
+                Some(v) => v,
+                None => {
+                    return 14;
+                }
+            };
+            if packet.used == 0 {
+                Some(0usize)
+            } else {
+                let decoded = relay::observer_round(
+                    &mut wire,
+                    &original,
+                    packet.used,
+                    &endpoints.recipient,
+                    &endpoints.source,
+                    &ctx.instance,
+                    packet.class,
+                );
+                match decoded {
+                    Some(v) => {
+                        if credit_session::pending(&channel)
+                            && sync_wire::requested(&wire, v, &ctx.instance) != None {
+                            let queued = enqueue(&mut inbox, &wire, v);
+                            if !queued {
+                                return 19;
+                            }
+                            Some(0usize)
+                        } else {
+                            Some(v)
+                        }
+                    }
+                    None => None,
+                }
+            }
+        };
+        let n = match incoming {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        if sent_cut && !credit_session::pending(&channel) && n == 0 {
+            return 0;
+        }
+        if n > 0 {
+            let requested = sync_wire::requested(&wire, n, &ctx.instance);
+            match requested {
+                Some(request) => {
+                    if credit_session::pending(&channel) {
+                        return 19;
+                    }
+                    sent_cut = match round_service::select(
+                        ctx.height,
+                        current.commit.valid,
+                        request.height,
+                        request.count,
+                    ) {
+                        Some(v) => v,
+                        None => {
+                            return 19;
+                        }
+                    };
+                    let built = if sent_cut {
+                        let read = stored_proposal(store, ctx.height, &mut original);
+                        let size = match read {
+                            Some(v) => v,
+                            None => {
+                                return 12;
+                            }
+                        };
+                        let spans = match instruction_world::manifest(
+                            &round.execution,
+                            &original,
+                            size,
+                        ) {
+                            Some(v) => v,
+                            None => {
+                                return 19;
+                            }
+                        };
+                        let encoded = sync_wire::committed_response(
+                            &ctx.instance,
+                            &original,
+                            size,
+                            spans.header,
+                            spans.table,
+                            &current.commit.certificate,
+                            &mut wire,
+                        );
+                        encoded
+                    } else {
+                        let empty = sync_wire::empty_response(&ctx.instance, &mut wire);
+                        empty
+                    };
+                    let used = match built {
+                        Some(v) => v,
+                        None => {
+                            return 19;
+                        }
+                    };
+                    let wrapped = relay::serve(
+                        &mut original,
+                        &endpoints.recipient,
+                        &endpoints.source,
+                        &ctx.instance,
+                        &wire,
+                        used,
+                    );
+                    let size = match wrapped {
+                        Some(v) => v,
+                        None => {
+                            return 19;
+                        }
+                    };
+                    let queued = credit_session::send(&mut channel, 4, &original, size);
+                    if !queued {
+                        return 14;
+                    }
+                }
+                None => {
+                    let prior = current.commit.valid;
+                    let applied = apply(&round, &mut current, &wire, n);
+                    let decision = match applied {
+                        Some(v) => v,
+                        None => {
+                            return 19;
+                        }
+                    };
+                    if decision.retain {
+                        let cert = if !prior && current.commit.valid {
+                            Some(current.commit.certificate)
+                        } else {
+                            None
+                        };
+                        let saved = persist(true, store, ctx.height, count, &wire, n, cert);
+                        if saved != 0 {
+                            return saved;
+                        }
+                        count += 1;
+                    }
+                }
+            }
+        }
+        left -= 1;
+    }
+    14
+}
+
+fn accept_offer(
+    ep: &round_stream::Endpoints,
+    inbox: &mut Inbox,
+    channel: &mut credit_session::Channel,
+    proposal: &mut [u8],
+    packet: &mut [u8],
+) -> Option<usize>
+    uses io
+{
+    let mut left = 128usize;
+    while left > 0
+        decreases left
+    {
+        let incoming = credit_session::receive(&mut channel, &mut packet);
+        let data = match incoming {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let decoded = relay::observer_round(
+            &mut proposal,
+            &packet,
+            data.used,
+            &ep.recipient,
+            &ep.source,
+            &ep.instance,
+            data.class,
+        );
+        let n = match decoded {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if n != 0 {
+            if sync_wire::proposal_height(&proposal, n) != None {
+                return Some(n);
+            }
+            let queued = enqueue(&mut inbox, &proposal, n);
+            if !queued {
+                return None;
+            }
+        }
+        left -= 1;
+    }
+    None
+}
+
+fn follow_offer(
+    following: bool,
+    ep: &round_stream::Endpoints,
+    store: usize,
+    channel: &mut credit_session::Channel,
+    proposal: &mut [u8],
+    original: &mut [u8],
+) -> u8
+    uses io
+{
+    let mut inbox = Inbox { bytes: [0u8; 33280], sizes: [0u16; 65], head: 0, count: 0 };
+    let read = accept_offer(&ep, &mut inbox, &mut channel, &mut proposal, &mut original);
+    let size = match read {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let mut owner: Option<instruction_world::VerifiedRound> = None;
+    let status = instruction_world::verify_received(following, &mut proposal, size, &mut owner);
+    if status != 0 {
+        return status;
+    }
+    let round = match owner {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let ctx = instruction_world::verified_context(&round.execution);
+    if ctx.instance != ep.instance
+        || qc_wire::key_seat(&round.roster, &ep.recipient) != None
+        || qc_wire::key_seat(&round.roster, &ep.source) != None {
+        return 13;
+    }
+    let mut path = [0u8; 1024];
+    let suffix = b".relay.lock";
+    let named = evidence_io::named_input(store, ctx.height, &suffix, &mut path);
+    let lock = match named {
+        Some(n) => os_open(&path, n, 3),
+        None => -1,
+    };
+    if lock < 0 {
+        return 12;
+    }
+    let status = live_loop(
+        &round,
+        &ep,
+        store,
+        &proposal,
+        size,
+        &mut inbox,
+        &mut channel,
+        &mut scratch_bytes(16777216),
+        &mut original,
+    );
+    let closed = os_close(lock);
+    if closed == 0 { status } else { 12 }
+}
+
+pub fn observe(
+    following: bool,
+    instance: [u8; 32],
+    profile: &peer_profile::Profile,
+    store: usize,
+    channel: &mut credit_session::Channel,
+) -> u8 {
+    let ep = round_stream::Endpoints {
+        stream: -1,
+        source: profile.config.peer,
+        recipient: profile.config.local,
+        instance: instance,
+    };
+    follow_offer(
+        following,
+        &ep,
+        store,
+        &mut channel,
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(33554432),
+    )
+}
