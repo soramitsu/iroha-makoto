@@ -1,0 +1,72 @@
+/// Authenticate a fresh ordinary Global H3 proposal against the retained H2
+/// tip. The H2 commit's signer bitmap determines the starting stage. The
+/// envelope independently authenticates its own parent QC and elected leader.
+/// The signed availability table must cover this exact resultless H3 payload.
+/// The Iroha header must name the committed application parent and agree with
+/// the elected proposal on height and origin view.
+pub fn open(
+    initial: &ordinary_topology::Initial,
+    committed: checkpoint::Tip,
+    parent_iroha: [u8; 32],
+    certificate: &qc_wire::Certificate,
+    preimage: &[u8],
+    original_len: usize,
+    network: [u8; 32],
+    world: &[u8],
+    world_len: usize,
+    schedule: &[u8],
+    schedule_len: usize,
+    parameters: &[u8],
+    params_len: usize,
+    message: &[u8],
+    message_len: usize,
+    block: &[u8],
+    block_len: usize,
+    stripe: &mut [u8],
+) -> Option<round_proposal::Opening>;
+
+/// Ranges and identities of the authenticated local H2 and of the fresh H3 original.
+/// State inputs refer to the caller's state buffer. The proposal's original header and
+/// table refer to the message buffer. The app buffer contains the incoming H3 proposal.
+#[derive(Copy)]
+pub struct Loaded {
+    /// Genesis identities are copied. Its JSON spans refer to the supplied checkpoint file.
+    pub genesis: checkpoint::Root,
+    pub parent: checkpoint::Tip,
+    pub identity: block_header::Identity,
+    pub post_world: [u8; 32],
+    pub state_inputs: execution_state::Inputs,
+    pub state_len: usize,
+    pub wire_len: usize,
+    pub preimage_len: usize,
+    pub world_len: usize,
+    pub schedule_len: usize,
+    pub params_len: usize,
+    pub block_len: usize,
+    pub message_len: usize,
+    pub opening: round_proposal::Opening,
+}
+
+/// Reopen the committed cut and its R-named local State, authenticate both
+/// parent links, and read a verified fresh proposal. Scratch contents on failure
+/// do not convey an authenticated state. Directory arguments use the same
+/// positions as open-next-round.
+pub fn load(
+    genesis: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    message: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Loaded>
+    uses io;
+
+/// Read a trusted genesis checkpoint and independent genesis World root,
+/// authenticate the H2 archive and its R-named local execution state, then
+/// open the next round from proposal-message.nrt and block.nrt in NEXT_INPUT.
+pub fn command() -> u8
+    uses io;
