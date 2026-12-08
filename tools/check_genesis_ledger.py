@@ -136,6 +136,11 @@ def checked(peer, fixture, stock, world_oracle, work):
     app.mkdir()
     draft.mkdir()
     shutil.copyfile(authored / "payload.nrt", app / "block.nrt")
+    view = json.loads((authored / "manifest.json").read_bytes())["view"]
+    if view == 1:
+        missing = run("draft-round", archive, app, draft)
+        assert missing.returncode == 19 and not any(draft.iterdir()), "unsigned view advance"
+        shutil.copyfile(authored / "timeout.nrt", app / "timeout-cert.nrt")
     run("draft-round", archive, app, draft).check_returncode()
     assert (draft / "result.bin").read_bytes() == expected
     assert (draft / "core-header.nrt").read_bytes() == (authored / "core-header.nrt").read_bytes()
