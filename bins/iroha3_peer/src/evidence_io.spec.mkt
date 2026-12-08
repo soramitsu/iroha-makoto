@@ -31,3 +31,27 @@ pub fn publish_named(dir_arg: usize, filename: &[u8], data: &[u8], used: usize) 
 /// Read a height-named file in a supplied evidence directory.
 pub fn read_named(index: usize, height: u64, suffix: &[u8], out: &mut [u8]) -> Option<usize>
     uses io;
+
+/// Write one immutable original while the caller holds the directory writer lock.
+/// A retry verifies the entire retained file and synchronizes it and its directory.
+pub fn immutable(
+    dir_arg: usize,
+    directory: i64,
+    path: &[u8],
+    n: usize,
+    data: &[u8],
+    size: usize,
+) -> bool
+    uses io;
+
+/// Durably publish the first original before its marker. Identical retries succeed.
+pub fn publish_pair(
+    dir_arg: usize,
+    first: &[u8],
+    content: &[u8],
+    size: usize,
+    marker: &[u8],
+    message: &[u8],
+    used: usize,
+) -> bool
+    uses io;

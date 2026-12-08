@@ -4,7 +4,6 @@ use compact_record::reader;
 use compact_record::field;
 use compact_record::done;
 use rs16::Shape;
-use da_manifest::Manifest;
 
 #[derive(Copy)]
 struct Parts {
@@ -150,12 +149,27 @@ fn proposal_bytes(wire: &[u8], p: &Proposal, from: usize, count: usize, out: &mu
 }
 
 // Re-encode the proposal stripe by stripe (systematic rows, terminal zero padding, RS16 parity)
-// and require every row to have its signed length and hash (Rust VerifiedAvailability::verify_payload).
-fn rows_match(wire: &[u8], p: &Proposal, shape: &Shape, m: &Manifest, stripe: &mut [u8]) -> bool {
+// and write the canonical content committed by the author before the Core hash exists.
+fn row_content(
+    wire: &[u8],
+    p: &Proposal,
+    shape: &Shape,
+    stripe: &mut [u8],
+    content: &mut [u8],
+) -> bool {
     let n = shape.k + shape.m;
-    if shape.payload != p.size || shape.k == 0 || shape.k > 16 || shape.chunks != m.chunks {
+    if shape.payload != p.size
+        || shape.k == 0
+        || shape.k > 16
+        || shape.chunks == 0
+        || shape.chunks > 1024
+        || content.len() < 4 + 32 * shape.chunks {
         return false;
     }
+    content[0] = 0;
+    content[1] = 0;
+    content[2] = (shape.chunks >> 8) as u8;
+    content[3] = (shape.chunks & 255) as u8;
     let plan = match rs16::recovery(shape.k, shape.m, (1u32 << (shape.k as u32)) - 1) {
         Some(v) => v,
         None => {
@@ -199,10 +213,22 @@ fn rows_match(wire: &[u8], p: &Proposal, shape: &Shape, m: &Manifest, stripe: &m
                 &stripe,
                 Span { start: i * width, end: (i + 1) * width },
             );
-            if da_manifest::row_length(&m, index) != Some(width)
-                || digest == None
-                || digest != da_manifest::row_hash(&m, index) {
+            let row = match digest {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            if index >= shape.chunks {
                 return false;
+            }
+            let base = 4 + 32 * index;
+            let mut j: usize = 0;
+            while j < 32
+                decreases 32 - j
+            {
+                content[base + j] = row[j];
+                j += 1;
             }
             i += 1;
         }
@@ -248,7 +274,88 @@ fn available(
             return false;
         }
     };
-    rows_match(&wire, &body, &shape, &manifest, &mut stripe)
+    if manifest.chunks != shape.chunks || shape.chunks > 1024 {
+        return false;
+    }
+    let mut content = [0u8; 32772];
+    let ok = row_content(&wire, &body, &shape, &mut stripe, &mut content);
+    let size = 4 + 32 * shape.chunks;
+    ok
+        && table.start <= table.end
+        && size <= table.end - table.start
+        && round_block::same_bytes(
+            &evidence,
+            Span { start: table.start, end: table.start + size },
+            &content,
+            Span { start: 0, end: size },
+        )
+}
+
+fn original_proposal(wire: &[u8], used: usize) -> Option<Proposal> {
+    let span = match compact_record::signed_block(&wire, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut fields = reader(&wire, span);
+    let signatures = field(&wire, &mut fields);
+    let payload_field = field(&wire, &mut fields);
+    let kept = payload_field.end;
+    let execution = field(&wire, &mut fields);
+    let certificate = field(&wire, &mut fields);
+    if !done(&fields)
+        || compact_record::word(&wire, signatures, 8) != Some(0u64)
+        || compact_record::word(&wire, execution, 1) != Some(0u64)
+        || compact_record::word(&wire, certificate, 1) != Some(0u64) {
+        return None;
+    }
+    let body = match resultless(&wire, kept) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if body.size == used { Some(body) } else { None }
+}
+
+pub fn describe(
+    wire: &[u8],
+    used: usize,
+    layout: da_manifest::DaLayout,
+    stripe: &mut [u8],
+    content: &mut [u8],
+) -> Option<PayloadCommitment> {
+    let body = match original_proposal(&wire, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let shape = match da_manifest::geometry(used, layout) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let ready = row_content(&wire, &body, &shape, &mut stripe, &mut content);
+    if !ready || shape.chunks > 1024 {
+        return None;
+    }
+    let count = 4 + 32 * shape.chunks;
+    let domain = b"sumeragi/availability/content";
+    let digest = match sync_wire::domain_hash(&domain, &content, Span { start: 0, end: count }) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(PayloadCommitment {
+        payload_hash: proposal_hash(&wire, &body),
+        availability_digest: digest,
+        content_size: count,
+        length: used as u32,
+    })
 }
 
 pub fn available_proposal(
@@ -265,25 +372,7 @@ pub fn available_proposal(
     if used != core.payload_len as usize || table.start > table.end || table.end > evidence.len() {
         return false;
     }
-    let span = match compact_record::signed_block(&wire, used) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let mut fields = reader(&wire, span);
-    let signatures = field(&wire, &mut fields);
-    let payload_field = field(&wire, &mut fields);
-    let kept = payload_field.end;
-    let execution = field(&wire, &mut fields);
-    let certificate = field(&wire, &mut fields);
-    if !done(&fields)
-        || compact_record::word(&wire, signatures, 8) != Some(0u64)
-        || compact_record::word(&wire, execution, 1) != Some(0u64)
-        || compact_record::word(&wire, certificate, 1) != Some(0u64) {
-        return false;
-    }
-    let body = match resultless(&wire, kept) {
+    let body = match original_proposal(&wire, used) {
         Some(v) => v,
         None => {
             return false;

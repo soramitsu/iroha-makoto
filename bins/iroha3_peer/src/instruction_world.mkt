@@ -311,7 +311,17 @@ fn membership_parent(
     }
 }
 
+#[derive(Copy)]
+struct Previous {
+    identity: block_header::Identity,
+    wire_len: usize,
+    state_inputs: execution_state::Inputs,
+    certificate: qc_wire::Certificate,
+    leader: u32,
+}
+
 enum Purpose {
+    Author,
     Report,
     Authorize,
     Finalize,
@@ -324,11 +334,12 @@ fn execute(
     parent_hash: [u8; 32],
     export: bool,
     phase: Phase,
-    resuming: bool,
+    resume_requested: bool,
     membership_pin: [u8; 32],
     round: Option<checkpoint::Root>,
     purpose: Purpose,
     owner: &mut Option<VerifiedRound>,
+    draft_output: &mut Option<VerifiedCandidate>,
     message: &mut [u8],
     arena: &mut [u8],
     hashes: &mut [u8],
@@ -347,11 +358,14 @@ fn execute(
 ) -> u8
     uses io
 {
+    let mut resuming = resume_requested;
     let mut height = requested_height;
     if height < 2 {
         return 19;
     }
     let mut following: Option<next_round::Loaded> = None;
+    let mut prior_cut: Option<Previous> = None;
+    let mut draft: Option<draft_proposal::Candidate> = None;
     let mut cached: Option<execution_state::Inputs> = None;
     let mut expected_world = parent_root;
     let mut expected_hash = parent_hash;
@@ -359,7 +373,60 @@ fn execute(
         Some(anchor) => resuming,
         None => false,
     };
-    if fresh_successor {
+    if purpose == Purpose::Author {
+        let mut committed: Option<next_round::Committed> = None;
+        let built = draft_proposal::load(
+            parent_root,
+            &mut committed,
+            &mut world,
+            &mut next_schedule,
+            &mut parameters,
+            &mut parent_wire,
+            &mut bank,
+            &mut executed_wire,
+            &mut proposal,
+            &mut message,
+            &mut successor,
+        );
+        let source = match built {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let anchor = match round {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        if source.genesis_tip.hash != anchor.tip.hash
+            || source.genesis_tip.result_hash != anchor.tip.result_hash
+            || source.parent.network != network
+            || source.parent.instance != anchor.instance {
+            return 19;
+        }
+        match committed {
+            Some(v) => {
+                prior_cut = Some(Previous {
+                    identity: v.identity,
+                    wire_len: v.wire_len,
+                    state_inputs: v.state_inputs,
+                    certificate: v.certificate,
+                    leader: v.leader,
+                });
+                expected_world = v.post_world;
+                cached = Some(v.state_inputs);
+                resuming = true;
+            }
+            None => {
+                resuming = false;
+            }
+        }
+        height = source.application.height;
+        expected_hash = source.parent.iroha_block_hash;
+        draft = Some(source);
+    } else if fresh_successor {
         let loaded = next_round::load(
             parent_root,
             &mut world,
@@ -395,6 +462,13 @@ fn execute(
         }
         height = previous.opening.core.context.height;
         following = Some(previous);
+        prior_cut = Some(Previous {
+            identity: previous.identity,
+            wire_len: previous.wire_len,
+            state_inputs: previous.state_inputs,
+            certificate: previous.certificate,
+            leader: previous.parent_leader,
+        });
         expected_world = previous.post_world;
         expected_hash = previous.identity.hash;
         cached = Some(previous.state_inputs);
@@ -465,12 +539,22 @@ fn execute(
         return 12;
     }
     let proposal_file = b"block.nrt";
-    let used = match following {
-        Some(v) => v.block_len,
-        None => {
-            let n = input(&proposal_file, &mut proposal);
+    let used = match draft {
+        Some(source) => {
+            let n = execution_state::copy(
+                &source.bytes,
+                payload::Span { start: 0, end: source.used },
+                &mut proposal,
+            );
             n
         }
+        None => match following {
+            Some(v) => v.block_len,
+            None => {
+                let n = input(&proposal_file, &mut proposal);
+                n
+            }
+        },
     };
     if used == 0 {
         return 12;
@@ -486,49 +570,61 @@ fn execute(
     }
     let mut held: Option<round_proposal::Opening> = None;
     let mut consensus_parent: Option<checkpoint::Tip> = None;
-    match following {
-        Some(prior) => {
-            held = Some(prior.opening);
-            consensus_parent = Some(prior.parent);
+    match draft {
+        Some(source) => {
+            consensus_parent = Some(source.parent.tip);
+            if height == 2
+                && (ledger.parent_hash != source.parent.tip.hash
+                    || ledger.parent_result != source.parent.tip.result_hash) {
+                return 19;
+            }
         }
         None => {
-            match round {
-                Some(anchor) => {
-                    consensus_parent = Some(anchor.tip);
-                    if anchor.network != network
-                        || ledger.parent_hash != anchor.tip.hash
-                        || ledger.parent_result != anchor.tip.result_hash {
-                        return 19;
-                    }
-                    let ss = original(Part::Schedule, cached, &bank, &mut next_schedule);
-                    let name = b"proposal-message.nrt";
-                    let ms = input(&name, &mut message);
-                    if ss == 0 || ms == 0 {
-                        return 12;
-                    }
-                    held = round_proposal::open(
-                        anchor,
-                        parent_root,
-                        &world,
-                        world_size,
-                        &next_schedule,
-                        ss,
-                        &parameters,
-                        parameters_size,
-                        &message,
-                        ms,
-                        &proposal,
-                        used,
-                        &mut bank,
-                    );
-                    match held {
-                        Some(v) => {}
-                        None => {
-                            return 19;
+            match following {
+                Some(prior) => {
+                    held = Some(prior.opening);
+                    consensus_parent = Some(prior.parent);
+                }
+                None => {
+                    match round {
+                        Some(anchor) => {
+                            consensus_parent = Some(anchor.tip);
+                            if anchor.network != network
+                                || ledger.parent_hash != anchor.tip.hash
+                                || ledger.parent_result != anchor.tip.result_hash {
+                                return 19;
+                            }
+                            let ss = original(Part::Schedule, cached, &bank, &mut next_schedule);
+                            let name = b"proposal-message.nrt";
+                            let ms = input(&name, &mut message);
+                            if ss == 0 || ms == 0 {
+                                return 12;
+                            }
+                            held = round_proposal::open(
+                                anchor,
+                                parent_root,
+                                &world,
+                                world_size,
+                                &next_schedule,
+                                ss,
+                                &parameters,
+                                parameters_size,
+                                &message,
+                                ms,
+                                &proposal,
+                                used,
+                                &mut bank,
+                            );
+                            match held {
+                                Some(v) => {}
+                                None => {
+                                    return 19;
+                                }
+                            }
                         }
+                        None => {}
                     }
                 }
-                None => {}
             }
         }
     }
@@ -681,7 +777,7 @@ fn execute(
     if phase == Phase::Block {
         // Existing authenticated inputs remain available during event reconstruction.
         let parent_file = b"parent.wire";
-        let size = match following {
+        let size = match prior_cut {
             Some(prior) => prior.wire_len,
             None => {
                 let n = input(&parent_file, &mut parent_wire);
@@ -709,16 +805,27 @@ fn execute(
             }
         };
         let mut history: Option<membership_bank::Parent> = None;
-        match held {
-            Some(v) => {
-                let admitted = match following {
+        let governed = match held {
+            Some(v) => Some(v.authority),
+            None => match draft {
+                Some(source) => Some(source.authority),
+                None => None,
+            },
+        };
+        let origin_view = match held {
+            Some(v) => v.core.origin_view,
+            None => 0u64,
+        };
+        match governed {
+            Some(authority) => {
+                let admitted = match prior_cut {
                     Some(prior) => {
                         let original_size = input(&parent_file, &mut executed_wire);
                         if original_size == 0 {
                             return 12;
                         }
                         history = membership_bank::from_archive(
-                            prior.genesis.network,
+                            network,
                             prior.identity,
                             &executed_wire,
                             original_size,
@@ -753,8 +860,8 @@ fn execute(
                             keys_size,
                             &parameters,
                             parameters_size,
-                            &v.authority.admitted,
-                            v.core.origin_view,
+                            &authority.admitted,
+                            origin_view,
                         )
                     }
                     None => application_h2::verify(
@@ -772,7 +879,7 @@ fn execute(
                         keys_size,
                         &parameters,
                         parameters_size,
-                        v.core.origin_view,
+                        origin_view,
                     ),
                 };
                 if !admitted {
@@ -781,7 +888,7 @@ fn execute(
                 if !round_time::parent_elapsed(
                     previous_ms,
                     identity.creation_time_ms,
-                    v.authority.block_time_ms,
+                    authority.block_time_ms,
                 ) {
                     return 19;
                 }
@@ -1162,6 +1269,39 @@ fn execute(
             }
         };
     }
+    if purpose == Purpose::Author {
+        let source = match draft {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let mut cert = [0u8; 512];
+        let mut cert_len: usize = 0;
+        let mut leader = 0u32;
+        match prior_cut {
+            Some(prior) => {
+                let encoded = qc_wire::encode_frame(&prior.certificate, &mut cert);
+                cert_len = match encoded {
+                    Some(n) => n,
+                    None => {
+                        return 19;
+                    }
+                };
+                leader = prior.leader;
+            }
+            None => {}
+        }
+        draft_output = Some(VerifiedCandidate {
+            source: source,
+            cert: cert,
+            cert_len: cert_len,
+            prior_leader: leader,
+            sha: raw_digest(&proposal, used),
+            execution_result: result_hash,
+        });
+        return 0;
+    }
     if purpose == Purpose::Authorize {
         let authorized = match held {
             Some(v) => v,
@@ -1329,6 +1469,7 @@ pub fn run(height: u64, phase: Phase) -> u8 {
         }
     };
     let mut owner: Option<VerifiedRound> = None;
+    let mut no_draft: Option<VerifiedCandidate> = None;
     dispatch(
         height,
         network,
@@ -1341,6 +1482,7 @@ pub fn run(height: u64, phase: Phase) -> u8 {
         None,
         Purpose::Report,
         &mut owner,
+        &mut no_draft,
     )
 }
 
@@ -1389,7 +1531,25 @@ pub fn verify_next_round(owner: &mut Option<VerifiedRound>) -> u8 {
     open_round(Purpose::Authorize, true, &mut owner)
 }
 
+pub fn verify_author(draft: &mut Option<VerifiedCandidate>) -> u8 {
+    draft = None;
+    let mut no_vote: Option<VerifiedRound> = None;
+    open_worker(Purpose::Author, false, &mut no_vote, &mut draft)
+}
+
 fn open_round(purpose: Purpose, following: bool, owner: &mut Option<VerifiedRound>) -> u8
+    uses io
+{
+    let mut no_draft: Option<VerifiedCandidate> = None;
+    open_worker(purpose, following, &mut owner, &mut no_draft)
+}
+
+fn open_worker(
+    purpose: Purpose,
+    following: bool,
+    owner: &mut Option<VerifiedRound>,
+    draft: &mut Option<VerifiedCandidate>,
+) -> u8
     uses io
 {
     let world = match evidence_io::hash_arg(4) {
@@ -1427,6 +1587,7 @@ fn open_round(purpose: Purpose, following: bool, owner: &mut Option<VerifiedRoun
         Some(anchor),
         purpose,
         &mut owner,
+        &mut draft,
     )
 }
 
@@ -1442,6 +1603,7 @@ fn dispatch(
     round: Option<checkpoint::Root>,
     purpose: Purpose,
     owner: &mut Option<VerifiedRound>,
+    draft: &mut Option<VerifiedCandidate>,
 ) -> u8
     uses io
 {
@@ -1457,6 +1619,7 @@ fn dispatch(
         round,
         purpose,
         &mut owner,
+        &mut draft,
         &mut scratch_bytes(16777216),
         &mut scratch_bytes(16777216),
         &mut scratch_bytes(131072),
@@ -1556,4 +1719,8 @@ pub fn verified_parent_commit(owner: &VerifiedExecution) -> Option<qc_wire::Cert
 
 pub fn verified_parent_leader(owner: &VerifiedExecution) -> Option<u32> {
     if owner.parent_commit_size == 0 { None } else { Some(owner.parent_leader) }
+}
+
+pub fn candidate_result(candidate: &VerifiedCandidate) -> [u8; 32] {
+    candidate.execution_result
 }

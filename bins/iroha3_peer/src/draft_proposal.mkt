@@ -1,0 +1,183 @@
+use payload::Layout;
+fn word(w: &mut encoder::Writer, out: &mut [u8], width: usize, value: u64) {
+    let field = encoder::begin_field(&mut w, &mut out);
+    encoder::write_word(&mut w, &mut out, width, value);
+    encoder::finish_field(&mut w, &mut out, field);
+}
+
+fn digest(w: &mut encoder::Writer, out: &mut [u8], hash: &[u8; 32]) {
+    let field = encoder::begin_field(&mut w, &mut out);
+    encoder::write_field(&mut w, &mut out, &hash);
+    encoder::finish_field(&mut w, &mut out, field);
+}
+
+fn header(
+    parent: checkpoint::Tip,
+    authority: &ordinary_topology::Initial,
+    data: &cut_wire::PayloadCommitment,
+    out: &mut [u8],
+) -> Option<usize> {
+    let mut w = encoder::start(Layout::Compact, 8);
+    digest(&mut w, &mut out, &authority.context.instance);
+    let epoch = encoder::begin_field(&mut w, &mut out);
+    word(&mut w, &mut out, 8, authority.context.epoch);
+    digest(&mut w, &mut out, &authority.context.epoch_context);
+    encoder::finish_field(&mut w, &mut out, epoch);
+    word(&mut w, &mut out, 8, authority.context.height);
+    word(&mut w, &mut out, 8, 0);
+    digest(&mut w, &mut out, &parent.hash);
+    digest(&mut w, &mut out, &parent.result_hash);
+    digest(&mut w, &mut out, &data.payload_hash);
+    digest(&mut w, &mut out, &data.availability_digest);
+    word(&mut w, &mut out, 4, data.length as u64);
+    word(&mut w, &mut out, 4, authority.leader as u64);
+    // View zero skips no leaders. The ordinary application has no control witness.
+    word(&mut w, &mut out, 8, 0);
+    word(&mut w, &mut out, 8, 0);
+    let name = b"iroha_sumeragi::BlockHeader";
+    let schema = sha256::schema_hash(&name);
+    let sealed = encoder::seal(&w, &mut out, &schema);
+    sealed
+}
+
+fn uncommitted(height: u64) -> bool
+    uses io
+{
+    let mut path = [0u8; 1024];
+    let n = os_arg(5, &mut path);
+    if n <= 0 {
+        return false;
+    }
+    let directory = os_open(&path, n as usize, 2);
+    if directory < 0 {
+        return false;
+    }
+    let suffix = b".wire";
+    let marker = evidence_io::named_input(5, height, &suffix, &mut path);
+    let fd = match marker {
+        Some(v) => os_open(&path, v, 0),
+        None => -1i64,
+    };
+    let closed = os_close(directory);
+    if fd >= 0 {
+        let done = os_close(fd);
+        return false;
+    }
+    closed == 0 && fd == -2
+}
+
+pub fn load(
+    genesis: [u8; 32],
+    prior: &mut Option<next_round::Committed>,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    message: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Candidate> {
+    prior = None;
+    let seeded = next_round::begin_history(genesis, &mut world, &mut schedule, &mut parameters);
+    let mut history = match seeded {
+        Some(h) => h,
+        None => {
+            return None;
+        }
+    };
+    let initial = next_round::history_checkpoint(&history);
+    let mut bytes = [0u8; 4096];
+    let name = b"block.nrt";
+    let file = evidence_io::read_named(6, 0, &name, &mut bytes);
+    let used = match file {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    let application = match round_block::header(&bytes, used, initial.network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fresh = uncommitted(application.height);
+    if !fresh || application.height < 2 || application.view != 0 {
+        return None;
+    }
+    let mut h = 2u64;
+    while h < application.height
+        decreases application.height - h
+    {
+        let next = next_round::advance(
+            &mut history,
+            5,
+            &mut world,
+            &mut schedule,
+            &mut parameters,
+            &mut wire,
+            &mut state,
+            &mut preimage,
+            &mut app,
+            &mut message,
+            &mut stripe,
+        );
+        match next {
+            Some(cut) => {
+                prior = Some(cut);
+            }
+            None => {
+                return None;
+            }
+        }
+        h += 1;
+    }
+    let parent = next_round::history_checkpoint(&history);
+    let authority = next_round::history_authority(&history);
+    if application.parent != parent.iroha_block_hash
+        || authority.context.height != application.height
+        || used > authority.max_block_bytes {
+        return None;
+    }
+    let mut content = [0u8; 32772];
+    let described = cut_wire::describe(&bytes, used, authority.layout, &mut stripe, &mut content);
+    let payload = match described {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut original = [0u8; 512];
+    let wrote = header(parent.tip, &authority, &payload, &mut original);
+    let size = match wrote {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    let core = match sync_wire::header(
+        &original,
+        payload::Span { start: 40, end: size },
+        authority.seats,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Candidate {
+        genesis_tip: initial.tip,
+        parent: parent,
+        authority: authority,
+        core: core,
+        header: original,
+        header_size: size,
+        content: content,
+        content_size: payload.content_size,
+        bytes: bytes,
+        used: used,
+        application: application,
+    })
+}

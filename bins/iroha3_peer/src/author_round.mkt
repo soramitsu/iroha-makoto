@@ -1,0 +1,144 @@
+pub fn load(draft: &mut Option<Draft>) -> u8 {
+    draft = None;
+    let mut candidate: Option<instruction_world::VerifiedCandidate> = None;
+    let status = instruction_world::verify_author(&mut candidate);
+    if status != 0 {
+        return status;
+    }
+    match candidate {
+        Some(v) => {
+            draft = Some(Draft { verified: v });
+            0
+        }
+        None => 19,
+    }
+}
+
+pub fn context(draft: &Draft) -> sumeragi::Context {
+    draft.verified.source.authority.context
+}
+
+pub fn leader(draft: &Draft) -> u32 {
+    draft.verified.source.core.proposer
+}
+
+pub fn roster(draft: &Draft) -> qc_wire::AdmittedRoster {
+    draft.verified.source.authority.admitted
+}
+
+pub fn block_hash(draft: &Draft) -> [u8; 32] {
+    draft.verified.source.core.block_hash
+}
+
+pub fn body_sha256(draft: &Draft) -> [u8; 32] {
+    draft.verified.sha
+}
+
+pub fn parent_commit(draft: &Draft) -> Option<qc_wire::Certificate> {
+    qc_wire::decode_frame(&draft.verified.cert, draft.verified.cert_len)
+}
+
+pub fn parent_leader(draft: &Draft) -> Option<u32> {
+    if draft.verified.cert_len == 0 { None } else { Some(draft.verified.prior_leader) }
+}
+
+pub fn availability_rows(draft: &Draft) -> usize {
+    let size = draft.verified.source.content_size;
+    if size < 4 { 0 } else { (size - 4) / 32 }
+}
+
+pub fn manifest_digest(draft: &Draft, position: usize) -> Option<[u8; 32]> {
+    let source = draft.verified.source;
+    let core = source.core;
+    let rows = availability_rows(&draft);
+    if rows == 0 || rows > 1024 || position > rows {
+        return None;
+    }
+    if position == 0 {
+        return Some(da_manifest::manifest_digest(
+            core.context,
+            core.origin_view,
+            &core.block_hash,
+            &core.availability_digest,
+        ));
+    }
+    let shape = match da_manifest::geometry(source.used, source.authority.layout) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let index = position - 1;
+    let span = match rs16::chunk_range(&shape, index) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut row = [0u8; 32];
+    let offset = 4 + 32 * index;
+    let copied = execution_state::copy(
+        &source.content,
+        payload::Span { start: offset, end: offset + 32 },
+        &mut row,
+    );
+    if copied != 32 || span.end < span.start {
+        return None;
+    }
+    Some(da_manifest::row_digest(
+        core.context,
+        core.origin_view,
+        &core.block_hash,
+        &core.availability_digest,
+        index as u32,
+        (span.end - span.start) as u32,
+        &row,
+    ))
+}
+
+pub fn fresh_at_signing(draft: &Draft, observed_ms: u64) -> bool {
+    draft.verified.source.application.creation_time_ms <= observed_ms
+}
+
+pub fn copy_body(draft: &Draft, out: &mut [u8]) -> Option<usize> {
+    let source = draft.verified.source;
+    let n = execution_state::copy(
+        &source.bytes,
+        payload::Span { start: 0, end: source.used },
+        &mut out,
+    );
+    if n == 0 { None } else { Some(n) }
+}
+
+pub fn command() -> u8 {
+    let mut arg = [0u8; 1024];
+    let dest = os_arg(7, &mut arg);
+    let extra = os_arg(8, &mut arg);
+    if dest <= 0 || extra != -2 {
+        return 64;
+    }
+    let mut draft: Option<Draft> = None;
+    let status = load(&mut draft);
+    if status != 0 {
+        return status;
+    }
+    match draft {
+        Some(v) => {
+            let name = b"core-header.nrt";
+            let source = v.verified.source;
+            let commitment = instruction_world::candidate_result(&v.verified);
+            let digest = b"result.bin";
+            let exported = evidence_io::publish_pair(
+                7,
+                &digest,
+                &commitment,
+                32,
+                &name,
+                &source.header,
+                source.header_size,
+            );
+            if exported { 0 } else { 12 }
+        }
+        None => 19,
+    }
+}

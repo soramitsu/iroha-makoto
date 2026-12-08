@@ -646,3 +646,7 @@ pub fn command() -> u8 {
     println();
     0
 }
+
+pub fn history_checkpoint(h: &History) -> checkpoint::Root {
+    h.parent
+}

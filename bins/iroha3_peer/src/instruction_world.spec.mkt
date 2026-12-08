@@ -81,3 +81,20 @@ pub fn verified_parent_commit(owner: &VerifiedExecution) -> Option<qc_wire::Cert
 
 /// Author of the locally certified ordinary predecessor, when present.
 pub fn verified_parent_leader(owner: &VerifiedExecution) -> Option<u32>;
+
+/// Available fresh application, fully admitted and independently executed on the
+/// retained parent. Only this worker can construct this capability.
+#[derive(Copy)]
+pub struct VerifiedCandidate {
+    pub source: draft_proposal::Candidate,
+    pub cert: [u8; 512],
+    pub cert_len: usize,
+    pub prior_leader: u32,
+    pub sha: [u8; 32],
+    execution_result: [u8; 32],
+}
+pub fn verify_author(draft: &mut Option<VerifiedCandidate>) -> u8
+    uses io;
+
+/// Result commitment computed by the same full worker that admits this source.
+pub fn candidate_result(candidate: &VerifiedCandidate) -> [u8; 32];

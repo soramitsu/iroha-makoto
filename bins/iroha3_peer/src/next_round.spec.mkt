@@ -152,3 +152,6 @@ pub fn advance(
     stripe: &mut [u8],
 ) -> Option<Committed>
     uses io;
+
+/// Current certified parent. JSON spans still refer to the genesis checkpoint.
+pub fn history_checkpoint(h: &History) -> checkpoint::Root;

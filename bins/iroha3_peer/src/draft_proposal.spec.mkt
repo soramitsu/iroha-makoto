@@ -1,0 +1,35 @@
+/// A fresh, unsigned Sumeragi value derived from an original application and
+/// the certified parent. The signer separately requires full application
+/// admission, execution and a fresh clock before making any signature.
+#[derive(Copy)]
+pub struct Candidate {
+    pub genesis_tip: checkpoint::Tip,
+    pub parent: checkpoint::Root,
+    pub authority: ordinary_topology::Initial,
+    pub core: sync_wire::Header,
+    pub header: [u8; 512],
+    pub header_size: usize,
+    pub content: [u8; 32772],
+    pub content_size: usize,
+    pub bytes: [u8; 4096],
+    pub used: usize,
+    pub application: block_header::Identity,
+}
+
+/// Verify the genesis and each parent cut required by the proposed Iroha header.
+/// Return the original parent record separately when the candidate follows H2.
+/// The retained predecessor data refer to the caller's wire and State buffers.
+pub fn load(
+    genesis: [u8; 32],
+    prior: &mut Option<next_round::Committed>,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    message: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Candidate>
+    uses io;
