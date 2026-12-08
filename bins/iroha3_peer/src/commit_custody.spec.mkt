@@ -33,3 +33,17 @@ pub fn prepare(
     store_id: &[u8; 16],
 ) -> Option<qc_wire::SignedVote>
     uses io;
+
+/// Install an authenticated initial PrepareQC on this eligible key's previously signed
+/// value and sync it before releasing the Commit. A recovered matching durable lock
+/// keeps its original signer set. The original worker and active store remain mandatory.
+pub fn commit(
+    owner: &instruction_world::VerifiedExecution,
+    roster: &qc_wire::AdmittedRoster,
+    seat: u32,
+    certificate: &qc_wire::Certificate,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+) -> Option<qc_wire::SignedVote>
+    uses io;

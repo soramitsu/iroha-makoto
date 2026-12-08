@@ -18,3 +18,5 @@ pub fn verified_body(owner: &VerifiedExecution) -> [u8; 32];
 pub fn initial_prepare_seat(owner: &VerifiedExecution, seat: u32) -> bool;
 pub fn permits_first_prepare(owner: &VerifiedExecution, seat: u32) -> bool
     uses io;
+
+pub fn local_proposal(owner: &VerifiedExecution, seat: u32) -> Option<[u8;96]>;

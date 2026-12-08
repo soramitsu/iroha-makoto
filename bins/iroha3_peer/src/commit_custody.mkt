@@ -299,12 +299,13 @@ fn locked(
     handle: i64,
     store_id: &[u8; 16],
     first_prepare: bool,
+    proposed_lock: Option<Certificate>,
 ) -> Option<SignedVote>
     uses io
 {
     let ctx = instruction_world::verified_context(&owner);
-    if ctx.height != 2
-        || (first_prepare && !instruction_world::initial_prepare_seat(&owner, seat)) {
+    let stage_zero = first_prepare || proposed_lock != None;
+    if ctx.height != 2 || (stage_zero && !instruction_world::initial_prepare_seat(&owner, seat)) {
         return None;
     }
     let key = match qc_wire::roster_key(&roster, seat) {
@@ -357,8 +358,13 @@ fn locked(
         signature: [0u8; 96],
     };
     let mut state = PrepareRecord { state: Preparation::Reserved, signature: [0u8; 96] };
-    if first_prepare {
-        let record = match qc_wire::read_initial_prepare(
+    let proposal = instruction_world::local_proposal(&owner, seat);
+    if stage_zero {
+        let retained_lock = qc_wire::record_lock(&bytes, n);
+        if first_prepare && retained_lock != None {
+            return None;
+        }
+        let record = match qc_wire::read_round_record(
             &bytes,
             n,
             ctx,
@@ -366,13 +372,50 @@ fn locked(
             seat,
             &block,
             &execution,
+            proposal,
+            retained_lock,
         ) {
             Some(v) => v,
             None => {
                 return None;
             }
         };
-        if record.state == Preparation::Signed {
+        if !first_prepare {
+            if record.state != Preparation::Signed {
+                return None;
+            }
+            let incoming = match proposed_lock {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if !qc_wire::verify_prepare_admitted(&incoming, ctx, 0, &roster, &block, &execution) {
+                return None;
+            }
+            if retained_lock == None {
+                let encoded = qc_wire::round_record(
+                    ctx,
+                    &key,
+                    &block,
+                    &execution,
+                    &record,
+                    proposal,
+                    Some(incoming),
+                    &mut bytes,
+                );
+                let size = match encoded {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                if !install_record(&path, &bytes, size) {
+                    return None;
+                }
+            }
+            desired.subject.kind = VoteKind::Commit;
+        } else if record.state == Preparation::Signed {
             return Some(SignedVote {
                 subject: desired.subject,
                 block_hash: block,
@@ -381,13 +424,15 @@ fn locked(
                 signature: record.signature,
             });
         }
-        if record.state == Preparation::Fresh {
-            let encoded = qc_wire::initial_record(
+        if first_prepare && record.state == Preparation::Fresh {
+            let encoded = qc_wire::round_record(
                 ctx,
                 &key,
                 &block,
                 &execution,
                 &state,
+                proposal,
+                None,
                 &mut bytes,
             );
             let size = match encoded {
@@ -400,6 +445,38 @@ fn locked(
                 return None;
             }
         }
+    } else if proposal != None {
+        let retained_lock = qc_wire::record_lock(&bytes, n);
+        let cert = match retained_lock {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if !sumeragi::signer_bit(&cert.bitmap, seat) {
+            return None;
+        }
+        let retained = qc_wire::read_round_record(
+            &bytes,
+            n,
+            ctx,
+            &roster,
+            seat,
+            &block,
+            &execution,
+            proposal,
+            retained_lock,
+        );
+        let record = match retained {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if record.state != Preparation::Signed {
+            return None;
+        }
+        desired.subject.kind = VoteKind::Commit;
     } else {
         let locked = qc_wire::recover_initial_lock(
             &bytes,
@@ -437,7 +514,16 @@ fn locked(
     if first_prepare {
         state.state = Preparation::Signed;
         state.signature = signed.signature;
-        let encoded = qc_wire::initial_record(ctx, &key, &block, &execution, &state, &mut bytes);
+        let encoded = qc_wire::round_record(
+            ctx,
+            &key,
+            &block,
+            &execution,
+            &state,
+            proposal,
+            None,
+            &mut bytes,
+        );
         let size = match encoded {
             Some(v) => v,
             None => {
@@ -459,6 +545,7 @@ fn dispatch(
     used: usize,
     store_id: &[u8; 16],
     first_prepare: bool,
+    proposed_lock: Option<Certificate>,
 ) -> Option<SignedVote>
     uses io
 {
@@ -481,6 +568,7 @@ fn dispatch(
             handle,
             &store_id,
             first_prepare,
+            proposed_lock,
         );
         let closed = os_close(guard);
         if closed == 0 { recovered } else { None }
@@ -499,7 +587,7 @@ pub fn resume(
     used: usize,
     store_id: &[u8; 16],
 ) -> Option<SignedVote> {
-    dispatch(&owner, &roster, seat, &directory, used, &store_id, false)
+    dispatch(&owner, &roster, seat, &directory, used, &store_id, false, None)
 }
 
 pub fn prepare(
@@ -510,7 +598,7 @@ pub fn prepare(
     used: usize,
     store_id: &[u8; 16],
 ) -> Option<SignedVote> {
-    dispatch(&owner, &roster, seat, &directory, used, &store_id, true)
+    dispatch(&owner, &roster, seat, &directory, used, &store_id, true, None)
 }
 
 #[test]
@@ -528,4 +616,16 @@ fn store_identity_binds_the_complete_aligned_frame() {
     let wrong = matches_id(&out, 65, &other);
     let short = matches_id(&out, 64, &id);
     assert correct && !wrong && !short;
+}
+
+pub fn commit(
+    owner: &instruction_world::VerifiedExecution,
+    roster: &qc_wire::AdmittedRoster,
+    seat: u32,
+    certificate: &Certificate,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+) -> Option<SignedVote> {
+    dispatch(&owner, &roster, seat, &directory, used, &store_id, false, Some(certificate))
 }

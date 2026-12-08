@@ -55,3 +55,5 @@ pub fn initial_prepare_seat(owner: &VerifiedExecution, seat: u32) -> bool {
 pub fn permits_first_prepare(owner: &VerifiedExecution, seat: u32) -> bool {
     owner.fresh && initial_prepare_seat(&owner, seat)
 }
+
+pub fn local_proposal(owner: &VerifiedExecution, seat: u32) -> Option<[u8;96]> { None }

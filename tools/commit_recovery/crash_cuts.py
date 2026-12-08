@@ -3,7 +3,6 @@
 The temporary instrumented executable acknowledges a selected checkpoint and waits.
 The harness kills its own process there. The ordinary executable carries out recovery.
 """
-from pathlib import Path
 import os
 import subprocess
 import time
@@ -22,10 +21,11 @@ POINTS = {
     "B": "    durable && removed && closed == 0",
     "C": "    let secret_name = b\"validator.key\";",
     "D": "        state.state = Preparation::Signed;",
+    "E": "    Some(signed)\n}",
 }
 
 
-def instrument(source):
+def instrument(source, point_arg=9):
     original = source.read_text()
     for label, needle in POINTS.items():
         if original.count(needle) != 1:
@@ -39,7 +39,7 @@ def instrument(source):
         }}
 """
         original = original.replace(needle, cut + needle)
-    source.write_text(original + """
+    inserted = """
 fn selected(point: u8) -> bool uses io {
     let mut wanted = [0u8; 1];
     let n = os_arg(9, &mut wanted);
@@ -60,7 +60,25 @@ fn stop_at(point: u8) uses io {
         }
     }
 }
-""")
+"""
+    source.write_text(original + inserted.replace("os_arg(10,", f"os_arg({point_arg + 1},")
+                      .replace("os_arg(9,", f"os_arg({point_arg},"))
+
+
+def kill_at(command, marker, timeout):
+    """Wait for the instrumented process to reach this cut, then kill only that child."""
+    marker.unlink(missing_ok=True)
+    with subprocess.Popen([*command, marker]) as child:
+        try:
+            deadline = time.monotonic() + timeout
+            while not marker.exists():
+                if child.poll() is not None or time.monotonic() > deadline:
+                    raise AssertionError((marker, "process did not reach crash point", child.returncode))
+                time.sleep(0.005)
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
 
 
 def run(driver, crashing_driver, reference, base, invoke):
@@ -87,22 +105,13 @@ def run(driver, crashing_driver, reference, base, invoke):
                 # Remove optional debris from the independent previous test.
                 (current.parent / ".makoto-prepare-stage").unlink(missing_ok=True)
                 reached = base / "cut-reached"
-                reached.unlink(missing_ok=True)
-                cmd = invoke(crashing_driver, base, "v", True, True) + [label, reached]
-                with subprocess.Popen(cmd) as child:
-                    try:
-                        deadline = time.monotonic() + 20
-                        while not reached.exists():
-                            if child.poll() is not None or time.monotonic() > deadline:
-                                raise AssertionError((label, "process did not reach crash point", child.returncode))
-                            time.sleep(0.005)
-                    finally:
-                        if child.poll() is None:
-                            child.kill()
-                        child.wait()
+                cmd = invoke(crashing_driver, base, "v", True, True) + [label]
+                kill_at(cmd, reached, 30)
                 expected = start if label < "8" else finish
                 if label in ("C", "D"):
                     expected = reserved
+                if label == "E":
+                    expected = signed
                 assert current.read_bytes() == expected, (label, start == before)
                 subprocess.run(invoke(driver, base, "v", True, True), check=True)
                 assert current.read_bytes() == signed

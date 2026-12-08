@@ -14,7 +14,7 @@ The interruption check builds a temporary instrumented copy of the writer. That 
 
 Commit recovery uses Core restart with the stock active record, a successful local Prepare and matching retained PrepareQC. Both routed Commit messages are compared again after reopening the store. Controls cover timeout, missing lock, unsigned reservation, mismatched worker output, busy store, missing or incomplete files, and an unrelated installed scalar.
 
-The test issuer is compiled only into the conformance driver. Production requires the opaque worker-owned execution and the node's independently populated proposal, membership and freshness gates. The candidate first round handles Global height two and view zero. Lock installation, later views and height advancement have separate custody requirements.
+The test issuer is compiled only into the conformance driver. Production requires the opaque worker-owned execution and the node's independently populated proposal, membership and freshness gates. The first round below installs a Global height-two, view-zero lock. Later views and post-H2 custody require further transitions.
 
 Run both safety models with Lean 4.30.0.
 
@@ -24,3 +24,27 @@ lean tools/commit_recovery/Stage.lean
 ```
 
 FirstPrepare.lean proves that a current-view reservation keeps its value and a released vote retains exactly its value and signature across subsequent crashes and restarts in the atomic-generation model. Stage.lean proves that a lock containing the local seat satisfies Rust's recovery-stage condition for every assignment and prior stage.
+
+## Certified first round
+
+Generate the durable Rust originals beside an existing fresh Global H2 capture, then run the native node. The generator reads the captured parent schedule and parameters, decodes the actual funded ProposalMessage, checks the exact availability/header against the original payload and feeds it through stock Core events. Its execution owner supplies the result previously produced by the independent certified worker.
+
+```sh
+python3 tools/commit_recovery/certified.py --iroha "$IROHA" --core "$IROHA_CORE_RLIB" --capture-dir "$FIXTURES" --output "$STOCK_CUSTODY"
+python3 tools/commit_recovery/check_certified.py --peer "$PEER" --fixtures "$FIXTURES" --custody "$STOCK_CUSTODY"
+python3 tools/commit_recovery/check_lock_crashes.py --kamotsu "$KAMOTSU" --peer "$PEER" --fixtures "$FIXTURES" --custody "$STOCK_CUSTODY"
+lean tools/commit_recovery/CommitLock.lean
+```
+
+The output directory must start empty. Each seat has a stock installed record directory, a separate 16-byte store id and the original phase outputs when eligible. The leader's initial record retains its already-signed proposal. On this capture the eligible seats are 2, 1 and 3. Seat 0 abstains. Store copies let the peer update its own safety files while preserving the comparison originals.
+
+For each eligible seat, use the original input directory, genesis checkpoint and trusted genesis World root with the active record directory and independently retained store id. Both local phases require the original verified execution. Prepare writes its own reservation and successful signature. Commit also requires the original authenticated PrepareQC and durably installs its lock before producing the vote. The leader preserves its original proposal signature across both phases. The output directory receives a canonical prepare.nrt or commit.nrt. Form-round collects authenticated individual shares and writes the matching canonical certificate.
+
+```sh
+iroha3_peer prepare-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR
+iroha3_peer form-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT prepare OUTPUT_DIR VOTE_FILE...
+iroha3_peer commit-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR PREPARE_QC
+iroha3_peer form-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT commit OUTPUT_DIR VOTE_FILE...
+```
+
+The first-Commit process-death comparison interrupts the checked writer around each actual file barrier and immediately before publication, then restarts the regular peer. CommitLock.lean proves the persistence of the original authenticated lock and agreement of every released Commit in this single-slot transition model. These first-round transitions cover the initial set-A stage of the supported H2 worker.

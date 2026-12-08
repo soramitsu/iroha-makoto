@@ -1,0 +1,4 @@
+/// Re-execute the original Global H2 proposal, perform its authorized durable transition,
+/// and publish the resulting canonical Prepare or Commit into the selected output directory.
+pub fn run(prepare: bool) -> u8
+    uses io;

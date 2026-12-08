@@ -1503,5 +1503,9 @@ pub fn initial_prepare_seat(owner: &VerifiedExecution, seat: u32) -> bool {
 }
 
 pub fn permits_first_prepare(owner: &VerifiedExecution, seat: u32) -> bool {
-    false
+    if !initial_prepare_seat(&owner, seat) {
+        return false;
+    }
+    let observed = os_unix_time_ms();
+    observed >= 0 && prepare_fresh_at(&owner, observed as u64)
 }

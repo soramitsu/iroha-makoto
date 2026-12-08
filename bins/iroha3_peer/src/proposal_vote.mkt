@@ -1,0 +1,75 @@
+pub fn run(prepare: bool) -> u8 {
+    let mut output_path = [0u8; 1024];
+    let output = os_arg(8, &mut output_path);
+    let mut extra = [0u8; 1];
+    let end: usize = if prepare { 9 } else { 10 };
+    let surplus = os_arg(end, &mut extra);
+    if output <= 0 || surplus != -2 {
+        return 64;
+    }
+    let key = match round_signer::local() {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let mut checked: Option<instruction_world::VerifiedRound> = None;
+    let status = instruction_world::verify_round(&mut checked);
+    if status != 0 {
+        return status;
+    }
+    let round = match checked {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let vote = if prepare {
+        commit_custody::prepare(
+            &round.execution,
+            &round.roster,
+            key.seat,
+            &key.directory,
+            key.used,
+            &key.id,
+        )
+    } else {
+        let mut bytes = [0u8; 512];
+        let source = evidence_io::file_arg(9, 0, &mut bytes);
+        let n = match source {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let qc = match qc_wire::decode_frame(&bytes, n) {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        commit_custody::commit(
+            &round.execution,
+            &round.roster,
+            key.seat,
+            &qc,
+            &key.directory,
+            key.used,
+            &key.id,
+        )
+    };
+    let signed = match vote {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let saved = if prepare {
+        let name = b"prepare.nrt";
+        round_signer::publish(&signed, &name, 8)
+    } else {
+        let name = b"commit.nrt";
+        round_signer::publish(&signed, &name, 8)
+    };
+    if saved { 0 } else { 12 }
+}
