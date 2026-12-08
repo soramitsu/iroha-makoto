@@ -258,7 +258,13 @@ Run the signed Rust handler comparison from the node checkout with `python3 tool
 
 Use `execute-scheduled` with the same arguments and the additional predecessor original `consensus-schedule.bare` to include an ordinary three-ready-slot consensus window. With an output directory, this mode publishes `scheduled-world.nrt`. The scheduled and instruction entry points check block-local transaction hash uniqueness, creation times and TTLs against authenticated Parameters. The scheduled result is an intermediate input to validator execution. Additional native effects at election boundaries, execution witness generation, complete transaction admission and vote production require their own checks.
 
-Run `python3 tools/check_certified_world.py --oracle /path/to/makoto_certified_world_execution` for the two consecutive certified Rust blocks. Both Rust examples run entirely in process. To build and test the peer from the reviewed library commits, set `MAKOTO_BLST_PREFIX` and run `tools/check.sh --revision iroha_core=9bd1df4 --revision iroha_data_model=7dcd94e --revision ivm=7a3c78b`.
+Run `python3 tools/check_certified_world.py --oracle /path/to/makoto_certified_world_execution` for the two consecutive certified Rust blocks. Both Rust examples run entirely in process. To build and test the peer from the reviewed library commits, set `MAKOTO_BLST_PREFIX` and run `tools/check.sh --revision iroha_core=c8a8090 --revision iroha_data_model=a30215c --revision ivm=7a3c78b`.
+
+### Resume from locally executed State
+
+`execute-block INPUT_DIR NETWORK_ID PARENT_WORLD_ROOT PARENT_IROHA_HASH HEIGHT [OUTPUT_DIR [PARENT_STATE PARENT_MEMBERSHIP]]` executes the supported transfer and insufficient-balance burn event paths. It checks both the signed proposal and the authenticated parent Iroha header in `parent.wire`. At height two, the signed genesis supplies the starting transaction-membership inventory. The peer emits the ordered event count/root, World root, transaction decisions and transaction-membership commitment.
+
+With an output directory the peer publishes `ordinary-state.nrt` as one complete local file. It contains the World snapshot, asset and fee holdings, definition originals, live parameters, contract keys, the retained schedule and the transaction-history cursor and node bytes. At the next height pass this file and the independently retained parent membership commitment. The input directory then needs only `block.nrt` and `parent.wire`. Every typed holding and definition is reauthenticated against the trusted World. The local file stages an execution candidate. Finality still requires the remaining native result commitments and a certificate for the actual block.
 
 ## Reproduce the comparisons
 

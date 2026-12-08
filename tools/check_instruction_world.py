@@ -17,7 +17,7 @@ INPUTS = (
 )
 REQUIRED_CASES = {
     "log_only", "mint", "burn", "transfer", "rollback", "zero_mint",
-    "distinct_transfer_all", "distinct_mint", "distinct_burn_all",
+    "distinct_transfer_all", "distinct_mint", "distinct_burn_all", "fee_depletion", "rollback_fee_depletion",
 }
 
 
@@ -29,24 +29,33 @@ def changed_hash(value):
     return raw.hex()
 
 
-def run(peer, inputs, case, output=None, mode="execute-instructions", **overrides):
+def run(peer, inputs, case, output=None, mode="execute-instructions", parent_state=None, membership=None, **overrides):
     args = {**case, **overrides}
     command = [peer, mode, inputs, args["network_id"], args["opening_root"],
                args["parent_iroha_hash"], str(args["height"])]
     if output is not None:
         command.append(output)
+    if parent_state is not None:
+        command.extend([parent_state, membership])
     return subprocess.run(
         command,
         cwd=inputs, env={**os.environ, "PATH": ""}, capture_output=True, text=True, timeout=300,
     )
 
 
-def verify_output(result, case, stage="instruction-world"):
+def verify_output(result, case, stage="instruction-world", events=False, membership=None):
     if result.returncode:
         raise AssertionError(f"{case['case']}: Makoto exited {result.returncode}\n{result.stdout}{result.stderr}")
     root = bytes.fromhex(case["closing_root"])
     expected = [f"outcome {i} {code}" for i, code in enumerate(case["decisions"])]
     expected.append(" ".join([stage, str(case["height"]), *map(str, root)]))
+    if events:
+        event_root = bytes.fromhex(case["event_root"])
+        expected.append(" ".join(["event-root", str(case["height"]), str(case["event_count"]),
+                                  *map(str, event_root)]))
+    if membership is not None:
+        digest = bytes.fromhex(membership)
+        expected.append(" ".join(["transaction-membership", str(case["height"]), *map(str, digest)]))
     if result.stdout.splitlines() != expected:
         raise AssertionError(f"{case['case']}: expected {expected!r}, got {result.stdout!r}")
 

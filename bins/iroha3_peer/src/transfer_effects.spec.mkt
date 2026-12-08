@@ -63,6 +63,7 @@ pub fn apply_selected(
     network: [u8; 32],
     verdicts: &mut [u8],
     kinds: &mut [u8],
+    created: &mut [u8],
 ) -> Option<usize>;
 /// Stage the complete fee holdings list in opening order. The World must authenticate every value.
 pub fn bind_fee_holdings(ledger: &mut Ledger, data: &[u8], used: usize) -> bool;
@@ -106,3 +107,9 @@ pub fn execute(
     fee_definition_size: usize,
 ) -> u8
     uses io;
+
+/// Serialize the selected account keys and both holdings for local execution-state storage.
+pub fn encode_holdings(ledger: &Ledger, output: &mut [u8]) -> Option<usize>;
+/// Restore that local selection. The caller must bind definitions and Parameters and
+/// reauthenticate the full holding set against the trusted predecessor World.
+pub fn decode_holdings(input: &[u8], used: usize, height: u64) -> Option<Ledger>;

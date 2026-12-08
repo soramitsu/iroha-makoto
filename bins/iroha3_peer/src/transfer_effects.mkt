@@ -453,6 +453,7 @@ fn change_supply(
 
 #[derive(Copy)]
 struct LocalOutcome {
+    destination_created: bool,
     code: u8,
     kind: u8,
     gas: u64,
@@ -478,6 +479,7 @@ fn apply_asset(
     staged: &mut Holdings,
     total: &mut Quantity,
     earlier: u8,
+    created: &mut bool,
 ) -> Option<u8> {
     let mut outcome = earlier;
     if leg.asset.definition != ledger.definition {
@@ -547,6 +549,9 @@ fn apply_asset(
             );
             match next {
                 Some(v) => {
+                    if !staged.present[to] {
+                        created = true;
+                    }
                     store(&mut staged, from, v.source_present, v.source);
                     store(&mut staged, to, true, v.destination);
                 }
@@ -588,6 +593,7 @@ fn transaction(
     let mut gas = 0u64;
     let mut kind = 0u8;
     let mut has_log = false;
+    let mut created = false;
     while batch.remaining > 0
         decreases batch.remaining
     {
@@ -618,6 +624,7 @@ fn transaction(
                     &mut staged,
                     &mut total,
                     outcome,
+                    &mut created,
                 );
                 outcome = match applied {
                     Some(v) => v,
@@ -654,7 +661,7 @@ fn transaction(
         state = staged;
         supply = total;
     }
-    Some(LocalOutcome { code: outcome, kind: kind, gas: gas })
+    Some(LocalOutcome { code: outcome, kind: kind, gas: gas, destination_created: created })
 }
 
 fn apply(
@@ -665,7 +672,17 @@ fn apply(
     verdicts: &mut [u8],
     kinds: &mut [u8],
 ) -> Option<usize> {
-    let applied = apply_block(&mut ledger, &data, used, network, &mut verdicts, &mut kinds, false);
+    let mut unused = [0u8; 0];
+    let applied = apply_block(
+        &mut ledger,
+        &data,
+        used,
+        network,
+        &mut verdicts,
+        &mut kinds,
+        &mut unused,
+        false,
+    );
     applied
 }
 
@@ -676,6 +693,7 @@ pub fn apply_selected(
     network: [u8; 32],
     verdicts: &mut [u8],
     kinds: &mut [u8],
+    created: &mut [u8],
 ) -> Option<usize> {
     let mut staged: Ledger = ledger;
     staged.capture_permissions = false;
@@ -686,6 +704,7 @@ pub fn apply_selected(
         network,
         &mut verdicts,
         &mut kinds,
+        &mut created,
         true,
     );
     if projected != None {
@@ -701,6 +720,7 @@ fn apply_block(
     network: [u8; 32],
     verdicts: &mut [u8],
     kinds: &mut [u8],
+    created: &mut [u8],
     selected_signers: bool,
 ) -> Option<usize> {
     let entries = match transfer_input::entries(&data, used) {
@@ -715,7 +735,10 @@ fn apply_block(
             return None;
         }
     };
-    if count.value == 0 || count.value > verdicts.len() as u64 || count.value > kinds.len() as u64 {
+    if (selected_signers && count.value > created.len() as u64)
+        || count.value == 0
+        || count.value > verdicts.len() as u64
+        || count.value > kinds.len() as u64 {
         return None;
     }
     let mut staged = ledger.holdings;
@@ -843,6 +866,9 @@ fn apply_block(
         }
         fee_holdings = funds;
         verdicts[i] = code;
+        if selected_signers {
+            created[i] = if code == 1 && execution.destination_created { 1 } else { 0 };
+        }
         at = entry.end;
         i += 1;
     }
@@ -1461,4 +1487,182 @@ fn direct_authority_handles_definition_owners_and_holders() {
     let valid_burn = ordinary_authority(&ledger, holder, leg);
     let external_burn = ordinary_authority(&ledger, issuer, leg);
     assert !unknown && valid_mint && !foreign_mint && valid_burn && external_burn;
+}
+
+fn put_amount(value: Option<Quantity>, output: &mut [u8], at: usize) -> Option<usize> {
+    if at >= output.len() {
+        return None;
+    }
+    let q = match value {
+        Some(v) => v,
+        None => {
+            output[at] = 0;
+            return Some(at + 1);
+        }
+    };
+    let mut bare = [0u8; 75];
+    let written = quantity::write_bare(q, &mut bare);
+    let n = match written {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if n > output.len() - at - 1 {
+        return None;
+    }
+    output[at] = n as u8;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        output[at + 1 + i] = bare[i];
+        i += 1;
+    }
+    Some(at + 1 + n)
+}
+
+pub fn encode_holdings(ledger: &Ledger, output: &mut [u8]) -> Option<usize> {
+    if ledger.accounts == 0 || ledger.accounts > 128 || output.len() < 18 || ledger.max_scale > 28 {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        output[i] = ledger.definition[i];
+        i += 1;
+    }
+    output[16] = ledger.max_scale as u8;
+    output[17] = ledger.accounts as u8;
+    let mut at: usize = 18;
+    i = 0;
+    while i < ledger.accounts
+        decreases ledger.accounts - i
+    {
+        if output.len() - at < 32 {
+            return None;
+        }
+        let key = key_at(&ledger, i);
+        let mut j: usize = 0;
+        while j < 32
+            decreases 32 - j
+        {
+            output[at + j] = key[j];
+            j += 1;
+        }
+        let selected = put_amount(selected_balance(&ledger, i), &mut output, at + 32);
+        at = match selected {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let fee = put_amount(fee_balance(&ledger, i), &mut output, at);
+        at = match fee {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        i += 1;
+    }
+    Some(at)
+}
+
+fn read_amount(
+    input: &[u8],
+    used: usize,
+    at: usize,
+    h: &mut Holdings,
+    index: usize,
+) -> Option<usize> {
+    if at >= used || used > input.len() {
+        return None;
+    }
+    let n = input[at] as usize;
+    if n == 0 {
+        return Some(at + 1);
+    }
+    if n > 75 || n > used - at - 1 {
+        return None;
+    }
+    let end = at + 1 + n;
+    let value = match transfer_input::amount(&input, Span { start: at + 1, end: end }) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    store(&mut h, index, true, value);
+    Some(end)
+}
+
+pub fn decode_holdings(input: &[u8], used: usize, height: u64) -> Option<Ledger> {
+    if used < 18
+        || used > input.len()
+        || height == 0
+        || input[16] > 28
+        || input[17] == 0
+        || input[17] > 128 {
+        return None;
+    }
+    let mut ledger = empty();
+    ledger.parent_height = height;
+    ledger.max_scale = input[16] as u32;
+    let count = input[17] as usize;
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        ledger.definition[i] = input[i];
+        i += 1;
+    }
+    if !transfer_input::valid_definition(ledger.definition) {
+        return None;
+    }
+    let mut at: usize = 18;
+    i = 0;
+    while i < count
+        decreases count - i
+    {
+        if used - at < 32 {
+            return None;
+        }
+        let mut key = [0u8; 32];
+        let mut j: usize = 0;
+        while j < 32
+            decreases 32 - j
+        {
+            key[j] = input[at + j];
+            j += 1;
+        }
+        if account(&ledger, key) != None {
+            return None;
+        }
+        j = 0;
+        while j < 32
+            decreases 32 - j
+        {
+            ledger.keys[i * 32 + j] = key[j];
+            j += 1;
+        }
+        ledger.accounts += 1;
+        let selected = read_amount(&input, used, at + 32, &mut ledger.holdings, i);
+        at = match selected {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let fee = read_amount(&input, used, at, &mut ledger.fee_holdings, i);
+        at = match fee {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        i += 1;
+    }
+    if at == used { Some(ledger) } else { None }
 }

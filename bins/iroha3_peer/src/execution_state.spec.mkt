@@ -1,0 +1,50 @@
+use payload::Span;
+use transfer_effects::Ledger;
+
+/// Ranges into a validated local execution-state frame. Each original must then
+/// satisfy the same typed World claims used during bootstrap.
+#[derive(Copy)]
+pub struct Inputs {
+    pub holdings: Span,
+    pub definition: Span,
+    pub fee_definition: Span,
+    pub parameters: Span,
+    pub keys: Span,
+    pub schedule: Span,
+    pub world: Span,
+    pub cursor: Span,
+    pub nodes: Span,
+}
+
+pub fn open(
+    data: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    root: [u8; 32],
+) -> Option<Inputs>;
+pub fn copy(data: &[u8], s: Span, out: &mut [u8]) -> usize;
+pub fn publish(
+    height: u64,
+    network: [u8; 32],
+    root: [u8; 32],
+    ledger: &Ledger,
+    definition: &[u8],
+    ds: usize,
+    fee: &[u8],
+    fs: usize,
+    parameters: &[u8],
+    ps: usize,
+    keys: &[u8],
+    ks: usize,
+    schedule: &[u8],
+    ss: usize,
+    world: &[u8],
+    ws: usize,
+    cursor: [u8; 88],
+    nodes: &[u8],
+    extent: usize,
+    output: &mut [u8],
+    scratch: &mut [u8],
+) -> bool
+    uses io;

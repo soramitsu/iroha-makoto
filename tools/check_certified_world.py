@@ -7,12 +7,29 @@ import shutil
 import subprocess
 import tempfile
 
+from tamper_replay import compact, fields as compact_fields, reframe
 from check_instruction_world import INPUTS, ROOT, require_refusal, run, verify_output
+
+
+# Independently projected by stock MerkleMap from the certified blocks and retained
+# genesis. Reproduce with iroha_data_model/conformance/transaction_history/compare.py.
+MEMBERSHIP = {
+    2: "8f553281a61fddae6cd5df66b28ef10c15a5475b99017e5da9898fb715886877",
+    3: "624862682080e5508dfe17af8985096da483594e5dd4ecefa3dcfc2bf1047d0d",
+}
+
+
+def bank_fields(path):
+    data = path.read_bytes()
+    if len(data) < 40 or data[:4] != b"NRT0":
+        raise AssertionError("invalid state frame")
+    return compact_fields(data, 40, len(data), 12)
 
 
 def check(peer, fixtures, work):
     snapshot = None
     root = None
+    parent_state = None
     for height, directory in ((2, fixtures), (3, fixtures / "height-3")):
         case = json.loads((directory / "manifest.json").read_bytes())
         if case["height"] != height or case["closing_root"] != case["applied_root"]:
@@ -35,6 +52,53 @@ def check(peer, fixtures, work):
         root = case["closing_root"]
         print(f"height {height}: {root}, decisions {case['decisions']}", flush=True)
 
+        block_input = work / f"block-input-{height}"
+        block_input.mkdir()
+        # After bootstrap, the peer receives only the new proposal, the authenticated
+        # parent header carrier and its *own* previously published execution state.
+        bootstrap = () if parent_state else (*INPUTS, "consensus-schedule.bare")
+        for filename in {*bootstrap, "block.nrt", "parent.wire"}:
+            shutil.copyfile(directory / filename, block_input / filename)
+        block_store = work / f"block-store-{height}"
+        block_store.mkdir()
+        block = run(peer, block_input, case, block_store, mode="execute-block", parent_state=parent_state,
+                    membership=MEMBERSHIP.get(height - 1))
+        verify_output(block, case, stage="scheduled-world", events=True, membership=MEMBERSHIP[height])
+        saved = block_store / "ordinary-state.nrt"
+        fields = bank_fields(saved)
+        if fields[2].hex() != root or fields[8] != (directory / "closing-consensus-schedule.bare").read_bytes() or fields[9] != world:
+            raise AssertionError("saved World or typed schedule differs from Rust")
+        if height == 2:
+            following = fixtures / "height-3"
+            for index, filename in ((4, "definition.bare"), (5, "fee-definition.bare"),
+                                    (6, "parameters.bare"), (7, "contract-keys.bare")):
+                if fields[index] != (following / filename).read_bytes():
+                    raise AssertionError(f"independently retained {filename} differs from Rust")
+        if parent_state:
+            wrong = run(peer, block_input, case, block_store, mode="execute-block", parent_state=parent_state,
+                        membership="00" * 32)
+            require_refusal(wrong, "incorrect parent membership commitment")
+            # Preserve the Norito CRC and a well-formed type while changing an authenticated
+            # holding. The World and history inputs must reject this even with valid framing.
+            prior = parent_state.read_bytes()
+            changed = bank_fields(parent_state)
+            # 16-byte definition ID, scale, count, 32-byte first account key, then its two balances.
+            amounts = bytearray(changed[3])
+            length = amounts[50]
+            if not length or amounts[51 + length] != length:
+                raise AssertionError("expected two initialized shared-currency quantities")
+            amounts[56] ^= 1
+            amounts[57 + length] ^= 1
+            changed[3] = bytes(amounts)
+            altered = work / "altered-state.nrt"
+            altered.write_bytes(reframe(prior, compact(*changed)))
+            bad = run(peer, block_input, case, block_store, mode="execute-block", parent_state=altered,
+                      membership=MEMBERSHIP[height - 1])
+            require_refusal(bad, "altered local holdings")
+        if fields[10][:8] != height.to_bytes(8, "little") or len(fields[11]) != int.from_bytes(fields[10][16:24], "little"):
+            raise AssertionError("published membership extent disagrees with the cursor")
+        parent_state = saved
+
         # Both the computed rollover and its predecessor singleton must agree with the trusted cut.
         schedule = inputs / "consensus-schedule.bare"
         original = schedule.read_bytes()
@@ -44,7 +108,7 @@ def check(peer, fixtures, work):
         tampered[-1] ^= 1
         schedule.write_bytes(tampered)
         require_refusal(run(peer, inputs, case, mode="execute-scheduled"), "altered original schedule")
-    print("Both independent roots and full snapshots match certified execution and published State.")
+    print("Both World and event commitments match Rust. The second block ran from locally retained State.")
 
 
 if __name__ == "__main__":

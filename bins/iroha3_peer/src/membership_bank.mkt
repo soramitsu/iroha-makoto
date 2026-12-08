@@ -1,0 +1,139 @@
+pub fn genesis(
+    wire: &[u8],
+    used: usize,
+    genesis_hash: [u8; 32],
+    arena: &mut [u8],
+    scratch: &mut [u8],
+) -> Option<Parent> {
+    let extracted = transaction_history::genesis_hashes(&wire, used, genesis_hash, &mut scratch);
+    let count = match extracted {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    let initial = transaction_history::empty();
+    let seeded = transaction_history::append(&initial, &mut arena, &scratch, count, 1);
+    if seeded.status != Status::Ready {
+        return None;
+    }
+    Some(Parent { tip: seeded.tip })
+}
+
+pub fn restore(
+    candidate_height: u64,
+    expected: [u8; 32],
+    cursor: [u8; 88],
+    arena: &[u8],
+    retained: usize,
+) -> Option<Parent> {
+    if candidate_height < 3 {
+        return None;
+    }
+    let tip = match transaction_history::restore(cursor, expected, &arena, retained) {
+        Some(t) => t,
+        None => {
+            return None;
+        }
+    };
+    if transaction_history::height(&tip) != candidate_height - 1 {
+        return None;
+    }
+    Some(Parent { tip: tip })
+}
+
+pub fn stage(
+    parent: &Parent,
+    candidate_height: u64,
+    hashes: &[u8],
+    count: usize,
+    arena: &mut [u8],
+) -> Transition {
+    let staged = transaction_history::append(
+        &parent.tip,
+        &mut arena,
+        &hashes,
+        count,
+        candidate_height,
+    );
+    Transition {
+        status: staged.status,
+        commitment: transaction_history::commitment(&staged.tip),
+        cursor: transaction_history::save(&staged.tip),
+        extent: transaction_history::retained(&staged.tip),
+    }
+}
+
+#[test]
+fn certified_rust_membership_survives_restart_and_refuses_repeated_inputs() {
+    // Stock Rust capture from makoto_certified_world_execution. Its H3 Burn was refused
+    // by the instruction handler and still enters the same committed membership index.
+    let mut first = [0u8; 128];
+    let mut second = [0u8; 32];
+    let mut third = [0u8; 64];
+    let mut failed = [0u8; 32];
+    let mut h1 = [0u8; 32];
+    let mut h2 = [0u8; 32];
+    let mut h3 = [0u8; 32];
+    let genesis_ids = b"74ca7a338c8c632e0a4c13694d8320ed5d4bbbbba19d34c44684059533236787af15499aa34d2efbb80a7975a3275ab950d9e364ea74cc0695c5a41f93b107c98f6361c973a3b98449ce9619ffe4a582351d6506b9b0b0581242e8e1b571f3c923bdfd08d896c2537cecd745a832d8378211e883f9048d5acff744925568c397";
+    let genesis_ids_ok = hex::decode(&genesis_ids, &mut first);
+    let transfer_id = b"35aa71f3d6a6938ece100e898bd6c0e386bfdcd7ff123222ea167d3fe75a6793";
+    let transfer_id_ok = hex::decode(&transfer_id, &mut second);
+    let third_ids = b"0c67e905bfdac1d189f3edc9b9539ee7497e2d884dd3dceb36595ba29a7f33d10b26e4872b773a565c0e47a85d46e1b5bc692b2bfd5d913d4bb6b8e1901d3bcd";
+    let third_ids_ok = hex::decode(&third_ids, &mut third);
+    let failed_id = b"0b26e4872b773a565c0e47a85d46e1b5bc692b2bfd5d913d4bb6b8e1901d3bcd";
+    let failed_id_ok = hex::decode(&failed_id, &mut failed);
+    let genesis_root = b"1bdfe9f8be094c21dbbc51f6093d5cc27dfcfdc007c310822cc8ab8b246deb8f";
+    let genesis_root_ok = hex::decode(&genesis_root, &mut h1);
+    let second_root = b"8f553281a61fddae6cd5df66b28ef10c15a5475b99017e5da9898fb715886877";
+    let second_root_ok = hex::decode(&second_root, &mut h2);
+    let third_root = b"624862682080e5508dfe17af8985096da483594e5dd4ecefa3dcfc2bf1047d0d";
+    let third_root_ok = hex::decode(&third_root, &mut h3);
+
+    assert genesis_ids_ok == None
+        && transfer_id_ok == None
+        && third_ids_ok == None
+        && failed_id_ok == None;
+    assert genesis_root_ok == None && second_root_ok == None && third_root_ok == None;
+    let mut arena = [0u8; 8192];
+    let empty = transaction_history::empty();
+    let seed = transaction_history::append(&empty, &mut arena, &first, 4, 1);
+    let computed = transaction_history::commitment(&seed.tip);
+    assert seed.status == Status::Ready && computed == h1;
+    let parent = Parent { tip: seed.tip };
+    let next = stage(&parent, 2, &second, 1, &mut arena);
+    let wrong_pin = restore(3, h1, next.cursor, &arena, next.extent);
+    let gap = restore(4, h2, next.cursor, &arena, next.extent);
+    let short = restore(3, h2, next.cursor, &arena, next.extent - 1);
+    let wrong_bootstrap = restore(2, h2, next.cursor, &arena, next.extent);
+    assert next.status == Status::Ready && next.commitment == h2;
+    assert wrong_pin == None && gap == None && short == None && wrong_bootstrap == None;
+    let parent2 = match restore(3, h2, next.cursor, &arena, next.extent) {
+        Some(p) => p,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let repeat = stage(&parent2, 3, &second, 1, &mut arena);
+    let final_cut = stage(&parent2, 3, &third, 2, &mut arena);
+    assert repeat.status == Status::Duplicate
+        && repeat.commitment == h2
+        && repeat.cursor == next.cursor
+        && repeat.extent == next.extent;
+    assert final_cut.status == Status::Ready
+        && final_cut.commitment == h3
+        && final_cut.extent > next.extent;
+    let parent3 = match restore(4, h3, final_cut.cursor, &arena, final_cut.extent) {
+        Some(p) => p,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let repeat_failed = stage(&parent3, 4, &failed, 1, &mut arena);
+    assert repeat_failed.status == Status::Duplicate
+        && repeat_failed.commitment == h3
+        && repeat_failed.cursor == final_cut.cursor
+        && repeat_failed.extent == final_cut.extent;
+}

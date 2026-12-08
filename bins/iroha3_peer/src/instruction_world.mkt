@@ -1,3 +1,4 @@
+use transaction_history::Status;
 // All eight required originals have nonempty encodings, including empty vectors.
 fn input(name: &[u8], buffer: &mut [u8]) -> usize
     uses io
@@ -6,6 +7,80 @@ fn input(name: &[u8], buffer: &mut [u8]) -> usize
     match read {
         Some(n) => n,
         None => 0,
+    }
+}
+
+enum Part {
+    Holdings,
+    Definition,
+    FeeDefinition,
+    Parameters,
+    Keys,
+    Schedule,
+    World,
+}
+
+fn original(
+    part: Part,
+    cached: Option<execution_state::Inputs>,
+    frame: &[u8],
+    output: &mut [u8],
+) -> usize
+    uses io
+{
+    match cached {
+        Some(items) => {
+            let span = match part {
+                Part::Holdings => items.holdings,
+                Part::Definition => items.definition,
+                Part::FeeDefinition => items.fee_definition,
+                Part::Parameters => items.parameters,
+                Part::Keys => items.keys,
+                Part::Schedule => items.schedule,
+                Part::World => items.world,
+            };
+            let size = execution_state::copy(&frame, span, &mut output);
+            size
+        }
+        None => {
+            match part {
+                Part::Holdings => {
+                    let name = b"opening.json";
+                    let n = input(&name, &mut output);
+                    n
+                }
+                Part::Definition => {
+                    let name = b"definition.bare";
+                    let n = input(&name, &mut output);
+                    n
+                }
+                Part::FeeDefinition => {
+                    let name = b"fee-definition.bare";
+                    let n = input(&name, &mut output);
+                    n
+                }
+                Part::Parameters => {
+                    let name = b"parameters.bare";
+                    let n = input(&name, &mut output);
+                    n
+                }
+                Part::Keys => {
+                    let name = b"contract-keys.bare";
+                    let n = input(&name, &mut output);
+                    n
+                }
+                Part::Schedule => {
+                    let name = b"consensus-schedule.bare";
+                    let n = input(&name, &mut output);
+                    n
+                }
+                Part::World => {
+                    let name = b"opening.nrt";
+                    let n = input(&name, &mut output);
+                    n
+                }
+            }
+        }
     }
 }
 
@@ -43,6 +118,61 @@ fn header(proposal: &[u8], size: usize, network: [u8; 32]) -> Option<block_heade
     block_wire::finish(&decoder)
 }
 
+// Only the Iroha header is needed for the parent time. Authenticate it by its
+// consensus projection against the independently trusted parent Iroha identity.
+fn parent_time(parent: &[u8], used: usize, height: u64, parent_hash: [u8; 32]) -> Option<u64> {
+    let frame = match compact_record::signed_block(&parent, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut record = compact_record::reader(&parent, frame);
+    let signatures = compact_record::field(&parent, &mut record);
+    let content = compact_record::field(&parent, &mut record);
+    if !record.ok || signatures.start == signatures.end {
+        return None;
+    }
+    let mut body = compact_record::reader(&parent, content);
+    let span = compact_record::field(&parent, &mut body);
+    let mut bytes = [0u8; 512];
+    let n = span.end - span.start;
+    if !body.ok || n > bytes.len() {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        bytes[i] = parent[span.start + i];
+        i += 1;
+    }
+    match block_header::decode(&bytes, n) {
+        Some(v) => {
+            if v.height == height && v.hash == parent_hash {
+                Some(v.creation_time_ms)
+            } else {
+                None
+            }
+        }
+        None => None,
+    }
+}
+
+fn print_digest(root: [u8; 32])
+    uses io
+{
+    let mut i: usize = 0;
+    while i < root.len()
+        decreases root.len() - i
+    {
+        print_str(" ");
+        print_uint(root[i] as u64);
+        i += 1;
+    }
+    println();
+}
+
 // Append the native schedule singleton after all business writes. The root
 // materializer authenticates its exact old value together with the business rows.
 fn advance_schedule(
@@ -50,7 +180,8 @@ fn advance_schedule(
     network: [u8; 32],
     parameters: &[u8],
     params_size: usize,
-    original: &mut [u8],
+    original: &[u8],
+    size: usize,
     next: &mut [u8],
     before: &mut [u8],
     after: &mut [u8],
@@ -58,11 +189,6 @@ fn advance_schedule(
 ) -> u8
     uses io
 {
-    let name = b"consensus-schedule.bare";
-    let size = input(&name, &mut original);
-    if size == 0 {
-        return 12;
-    }
     let ok = retained_schedule::advance(
         &original,
         size,
@@ -93,7 +219,7 @@ fn advance_schedule(
     if prior && closing { 0 } else { 19 }
 }
 
-fn publish(
+fn materialize(
     world: &[u8],
     used: usize,
     parent: [u8; 32],
@@ -104,21 +230,19 @@ fn publish(
     scratch: &mut [u8],
     output: &mut [u8],
     root: &mut [u8; 32],
-) -> u8
-    uses io
-{
+) -> Option<usize> {
     // Two possible assets for each of 128 accounts, and both asset definitions.
     let mut names = [0u8; 49987];
     let named = ledger_writes::field_names(&before, ledger_count, &mut names);
     if !named {
-        return 19;
+        return None;
     }
     let mut count = ledger_count;
     if scheduled {
         let path = b"world.consensus_schedule";
         let ok = world_snapshot::field_name(&mut names, count, &path);
         if !ok {
-            return 19;
+            return None;
         }
         count += 1;
     }
@@ -135,23 +259,45 @@ fn publish(
         &mut output,
         &mut root,
     );
-    let size = match encoded {
-        Some(v) => v,
+    encoded
+}
+
+fn membership_parent(
+    cached: Option<execution_state::Inputs>,
+    bank: &[u8],
+    height: u64,
+    pin: [u8; 32],
+    header: &[u8],
+    used: usize,
+    network: [u8; 32],
+    arena: &mut [u8],
+) -> Option<membership_bank::Parent>
+    uses io
+{
+    match cached {
+        Some(items) => {
+            let mut cursor = [0u8; 88];
+            let cs = execution_state::copy(&bank, items.cursor, &mut cursor);
+            let extent = execution_state::copy(&bank, items.nodes, &mut arena);
+            if cs != cursor.len() || extent == 0 {
+                return None;
+            }
+            membership_bank::restore(height, pin, cursor, &arena, extent)
+        }
         None => {
-            return 19;
+            if height != 2 {
+                return None;
+            }
+            let seeded = membership_bank::genesis(
+                &header,
+                used,
+                network,
+                &mut arena,
+                &mut scratch_bytes(131072),
+            );
+            seeded
         }
-    };
-    if scheduled {
-        let file = b"scheduled-world.nrt";
-        let stored = evidence_io::publish_named(7, &file, &output, size);
-        if stored {
-            return 0;
-        }
-        return 12;
     }
-    let name = b"instruction-world.nrt";
-    let written = evidence_io::publish_named(7, &name, &output, size);
-    if written { 0 } else { 12 }
 }
 
 fn execute(
@@ -160,8 +306,16 @@ fn execute(
     parent_root: [u8; 32],
     parent_hash: [u8; 32],
     export: bool,
-    scheduled: bool,
+    phase: Phase,
+    resuming: bool,
+    membership_pin: [u8; 32],
+    arena: &mut [u8],
+    hashes: &mut [u8],
+    bank: &mut [u8],
+    successor: &mut [u8],
+    next_schedule: &mut [u8],
     world: &mut [u8],
+    parent_wire: &mut [u8],
     proposal: &mut [u8],
     definition: &mut [u8],
     fee_definition: &mut [u8],
@@ -170,29 +324,48 @@ fn execute(
 ) -> u8
     uses io
 {
-    let opening_file = b"opening.json";
-    let size = input(&opening_file, &mut proposal);
+    if height < 2 {
+        return 19;
+    }
+    let mut cached: Option<execution_state::Inputs> = None;
+    if resuming {
+        let read = evidence_io::file_arg(8, 0, &mut bank);
+        let size = match read {
+            Some(v) => v,
+            None => {
+                return 12;
+            }
+        };
+        cached = execution_state::open(&bank, size, network, height - 1, parent_root);
+        match cached {
+            Some(v) => {}
+            None => {
+                return 19;
+            }
+        }
+    }
+    let size = original(Part::Holdings, cached, &bank, &mut proposal);
     if size == 0 {
         return 12;
     }
-    let mut ledger = match transfer_effects::opening(&proposal, size) {
+    let decoded = if resuming {
+        transfer_effects::decode_holdings(&proposal, size, height - 1)
+    } else {
+        transfer_effects::opening(&proposal, size)
+    };
+    let mut ledger = match decoded {
         Some(v) => v,
         None => {
             return 19;
         }
     };
-    if height < 2 || ledger.parent_height != height - 1 {
+    if ledger.parent_height != height - 1 {
         return 19;
     }
-    let definition_file = b"definition.bare";
-    let definition_size = input(&definition_file, &mut definition);
-    let parameters_file = b"parameters.bare";
-    let parameters_size = input(&parameters_file, &mut parameters);
-    let fee_definition_file = b"fee-definition.bare";
-    let fee_size = input(&fee_definition_file, &mut fee_definition);
-    let holdings_file = b"fee-holdings.json";
-    let holdings = input(&holdings_file, &mut proposal);
-    if definition_size == 0 || parameters_size == 0 || fee_size == 0 || holdings == 0 {
+    let definition_size = original(Part::Definition, cached, &bank, &mut definition);
+    let parameters_size = original(Part::Parameters, cached, &bank, &mut parameters);
+    let fee_size = original(Part::FeeDefinition, cached, &bank, &mut fee_definition);
+    if definition_size == 0 || parameters_size == 0 || fee_size == 0 {
         return 12;
     }
     let asset_bound = transfer_effects::bind_definition(&mut ledger, &definition, definition_size);
@@ -202,14 +375,22 @@ fn execute(
         parameters_size,
     );
     let fee_bound = transfer_effects::bind_fee_definition(&mut ledger, &fee_definition, fee_size);
-    let holdings_bound = transfer_effects::bind_fee_holdings(&mut ledger, &proposal, holdings);
-    if !asset_bound || !schedule_bound || !fee_bound || !holdings_bound {
+    if !asset_bound || !schedule_bound || !fee_bound {
         return 19;
     }
-    let keys_file = b"contract-keys.bare";
-    let keys_size = input(&keys_file, &mut keys);
-    let world_file = b"opening.nrt";
-    let world_size = input(&world_file, &mut world);
+    if !resuming {
+        let holdings_file = b"fee-holdings.json";
+        let holdings = input(&holdings_file, &mut proposal);
+        if holdings == 0 {
+            return 12;
+        }
+        let bound = transfer_effects::bind_fee_holdings(&mut ledger, &proposal, holdings);
+        if !bound {
+            return 19;
+        }
+    }
+    let keys_size = original(Part::Keys, cached, &bank, &mut keys);
+    let world_size = original(Part::World, cached, &bank, &mut world);
     if keys_size == 0 || world_size == 0 {
         return 12;
     }
@@ -250,7 +431,7 @@ fn execute(
         identity.creation_time_ms,
         &parameters,
         parameters_size,
-        &mut scratch_bytes(131072),
+        &mut hashes,
     );
     if !admitted {
         return 19;
@@ -259,6 +440,7 @@ fn execute(
     let mut after = [0u8; 24864];
     let mut outcomes = [0u8; 4096];
     let mut kinds = [0u8; 4096];
+    let mut created = [0u8; 4096];
     let derivation = ledger_writes::derive(
         &opening,
         &proposal,
@@ -272,6 +454,8 @@ fn execute(
         &mut after,
         &mut outcomes,
         &mut kinds,
+        &mut created,
+        &mut ledger,
     );
     let executed = match derivation {
         Some(v) => v,
@@ -279,16 +463,97 @@ fn execute(
             return 18;
         }
     };
+    let scheduled = phase != Phase::Instructions;
+    let mut event_root = [0u8; 32];
+    let mut events = 0u64;
+    let mut membership_root = [0u8; 32];
+    let mut cursor = [0u8; 88];
+    let mut extent: usize = 0;
+    if phase == Phase::Block {
+        // Existing authenticated inputs remain available during event reconstruction.
+        let parent_file = b"parent.wire";
+        let size = input(&parent_file, &mut parent_wire);
+        if size == 0 {
+            return 12;
+        }
+        let previous_ms = match parent_time(&parent_wire, size, height - 1, parent_hash) {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let parent = membership_parent(
+            cached,
+            &bank,
+            height,
+            membership_pin,
+            &parent_wire,
+            size,
+            network,
+            &mut arena,
+        );
+        let authenticated = match parent {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let membership = membership_bank::stage(
+            &authenticated,
+            height,
+            &hashes,
+            executed.transactions,
+            &mut arena,
+        );
+        if membership.status == Status::Duplicate {
+            return 19;
+        }
+        if membership.status != Status::Ready {
+            return 12;
+        }
+        membership_root = membership.commitment;
+        cursor = membership.cursor;
+        extent = membership.extent;
+        let commitment = ordinary_events::root(
+            &proposal,
+            used,
+            network,
+            ledger.definition,
+            &definition,
+            definition_size,
+            &fee_definition,
+            fee_size,
+            ledger.fees,
+            &outcomes,
+            &created,
+            executed.transactions,
+            previous_ms,
+            identity.creation_time_ms,
+            &mut events,
+        );
+        event_root = match commitment {
+            Some(v) => v,
+            None => {
+                return 18;
+            }
+        };
+    }
+    let mut schedule_size: usize = 0;
     let mut writes = executed.writes;
     if scheduled {
-        // Proposal and key-list storage are no longer needed after instruction execution.
+        // Reuse proposal storage only after its transaction and event commitments are complete.
+        schedule_size = original(Part::Schedule, cached, &bank, &mut proposal);
+        if schedule_size == 0 {
+            return 12;
+        }
         let status = advance_schedule(
             height,
             network,
             &parameters,
             parameters_size,
-            &mut proposal,
-            &mut keys,
+            &proposal,
+            schedule_size,
+            &mut next_schedule,
             &mut before,
             &mut after,
             writes,
@@ -300,7 +565,7 @@ fn execute(
     }
     let mut root = [0u8; 32];
     if export {
-        let status = publish(
+        let encoded = materialize(
             &world,
             world_size,
             parent_root,
@@ -308,12 +573,52 @@ fn execute(
             &after,
             executed.writes,
             scheduled,
-            &mut scratch_bytes(33554432),
-            &mut scratch_bytes(33554432),
+            &mut bank,
+            &mut successor,
             &mut root,
         );
-        if status != 0 {
-            return status;
+        let size = match encoded {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let published = if phase == Phase::Block {
+            let saved = execution_state::publish(
+                height,
+                network,
+                root,
+                &ledger,
+                &definition,
+                definition_size,
+                &fee_definition,
+                fee_size,
+                &parameters,
+                parameters_size,
+                &keys,
+                keys_size,
+                &next_schedule,
+                schedule_size,
+                &successor,
+                size,
+                cursor,
+                &arena,
+                extent,
+                &mut bank,
+                &mut proposal,
+            );
+            saved
+        } else if scheduled {
+            let name = b"scheduled-world.nrt";
+            let saved = evidence_io::publish_named(7, &name, &successor, size);
+            saved
+        } else {
+            let name = b"instruction-world.nrt";
+            let saved = evidence_io::publish_named(7, &name, &successor, size);
+            saved
+        };
+        if !published {
+            return 12;
         }
     } else {
         root = match world_snapshot::updated_root(
@@ -348,27 +653,42 @@ fn execute(
         print_str("instruction-world ");
     }
     print_uint(height);
-    i = 0;
-    while i < root.len()
-        decreases root.len() - i
-    {
+    print_digest(root);
+    if phase == Phase::Block {
+        print_str("event-root ");
+        print_uint(height);
         print_str(" ");
-        print_uint(root[i] as u64);
-        i += 1;
+        print_uint(events);
+        print_digest(event_root);
+        print_str("transaction-membership ");
+        print_uint(height);
+        print_digest(membership_root);
     }
-    println();
     0
 }
 
-pub fn run(height: u64, scheduled: bool) -> u8 {
+pub fn run(height: u64, phase: Phase) -> u8 {
     let mut path = [0u8; 1024];
     let path_size = os_arg(7, &mut path);
     if path_size != -2 && path_size <= 0 {
         return 64;
     }
     let extra = os_arg(8, &mut path);
-    if extra != -2 {
+    let pin_arg = os_arg(9, &mut path);
+    let end = os_arg(10, &mut path);
+    if end != -2
+        || (extra == -2) != (pin_arg == -2)
+        || (extra != -2 && (phase != Phase::Block || extra <= 0 || path_size <= 0)) {
         return 64;
+    }
+    let mut pin = [0u8; 32];
+    if extra > 0 {
+        pin = match evidence_io::hash_arg(9) {
+            Some(v) => v,
+            None => {
+                return 64;
+            }
+        };
     }
     let network = match evidence_io::hash_arg(3) {
         Some(v) => v,
@@ -394,8 +714,16 @@ pub fn run(height: u64, scheduled: bool) -> u8 {
         parent_root,
         parent_hash,
         path_size > 0,
-        scheduled,
+        phase,
+        extra > 0,
+        pin,
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(131072),
+        &mut scratch_bytes(58720256),
         &mut scratch_bytes(33554432),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(33554432),
+        &mut scratch_bytes(16777216),
         &mut scratch_bytes(16777216),
         &mut scratch_bytes(1048576),
         &mut scratch_bytes(1048576),

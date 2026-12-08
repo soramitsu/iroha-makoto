@@ -1,0 +1,51 @@
+use transaction_history::Tip;
+use transaction_history::Status;
+
+/// Only a checked genesis inventory or restored independently pinned history can produce a parent.
+#[derive(Copy)]
+pub struct Parent {
+    tip: Tip,
+}
+
+/// On Ready the three fields describe the staged successor; on refusal they describe the parent.
+#[derive(Copy)]
+pub struct Transition {
+    pub status: Status,
+    pub commitment: [u8; 32],
+    pub cursor: [u8; 88],
+    pub extent: usize,
+}
+
+/// Bootstrap the empty arena from the original signed genesis and its trusted Iroha header hash.
+/// The caller checks the original genesis authority and owns all destination storage. Scratch
+/// needs 32 bytes per original entrypoint. A failed attempt publishes zero arena bytes.
+pub fn genesis(
+    wire: &[u8],
+    used: usize,
+    genesis_hash: [u8; 32],
+    arena: &mut [u8],
+    scratch: &mut [u8],
+) -> Option<Parent>;
+
+/// Open a retained H2-or-later parent for its immediate successor. The trusted commitment
+/// comes from certified local history. Retained is the durable arena extent for this parent,
+/// excluding the writable tail. The caller binds the membership pin to this chain and block.
+pub fn restore(
+    candidate_height: u64,
+    expected: [u8; 32],
+    cursor: [u8; 88],
+    arena: &[u8],
+    retained: usize,
+) -> Option<Parent>;
+
+/// Stage every block-local admitted hash, including subsequently failed business instructions.
+/// Duplicate indicates an authentic past or same-block entry. Unavailable covers operational
+/// errors and invalid height. The parent arena prefix is immutable; the caller publishes
+/// the successful tail, cursor and commitment together with the certified block.
+pub fn stage(
+    parent: &Parent,
+    candidate_height: u64,
+    hashes: &[u8],
+    count: usize,
+    arena: &mut [u8],
+) -> Transition;

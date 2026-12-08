@@ -213,6 +213,8 @@ pub fn derive(
     after: &mut [u8],
     verdicts: &mut [u8],
     kinds: &mut [u8],
+    created: &mut [u8],
+    closing: &mut Ledger,
 ) -> Option<Projection> {
     let parent = opening.ledger;
     let mut next = parent;
@@ -223,6 +225,7 @@ pub fn derive(
         network,
         &mut verdicts,
         &mut kinds,
+        &mut created,
     );
     let count = match execution {
         Some(n) => n,
@@ -272,6 +275,7 @@ pub fn derive(
         != world_snapshot::value_hash(&fee_definition, 0, fee_size) {
         return None;
     }
+    closing = next;
     Some(Projection { transactions: count, writes: writes })
 }
 

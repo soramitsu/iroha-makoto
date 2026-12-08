@@ -1,6 +1,13 @@
+pub enum Phase {
+    Instructions,
+    Scheduled,
+    Block,
+}
+
 /// Execute the supported native instruction phase against an authenticated predecessor.
 /// The network, predecessor World root and Iroha header hash are trusted invocation inputs.
-/// Emit decisions and the resulting baseline World root only after the whole phase succeeds.
-/// The scheduled mode also advances the authenticated native consensus window.
-pub fn run(height: u64, scheduled: bool) -> u8
+/// Emit decisions and commitments only after every selected phase and any local publication succeed.
+/// Scheduled advances the native consensus window. Block additionally authenticates the
+/// prior header time and membership, computes transaction events and stages a resumable local cut.
+pub fn run(height: u64, phase: Phase) -> u8
     uses io;

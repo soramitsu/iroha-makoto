@@ -1,0 +1,188 @@
+use payload::Layout;
+
+fn schema() -> [u8; 16] {
+    let nominal = b"makoto::iroha3_peer::OrdinaryExecutionStateV1";
+    sha256::schema_hash(&nominal)
+}
+
+fn matches(data: &[u8], s: Span, hash: [u8; 32]) -> bool {
+    if s.end - s.start != 32 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        if data[s.start + i] != hash[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn open(
+    data: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    root: [u8; 32],
+) -> Option<Inputs> {
+    let hash = schema();
+    let frame = match compact_record::compact_frame(&data, Span { start: 0, end: used }, &hash) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = compact_record::reader(&data, frame);
+    let chain = compact_record::field(&data, &mut r);
+    let h = compact_record::field(&data, &mut r);
+    let commitment = compact_record::field(&data, &mut r);
+    let holdings = compact_record::field(&data, &mut r);
+    let definition = compact_record::field(&data, &mut r);
+    let fee = compact_record::field(&data, &mut r);
+    let parameters = compact_record::field(&data, &mut r);
+    let keys = compact_record::field(&data, &mut r);
+    let schedule = compact_record::field(&data, &mut r);
+    let world = compact_record::field(&data, &mut r);
+    let cursor = compact_record::field(&data, &mut r);
+    let nodes = compact_record::field(&data, &mut r);
+    if !compact_record::done(&r)
+        || !matches(&data, chain, network)
+        || !matches(&data, commitment, root)
+        || compact_record::word(&data, h, 8) != Some(height) {
+        return None;
+    }
+    Some(Inputs {
+        holdings: holdings,
+        definition: definition,
+        fee_definition: fee,
+        parameters: parameters,
+        keys: keys,
+        schedule: schedule,
+        world: world,
+        cursor: cursor,
+        nodes: nodes,
+    })
+}
+
+pub fn copy(data: &[u8], s: Span, out: &mut [u8]) -> usize {
+    if s.start > s.end || s.end > data.len() || s.end - s.start > out.len() {
+        return 0;
+    }
+    let mut i: usize = 0;
+    while i < s.end - s.start
+        decreases s.end - s.start - i
+    {
+        out[i] = data[s.start + i];
+        i += 1;
+    }
+    s.end - s.start
+}
+
+fn append(out: &mut [u8], at: usize, data: &[u8], n: usize) -> usize {
+    if at == 0 || n == 0 || n > data.len() {
+        return 0;
+    }
+    let prefix = payload::write_length(&mut out, at, Layout::Compact, n as u64);
+    let start = match prefix {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    if n > out.len() - start {
+        return 0;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[start + i] = data[i];
+        i += 1;
+    }
+    start + n
+}
+
+fn definition_field(
+    out: &mut [u8],
+    at: usize,
+    ledger: &Ledger,
+    original: &[u8],
+    used: usize,
+    fee: bool,
+    scratch: &mut [u8],
+) -> usize {
+    let id = if fee { ledger.fees.asset } else { ledger.definition };
+    let total = transfer_effects::total(&ledger, fee);
+    let written = fee_supply::materialize_total(&original, used, id, total, &mut scratch);
+    let n = match written {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    let end = append(&mut out, at, &scratch, n);
+    end
+}
+
+pub fn publish(
+    height: u64,
+    network: [u8; 32],
+    root: [u8; 32],
+    ledger: &Ledger,
+    definition: &[u8],
+    ds: usize,
+    fee: &[u8],
+    fs: usize,
+    parameters: &[u8],
+    ps: usize,
+    keys: &[u8],
+    ks: usize,
+    schedule: &[u8],
+    ss: usize,
+    world: &[u8],
+    ws: usize,
+    cursor: [u8; 88],
+    nodes: &[u8],
+    extent: usize,
+    output: &mut [u8],
+    scratch: &mut [u8],
+) -> bool {
+    let mut h = [0u8; 8];
+    let n = payload::write_word(&mut h, 0, 8, height);
+    if n != Some(8usize) {
+        return false;
+    }
+    let mut at = append(&mut output, 40, &network, 32);
+    at = append(&mut output, at, &h, 8);
+    at = append(&mut output, at, &root, 32);
+    let encoded = transfer_effects::encode_holdings(&ledger, &mut scratch);
+    let amounts = match encoded {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    at = append(&mut output, at, &scratch, amounts);
+    at = definition_field(&mut output, at, &ledger, &definition, ds, false, &mut scratch);
+    at = definition_field(&mut output, at, &ledger, &fee, fs, true, &mut scratch);
+    at = append(&mut output, at, &parameters, ps);
+    at = append(&mut output, at, &keys, ks);
+    at = append(&mut output, at, &schedule, ss);
+    at = append(&mut output, at, &world, ws);
+    at = append(&mut output, at, &cursor, cursor.len());
+    at = append(&mut output, at, &nodes, extent);
+    if at == 0 {
+        return false;
+    }
+    let hash = schema();
+    let sealed = frame::seal_frame(&mut output, &hash, Layout::Compact, 8, at);
+    if sealed != Some(at) {
+        return false;
+    }
+    let name = b"ordinary-state.nrt";
+    let saved = evidence_io::publish_named(7, &name, &output, at);
+    saved
+}

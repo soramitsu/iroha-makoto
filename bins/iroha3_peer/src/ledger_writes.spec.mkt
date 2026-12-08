@@ -46,6 +46,8 @@ pub fn derive(
     after: &mut [u8],
     verdicts: &mut [u8],
     kinds: &mut [u8],
+    created: &mut [u8],
+    closing: &mut Ledger,
 ) -> Option<Projection>;
 
 /// Fill the materializer's path originals from the authenticated position of each ledger write.
