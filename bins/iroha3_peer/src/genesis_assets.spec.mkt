@@ -35,8 +35,8 @@ pub fn definition(
     out: &mut [u8],
 ) -> Option<usize>;
 
-/// Select the ordinary business asset from signed native quantity instructions.
-/// An instruction-only block with no quantity transfer or supply change uses the supplied fallback currency.
+/// Select the ordinary business asset from signed native quantities and definition-wide transfer grants.
+/// A block without either uses the supplied fallback currency.
 pub fn selected(proposal: &[u8], used: usize, network: [u8; 32], fee: [u8; 16]) -> Option<[u8; 16]>;
 
 /// Derive the registration incarnation from the deployment, its signed execution identity and exact lifecycle ordinal.

@@ -6,11 +6,16 @@ pub struct Requirements {
     count: usize,
     signers: [u8; 128],
     holders: [u8; 128],
-    mint: [bool; 128],
+    kinds: [asset_amount_isi::Kind; 128],
 }
 
 pub fn empty() -> Requirements;
-pub fn require(requests: &mut Requirements, signer: usize, holder: usize, mint: bool) -> bool;
+pub fn require(
+    requests: &mut Requirements,
+    signer: usize,
+    holder: usize,
+    kind: asset_amount_isi::Kind,
+) -> bool;
 pub fn verify(
     height: u64,
     world: &[u8],

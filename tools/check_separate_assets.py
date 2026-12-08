@@ -24,6 +24,9 @@ PROFILES = {
     "permissions": ("grant", "duplicate", "revoke", "missing", "rollback-grant", "foreign-grant", "foreign-revoke"),
     "delegation": ("grant-and-use", "revoke-and-deny", "reciprocal-grants", "partial-revoke"),
     "ordered": ("mixed-grant-use", "mixed-revoke-rollback", "mixed-transfer-rollback"),
+    "transfer_delegation": ("no-transfer-grant", "exact-transfer-grant", "replace-transfer-grant",
+                            "definition-transfer-grant", "other-transfer-grant",
+                            "foreign-transfer-grants", "standalone-transfer-grant"),
     "rotation": ("fee-transfer", "secondary-transfer", "return-to-fees", "third-transfer",
                  "resume-secondary", "resume-third"),
 }
@@ -32,7 +35,7 @@ PROFILES = {
 def check(peer, fixtures, work, profile, former_permissions=None):
     names = PROFILES[profile]
     account_only = profile in ("permissions", "delegation")
-    cold = account_only or profile in ("ordered", "rotation")
+    cold = account_only or profile in ("ordered", "rotation", "transfer_delegation")
     genesis, checkpoint = work / "genesis", work / "checkpoint.json"
     first, _ = bootstrap(fixtures / names[0], genesis, checkpoint)
     if cold:
@@ -95,6 +98,20 @@ def check(peer, fixtures, work, profile, former_permissions=None):
                 parent.write_bytes(reframe(original.read_bytes(), compact(*parts)))
                 require_refusal(run("draft-round", *anchor, corrupted, app, draft), "altered direct grant")
                 assert not list(draft.iterdir())
+
+        if profile == "transfer_delegation" and height in (4, 5):
+            altered = work / f"altered-transfer-grant-{height}"
+            shutil.copytree(archive, altered)
+            original = archive / (previous_result + ".state")
+            fields = list(bank_fields(original))
+            token = b"CanTransferAssetWithDefinition" if height == 5 else b"CanTransferAsset"
+            book = bytearray(fields[3])
+            at = book.index(token)
+            book[at] ^= 1
+            fields[3] = bytes(book)
+            (altered / original.name).write_bytes(reframe(original.read_bytes(), compact(*fields)))
+            require_refusal(run("draft-round", *anchor, altered, app, draft), "altered transfer grant")
+            assert not list(draft.iterdir())
 
         if profile == "rotation" and height in (3, 5, 6, 7):
             # A fresh process must authenticate even an inactive currency retained several blocks ago.
@@ -166,6 +183,7 @@ if __name__ == "__main__":
     parser.add_argument("--former-permissions", type=Path, help="Compare certificates from before the Rust sparse-row fix")
     parser.add_argument("--delegation", dest="profile", action="store_const", const="delegation", help="Compare permission use by two independently signing accounts")
     parser.add_argument("--ordered", dest="profile", action="store_const", const="ordered", help="Compare transfers, permissions, metadata and logs in a single transaction")
+    parser.add_argument("--transfer-delegation", dest="profile", action="store_const", const="transfer_delegation", help="Compare owner and delegated source transfers across revocation")
     parser.add_argument("--rotation", dest="profile", action="store_const", const="rotation", help="Compare alternating transfer currencies across committed blocks")
     args = parser.parse_args()
     profile = args.profile or ("supply" if args.supply else "transfer")

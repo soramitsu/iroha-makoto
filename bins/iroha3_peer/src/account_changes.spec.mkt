@@ -7,7 +7,7 @@ pub struct Overlay {
     count: usize,
     checked: [bool; 128],
     permissions: [bool; 128],
-    supply_signers: [bool; 128],
+    asset_signers: [bool; 128],
     chain: u32,
     keys: [u8; 4096],
     original: [bool; 128],
@@ -53,21 +53,24 @@ pub fn set_value(
     signer: [u8; 32],
 ) -> Option<u8>;
 
-/// Return the ordinary supply decision only for the direct permission set opened for
+/// Return the ordinary asset decision only for the direct permission set opened for
 /// this signed authority in the prepared proposal. The initial executor admits
 /// definition-wide grants and exact account or asset grants.
-pub fn supply_allowed(
+pub fn asset_allowed(
     staged: &Overlay,
     signer_index: usize,
     signer: [u8; 32],
     leg: asset_amount_isi::Instruction,
 ) -> Option<bool>;
 
-/// Stage an ordinary direct metadata grant or revocation. The governed scope, account
-/// membership and complete predecessor permission set were opened during prepare.
+/// Stage a direct account metadata or transfer grant or revocation. The governed scope, account
+/// membership and complete predecessor permission sets were opened during prepare. The scoped owner
+/// and a signer holding the identical delegable token can grant and revoke it.
 pub fn change_permission(
     staged: &mut Overlay,
     data: &[u8],
     change: grant_history::Direct,
     signer: [u8; 32],
+    definition: [u8; 16],
+    definition_owner: Option<[u8; 32]>,
 ) -> Option<u8>;

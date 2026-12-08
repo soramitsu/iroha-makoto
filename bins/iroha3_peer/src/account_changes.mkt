@@ -1,5 +1,4 @@
 use grant_history::Status;
-use asset_amount_isi::Kind;
 use compact_record::reader;
 use compact_record::field;
 use compact_record::done;
@@ -11,7 +10,7 @@ pub fn empty() -> Overlay {
         removed: ordinary_events::no_removals(),
         checked: [false; 128],
         permissions: [false; 128],
-        supply_signers: [false; 128],
+        asset_signers: [false; 128],
         chain: 0,
         count: 0,
         keys: [0u8; 4096],
@@ -180,9 +179,11 @@ pub fn prepare(
     staged.before_values = book;
     staged.values = book;
     staged.chain = chain;
+    let transfer = b"iroha.transfer";
     let mint = b"iroha.mint";
     let burn = b"iroha.burn";
-    if !contains(&proposal, used, &mint)
+    if !contains(&proposal, used, &transfer)
+        && !contains(&proposal, used, &mint)
         && !contains(&proposal, used, &burn)
         && !contains(&proposal, used, &register)
         && !contains(&proposal, used, &metadata)
@@ -283,6 +284,22 @@ pub fn prepare(
                         }
                         staged.permissions[slot] = true;
                     }
+                    if change.target != batch.authority {
+                        let actor = direct_context(
+                            &mut staged,
+                            &mut governed_context,
+                            &parameters,
+                            params,
+                            chain,
+                            &world,
+                            size,
+                            root,
+                            batch.authority,
+                        );
+                        if !actor {
+                            return None;
+                        }
+                    }
                 }
                 None => {}
             }
@@ -325,8 +342,7 @@ pub fn prepare(
                     }
                     None => match asset_amount_isi::decode(&proposal, wrapped) {
                         Some(leg) => {
-                            if leg.kind != Kind::Transfer
-                                && !account_authority::owns_asset(owner, batch.authority, leg) {
+                            if !account_authority::owns_asset(owner, batch.authority, leg) {
                                 let signer = match account_authority::index(
                                     &keys,
                                     accounts,
@@ -337,7 +353,7 @@ pub fn prepare(
                                         return None;
                                     }
                                 };
-                                if !staged.supply_signers[signer] {
+                                if !staged.asset_signers[signer] {
                                     let checked = direct_context(
                                         &mut staged,
                                         &mut governed_context,
@@ -352,7 +368,7 @@ pub fn prepare(
                                     if !checked {
                                         return None;
                                     }
-                                    staged.supply_signers[signer] = true;
+                                    staged.asset_signers[signer] = true;
                                 }
                             }
                         }
@@ -613,19 +629,17 @@ pub fn changes(
     Some(at)
 }
 
-pub fn supply_allowed(
+pub fn asset_allowed(
     staged: &Overlay,
     signer_index: usize,
     signer: [u8; 32],
     leg: asset_amount_isi::Instruction,
 ) -> Option<bool> {
-    if signer_index >= staged.supply_signers.len()
-        || !staged.supply_signers[signer_index]
-        || leg.kind == Kind::Transfer {
+    if signer_index >= staged.asset_signers.len() || !staged.asset_signers[signer_index] {
         return None;
     }
     let target = supply_permission::Target {
-        mint: leg.kind == Kind::Mint,
+        kind: leg.kind,
         holder: leg.asset.holder,
         definition: leg.asset.definition,
         chain: staged.chain,
@@ -641,6 +655,8 @@ pub fn change_permission(
     data: &[u8],
     change: grant_history::Direct,
     signer: [u8; 32],
+    definition: [u8; 16],
+    definition_owner: Option<[u8; 32]>,
 ) -> Option<u8> {
     let slot = match find(&staged, change.target) {
         Some(v) => v,
@@ -651,12 +667,37 @@ pub fn change_permission(
     if !staged.permissions[slot] {
         return None;
     }
-    let owner = account_details::metadata_owner(&data, change.token, staged.chain);
+    let mut owner = account_details::metadata_owner(&data, change.token, staged.chain);
     if owner == None {
-        return None;
+        let scope = match supply_permission::transfer_scope(&data, change.token, staged.chain) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if scope.exact {
+            owner = Some(scope.holder);
+        } else if scope.definition == definition && definition_owner != None {
+            owner = definition_owner;
+        } else {
+            return None;
+        }
     }
     if owner != Some(signer) {
-        return Some(141u8);
+        let held = match ledger_originals::get(&staged.values, signer, 1) {
+            Some(s) => grant_history::has_permission(&staged.values.wire, s, &data, change.token),
+            None => Some(false),
+        };
+        match held {
+            Some(v) => {
+                if !v {
+                    return Some(141u8);
+                }
+            },
+            None => {
+                return None;
+            }
+        }
     }
     if !staged.current[slot] {
         return None;

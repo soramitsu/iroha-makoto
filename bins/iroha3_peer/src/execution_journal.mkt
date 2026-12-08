@@ -105,7 +105,7 @@ pub fn transfer(
     to_before: quantity::Quantity,
     to_after: quantity::Quantity,
 ) -> bool {
-    if leg.kind != Kind::Transfer || signer != leg.asset.holder {
+    if leg.kind != Kind::Transfer {
         return false;
     }
     let zero = quantity::zero();
@@ -125,6 +125,7 @@ pub fn transfer(
         leg.asset.definition,
         incarnation,
         signer,
+        leg.asset.holder,
         leg.recipient,
         leg.amount,
         facts,
@@ -137,6 +138,7 @@ pub fn transfer(
         &mut slots,
         invocation.index,
         invocation.entry.input,
+        signer,
         leg,
         from_before,
         from_after,

@@ -1,8 +1,14 @@
+use asset_amount_isi::Kind;
 pub fn empty() -> Requirements {
-    Requirements { count: 0, signers: [0u8; 128], holders: [0u8; 128], mint: [false; 128] }
+    Requirements { count: 0, signers: [0u8; 128], holders: [0u8; 128], kinds: [Kind::Mint; 128] }
 }
 
-pub fn require(requests: &mut Requirements, signer: usize, holder: usize, mint: bool) -> bool {
+pub fn require(
+    requests: &mut Requirements,
+    signer: usize,
+    holder: usize,
+    kind: asset_amount_isi::Kind,
+) -> bool {
     if signer >= 128 || holder >= 128 {
         return false;
     }
@@ -12,7 +18,7 @@ pub fn require(requests: &mut Requirements, signer: usize, holder: usize, mint: 
     {
         if requests.signers[i] == signer as u8
             && requests.holders[i] == holder as u8
-            && requests.mint[i] == mint {
+            && requests.kinds[i] == kind {
             return true;
         }
         i += 1;
@@ -22,7 +28,7 @@ pub fn require(requests: &mut Requirements, signer: usize, holder: usize, mint: 
     }
     requests.signers[i] = signer as u8;
     requests.holders[i] = holder as u8;
-    requests.mint[i] = mint;
+    requests.kinds[i] = kind;
     requests.count = i + 1;
     true
 }
@@ -561,7 +567,7 @@ pub fn verify(
         // CanTransferAssetWithDefinition or CanTransferAsset, which this replay does not acquire),
         // so a target here is never a transfer.
         let target = supply_permission::Target {
-            mint: requests.mint[i],
+            kind: requests.kinds[i],
             holder: holder,
             definition: definition,
             chain: chain,
@@ -578,10 +584,10 @@ pub fn verify(
 #[test]
 fn requirements_deduplicate_each_operation_and_subject() {
     let mut requests = empty();
-    let one = require(&mut requests, 0, 1, true);
-    let repeated = require(&mut requests, 0, 1, true);
-    let burn = require(&mut requests, 0, 1, false);
-    let invalid = require(&mut requests, 128, 0, true);
+    let one = require(&mut requests, 0, 1, Kind::Mint);
+    let repeated = require(&mut requests, 0, 1, Kind::Mint);
+    let burn = require(&mut requests, 0, 1, Kind::Burn);
+    let invalid = require(&mut requests, 128, 0, Kind::Mint);
     assert one && repeated && burn && !invalid && requests.count == 2;
 }
 
