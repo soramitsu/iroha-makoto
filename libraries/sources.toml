@@ -47,8 +47,8 @@ sha256 = "e57ce838f52f70cc865431bee2d826000658940b7bbf7f68abf13444ed0e4cfd"
 
 [libraries.blst]
 url = "https://github.com/soramitsu/makoto-blst.git"
-revision = "3a267e71109ef71233c265c1866b9a0476d32690"
-sha256 = "bbdad1e8b3eab30c45f72e00cf30ee4ceb1be1c79f7aa59d87f7454a518ef947"
+revision = "2fafedcf296156b1cc3b31f0ba975b59bccaf204"
+sha256 = "eab7771b29988079031cb66198211aa050654c66a9df4c77036d180d50c44ff0"
 
 [libraries.byteorder]
 url = "https://github.com/soramitsu/makoto-byteorder.git"
@@ -212,8 +212,8 @@ sha256 = "f1642597059d74a88ba626bb9797a49066ac7132d42f832ea56bf5f4cbfa19f7"
 
 [libraries.iroha_sumeragi]
 url = "https://github.com/soramitsu/makoto-iroha-sumeragi.git"
-revision = "b2508462e186055fcc2ff43138773ce329be7be5"
-sha256 = "041c43aec8c59a5fd6b90b1de5cd709008d53a3bcbe85aee704039c31347570b"
+revision = "769c74fca856823069dba688df5ababaf9d7b9eb"
+sha256 = "498ab78afd40912922d3271c2fd5cde5100d7e626cdce041c61c590be5f17580"
 
 [libraries.iroha_torii_shared]
 url = "https://github.com/soramitsu/makoto-iroha-torii-shared.git"

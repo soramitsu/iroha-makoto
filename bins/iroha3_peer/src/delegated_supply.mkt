@@ -556,13 +556,8 @@ pub fn verify(
         }
         let signer = read_key(&keys, s);
         let holder = read_key(&keys, h);
-        // Requirements record only mints and burns: transfer_effects leaves a transfer signed by
-        // someone other than the source holder outside the projection (Rust authorizes it through
-        // CanTransferAssetWithDefinition or CanTransferAsset, which this replay does not acquire),
-        // so a target here is never a transfer.
         let target = supply_permission::Target {
             mint: requests.mint[i],
-            transfer: false,
             holder: holder,
             definition: definition,
             chain: chain,

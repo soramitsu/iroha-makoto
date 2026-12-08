@@ -27,21 +27,20 @@ Use arm64 macOS with Rust, Python 3.11 or newer, OpenSSL 3.5 or newer and Git. F
 python3 libraries/checkout.py
 ```
 
-Build the pinned compiler from a Makoto checkout next to this repository. The node currently uses the `codex/iroha3-observer-toolchain` revision. [Why it is not the newest compiler](docs/PARITY.md#toolchain)
+Fetch and build the pinned Makoto observer compiler. [Toolchain details](docs/PARITY.md#toolchain)
 
 ```sh
-git clone ../makoto .toolchain/makoto
+mkdir -p .toolchain/observer-src
+git init --bare --object-format=sha256 .toolchain/observer-makoto.git
+git -C .toolchain/observer-makoto.git fetch --depth=1 --no-tags https://github.com/soramitsu/makoto.git 2c550b87c9ae0bc527ab4a4d9906accc339ff3358a435b2e45f13162bdbbda75
+git -C .toolchain/observer-makoto.git archive FETCH_HEAD | tar -x -C .toolchain/observer-src
 ```
 
 ```sh
-mkdir -p .toolchain/observer-src && git -C .toolchain/makoto archive origin/codex/iroha3-observer-toolchain | tar -x -C .toolchain/observer-src
+(cd .toolchain/observer-src && RUSTC_WRAPPER= CARGO_TARGET_DIR="$PWD/../target-observer" cargo build --locked --release -p kamotsu)
 ```
 
-```sh
-(cd .toolchain/observer-src && RUSTC_WRAPPER= CARGO_TARGET_DIR="$PWD/../target-observer" cargo build --locked --offline --release -p kamotsu)
-```
-
-Stage the blst C library as described in section 6.4 of `kotowari/01-language.md` in the Makoto checkout and set `MAKOTO_BLST_PREFIX` to its directory. Then build and test the peer.
+Stage the blst C library as described in section 6.4 of `.toolchain/observer-src/kotowari/01-language.md` and set `MAKOTO_BLST_PREFIX` to its directory. Then build and test the peer.
 
 ```sh
 .toolchain/target-observer/release/kamotsu --package bins/iroha3_peer build

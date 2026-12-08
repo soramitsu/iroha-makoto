@@ -40,7 +40,7 @@ The command checks the retained relation offline. Ledger execution separately se
 
 ## Build
 
-Build on arm64 macOS from this repository's root. Fetch the pinned libraries into `libraries/` and build the observer compiler (`codex/iroha3-observer-toolchain`, `2c550b8`) into `.toolchain/target-observer` as described in the [repository README](../../README.md#build). Install OpenSSL 3.5 or newer and stage the blst C library as described in section 6.4 of `kotowari/01-language.md` in the Makoto checkout. Set `MAKOTO_BLST_PREFIX` to the absolute staging directory containing `include/blst.h` and `lib/libblst.a`.
+Build on arm64 macOS from this repository's root. Fetch the pinned libraries into `libraries/` and build the observer compiler (`2c550b8`) into `.toolchain/target-observer` as described in the [repository README](../../README.md#build). Install OpenSSL 3.5 or newer and stage the blst C library as described in section 6.4 of `.toolchain/observer-src/kotowari/01-language.md`. Set `MAKOTO_BLST_PREFIX` to the absolute staging directory containing `include/blst.h` and `lib/libblst.a`.
 
 ```sh
 .toolchain/target-observer/release/kamotsu --package bins/iroha3_peer build
