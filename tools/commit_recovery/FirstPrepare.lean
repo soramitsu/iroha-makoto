@@ -6,6 +6,7 @@ namespace Makoto.FirstPrepare
     one entire generation. A crash can leave the old generation (the identity step)
     or the new one. The stage filename never grants signing authority. -/
 inductive Record (Value Signature : Type) where
+  | installedGenesis
   | fresh
   | reserved (value : Value)
   | signed (value : Value) (signature : Signature)
@@ -18,6 +19,9 @@ variable {Value Signature : Type}
     replay reads the original signature without an additional signing request. -/
 inductive Step {Value Signature : Type} : Record Value Signature → Option (Value × Signature) → Record Value Signature → Prop where
   | interrupted (s) : Step s none s
+  | advanceFollower (v) (freshInstallation follower : Bool)
+      (_ : freshInstallation = true) (_ : follower = true) :
+      Step .installedGenesis none (.reserved v)
   | reserve (v) : Step .fresh none (.reserved v)
   | capture (v sig) (admitted : Bool) (_ : admitted = true) :
       Step (.reserved v) none (.signed v sig)
@@ -67,5 +71,14 @@ theorem reservationBinds {s e : Record Value Signature} {outputs} (h : Trace s o
   | sent step _ _ =>
     subst_vars
     cases step
+
+/-- Before the first reservation is durable a fresh H1 installation cannot release
+    a vote. Interruption preserves the installation or a valid reserved generation. -/
+theorem virginInstallationHasNoEmission {s output}
+    (h : @Step Value Signature .installedGenesis output s) :
+    output = none ∧ (s = .installedGenesis ∨ ∃ v, s = .reserved v) := by
+  cases h with
+  | interrupted => exact ⟨rfl, Or.inl rfl⟩
+  | advanceFollower v _ _ _ _ => exact ⟨rfl, Or.inr ⟨v, rfl⟩⟩
 
 end Makoto.FirstPrepare

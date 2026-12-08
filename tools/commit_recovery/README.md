@@ -48,3 +48,15 @@ iroha3_peer form-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT commit OU
 ```
 
 The first-Commit process-death comparison interrupts the checked writer around each actual file barrier and immediately before publication, then restarts the regular peer. CommitLock.lean proves the persistence of the original authenticated lock and agreement of every released Commit in this single-slot transition model. These first-round transitions cover the initial set-A stage of the supported H2 worker.
+
+## Starting a follower at genesis
+
+The same Rust generator emits `genesis-seat-*` directories whose active records come directly from the operator’s H1 `FileRecordStore::install`. Each store has its independently pinned store id, an owner-private little-endian validator scalar and the original available proposal body. With the trusted genesis checkpoint and World root, run the same `prepare-round` command against an active follower’s installed directory. The first persisted H2 record reserves the exact authenticated block and result. The stock Core keeps the height transition in memory until that reservation. The active followers in this capture are seats 1 and 3. Both later consume the same PrepareQC and produce identical Commit bytes to the explicitly advanced H2 stores.
+
+Seat 0 remains at H1 during the opening stage. The elected leader, seat 2, must retain the H2 record of its prior proposal signature before it can vote on its own proposal. A missing record, an occupied H1 slot, or a leader whose local record predates its published signature all leave custody untouched. Proposal authoring is a separate operation.
+
+```sh
+python3 tools/commit_recovery/check_genesis.py --kamotsu "$KAMOTSU" --peer "$PEER" --fixtures "$FIXTURES" --custody "$STOCK_CUSTODY"
+```
+
+The comparison checks all four store histories, including a missing signing key after follower reservation. It kills and restarts one follower at each of 14 first-signing barriers. FirstPrepare.lean also proves that advancing an authenticated fresh genesis installation to its first reservation emits no vote.

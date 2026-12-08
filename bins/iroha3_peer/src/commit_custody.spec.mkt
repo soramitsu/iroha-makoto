@@ -19,7 +19,9 @@ pub fn resume(
 ) -> Option<qc_wire::SignedVote>
     uses io;
 
-/// First Prepare for an already explicitly installed active Global H2/view-zero key.
+/// First Prepare for a previously installed active key on the initial Global H2 view.
+/// A follower can advance the exact untouched H1 installation directly to the H2
+/// reservation. A leader voting for its own proposal retains its original H2 record.
 /// Require the original valid local worker admission, current eligible held proposal,
 /// and durably stored original body. Reserve the exact value before first signing and
 /// persist its successful bytes before returning them. A reservation with no successful

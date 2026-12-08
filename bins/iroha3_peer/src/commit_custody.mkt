@@ -377,7 +377,14 @@ fn locked(
         ) {
             Some(v) => v,
             None => {
-                return None;
+                // Only the exact untouched installation may cross the committed genesis cut.
+                // A key that authored the observed proposal must already retain its H2 record.
+                if !first_prepare
+                    || proposal != None
+                    || !qc_wire::installed_genesis(&bytes, n, ctx, &roster, seat) {
+                    return None;
+                }
+                PrepareRecord { state: Preparation::Fresh, signature: [0u8; 96] }
             }
         };
         if !first_prepare {

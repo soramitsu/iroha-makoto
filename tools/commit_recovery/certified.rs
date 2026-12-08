@@ -69,6 +69,8 @@ impl Signer for ObservedSigner {
     }
 }
 struct Replica {
+    seat: u32,
+    from_genesis: bool,
     core: Core,
     signer: Arc<ObservedSigner>,
     dir: PathBuf,
@@ -187,170 +189,220 @@ fn main() {
     let mut replicas = Vec::new();
     let mut prepares = Vec::new();
     let mut commits = Vec::new();
-    for (i, pair) in keys.iter().enumerate() {
-        let seat = i as u32;
-        let base = out.join(format!("seat-{seat}"));
-        let dir = base.join("records");
-        fs::create_dir_all(&dir).unwrap();
-        let store = FileRecordStore::open(&dir, base.join("installation.log")).unwrap();
-        let signer = Arc::new(ObservedSigner {
-            signer: KeyPairSigner::new(pair).unwrap(),
-            log: Mutex::new(vec![]),
-        });
-        let key = config.committee.get(seat).unwrap();
-        assert_eq!(signer.public_key(), key);
-        register_generated_key(&store, key).unwrap();
-        install(
-            &store,
-            &crypto,
-            &instance,
-            ctx,
-            &[(key.clone(), false)],
-            1,
-            None,
-        )
-        .unwrap();
-        // The source supplies an explicitly advanced H2 cut. The original leader
-        // already signed this proposal, so preserve its successful reservation.
-        let mut prior = SafetyRecord::fresh(instance, ctx, key.clone(), 2, None);
-        if seat == leader {
-            fs::write(
-                base.join("no-proposal.record"),
-                prior.encode(&crypto).unwrap(),
+    for from_genesis in [false, true] {
+        for (i, pair) in keys.iter().enumerate() {
+            let seat = i as u32;
+            let prefix = if from_genesis { "genesis-seat" } else { "seat" };
+            let base = out.join(format!("{prefix}-{seat}"));
+            let dir = base.join("records");
+            fs::create_dir_all(&dir).unwrap();
+            let store = FileRecordStore::open(&dir, base.join("installation.log")).unwrap();
+            let signer = Arc::new(ObservedSigner {
+                signer: KeyPairSigner::new(pair).unwrap(),
+                log: Mutex::new(vec![]),
+            });
+            let key = config.committee.get(seat).unwrap();
+            assert_eq!(signer.public_key(), key);
+            register_generated_key(&store, key).unwrap();
+            install(
+                &store,
+                &crypto,
+                &instance,
+                ctx,
+                &[(key.clone(), false)],
+                1,
+                None,
             )
             .unwrap();
-            prior.proposal = Some(RecordedProposal {
-                view: 0,
-                block_hash: bh,
-                justify: None,
-            });
-            prior.proposal_signature = Some(p.proposal.sig);
-        }
-        let initial = prior.encode(&crypto).unwrap();
-        store.write(&instance, key, &initial).unwrap();
-        fs::write(base.join("initial.record"), initial).unwrap();
-        fs::write(
-            base.join("id"),
-            store
-                .log()
-                .unwrap()
-                .last()
-                .unwrap()
-                .store_id()
-                .to_le_bytes(),
-        )
-        .unwrap();
-        fs::write(dir.join("proposal.body"), &payload).unwrap();
-        let keyfile = dir.join("validator.key");
-        fs::write(&keyfile, pair.private_key().to_bytes().1).unwrap();
-        fs::set_permissions(keyfile, fs::Permissions::from_mode(0o600)).unwrap();
-        let init = Init {
-            instance,
-            records: vec![(key.clone(), store.load(&instance, key).unwrap(), false)],
-            genesis_height: 1,
-            demotion_window: window,
-            nonce: 123,
-            tip: CommittedTip {
-                height: 1,
-                block_hash: h.parent_hash,
-                result: h.parent_result,
-                header: None,
-                commit_qc: None,
-            },
-            configs: vec![
-                (2, ConfigSlot::Ready(config.clone())),
-                (3, ConfigSlot::Ready(next.clone())),
-            ],
-            recent_headers: vec![],
-        };
-        let (mut core, mut actions) = Core::new(
-            LocalParams::default(),
-            init,
-            vec![signer.clone()],
-            Box::new(make_crypto()),
-            budget.clone(),
-            100,
-        )
-        .unwrap();
-        actions.extend(core.handle(
-            101,
-            Event::Message {
-                from: config.committee.get(leader).unwrap().clone(),
-                msg: WireMessage::Proposal(p.clone()),
-            },
-        ));
-        actions.extend(core.handle(
-            102,
-            Event::BodyAvailable {
-                block: body.clone(),
-            },
-        ));
-        let request = actions
-            .iter()
-            .find_map(|a| match a {
-                Action::Execute { req, block, .. } if block.hash(&crypto) == bh => Some(*req),
-                _ => None,
-            })
-            .unwrap_or_else(|| {
-                panic!(
-                    "seat {seat}: {:?}",
-                    actions
-                        .iter()
-                        .map(|a| format!("{a:?}").chars().take(180).collect::<String>())
-                        .collect::<Vec<_>>()
+            // The source supplies an explicitly advanced H2 cut. The original leader
+            // already signed this proposal, so preserve its successful reservation.
+            let mut prior = SafetyRecord::fresh(
+                instance,
+                ctx,
+                key.clone(),
+                if from_genesis { 1 } else { 2 },
+                None,
+            );
+            if !from_genesis && seat == leader {
+                fs::write(
+                    base.join("no-proposal.record"),
+                    prior.encode(&crypto).unwrap(),
                 )
-            });
-        let admission = Shared::new(
-            Owner {
-                block: bh,
-                result,
-                instance,
-                epoch: ctx,
-            },
-            (),
-        );
-        let batch = core.handle(
-            103,
-            Event::Executed {
-                block_hash: bh,
-                req: request,
-                outcome: ExecOutcome::Valid {
+                .unwrap();
+                prior.proposal = Some(RecordedProposal {
+                    view: 0,
+                    block_hash: bh,
+                    justify: None,
+                });
+                prior.proposal_signature = Some(p.proposal.sig);
+            }
+            let initial = prior.encode(&crypto).unwrap();
+            if from_genesis {
+                let installed = store.load(&instance, key).unwrap();
+                assert_eq!(
+                    installed,
+                    iroha_sumeragi::safety::RecordState::Present(initial.clone())
+                );
+                // A checksummed, occupied prior slot is a separate refusal control.
+                let mut occupied = prior.clone();
+                occupied.prepare = Some(iroha_sumeragi::safety::RecordedVote {
+                    view: 0,
+                    block_hash: bh,
                     result,
-                    admission: ExecutionAdmission::from_owner(
-                        admission.project::<dyn PrepareAdmission>(|w| w),
-                    ),
-                },
-            },
-        );
-        let active = topology.round(0).in_set_a(seat);
-        let got = emit(
-            &base,
-            &crypto,
-            &signer,
-            &verifier,
-            &batch,
-            Vote {
-                kind: VoteKind::Prepare,
+                });
+                fs::write(
+                    base.join("occupied.record"),
+                    occupied.encode(&crypto).unwrap(),
+                )
+                .unwrap();
+            } else {
+                store.write(&instance, key, &initial).unwrap();
+            }
+            fs::write(base.join("initial.record"), initial).unwrap();
+            fs::write(
+                base.join("id"),
+                store
+                    .log()
+                    .unwrap()
+                    .last()
+                    .unwrap()
+                    .store_id()
+                    .to_le_bytes(),
+            )
+            .unwrap();
+            fs::write(dir.join("proposal.body"), &payload).unwrap();
+            let keyfile = dir.join("validator.key");
+            fs::write(&keyfile, pair.private_key().to_bytes().1).unwrap();
+            fs::set_permissions(keyfile, fs::Permissions::from_mode(0o600)).unwrap();
+            if from_genesis && seat == leader {
+                // The signed inbound message already came from this key. A virgin H1
+                // leader file cannot stand in for the original authoring process.
+                continue;
+            }
+            let init = Init {
                 instance,
-                epoch: ctx,
-                height: 2,
-                view: 0,
-                block_hash: bh,
-                result,
-                signer: seat,
-                sig: Signature([0; 96]),
-            },
-        );
-        assert_eq!(got.is_some(), active);
-        if let Some(v) = got {
-            prepares.push(v);
+                records: vec![(key.clone(), store.load(&instance, key).unwrap(), false)],
+                genesis_height: 1,
+                demotion_window: window,
+                nonce: 123,
+                tip: CommittedTip {
+                    height: 1,
+                    block_hash: h.parent_hash,
+                    result: h.parent_result,
+                    header: None,
+                    commit_qc: None,
+                },
+                configs: vec![
+                    (2, ConfigSlot::Ready(config.clone())),
+                    (3, ConfigSlot::Ready(next.clone())),
+                ],
+                recent_headers: vec![],
+            };
+            let (mut core, mut actions) = Core::new(
+                LocalParams::default(),
+                init,
+                vec![signer.clone()],
+                Box::new(make_crypto()),
+                budget.clone(),
+                100,
+            )
+            .unwrap();
+            actions.extend(core.handle(
+                101,
+                Event::Message {
+                    from: config.committee.get(leader).unwrap().clone(),
+                    msg: WireMessage::Proposal(p.clone()),
+                },
+            ));
+            actions.extend(core.handle(
+                102,
+                Event::BodyAvailable {
+                    block: body.clone(),
+                },
+            ));
+            if from_genesis {
+                // Initial H2 is an in-memory choice for a newly installed follower.
+                // No empty H2 file is emitted before the actual first reservation.
+                assert!(
+                    !actions
+                        .iter()
+                        .any(|a| matches!(a, Action::PersistSafety(_)))
+                );
+            }
+            let request = actions
+                .iter()
+                .find_map(|a| match a {
+                    Action::Execute { req, block, .. } if block.hash(&crypto) == bh => Some(*req),
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "seat {seat}: {:?}",
+                        actions
+                            .iter()
+                            .map(|a| format!("{a:?}").chars().take(180).collect::<String>())
+                            .collect::<Vec<_>>()
+                    )
+                });
+            let admission = Shared::new(
+                Owner {
+                    block: bh,
+                    result,
+                    instance,
+                    epoch: ctx,
+                },
+                (),
+            );
+            let batch = core.handle(
+                103,
+                Event::Executed {
+                    block_hash: bh,
+                    req: request,
+                    outcome: ExecOutcome::Valid {
+                        result,
+                        admission: ExecutionAdmission::from_owner(
+                            admission.project::<dyn PrepareAdmission>(|w| w),
+                        ),
+                    },
+                },
+            );
+            let active = topology.round(0).in_set_a(seat);
+            if from_genesis && !active {
+                assert!(!batch.iter().any(|a| matches!(a, Action::PersistSafety(_))));
+            }
+            let got = emit(
+                &base,
+                &crypto,
+                &signer,
+                &verifier,
+                &batch,
+                Vote {
+                    kind: VoteKind::Prepare,
+                    instance,
+                    epoch: ctx,
+                    height: 2,
+                    view: 0,
+                    block_hash: bh,
+                    result,
+                    signer: seat,
+                    sig: Signature([0; 96]),
+                },
+            );
+            assert_eq!(got.is_some(), active);
+            if let Some(v) = got
+                && !from_genesis
+            {
+                prepares.push(v);
+            }
+            replicas.push(Replica {
+                seat,
+                from_genesis,
+                core,
+                signer,
+                dir: base,
+                active,
+            });
         }
-        replicas.push(Replica {
-            core,
-            signer,
-            dir: base,
-            active,
-        });
     }
     let pqc = form_qc(&crypto, keys.len(), &prepares.iter().collect::<Vec<_>>()).unwrap();
     verifier.verify_qc(&pqc).unwrap();
@@ -359,7 +411,7 @@ fn main() {
         norito::encode_canonical(&pqc).unwrap(),
     )
     .unwrap();
-    for (seat, r) in replicas.iter_mut().enumerate() {
+    for r in &mut replicas {
         let actions = r.core.handle(
             104,
             Event::Message {
@@ -381,12 +433,14 @@ fn main() {
                 view: 0,
                 block_hash: bh,
                 result,
-                signer: seat as u32,
+                signer: r.seat,
                 sig: Signature([0; 96]),
             },
         );
         assert_eq!(got.is_some(), r.active);
-        if let Some(v) = got {
+        if let Some(v) = got
+            && !r.from_genesis
+        {
             commits.push(v);
         }
     }
