@@ -297,36 +297,7 @@ fn opening_signature(
     signature: &[u8; 96],
     attachments: [u8; 32],
 ) -> bool {
-    let mut statement = [0u8; 165];
-    let tag = b"sumeragi/sig";
-    let mut i: usize = 0;
-    while i < tag.len()
-        decreases tag.len() - i
-    {
-        statement[i] = tag[i];
-        i += 1;
-    }
-    statement[12] = 1;
-    i = 0;
-    while i < 32
-        decreases 32 - i
-    {
-        statement[13 + i] = core.context.instance[i];
-        statement[53 + i] = core.context.epoch_context[i];
-        statement[101 + i] = core.block_hash[i];
-        statement[133 + i] = attachments[i];
-        i += 1;
-    }
-    // Epoch and fresh view are zero; the signed height is an unsigned big-endian u64.
-    i = 0;
-    while i < 8
-        decreases 8 - i
-    {
-        statement[85 + i] = (core.context.height >> (8 * (7 - i) as u32)) as u8;
-        i += 1;
-    }
-    let digest = sha2::digest(&statement);
-    bls_min_pk::verify_aggregate(&key, 48, &digest, &signature)
+    qc_wire::verify_opening_share(core.context, &core.block_hash, &key, &signature, &attachments)
 }
 
 pub fn opening_proposal(

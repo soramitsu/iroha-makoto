@@ -1,8 +1,15 @@
 pub fn local() -> Option<Local> {
+    local_at(5)
+}
+
+pub fn local_at(index: usize) -> Option<Local> {
+    if index > 7 {
+        return None;
+    }
     let mut path = [0u8; 1024];
-    let n = os_arg(5, &mut path);
+    let n = os_arg(index, &mut path);
     let mut text = [0u8; 2];
-    let size = os_arg(7, &mut text);
+    let size = os_arg(index + 2, &mut text);
     if n <= 0 || size <= 0 {
         return None;
     }
@@ -13,7 +20,7 @@ pub fn local() -> Option<Local> {
         }
     };
     let mut id = [0u8; 16];
-    let read = evidence_io::file_arg(6, 0, &mut id);
+    let read = evidence_io::file_arg(index + 1, 0, &mut id);
     if seat >= 31 || read != Some(16) {
         return None;
     }

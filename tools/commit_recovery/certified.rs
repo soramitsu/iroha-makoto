@@ -27,6 +27,7 @@ use std::{
 
 #[derive(Debug)]
 struct Owner {
+    height: u64,
     block: Hash32,
     result: Hash32,
     instance: Hash32,
@@ -41,7 +42,7 @@ impl PrepareAdmission for Owner {
             && request.result() == self.result
             && request.instance() == self.instance
             && request.epoch() == self.epoch
-            && request.height() == 2
+            && request.height() == self.height
             && request.view() == 0
             && !request.certified()
         {
@@ -76,6 +77,9 @@ struct Replica {
     dir: PathBuf,
     active: bool,
 }
+
+#[path = "successor.rs"]
+mod successor;
 
 fn main() {
     let input = PathBuf::from(env::args().nth(1).expect("certified capture"));
@@ -346,6 +350,7 @@ fn main() {
                 });
             let admission = Shared::new(
                 Owner {
+                    height: 2,
                     block: bh,
                     result,
                     instance,
@@ -451,6 +456,31 @@ fn main() {
         norito::encode_canonical(&cqc).unwrap(),
     )
     .unwrap();
+    let mut history = vec![h.clone()];
+    let mut current = cqc;
+    let mut prior_custody = out.clone();
+    let mut arguments = env::args().skip(3);
+    while let Some(source) = arguments.next() {
+        let result = fs::read(arguments.next().expect("successor capture result")).unwrap();
+        let height = current.height + 1;
+        let destination = if height == 3 {
+            out.join("successor")
+        } else {
+            out.join(format!("height-{height}"))
+        };
+        let (header, commit) = successor::generate(
+            &history,
+            &PathBuf::from(source),
+            &prior_custody,
+            &destination,
+            &current,
+            Hash32(result.try_into().unwrap()),
+            window,
+        );
+        history.push(header);
+        current = commit;
+        prior_custody = destination;
+    }
     println!(
         "leader {leader}, eligible seats {:?}, block {bh:?}, result {result:?}",
         topology.round(0).set_a()

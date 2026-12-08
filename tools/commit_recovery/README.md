@@ -14,7 +14,7 @@ The interruption check builds a temporary instrumented copy of the writer. That 
 
 Commit recovery uses Core restart with the stock active record, a successful local Prepare and matching retained PrepareQC. Both routed Commit messages are compared again after reopening the store. Controls cover timeout, missing lock, unsigned reservation, mismatched worker output, busy store, missing or incomplete files, and an unrelated installed scalar.
 
-The test issuer is compiled only into the conformance driver. Production requires the opaque worker-owned execution and the node's independently populated proposal, membership and freshness gates. The first round below installs a Global height-two, view-zero lock. Later views and post-H2 custody require further transitions.
+The test issuer is compiled only into the conformance driver. Production requires the opaque worker-owned execution and the node's independently populated proposal, membership and freshness gates. The first round below installs a Global height-two, view-zero lock. The successor round below advances installed voting custody to H3.
 
 Run both safety models with Lean 4.30.0.
 
@@ -60,3 +60,28 @@ python3 tools/commit_recovery/check_genesis.py --kamotsu "$KAMOTSU" --peer "$PEE
 ```
 
 The comparison checks all four store histories, including a missing signing key after follower reservation. It kills and restarts one follower at each of 14 first-signing barriers. FirstPrepare.lean also proves that advancing an authenticated fresh genesis installation to its first reservation emits no vote.
+
+## Voting after the first local commit
+
+Pass the signed initial proposal and trusted genesis inputs, the committed directory containing the parent wire and its R-named local State, and the complete H3 application input directory. The opening mask comes from the authenticated H2 CommitQC. In the four-seat stock fixture, H2 seats 1, 2 and 3 signed the commit. H3 starts in stage zero with seats 0, 1 and 3. Seat 0 can still have an untouched H1 installation. Seat 3 advances its durable H2 lock. Seat 1 already authored the H3 proposal and must recover its own signed H3 proposal record.
+
+```sh
+iroha3_peer prepare-next-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR
+iroha3_peer form-next-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT prepare OUTPUT_DIR VOTE_FILE...
+iroha3_peer commit-next-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR PREPARE_QC
+iroha3_peer form-next-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT commit OUTPUT_DIR VOTE_FILE...
+```
+
+Each new H3 record includes the entire local H2 commit certificate. A retained H3 record authenticates its original parent certificate against the local parent value. A retained leader signature authenticates the attachments of that exact record. An active key that appears in the parent quorum must still have its successful matching H2 Prepare and durable H2 lock. The stock R3 classifier marks an older, checksummed H2 Prepare-only generation as past by height. The Makoto store additionally refuses this generation when the authenticated H2 quorum proves that the same key signed a later H2 Commit. The conformance driver checks this deliberate local recovery difference. A prior-height request cannot overwrite an H3 record.
+
+Generate the H3 reference from the certified execution capture, then run both heights through the normal peer. Supply an empty output directory to retain locally signed votes and certificates.
+
+```sh
+python3 tools/commit_recovery/certified.py --iroha "$IROHA" --core "$IROHA_CORE_RLIB" --capture-dir "$FIXTURES" --successor "$FIXTURES/fresh-height-3" --output "$STOCK_CUSTODY"
+python3 tools/commit_recovery/check_successor.py --peer "$PEER" --kamotsu "$KAMOTSU" --fixtures "$FIXTURES" --custody "$STOCK_CUSTODY" --output "$LOCAL_OUTPUT"
+lean tools/commit_recovery/HeightAdvance.lean
+```
+
+The stock Core restarts on its actual committed H2 header and certificate, consumes the fresh H3 proposal, dispatches execution and signs the independently derived H3 result. The comparison checks phase decisions, exact durable records, both complete aggregates, and reopening after process death. HeightAdvance.lean proves monotonic durable height and preservation of the selected value and parent throughout a same-height trace in the transition model.
+
+Pass `--successor "$FIXTURES/fresh-height-4"` after the H3 successor argument to capture the next two stock voting phases as well. The H4 originals appear in `$STOCK_CUSTODY/height-4`.
