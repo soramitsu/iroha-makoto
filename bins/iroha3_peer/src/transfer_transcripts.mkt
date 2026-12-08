@@ -102,6 +102,7 @@ pub fn record(
     slots: &mut [u8],
     index: usize,
     batch_hash: [u8; 32],
+    signer_key: [u8; 32],
     leg: asset_amount_isi::Instruction,
     from_before: Quantity,
     from_after: Quantity,
@@ -129,7 +130,12 @@ pub fn record(
             return false;
         }
     };
-    let signer = authority(&from);
+    let mut signing_account = [0u8; 79];
+    let encoded = peer_id::write_ed25519(&mut signing_account, 4, &signer_key);
+    if encoded != Some(79usize) {
+        return false;
+    }
+    let signer = authority(&signing_account);
     let mut wire = [0u8; 1152];
     let mut w = encoder::start(Layout::Compact, 8);
     let transcript = encoder::begin_field(&mut w, &mut wire);

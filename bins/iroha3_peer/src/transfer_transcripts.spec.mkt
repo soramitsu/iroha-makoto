@@ -16,6 +16,7 @@ pub fn record(
     slots: &mut [u8],
     index: usize,
     batch_hash: [u8; 32],
+    signer_key: [u8; 32],
     leg: asset_amount_isi::Instruction,
     from_before: Quantity,
     from_after: Quantity,

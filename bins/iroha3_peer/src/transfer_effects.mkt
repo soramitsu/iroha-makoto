@@ -487,9 +487,6 @@ fn apply_asset(
         }
     };
     if !ordinary_authority(&ledger, signer_key, leg) {
-        if leg.kind == Kind::Transfer {
-            return None;
-        }
         let signer = match account(&ledger, signer_key) {
             Some(v) => v,
             None => {
@@ -497,23 +494,22 @@ fn apply_asset(
             }
         };
         if ledger.capture_permissions {
-            let added = delegated_supply::require(
-                &mut ledger.grants,
-                signer,
-                from,
-                leg.kind == Kind::Mint,
-            );
+            let added = delegated_supply::require(&mut ledger.grants, signer, from, leg.kind);
             if !added {
                 return None;
             }
         } else {
-            match account_changes::supply_allowed(&registry, signer, signer_key, leg) {
+            match account_changes::asset_allowed(&registry, signer, signer_key, leg) {
                 Some(allowed) => {
                     if !allowed {
                         if outcome != 1 {
                             return Some(outcome);
                         }
-                        return if leg.kind == Kind::Mint { Some(137u8) } else { Some(138u8) };
+                        return match leg.kind {
+                            Kind::Transfer => Some(142u8),
+                            Kind::Mint => Some(137u8),
+                            Kind::Burn => Some(138u8),
+                        };
                     }
                 }
                 None => {
@@ -704,7 +700,7 @@ fn transaction(
                         return None;
                     }
                 }
-                if previous == 1 && (outcome == 137 || outcome == 138) {
+                if previous == 1 && (outcome == 137 || outcome == 138 || outcome == 142) {
                     rejected_instruction = (batch.count - batch.remaining) as u32;
                 }
             }
@@ -758,6 +754,8 @@ fn transaction(
                                         &data,
                                         change,
                                         batch.authority,
+                                        ledger.definition,
+                                        definition_owner(&ledger),
                                     );
                                     outcome = match applied {
                                         Some(v) => v,
