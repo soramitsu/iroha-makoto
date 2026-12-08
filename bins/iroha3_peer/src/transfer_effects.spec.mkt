@@ -118,3 +118,17 @@ pub fn encode_holdings(ledger: &Ledger, output: &mut [u8]) -> Option<usize>;
 /// Restore that local selection. The caller must bind definitions and Parameters and
 /// reauthenticate the full holding set against the trusted predecessor World.
 pub fn decode_holdings(input: &[u8], used: usize, height: u64) -> Option<Ledger>;
+
+/// Build the entire cold account selection and both Global holdings from the signed genesis.
+/// An optional opening can select a smaller ordering; each supplied balance must agree.
+pub fn cold(
+    data: &[u8],
+    inventory: &genesis_assets::Inventory,
+    selected: usize,
+    fee: usize,
+    scale: u32,
+    network: [u8; 32],
+    result_hash: [u8; 32],
+    requested: Option<Ledger>,
+    chain: u32,
+) -> Option<Ledger>;

@@ -1,0 +1,11 @@
+/// Check every mapping in the initial account, asset definition, AXT registration and
+/// Global holdings tables, including their exact counts. The native runtime catalog
+/// and remaining World fields still depend on the independently pinned opening root.
+pub fn ledger(
+    data: &[u8],
+    inventory: &genesis_assets::Inventory,
+    network: [u8; 32],
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+) -> bool;

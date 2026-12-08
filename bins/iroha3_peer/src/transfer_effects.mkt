@@ -1923,3 +1923,104 @@ pub fn decode_holdings(input: &[u8], used: usize, height: u64) -> Option<Ledger>
     };
     Some(ledger)
 }
+
+pub fn cold(
+    data: &[u8],
+    inventory: &genesis_assets::Inventory,
+    selected: usize,
+    fee: usize,
+    scale: u32,
+    network: [u8; 32],
+    result_hash: [u8; 32],
+    requested: Option<Ledger>,
+    chain: u32,
+) -> Option<Ledger> {
+    let id = match genesis_assets::asset(&inventory, selected) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut rebuilt = empty();
+    rebuilt.definition = id;
+    rebuilt.max_scale = scale;
+    rebuilt.parent_height = 1;
+    rebuilt.parent_hash = network;
+    rebuilt.parent_result = result_hash;
+    rebuilt.chain_discriminant = chain;
+    rebuilt.capture_permissions = true;
+    let mut n = inventory.accounts;
+    match requested {
+        Some(v) => {
+            if v.parent_height != 1
+                || v.parent_hash != network
+                || v.parent_result != result_hash
+                || v.definition != id
+                || v.max_scale != scale {
+                return None;
+            }
+            n = v.accounts;
+        }
+        None => {}
+    }
+    if n == 0 || n > 128 {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let key = match requested {
+            Some(book) => key_at(&book, i),
+            None => match genesis_assets::account(&inventory, i) {
+                Some(k) => k,
+                None => {
+                    return None;
+                }
+            },
+        };
+        let mut row: usize = 0;
+        while row < inventory.accounts && genesis_assets::account(&inventory, row) != Some(key)
+            decreases inventory.accounts - row
+        {
+            row += 1;
+        }
+        if row >= inventory.accounts {
+            return None;
+        }
+        let business = match genesis_assets::balance(&data, &inventory, selected, row) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let fees = match genesis_assets::balance(&data, &inventory, fee, row) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let present = business != quantity::zero();
+        match requested {
+            Some(book) => {
+                let expected = if present { Some(business) } else { None };
+                if selected_balance(&book, i) != expected {
+                    return None;
+                }
+            }
+            None => {}
+        }
+        let mut j: usize = 0;
+        while j < 32
+            decreases 32 - j
+        {
+            rebuilt.keys[i * 32 + j] = key[j];
+            j += 1;
+        }
+        store(&mut rebuilt.holdings, i, present, business);
+        store(&mut rebuilt.fee_holdings, i, fees != quantity::zero(), fees);
+        i += 1;
+    }
+    rebuilt.accounts = n;
+    Some(rebuilt)
+}

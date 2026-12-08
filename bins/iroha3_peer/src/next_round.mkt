@@ -300,7 +300,10 @@ pub fn begin_history(
     let s_name = b"consensus-schedule.bare";
     let s = input(2, &s_name, &mut schedule);
     let p_name = b"parameters.bare";
-    let p = input(2, &p_name, &mut parameters);
+    let mut p = input(2, &p_name, &mut parameters);
+    if p == 0 {
+        p = genesis_opening::parameters(root.network, &mut parameters, &mut scratch_bytes(8388608));
+    }
     let initial = match ordinary_topology::initial(
         root.instance,
         root.network,

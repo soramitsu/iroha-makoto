@@ -1,0 +1,48 @@
+use payload::Span;
+use quantity::Quantity;
+use genesis_program::Program;
+
+/// Complete ordinary account and asset inventory from the deployed genesis.
+/// Account zero is the implicit genesis issuer. Subsequent keys preserve registration order.
+#[derive(Copy)]
+pub struct Inventory {
+    pub accounts: usize,
+    pub keys: [u8; 4096],
+    pub definitions: usize,
+    ids: [u8; 2048],
+    originals: [usize; 256],
+    owners: [usize; 256],
+    calls: [usize; 256],
+    ordinal: [u64; 128],
+    issued: usize,
+    funding: [usize; 1024],
+    holders: [usize; 512],
+    currencies: [usize; 512],
+}
+pub fn replay(data: &[u8], program: &Program) -> Option<Inventory>;
+pub fn account(inventory: &Inventory, index: usize) -> Option<[u8; 32]>;
+pub fn asset(inventory: &Inventory, index: usize) -> Option<[u8; 16]>;
+pub fn index(inventory: &Inventory, id: [u8; 16]) -> Option<usize>;
+/// Return the positive holding, or the total supply for account index usize::MAX.
+/// Some(zero) denotes a physically absent Global holding.
+pub fn balance(data: &[u8], inventory: &Inventory, asset: usize, holder: usize) -> Option<Quantity>;
+/// Construct the exact stored transparent Global AssetDefinition, including the current
+/// owner, native confidential policy and supply resulting from the signed genesis mints.
+pub fn definition(
+    data: &[u8],
+    inventory: &Inventory,
+    index: usize,
+    out: &mut [u8],
+) -> Option<usize>;
+
+/// Select the ordinary business asset from signed H2 native quantity instructions.
+/// An instruction-only block with no quantity transfer or supply change uses its fee currency.
+pub fn selected(proposal: &[u8], used: usize, network: [u8; 32], fee: [u8; 16]) -> Option<[u8; 16]>;
+
+/// Derive the registration incarnation from the deployment, its signed execution identity and exact lifecycle ordinal.
+pub fn incarnation(
+    data: &[u8],
+    inventory: &Inventory,
+    index: usize,
+    network: [u8; 32],
+) -> Option<[u8; 32]>;
