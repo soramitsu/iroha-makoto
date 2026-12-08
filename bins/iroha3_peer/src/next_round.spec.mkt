@@ -94,3 +94,59 @@ pub fn load_at(
 /// decimal HEIGHT pins the target independently of the proposal.
 pub fn command() -> u8
     uses io;
+
+/// Contiguous committed history from the independent genesis checkpoint.
+#[derive(Copy)]
+pub struct History {
+    genesis: checkpoint::Root,
+    parent: checkpoint::Root,
+    current: ordinary_topology::Initial,
+}
+
+/// One independently verified committed subject and its original voting authority.
+#[derive(Copy)]
+pub struct Committed {
+    pub authority: ordinary_topology::Initial,
+    pub tip: checkpoint::Tip,
+    pub certificate: qc_wire::Certificate,
+    pub leader: u32,
+    pub identity: block_header::Identity,
+    pub next: ordinary_topology::Initial,
+    pub post_world: [u8; 32],
+    pub state_inputs: execution_state::Inputs,
+    pub state_len: usize,
+    pub wire_len: usize,
+    pub preimage_len: usize,
+    pub world_len: usize,
+    pub params_len: usize,
+    pub schedule_len: usize,
+}
+
+/// Start a read-only history walk at the elected first ordinary round using the
+/// independently supplied genesis checkpoint and original World inputs.
+pub fn begin_history(
+    genesis: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+) -> Option<History>
+    uses io;
+
+/// Admitted roster, topology and epoch for the next unconsumed height.
+pub fn history_authority(history: &History) -> ordinary_topology::Initial;
+
+/// Verify one visible committed marker and its local State. Advance only after all checks.
+pub fn advance(
+    history: &mut History,
+    directory: usize,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    archived_proposal: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Committed>
+    uses io;
