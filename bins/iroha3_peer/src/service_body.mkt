@@ -1,0 +1,82 @@
+use hex::LetterCase;
+fn name(message: &[u8], used: usize) -> Option<[u8; 69]> {
+    if used == 0 || used > message.len() {
+        return None;
+    }
+    let tag = b"iroha-makoto/service/available-message";
+    let digest = match sync_wire::domain_hash(
+        &tag,
+        &message,
+        payload::Span { start: 0, end: used },
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut encoded = [0u8; 64];
+    let valid = hex::encode(&digest, &mut encoded, LetterCase::Lower);
+    let mut path = [0u8; 69];
+    let mut i = 0usize;
+    while i < 64
+        decreases 64 - i
+    {
+        path[i] = encoded[i];
+        i += 1;
+    }
+    let ext = b".body";
+    i = 0;
+    while i < ext.len()
+        decreases ext.len() - i
+    {
+        path[64 + i] = ext[i];
+        i += 1;
+    }
+    Some(path)
+}
+pub fn retain(store: usize, message: &[u8], used: usize, body: &[u8], body_len: usize) -> bool {
+    let filename = match name(&message, used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let opened = round_store::open_writer(store);
+    let writer = match opened {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut path = [0u8; 1024];
+    let target = evidence_io::named_input(store, 0, &filename, &mut path);
+    let saved = match target {
+        Some(n) => {
+            let v = evidence_io::immutable(store, writer.directory, &path, n, &body, body_len);
+            v
+        }
+        None => false,
+    };
+    let closed = round_store::close_writer(&writer);
+    saved && closed
+}
+pub fn read(message: &[u8], used: usize, directory: usize, out: &mut [u8]) -> usize {
+    match name(&message, used) {
+        Some(target) => {
+            let read = evidence_io::read_named(5, 0, &target, &mut out);
+            match read {
+                Some(v) => {
+                    return v;
+                }
+                None => {}
+            }
+        }
+        None => {}
+    }
+    let local = b"block.nrt";
+    let read = evidence_io::read_named(directory, 0, &local, &mut out);
+    match read {
+        Some(v) => v,
+        None => 0,
+    }
+}

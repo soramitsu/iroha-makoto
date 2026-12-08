@@ -176,3 +176,18 @@ pub fn load_supplied(
     stripe: &mut [u8],
 ) -> Option<Loaded>
     uses io;
+
+/// Check the elected proposer, parent QC and preceding timeout for a received offer under the current authenticated height.
+pub fn offered(history: &History, message: &[u8], used: usize) -> Option<sync_wire::Origin>;
+
+/// Start ordinary history from the already-opened original genesis World, its authentic lagged schedule and governed parameters.
+pub fn from_genesis(
+    root: checkpoint::Root,
+    genesis: [u8; 32],
+    world: &[u8],
+    w: usize,
+    schedule: &[u8],
+    s: usize,
+    parameters: &[u8],
+    p: usize,
+) -> Option<History>;

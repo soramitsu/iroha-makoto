@@ -258,8 +258,7 @@ fn walk_to(
             }
         };
         if step.tip.height + 1 == target {
-            let block_len_name = b"block.nrt";
-            let block_len = input(6, &block_len_name, &mut app);
+            let block_len = service_body::read(&message, message_len, 6, &mut app);
             if message_len == 0 || block_len == 0 {
                 return None;
             }
@@ -407,6 +406,25 @@ pub fn begin_history(
         w = built.world;
         s = built.schedule;
         p = built.parameters;
+    }
+    from_genesis(root, genesis, &world, w, &schedule, s, &parameters, p)
+}
+
+pub fn from_genesis(
+    root: checkpoint::Root,
+    genesis: [u8; 32],
+    world: &[u8],
+    w: usize,
+    schedule: &[u8],
+    s: usize,
+    parameters: &[u8],
+    p: usize,
+) -> Option<History> {
+    if root.tip.height != 1
+        || root.tip.hash != root.network
+        || root.iroha_block_hash != root.network
+        || root.chain_label.end == 0 {
+        return None;
     }
     let initial = match ordinary_topology::initial(
         root.instance,
@@ -714,4 +732,23 @@ pub fn command() -> u8 {
 
 pub fn history_checkpoint(h: &History) -> checkpoint::Root {
     h.parent
+}
+
+pub fn offered(history: &History, message: &[u8], used: usize) -> Option<sync_wire::Origin> {
+    let view = match sync_wire::proposal_view(&message, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let prior = if history.current.context.height == 2 { None } else { Some(history.prior_roster) };
+    sync_wire::fresh_origin(
+        &message,
+        used,
+        &history.current,
+        prior,
+        history.parent.tip.hash,
+        history.parent.tip.result_hash,
+        view,
+    )
 }

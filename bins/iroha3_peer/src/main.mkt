@@ -59,6 +59,9 @@ mod round_signer;
 mod round_votes;
 mod round_relay;
 mod round_session;
+mod service_start;
+mod service_body;
+mod service_rows;
 mod round_service;
 mod round_stream;
 mod round_store;
@@ -2201,13 +2204,56 @@ fn open_network(profile: &Profile) -> Option<Channel>
     }
 }
 
-fn observe_round(following: bool) -> u8
+fn serve() -> u8
     uses io
 {
-    let index = if following { 7usize } else { 5usize };
+    let mut attempts = u64::MAX;
+    let mut delay = 250u32;
+    while attempts > 0
+        decreases attempts
+    {
+        let status = observe_round(false, true);
+        if status != 14 {
+            return status;
+        }
+        let slept = os_sleep_ms(delay);
+        if slept != 0 {
+            return 14;
+        }
+        if delay < 4000 {
+            delay *= 2;
+        }
+        attempts -= 1;
+    }
+    14
+}
+
+fn observe_round(following: bool, service: bool) -> u8
+    uses io
+{
+    let index = if service { 6usize } else if following { 7usize } else { 5usize };
     let mut extra = [0u8; 1];
     let argc = os_arg(index + 3, &mut extra);
     if argc != -2 {
+        return 64;
+    }
+    let through = if service {
+        let last = os_arg(8, &mut extra);
+        if last == -2 {
+            u64::MAX
+        } else {
+            let bound = target_arg(8, true);
+            match bound {
+                Some(v) => v,
+                None => {
+                    return 64;
+                }
+            }
+        }
+    } else {
+        0u64
+    };
+    if service && through < 2 {
         return 64;
     }
     let mut encoded = [0u8; 65535];
@@ -2242,6 +2288,23 @@ fn observe_round(following: bool) -> u8
     if profile.config.network != root.network {
         return 13;
     }
+    let mut retained: Option<next_round::History> = None;
+    if service {
+        retained = service_start::restore(&root, 5);
+        match retained {
+            Some(h) => {
+                let active = next_round::history_authority(&h);
+                if active.context.height > through {
+                    let wiped = zeroize::bytes(&mut profile.config.secret);
+                    return 0;
+                }
+            }
+            None => {
+                let wiped = zeroize::bytes(&mut profile.config.secret);
+                return 19;
+            }
+        }
+    }
     let opened = open_network(&profile);
     let cleared = zeroize::bytes(&mut profile.config.secret);
     let mut channel = match opened {
@@ -2254,13 +2317,23 @@ fn observe_round(following: bool) -> u8
         let closed = credit_session::close(&mut channel);
         return 13;
     }
-    let handled = round_session::observe(
-        following,
-        root.instance,
-        &profile,
-        index + 2,
-        &mut channel,
-    );
+    let handled = match retained {
+        Some(h) => {
+            let mut history = h;
+            let status = round_session::service(&mut history, through, &profile, 5, &mut channel);
+            status
+        }
+        None => {
+            let status = round_session::observe(
+                following,
+                root.instance,
+                &profile,
+                index + 2,
+                &mut channel,
+            );
+            status
+        }
+    };
     let closed = credit_session::close(&mut channel);
     if handled != 0 { handled } else if !closed { 14u8 } else { 0u8 }
 }
@@ -2843,16 +2916,22 @@ fn main() -> u8
 {
     let mut mode = [0u8; 24];
     let n = os_arg(1, &mut mode);
+    let service = b"serve";
+    if n == service.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: service.len() }, &service) {
+        let code = serve();
+        return code;
+    }
     let observe = b"observe-round";
     if n == observe.len() as i64
         && operator_json::same(&mode, Span { start: 0, end: observe.len() }, &observe) {
-        let code = observe_round(false);
+        let code = observe_round(false, false);
         return code;
     }
     let observe_next = b"observe-next-round";
     if n == observe_next.len() as i64
         && operator_json::same(&mode, Span { start: 0, end: observe_next.len() }, &observe_next) {
-        let code = observe_round(true);
+        let code = observe_round(true, false);
         return code;
     }
     let session = b"run-round-session";

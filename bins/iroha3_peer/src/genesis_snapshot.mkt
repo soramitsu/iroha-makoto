@@ -204,6 +204,12 @@ pub fn load(
     );
     built
 }
+pub fn selects_genesis(index: usize) -> bool {
+    let mut word = [0u8; 8];
+    let used = os_arg(index, &mut word);
+    let target = b"genesis";
+    used == 7 && operator_json::same(&word, payload::Span { start: 0, end: 7 }, &target)
+}
 pub fn root_arg(index: usize) -> Option<[u8; 32]> {
     let parsed = evidence_io::hash_arg(index);
     match parsed {
@@ -212,16 +218,7 @@ pub fn root_arg(index: usize) -> Option<[u8; 32]> {
         }
         None => {}
     }
-    let mut word = [0u8; 8];
-    let len = os_arg(index, &mut word);
-    let target = b"genesis";
-    if len != 7
-        || !round_block::same_bytes(
-            &word,
-            payload::Span { start: 0, end: 7 },
-            &target,
-            payload::Span { start: 0, end: 7 },
-        ) {
+    if !selects_genesis(index) {
         return None;
     }
     let mut checkpoint_bytes = [0u8; 65535];

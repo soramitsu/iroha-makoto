@@ -1,0 +1,6 @@
+/// Immutable recoverable input for a live offer, addressed by the complete signed proposal message. The execution worker separately authenticates its available body.
+pub fn retain(store: usize, message: &[u8], used: usize, body: &[u8], body_len: usize) -> bool
+    uses io;
+/// Load the available original from the live store, falling back to the ordinary file-backed proposal interface.
+pub fn read(message: &[u8], used: usize, directory: usize, out: &mut [u8]) -> usize
+    uses io;

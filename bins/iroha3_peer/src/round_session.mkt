@@ -578,12 +578,28 @@ fn dequeue(inbox: &mut Inbox, out: &mut [u8]) -> Option<usize> {
     Some(size)
 }
 
+// A delayed control for a verified parent cannot change the current round.
+fn past_control(data: &[u8], used: usize, ctx: sumeragi::Context) -> bool {
+    let subject = match sync_wire::vote(&data, used) {
+        Some(v) => v.subject,
+        None => match sync_wire::certificate(&data, used) {
+            Some(q) => q.subject,
+            None => {
+                return false;
+            }
+        },
+    };
+    subject.context.instance == ctx.instance && subject.context.height < ctx.height
+}
+
 fn live_loop(
     round: &instruction_world::VerifiedRound,
     endpoints: &round_stream::Endpoints,
     store: usize,
     proposal: &[u8],
     proposal_len: usize,
+    carry: &mut [u8],
+    carried: &mut usize,
     inbox: &mut Inbox,
     channel: &mut credit_session::Channel,
     wire: &mut [u8],
@@ -656,6 +672,15 @@ fn live_loop(
     while left > 0
         decreases left
     {
+        if round_service::release(
+            current.commit.valid,
+            sent_cut,
+            carried > 0,
+            credit_session::pending(&channel),
+            inbox.count,
+        ) {
+            return 0;
+        }
         let incoming = if inbox.count > 0 && !credit_session::pending(&channel) {
             let next = dequeue(&mut inbox, &mut wire);
             next
@@ -696,14 +721,51 @@ fn live_loop(
                 }
             }
         };
-        let n = match incoming {
+        let mut n = match incoming {
             Some(v) => v,
             None => {
                 return 19;
             }
         };
-        if sent_cut && !credit_session::pending(&channel) && n == 0 {
+        if n == 0
+            && round_service::release(
+                current.commit.valid,
+                sent_cut,
+                carried > 0,
+                credit_session::pending(&channel),
+                inbox.count,
+            ) {
             return 0;
+        }
+        if n > 0 && carry.len() > 1 && past_control(&wire, n, ctx) {
+            n = 0;
+        }
+        if n > 0
+            && carry.len() > 1
+            && ctx.height < u64::MAX
+            && sync_wire::proposal_height(&wire, n) == Some(ctx.height + 1) {
+            if carried > 0 {
+                if carried != n
+                    || !round_block::same_bytes(
+                        &carry,
+                        payload::Span { start: 0, end: carried },
+                        &wire,
+                        payload::Span { start: 0, end: n },
+                    ) {
+                    return 19;
+                }
+            } else {
+                let copied = execution_state::copy(
+                    &wire,
+                    payload::Span { start: 0, end: n },
+                    &mut carry,
+                );
+                if copied != n {
+                    return 19;
+                }
+                carried = copied;
+            }
+            n = 0;
         }
         if n > 0 {
             let requested = sync_wire::requested(&wire, n, &ctx.instance);
@@ -815,9 +877,11 @@ fn accept_offer(
     channel: &mut credit_session::Channel,
     proposal: &mut [u8],
     packet: &mut [u8],
+    closed: &mut bool,
 ) -> Option<usize>
     uses io
 {
+    closed = false;
     let mut left = 128usize;
     while left > 0
         decreases left
@@ -826,6 +890,7 @@ fn accept_offer(
         let data = match incoming {
             Some(v) => v,
             None => {
+                closed = true;
                 return None;
             }
         };
@@ -858,8 +923,161 @@ fn accept_offer(
     None
 }
 
+fn fetch_rows(
+    history: &next_round::History,
+    ep: &round_stream::Endpoints,
+    store: usize,
+    message: &[u8],
+    used: usize,
+    inbox: &mut Inbox,
+    channel: &mut credit_session::Channel,
+    packet: &mut [u8],
+    wire: &mut [u8],
+    codeword: &mut [u8],
+) -> u8
+    uses io
+{
+    let authority = next_round::history_authority(&history);
+    if qc_wire::key_seat(&authority.admitted, &ep.recipient) != None
+        || qc_wire::key_seat(&authority.admitted, &ep.source) != None {
+        return 13;
+    }
+    let elected = match next_round::offered(&history, &message, used) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let offer = elected.proposal;
+    let header = offer.core;
+    let sz = header.payload_len as usize;
+    let shape = match da_manifest::geometry(sz, authority.layout) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    if shape.encoded > codeword.len() || shape.chunks > 1024 || sz > 16777216 {
+        return 19;
+    }
+    let m = match da_manifest::verify(
+        header.context,
+        header.origin_view,
+        header.proposer as usize,
+        &header.block_hash,
+        &header.availability_digest,
+        sz,
+        authority.layout,
+        &authority.keys,
+        authority.key_bytes,
+        &message,
+        offer.table.start,
+        offer.table.end,
+    ) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let mut req = [0u8; 122];
+    let encoded = sync_wire::payload_request(&mut req, &header);
+    let req_len = match encoded {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let wrapped = relay::encode(
+        &mut packet,
+        &ep.recipient,
+        &ep.source,
+        &ep.instance,
+        &req,
+        req_len,
+    );
+    let packet_len = match wrapped {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let sent = credit_session::send(&mut channel, 0, &packet, packet_len);
+    if !sent {
+        return 14;
+    }
+    let mut rows = service_rows::empty();
+    let mut remaining = shape.chunks + 4096;
+    while rows.complete < shape.stripes && remaining > 0
+        decreases remaining
+    {
+        let received = credit_session::receive(&mut channel, &mut packet);
+        let p = match received {
+            Some(v) => v,
+            None => {
+                return 14;
+            }
+        };
+        let unpacked = if p.class == 4 {
+            relay::decode(
+                &mut wire,
+                &packet,
+                p.used,
+                &ep.recipient,
+                &ep.source,
+                &ep.instance,
+                p.class,
+            )
+        } else {
+            relay::observer_round(
+                &mut wire,
+                &packet,
+                p.used,
+                &ep.recipient,
+                &ep.source,
+                &ep.instance,
+                p.class,
+            )
+        };
+        let n = match unpacked {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        if n > 0 {
+            let accepted = if p.class == 4 {
+                service_rows::insert(&mut rows, &wire, n, &header, &m, &shape, &mut codeword)
+            } else if past_control(&wire, n, header.context) {
+                true
+            } else {
+                enqueue(&mut inbox, &wire, n)
+            };
+            if !accepted {
+                return 19;
+            }
+        }
+        remaining -= 1;
+    }
+    let saved = service_rows::finish(
+        store,
+        &authority,
+        &offer,
+        &message,
+        used,
+        &rows,
+        &shape,
+        &mut codeword,
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(33554432),
+    );
+    if saved { 0 } else { 19 }
+}
+
 fn follow_offer(
     following: bool,
+    history: Option<next_round::History>,
+    carry: &mut [u8],
+    carried: &mut usize,
     ep: &round_stream::Endpoints,
     store: usize,
     channel: &mut credit_session::Channel,
@@ -869,13 +1087,52 @@ fn follow_offer(
     uses io
 {
     let mut inbox = Inbox { bytes: [0u8; 33280], sizes: [0u16; 65], head: 0, count: 0 };
-    let read = accept_offer(&ep, &mut inbox, &mut channel, &mut proposal, &mut original);
+    let mut disconnected = false;
+    let read = if carried > 0 {
+        let n = execution_state::copy(
+            &carry,
+            payload::Span { start: 0, end: carried },
+            &mut proposal,
+        );
+        carried = 0;
+        Some(n)
+    } else {
+        let n = accept_offer(
+            &ep,
+            &mut inbox,
+            &mut channel,
+            &mut proposal,
+            &mut original,
+            &mut disconnected,
+        );
+        n
+    };
     let size = match read {
         Some(v) => v,
         None => {
-            return 19;
+            return if disconnected && history != None { 14 } else { 19 };
         }
     };
+    match history {
+        Some(h) => {
+            let fetched = fetch_rows(
+                &h,
+                &ep,
+                store,
+                &proposal,
+                size,
+                &mut inbox,
+                &mut channel,
+                &mut original,
+                &mut scratch_bytes(16777216),
+                &mut scratch_bytes(33554432),
+            );
+            if fetched != 0 {
+                return fetched;
+            }
+        }
+        None => {}
+    }
     let mut owner: Option<instruction_world::VerifiedRound> = None;
     let status = instruction_world::verify_received(following, &mut proposal, size, &mut owner);
     if status != 0 {
@@ -909,6 +1166,8 @@ fn follow_offer(
         store,
         &proposal,
         size,
+        &mut carry,
+        &mut carried,
         &mut inbox,
         &mut channel,
         &mut scratch_bytes(16777216),
@@ -931,12 +1190,84 @@ pub fn observe(
         recipient: profile.config.local,
         instance: instance,
     };
+    let mut carry = [0u8; 1];
+    let mut used = 0usize;
     follow_offer(
         following,
+        None,
+        &mut carry,
+        &mut used,
         &ep,
         store,
         &mut channel,
         &mut scratch_bytes(16777216),
         &mut scratch_bytes(33554432),
     )
+}
+
+fn continue_rounds(
+    history: &mut next_round::History,
+    through: u64,
+    ep: &round_stream::Endpoints,
+    store: usize,
+    channel: &mut credit_session::Channel,
+    carry: &mut [u8],
+) -> u8
+    uses io
+{
+    let mut h = next_round::history_authority(&history);
+    let mut height = h.context.height;
+    let mut carried = 0usize;
+    while height <= through && height < u64::MAX
+        decreases u64::MAX - height
+    {
+        let finished = follow_offer(
+            height > 2,
+            Some(history),
+            &mut carry,
+            &mut carried,
+            &ep,
+            store,
+            &mut channel,
+            &mut scratch_bytes(16777216),
+            &mut scratch_bytes(33554432),
+        );
+        if finished != 0 {
+            return finished;
+        }
+        let verified = service_start::advance(&mut history, store);
+        if !verified {
+            return 19;
+        }
+        h = next_round::history_authority(&history);
+        if h.context.height != height + 1 {
+            return 19;
+        }
+        height += 1;
+    }
+    0
+}
+pub fn service(
+    history: &mut next_round::History,
+    through: u64,
+    profile: &peer_profile::Profile,
+    store: usize,
+    channel: &mut credit_session::Channel,
+) -> u8 {
+    let root = next_round::history_checkpoint(&history);
+    let ep = round_stream::Endpoints {
+        stream: -1,
+        source: profile.config.peer,
+        recipient: profile.config.local,
+        instance: root.instance,
+    };
+    let code = continue_rounds(
+        &mut history,
+        through,
+        &ep,
+        store,
+        &mut channel,
+        &mut scratch_bytes(16777216),
+    );
+    code
 }

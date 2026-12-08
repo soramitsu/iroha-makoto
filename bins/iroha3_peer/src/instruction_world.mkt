@@ -615,8 +615,12 @@ fn execute(
                         saved
                     }
                     None => {
-                        let body = b"block.nrt";
-                        let saved = input(&body, &mut proposal);
+                        let saved = service_body::read(
+                            &original_body,
+                            received_len,
+                            2,
+                            &mut proposal,
+                        );
                         saved
                     }
                 };
@@ -729,7 +733,6 @@ fn execute(
     if keys_size == 0 || world_size == 0 {
         return 12;
     }
-    let proposal_file = b"block.nrt";
     let used = match draft {
         Some(source) => {
             let n = execution_state::copy(
@@ -742,7 +745,7 @@ fn execute(
         None => match following {
             Some(v) => v.block_len,
             None => {
-                let n = input(&proposal_file, &mut proposal);
+                let n = service_body::read(&original_body, received_len, 2, &mut proposal);
                 n
             }
         },

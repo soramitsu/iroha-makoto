@@ -1,0 +1,32 @@
+/// Collect the required number of different authenticated rows in every signed stripe, in arbitrary order.
+#[derive(Copy)]
+pub struct Rows {
+    pub present: [u8; 1024],
+    stripes: [u8; 1024],
+    pub complete: usize,
+}
+pub fn empty() -> Rows;
+/// Stock PayloadAcquisition verifies the original before considering duplicates. A previously retained signed row is idempotent.
+pub fn insert(
+    rows: &mut Rows,
+    data: &[u8],
+    used: usize,
+    h: &sync_wire::Header,
+    m: &da_manifest::Manifest,
+    shape: &rs16::Shape,
+    codeword: &mut [u8],
+) -> bool;
+/// Recover and authenticate the full systematic codeword, including parity rows that the peer did not supply, before retaining the candidate body.
+pub fn finish(
+    store: usize,
+    authority: &ordinary_topology::Initial,
+    offer: &sync_wire::OpeningProposal,
+    message: &[u8],
+    used: usize,
+    rows: &Rows,
+    shape: &rs16::Shape,
+    codeword: &mut [u8],
+    body: &mut [u8],
+    stripe: &mut [u8],
+) -> bool
+    uses io;

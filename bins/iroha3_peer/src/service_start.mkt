@@ -1,0 +1,135 @@
+fn recover(history: &mut next_round::History, store: usize, height: u64) -> bool
+    uses io
+{
+    let read = next_round::advance(
+        &mut history,
+        store,
+        &mut scratch_bytes(33554432),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(33554432),
+        &mut scratch_bytes(58720256),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(33554432),
+    );
+    match read {
+        Some(v) => v.tip.height == height,
+        None => false,
+    }
+}
+
+pub fn advance(history: &mut next_round::History, store: usize) -> bool {
+    let a = next_round::history_authority(&history);
+    let ok = recover(&mut history, store, a.context.height);
+    ok
+}
+
+fn begin(
+    root: &checkpoint::Root,
+    store: usize,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+) -> Option<next_round::History>
+    uses io
+{
+    if root.tip.height != 1
+        || root.tip.hash != root.network
+        || root.iroha_block_hash != root.network {
+        return None;
+    }
+    let signed = genesis_snapshot::load(root.network, &mut world, &mut schedule, &mut parameters);
+    let initial = match signed {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !genesis_snapshot::selects_genesis(4) && evidence_io::hash_arg(4) != Some(initial.root) {
+        return None;
+    }
+    let ready = next_round::from_genesis(
+        root,
+        initial.root,
+        &world,
+        initial.world,
+        &schedule,
+        initial.schedule,
+        &parameters,
+        initial.parameters,
+    );
+    let mut history = match ready {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut height = 2u64;
+    let mut scanning = true;
+    let suffix = b".wire";
+    let mut path = [0u8; 1024];
+    while scanning && height < u64::MAX
+        decreases (u64::MAX - height)
+    {
+        let p = evidence_io::named_input(store, height, &suffix, &mut path);
+        let n = match p {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let fd = os_open(&path, n, 0);
+        if fd == -2 {
+            scanning = false;
+        } else {
+            if fd < 0 {
+                return None;
+            }
+            let closed = os_close(fd);
+            if closed != 0 {
+                return None;
+            }
+            let valid = recover(&mut history, store, height);
+            if !valid {
+                return None;
+            }
+        }
+        height += 1;
+    }
+    // The archive identity survives restarts and binds the operator's trusted H1 result.
+    let mut anchor = [0u8; 128];
+    let mut i = 0usize;
+    while i < 32
+        decreases 32 - i
+    {
+        anchor[i] = root.network[i];
+        anchor[32 + i] = root.instance[i];
+        anchor[64 + i] = root.tip.result_hash[i];
+        anchor[96 + i] = initial.root[i];
+        i += 1;
+    }
+    let state_name = b"genesis.world.nrt";
+    let anchor_name = b"genesis.anchor";
+    let saved = evidence_io::publish_pair(
+        store,
+        &state_name,
+        &world,
+        initial.world,
+        &anchor_name,
+        &anchor,
+        anchor.len(),
+    );
+    if saved { Some(history) } else { None }
+}
+pub fn restore(root: &checkpoint::Root, store: usize) -> Option<next_round::History> {
+    let opened = begin(
+        &root,
+        store,
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+    );
+    opened
+}

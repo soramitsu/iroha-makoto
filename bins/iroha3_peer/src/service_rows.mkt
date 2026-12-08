@@ -1,0 +1,95 @@
+pub fn empty() -> Rows {
+    Rows { present: [0u8; 1024], stripes: [0u8; 1024], complete: 0 }
+}
+pub fn insert(
+    rows: &mut Rows,
+    data: &[u8],
+    used: usize,
+    h: &sync_wire::Header,
+    m: &da_manifest::Manifest,
+    shape: &rs16::Shape,
+    codeword: &mut [u8],
+) -> bool {
+    let chunk = match acquisition::validate(&data, used, &h, &m, &shape) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let dest = match rs16::chunk_range(&shape, chunk.index) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if chunk.index >= 1024
+        || shape.k == 0
+        || shape.k > 16
+        || shape.m > 16
+        || dest.end < dest.start
+        || dest.end > codeword.len()
+        || dest.end - dest.start != chunk.bytes.end - chunk.bytes.start {
+        return false;
+    }
+    if rows.present[chunk.index] != 0 {
+        return true;
+    }
+    let stripe = chunk.index / (shape.k + shape.m);
+    let mut i = 0usize;
+    while i < dest.end - dest.start
+        decreases dest.end - dest.start - i
+    {
+        codeword[dest.start + i] = data[chunk.bytes.start + i];
+        i += 1;
+    }
+    rows.present[chunk.index] = 1;
+    rows.stripes[stripe] += 1;
+    if rows.stripes[stripe] as usize == shape.k {
+        rows.complete += 1;
+    }
+    true
+}
+pub fn finish(
+    store: usize,
+    authority: &ordinary_topology::Initial,
+    offer: &sync_wire::OpeningProposal,
+    message: &[u8],
+    used: usize,
+    rows: &Rows,
+    shape: &rs16::Shape,
+    codeword: &mut [u8],
+    body: &mut [u8],
+    stripe: &mut [u8],
+) -> bool {
+    if rows.complete != shape.stripes {
+        return false;
+    }
+    let mut workspace = [0u16; 64];
+    let restored = rs16::reconstruct(
+        &shape,
+        &mut codeword,
+        &rows.present,
+        &mut body,
+        &mut workspace,
+    );
+    if !restored {
+        return false;
+    }
+    let header = offer.core;
+    let valid = cut_wire::available_proposal(
+        &body,
+        shape.payload,
+        &header,
+        &authority.keys,
+        authority.key_bytes,
+        authority.layout,
+        &message,
+        offer.table,
+        &mut stripe,
+    );
+    if !valid {
+        return false;
+    }
+    let saved = service_body::retain(store, &message, used, &body, shape.payload);
+    saved
+}
