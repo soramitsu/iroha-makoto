@@ -13,6 +13,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         "accounts",
         "asset_definitions",
         "axt_asset_incarnations",
+        "runtime_definitions",
+        "runtime_selection",
         "assets",
     ] {
         let name = format!("world.{field}");

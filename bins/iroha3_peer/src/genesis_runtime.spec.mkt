@@ -1,0 +1,3 @@
+/// Build the entire V1 native runtime from its release declarations. Verify its
+/// selected code and every published descriptor against the original complete World.
+pub fn verify(world: &[u8], used: usize, root: [u8; 32], scratch: &mut [u8]) -> bool;

@@ -7,6 +7,7 @@ mod genesis_assets;
 mod genesis_opening;
 mod genesis_contracts;
 mod genesis_world;
+mod genesis_runtime;
 mod profile_command;
 mod proof_check;
 mod proof_authority;

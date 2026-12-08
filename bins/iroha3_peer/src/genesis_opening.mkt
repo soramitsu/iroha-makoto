@@ -100,6 +100,10 @@ pub fn derive(
             return None;
         }
     };
+    let founded = genesis_runtime::verify(&world, world_size, root, &mut scratch);
+    if !founded {
+        return None;
+    }
     if !genesis_world::ledger(&genesis, &inventory, network, &world, world_size, root) {
         return None;
     }
