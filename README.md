@@ -4,7 +4,7 @@ An independent implementation of the Hyperledger Iroha 3 node, written in [Makot
 
 ## Current state
 
-The network peer runs as a **nonvoting observer**. It authenticates Rust validators, follows certified blocks and committee changes, and verifies signed RS16 availability. The validator branch independently executes ordinary Global asset transactions, publishes a certified Kura block with its local State and uses that State for the next proposal. Its offline voting tests use installed validator keys and compare original vote frames and certificates with Rust. Full ledger and IVM coverage, proposal production, live consensus and Torii service remain open. Stock validators require the complete baseline IVM host `abi.v1` for direct SoraNet admission. The signed Torii subscription works today.
+The network peer runs as a **nonvoting observer**. It authenticates Rust validators, follows certified blocks and committee changes, and verifies signed RS16 availability. The validator candidate executes ordinary Global asset transactions and commits their local State and certified Kura bytes. An installed leader can now turn a resultless application into a signed view-zero proposal with its own RS16 commitments and signatures. Installed seats verify the application and sign Prepare and Commit votes. Tests compare the full envelopes, certificates, and durable records with Rust. The transaction builder, remaining ledger and IVM operations, live voting transport, timers and Torii service are still in development. Stock validators require the complete baseline IVM host `abi.v1` for direct SoraNet admission. The signed Torii subscription works today.
 
 [What is implemented, what is open and how it compares with Rust](docs/PARITY.md)
 
@@ -55,9 +55,9 @@ Stage the blst C library as described in section 6.4 of `kotowari/01-language.md
 Before committing, run the complete check. It verifies every library pin, stages the pinned library sources under `target/check` so that local changes in `libraries/` cannot affect the result, then format-checks and builds both packages and runs the peer suite. Set `KAMOTSU` to try another compiler.
 
 ```sh
-tools/check.sh --revision blst=375527d --revision iroha_core=551c833 \
+tools/check.sh --revision blst=375527d --revision iroha_core=e257b3c \
     --revision iroha_crypto=77c213a --revision iroha_data_model=3e75e60 \
-    --revision iroha_sumeragi=b7b9c0b --revision ivm=7a3c78b
+    --revision iroha_sumeragi=2387b88 --revision ivm=7a3c78b
 ```
 
 `tools/bench_replay.py` compares certified block replay with the Rust node, and `tools/profile_sample.py` summarises a macOS `sample` profile of a Makoto build by source function. [Performance](docs/PARITY.md#performance)

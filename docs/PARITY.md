@@ -19,6 +19,12 @@ This page records what the Makoto node does today against the Rust node, what bl
 | Torii, CLI, telemetry | Complete | A signed read client only. | Server-side API, operator CLI and telemetry. |
 | Targets | Linux and macOS | arm64 macOS through the C11 back end. | Linux arm64 and x86-64. |
 
+## Independent proposal production
+
+On 9 December 2026 the checked peer constructed canonical Sumeragi headers and independently executed the original applications at Global heights 2 through 6. Each full result commitment and unsigned header matched the pinned Rust worker. The inputs were the genesis anchor, the peer’s committed State and Kura records, and one resultless application. The original leader’s header, signature table and round message were withheld. The worker also rejected Rust’s invalid parent-service cases. [Draft and execution comparison](../tools/check_draft_proposal.py)
+
+At heights 2 and 3, four physically installed Makoto seats ran the round from proposal construction through final Kura publication. The elected leader signed the manifest, six RS16 rows and the proposal itself. Rust and Makoto produced identical proposal envelopes, write-ahead records, Prepare and Commit shares, aggregate certificates and certified blocks. After a successful proposal was persisted, the leader could replay it with the signing key offline. [Leader and voter comparison](../tools/commit_recovery/check_author.py) [First-proposal recovery checks](../tools/commit_recovery/check_author_crashes.py)
+
 ## First-release interoperability checks
 
 On 8 December 2026 the checked observer build passed all 652 native comparisons using the 76 library revisions and source digests in `libraries/sources.toml`. Offline replay used the three-block first-release fixture in Rust revision `f852713cfd6939f2358b1f01ffc2a8550804ef40`. Makoto and Rust’s `SumeragiFinalityVerifier` agreed on both successor receipts and the accepted prefix when either successor was truncated or height 3 appeared in position 2. The exported height-2 checkpoint matched Rust’s core hash, execution result and Iroha header hash. The peer resumed from it and reproduced the height-3 receipt. [Offline replay check](../tools/check_first_release_replay.py)

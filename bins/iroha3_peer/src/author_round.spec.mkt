@@ -23,3 +23,12 @@ pub fn copy_body(draft: &Draft, out: &mut [u8]) -> Option<usize>;
 /// Publish the executed draft's original canonical unsigned core header.
 pub fn command() -> u8
     uses io;
+
+/// Encode the locally retained header, optional parent certificate, and original author shares.
+pub fn envelope(
+    draft: &Draft,
+    signature: &[u8; 96],
+    shares: &[u8],
+    used: usize,
+    out: &mut [u8],
+) -> Option<usize>;

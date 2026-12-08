@@ -1,0 +1,85 @@
+pub fn command() -> u8 {
+    let mut arg = [0u8; 1024];
+    let dest = os_arg(10, &mut arg);
+    let extra = os_arg(11, &mut arg);
+    if dest <= 0 || extra != -2 {
+        return 64;
+    }
+    let local = match round_signer::local_at(7) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let mut draft: Option<author_round::Draft> = None;
+    let status = author_round::load(&mut draft);
+    if status != 0 {
+        return status;
+    }
+    let owner = match draft {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let code = publish_signed(
+        &owner,
+        &local,
+        &mut scratch_bytes(98400),
+        &mut scratch_bytes(139264),
+    );
+    code
+}
+
+fn publish_signed(
+    owner: &author_round::Draft,
+    local: &round_signer::Local,
+    shares: &mut [u8],
+    message: &mut [u8],
+) -> u8
+    uses io
+{
+    let count = author_round::availability_rows(&owner);
+    if count == 0 || count > 1024 {
+        return 19;
+    }
+    let proposal_share = commit_custody::author(
+        &owner,
+        &local.directory,
+        local.used,
+        &local.id,
+        local.seat,
+        &mut shares,
+    );
+    let signature = match proposal_share {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let encoded = author_round::envelope(
+        &owner,
+        &signature,
+        &shares,
+        96 * (count + 1),
+        &mut message,
+    );
+    let size = match encoded {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let block = b"block.nrt";
+    let name = b"proposal-message.nrt";
+    let mut body = [0u8; 4096];
+    let copied = author_round::copy_body(&owner, &mut body);
+    let len = match copied {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let published = evidence_io::publish_pair(10, &block, &body, len, &name, &message, size);
+    if published { 0 } else { 12 }
+}

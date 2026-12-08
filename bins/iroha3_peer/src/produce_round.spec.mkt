@@ -1,0 +1,3 @@
+/// Publish the locally held original application and complete signed network proposal.
+pub fn command() -> u8
+    uses io;

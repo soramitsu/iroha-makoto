@@ -1,3 +1,4 @@
+use payload::Layout;
 pub fn load(draft: &mut Option<Draft>) -> u8 {
     draft = None;
     let mut candidate: Option<instruction_world::VerifiedCandidate> = None;
@@ -141,4 +142,83 @@ pub fn command() -> u8 {
         }
         None => 19,
     }
+}
+// Write only the occupied range of a bounded frame or scratch buffer.
+fn octets(w: &mut encoder::Writer, out: &mut [u8], bytes: &[u8], start: usize, end: usize) {
+    let mut i = start;
+    while i < end && i < bytes.len()
+        decreases end - i
+    {
+        encoder::write_word(&mut w, &mut out, 1, bytes[i] as u64);
+        i += 1;
+    }
+}
+
+fn number(w: &mut encoder::Writer, out: &mut [u8], width: usize, value: u64) {
+    let mark = encoder::begin_field(&mut w, &mut out);
+    encoder::write_word(&mut w, &mut out, width, value);
+    encoder::finish_field(&mut w, &mut out, mark);
+}
+
+pub fn envelope(
+    draft: &Draft,
+    signature: &[u8; 96],
+    shares: &[u8],
+    used: usize,
+    out: &mut [u8],
+) -> Option<usize> {
+    let source = draft.verified.source;
+    let count = availability_rows(&draft);
+    if count == 0
+        || count > 1024
+        || used != 96 * (count + 1)
+        || used > shares.len()
+        || source.content_size != 4 + 32 * count
+        || source.header_size <= 40
+        || source.header_size > source.header.len() {
+        return None;
+    }
+    let mut w = encoder::start(Layout::Compact, 8);
+    encoder::write_tag(&mut w, &mut out, 0);
+    let variant = encoder::begin_field(&mut w, &mut out);
+    let boxed = encoder::begin_field(&mut w, &mut out);
+    let proposal = encoder::begin_field(&mut w, &mut out);
+    let instance = encoder::begin_field(&mut w, &mut out);
+    encoder::write_field(&mut w, &mut out, &source.core.context.instance);
+    encoder::finish_field(&mut w, &mut out, instance);
+    number(&mut w, &mut out, 8, source.core.context.height);
+    number(&mut w, &mut out, 8, source.core.origin_view);
+    let header = encoder::begin_field(&mut w, &mut out);
+    octets(&mut w, &mut out, &source.header, 40, source.header_size);
+    encoder::finish_field(&mut w, &mut out, header);
+    number(&mut w, &mut out, 1, 0);
+    let previous = encoder::begin_field(&mut w, &mut out);
+    let cert_len = draft.verified.cert_len;
+    if cert_len == 0 {
+        encoder::write_bool(&mut w, &mut out, false);
+    } else {
+        if cert_len <= 40 || cert_len > draft.verified.cert.len() {
+            return None;
+        }
+        encoder::write_bool(&mut w, &mut out, true);
+        let body = encoder::begin_field(&mut w, &mut out);
+        octets(&mut w, &mut out, &draft.verified.cert, 40, cert_len);
+        encoder::finish_field(&mut w, &mut out, body);
+    }
+    encoder::finish_field(&mut w, &mut out, previous);
+    let sig = encoder::begin_field(&mut w, &mut out);
+    encoder::write_field(&mut w, &mut out, &signature);
+    encoder::finish_field(&mut w, &mut out, sig);
+    encoder::finish_field(&mut w, &mut out, proposal);
+    let availability = encoder::begin_field(&mut w, &mut out);
+    encoder::write_count(&mut w, &mut out, (source.content_size + used) as u64);
+    octets(&mut w, &mut out, &source.content, 0, source.content_size);
+    octets(&mut w, &mut out, &shares, 0, used);
+    encoder::finish_field(&mut w, &mut out, availability);
+    encoder::finish_field(&mut w, &mut out, boxed);
+    encoder::finish_field(&mut w, &mut out, variant);
+    let name = b"iroha_sumeragi::WireMessage";
+    let schema = sha256::schema_hash(&name);
+    let sealed = encoder::seal(&w, &mut out, &schema);
+    sealed
 }
