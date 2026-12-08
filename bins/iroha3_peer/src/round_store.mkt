@@ -28,64 +28,6 @@ pub fn read_state(dir_arg: usize, execution: [u8; 32], out: &mut [u8]) -> Option
     read
 }
 
-fn matches(fd: i64, expected: &[u8], length: usize) -> bool
-    uses io
-{
-    if length > expected.len() {
-        return false;
-    }
-    let mut bytes = [0u8; 4096];
-    let mut at: usize = 0;
-    while at < length
-        invariant at <= length
-        decreases length - at
-    {
-        let remaining = length - at;
-        let want = if remaining < bytes.len() { remaining } else { bytes.len() };
-        let n = os_read(fd, &mut bytes, 0, want);
-        if n <= 0 || n as usize > want {
-            return false;
-        }
-        let mut i: usize = 0;
-        while i < n as usize
-            decreases n as usize - i
-        {
-            if expected[at + i] != bytes[i] {
-                return false;
-            }
-            i += 1;
-        }
-        at += n as usize;
-    }
-    let eof = os_read(fd, &mut bytes, 0, 1);
-    eof == 0
-}
-
-fn immutable(
-    dir_arg: usize,
-    directory: i64,
-    path: &[u8],
-    n: usize,
-    data: &[u8],
-    size: usize,
-) -> bool
-    uses io
-{
-    if size == 0 || size > data.len() {
-        return false;
-    }
-    let fd = os_open(&path, n, 0);
-    if fd >= 0 {
-        let same = matches(fd, &data, size);
-        let synced = same && os_sync(fd) == 0;
-        let closed = os_close(fd);
-        // A prior writer may have been interrupted immediately after linking.
-        return synced && closed == 0 && os_sync(directory) == 0;
-    }
-    let published = evidence_io::publish_evidence(dir_arg, directory, &path, n, &data, size);
-    published
-}
-
 pub fn publish(
     dir_arg: usize,
     height: u64,
@@ -94,6 +36,8 @@ pub fn publish(
     state_len: usize,
     wire: &[u8],
     wire_len: usize,
+    message: &[u8],
+    message_len: usize,
 ) -> bool {
     let mut path = [0u8; 1024];
     let n = os_arg(dir_arg, &mut path);
@@ -116,17 +60,44 @@ pub fn publish(
         let dst = evidence_io::named_input(dir_arg, 0, &suffix, &mut path);
         let state_saved = match dst {
             Some(v) => {
-                let saved = immutable(dir_arg, directory, &path, v, &state, state_len);
+                let saved = evidence_io::immutable(dir_arg, directory, &path, v, &state, state_len);
                 saved
             }
             None => false,
         };
-        if state_saved {
+        let proposal_saved = if state_saved && message_len > 0 {
+            let suffix = b".proposal.nrt";
+            let dst = evidence_io::named_input(dir_arg, height, &suffix, &mut path);
+            match dst {
+                Some(v) => {
+                    let saved = evidence_io::immutable(
+                        dir_arg,
+                        directory,
+                        &path,
+                        v,
+                        &message,
+                        message_len,
+                    );
+                    saved
+                },
+                None => false,
+            }
+        } else {
+            state_saved
+        };
+        if proposal_saved {
             let wire_suffix = b".wire";
             let marker = evidence_io::named_input(dir_arg, height, &wire_suffix, &mut path);
             match marker {
                 Some(v) => {
-                    published = immutable(dir_arg, directory, &path, v, &wire, wire_len);
+                    published = evidence_io::immutable(
+                        dir_arg,
+                        directory,
+                        &path,
+                        v,
+                        &wire,
+                        wire_len,
+                    );
                 }
                 None => {}
             }

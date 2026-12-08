@@ -78,16 +78,17 @@ pub fn write(
             return None;
         }
     };
-    if !qc_wire::verify_commit_admitted(
-        &cert,
-        opened.core.context,
-        &opened.authority.admitted,
-        &opened.core.block_hash,
-        &local_result,
-    ) {
+    if cert.subject.view != opened.core.origin_view
+        || !qc_wire::verify_commit_admitted(
+            &cert,
+            opened.core.context,
+            &opened.authority.admitted,
+            &opened.core.block_hash,
+            &local_result,
+        ) {
         return None;
     }
-    let mut header = [0u8; 1024];
+    let mut header = [0u8; 4096];
     let hs = copy(&mut header, 40, &message, opened.original);
     let header_type = b"iroha_sumeragi::BlockHeader";
     let header_schema = sha256::schema_hash(&header_type);

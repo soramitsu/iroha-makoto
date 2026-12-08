@@ -2,6 +2,9 @@
 #[derive(Copy)]
 pub struct Opening {
     /// Original core header and availability table in the authenticated proposal message.
+    pub message_len: usize,
+    /// Bare, fully verified TC in the same original message, empty at view zero.
+    pub timeout: payload::Span,
     pub original: payload::Span,
     pub table: payload::Span,
     pub core: sync_wire::Header,
@@ -9,7 +12,7 @@ pub struct Opening {
     pub authority: ordinary_topology::Initial,
 }
 
-/// Check the original Global height-two, view-zero proposal under a trusted
+/// Check the original Global height-two fresh proposal under a trusted
 /// genesis tip and World. The elected leader must have signed the round and
 /// the complete availability table for these exact application bytes.
 pub fn open(
@@ -21,6 +24,21 @@ pub fn open(
     schedule_len: usize,
     parameters: &[u8],
     params_len: usize,
+    message: &[u8],
+    message_len: usize,
+    block: &[u8],
+    used: usize,
+    stripe: &mut [u8],
+) -> Option<Opening>;
+
+/// Open an ordinary fresh proposal at its authenticated current view under the
+/// retained epoch, incoming timeout and parent QC. The returned authority names
+/// this view's leader and Set A. The post-parent initial stage applies at every view.
+pub fn present(
+    base: &ordinary_topology::Initial,
+    tip: checkpoint::Tip,
+    parent_iroha: [u8; 32],
+    network: [u8; 32],
     message: &[u8],
     message_len: usize,
     block: &[u8],

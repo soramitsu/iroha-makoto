@@ -42,9 +42,8 @@ pub fn open(
             return None;
         }
     };
-    let opened = present(
-        &initial,
-        authority,
+    let opened = round_proposal::present(
+        &authority,
         committed,
         parent_iroha,
         network,
@@ -55,75 +54,6 @@ pub fn open(
         &mut stripe,
     );
     opened
-}
-
-fn present(
-    parent: &ordinary_topology::Initial,
-    authority: ordinary_topology::Initial,
-    committed: checkpoint::Tip,
-    parent_iroha: [u8; 32],
-    network: [u8; 32],
-    message: &[u8],
-    message_len: usize,
-    block: &[u8],
-    block_len: usize,
-    stripe: &mut [u8],
-) -> Option<round_proposal::Opening> {
-    let key = match qc_wire::roster_key(&authority.admitted, authority.leader as u32) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let original = match sync_wire::following_proposal(
-        &message,
-        message_len,
-        authority.context,
-        committed.hash,
-        committed.result_hash,
-        authority.seats,
-        authority.leader as u32,
-        key,
-        authority.max_block_bytes as u32,
-        parent.admitted,
-    ) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let available = cut_wire::available_proposal(
-        &block,
-        block_len,
-        &original.core,
-        &authority.keys,
-        authority.key_bytes,
-        authority.layout,
-        &message,
-        original.table,
-        &mut stripe,
-    );
-    if !available {
-        return None;
-    }
-    let identity = match round_block::header(&block, block_len, network) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    if identity.height != authority.context.height
-        || identity.parent != parent_iroha
-        || identity.view != 0 {
-        return None;
-    }
-    Some(round_proposal::Opening {
-        original: original.original,
-        table: original.table,
-        core: original.core,
-        signature: original.signature,
-        authority: authority,
-    })
 }
 
 fn input(dir: usize, name: &[u8], out: &mut [u8]) -> usize
@@ -298,9 +228,8 @@ fn walk_to(
             if message_len == 0 || block_len == 0 {
                 return None;
             }
-            let checked_round = present(
-                &step.authority,
-                step.next,
+            let checked_round = round_proposal::present(
+                &step.next,
                 step.tip,
                 step.identity.hash,
                 history.genesis.network,

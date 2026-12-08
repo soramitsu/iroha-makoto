@@ -1,3 +1,4 @@
+use payload::Layout;
 use transaction_history::Status;
 // All eight required originals have nonempty encodings, including empty vectors.
 fn input(name: &[u8], buffer: &mut [u8]) -> usize
@@ -1234,6 +1235,8 @@ fn execute(
                     state_size,
                     &successor,
                     certified_size,
+                    &message,
+                    if opened.core.origin_view == 0 { 0usize } else { opened.message_len },
                 );
                 saved
             } else {
@@ -1333,13 +1336,26 @@ fn execute(
             Some(prior) => prior.parent_leader,
             None => 0u32,
         };
+        let mut timeout = [0u8; 1024];
+        let timeout_len = if authorized.core.origin_view == 0 {
+            0usize
+        } else {
+            let n = execution_state::copy(&message, authorized.timeout, &mut timeout);
+            if n == 0 {
+                return 19;
+            }
+            n
+        };
         let execution = VerifiedExecution {
+            timeout: timeout,
+            timeout_len: timeout_len,
             parent_leader: parent_leader,
             parent_commit: cert,
             parent_commit_size: cert_size,
             parent_block: parent.hash,
             parent_result: parent.result_hash,
             context: authorized.core.context,
+            view: authorized.core.origin_view,
             block: authorized.core.block_hash,
             result_digest: result_hash,
             body: body,
@@ -1639,6 +1655,29 @@ fn dispatch(
     status
 }
 
+pub fn verified_view(owner: &VerifiedExecution) -> u64 {
+    owner.view
+}
+
+pub fn copy_fresh_timeout(owner: &VerifiedExecution, out: &mut [u8]) -> Option<usize> {
+    if owner.view == 0
+        || owner.timeout_len == 0
+        || owner.timeout_len > owner.timeout.len()
+        || out.len() < 40 + owner.timeout_len {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < owner.timeout_len
+        decreases owner.timeout_len - i
+    {
+        out[40 + i] = owner.timeout[i];
+        i += 1;
+    }
+    let ty = b"iroha_sumeragi::TimeoutCert";
+    let schema = sha256::schema_hash(&ty);
+    frame::seal_frame(&mut out, &schema, Layout::Compact, 8, 40 + owner.timeout_len)
+}
+
 pub fn verified_context(owner: &VerifiedExecution) -> sumeragi::Context {
     owner.context
 }
@@ -1685,8 +1724,12 @@ fn raw_digest(data: &[u8], used: usize) -> [u8; 32]
     sha2::finalize(&state)
 }
 
+pub fn proposal_at(owner: &VerifiedExecution, view: u64, seat: u32) -> Option<[u8; 96]> {
+    if owner.view == view && seat == owner.leader { Some(owner.proposal_signature) } else { None }
+}
+
 pub fn local_proposal(owner: &VerifiedExecution, seat: u32) -> Option<[u8; 96]> {
-    if seat == owner.leader { Some(owner.proposal_signature) } else { None }
+    proposal_at(&owner, 0, seat)
 }
 
 pub fn prepare_fresh_at(owner: &VerifiedExecution, observed_ms: u64) -> bool {
@@ -1694,11 +1737,19 @@ pub fn prepare_fresh_at(owner: &VerifiedExecution, observed_ms: u64) -> bool {
 }
 
 pub fn initial_prepare_seat(owner: &VerifiedExecution, seat: u32) -> bool {
-    seat < 31 && (owner.eligible & (1u32 << seat)) != 0
+    verified_prepare_seat(&owner, 0, seat)
+}
+
+pub fn verified_prepare_seat(owner: &VerifiedExecution, view: u64, seat: u32) -> bool {
+    owner.view == view && seat < 31 && (owner.eligible & (1u32 << seat)) != 0
 }
 
 pub fn permits_first_prepare(owner: &VerifiedExecution, seat: u32) -> bool {
-    if !initial_prepare_seat(&owner, seat) {
+    permits_prepare_view(&owner, 0, seat)
+}
+
+pub fn permits_prepare_view(owner: &VerifiedExecution, view: u64, seat: u32) -> bool {
+    if !verified_prepare_seat(&owner, view, seat) {
         return false;
     }
     let observed = os_unix_time_ms();
