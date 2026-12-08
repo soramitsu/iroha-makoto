@@ -97,6 +97,37 @@ fn configuration(data: &[u8], features: Span) -> bool {
         && digest == release_confidential::genesis()
 }
 
+// The outer bundle and the ordered Vec<DaProofPolicy> have different native
+// preimages. The inner hash covers the complete canonical root frame.
+fn policy_rows(data: &[u8], rows: Span, hash: Span) -> bool {
+    if rows.start > rows.end
+        || rows.end > data.len()
+        || rows.end - rows.start > 4096
+        || hash.end - hash.start != 32 {
+        return false;
+    }
+    let name = b"alloc::vec::Vec<iroha_data_model::da::commitment::DaProofPolicy>";
+    let schema = sha256::schema_hash(&name);
+    let mut raw = [0u8; 4096];
+    let n = rows.end - rows.start;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        raw[i] = data[rows.start + i];
+        i += 1;
+    }
+    let mut original = [0u8; 4136];
+    let encoded = frame::write_frame(&mut original, &schema, Layout::Compact, 8, &raw, n);
+    match encoded {
+        Some(v) => {
+            let digest = iroha_hash::hash_prefix(&original, v);
+            prefix(&data, hash, &digest)
+        }
+        None => false,
+    }
+}
+
 fn lane_policy(data: &[u8], bundle: Span, amx: &[u8], lane: Span) -> bool {
     let mut r = reader(&data, bundle);
     let version = field(&data, &mut r);
@@ -115,7 +146,10 @@ fn lane_policy(data: &[u8], bundle: Span, amx: &[u8], lane: Span) -> bool {
         && done(&e)
         && n == 1
         && word(&data, version, 2) == Some(1u64)
-        && hash.end - hash.start == 32
+        && policy_rows(&data, rows, hash)
+        && word(&data, at(&data, lane_id, 0), 4) == Some(0u64)
+        && word(&data, at(&data, ds, 0), 8) == Some(0u64)
+        && word(&data, scheme, 4) == Some(0u64)
         && word(&amx, at(&amx, lane, 0), 2) == Some(1u64)
         && word(&amx, at(&amx, lane, 15), 8) == Some(0u64)
         && same(&data, lane_id, &amx, at(&amx, lane, 1))
@@ -124,29 +158,90 @@ fn lane_policy(data: &[u8], bundle: Span, amx: &[u8], lane: Span) -> bool {
         && same(&data, scheme, &amx, at(&amx, lane, 10))
 }
 
-fn parent_hash(genesis: &[u8], header: Span, data: &[u8], prev: Span) -> bool {
+fn identity(data: &[u8], header: Span) -> Option<block_header::Identity> {
     let mut bytes = [0u8; 512];
     if header.start > header.end
-        || header.end > genesis.len()
+        || header.end > data.len()
         || header.end - header.start > bytes.len() {
-        return false;
+        return None;
     }
     let n = header.end - header.start;
     let mut i: usize = 0;
     while i < n
         decreases n - i
     {
-        bytes[i] = genesis[header.start + i];
+        bytes[i] = data[header.start + i];
         i += 1;
     }
-    let identity = match block_header::decode(&bytes, n) {
-        Some(v) => v,
+    block_header::decode(&bytes, n)
+}
+
+fn core_qc(data: &[u8], raw: Span) -> Option<qc_wire::Certificate> {
+    let bytes = match payload::read_bytes(&data, raw.start, raw.end, Layout::Compact) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    if bytes.end != raw.end {
+        return None;
+    }
+    let name = b"iroha_sumeragi::Qc";
+    let schema = sha256::schema_hash(&name);
+    let item = match compact_record::compact_frame(&data, bytes, &schema) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    qc_wire::decode(&data, item.start, item.end)
+}
+
+fn service(
+    data: &[u8],
+    header: Span,
+    effects: Span,
+    parent: &[u8],
+    cut: Span,
+    height: u64,
+    roster: &qc_wire::AdmittedRoster,
+) -> bool {
+    let original = some(&data, effects);
+    if !committed(&data, header, &data, original) {
+        return false;
+    }
+    let parent_service = some(&data, at(&data, original, 0));
+    let offered = match core_qc(&data, parent_service) {
+        Some(q) => q,
         None => {
             return false;
         }
     };
-    let raw = some(&data, prev);
-    identity.height == 1 && raw.end - raw.start == 32 && prefix(&data, raw, &identity.hash)
+    let certificate = some(&parent, at(&parent, cut, 3));
+    let published = match core_qc(&parent, at(&parent, certificate, 1)) {
+        Some(q) => q,
+        None => {
+            return false;
+        }
+    };
+    let context = published.subject.context;
+    // Both QCs must attest the same committed parent under the PoP-authenticated
+    // epoch. Their views, signer bitmaps and aggregate signatures may differ.
+    context.height == height - 1
+        && qc_wire::verify_commit_admitted(
+            &published,
+            context,
+            &roster,
+            &published.block_hash,
+            &published.execution_result,
+        )
+        && qc_wire::verify_commit_admitted(
+            &offered,
+            context,
+            &roster,
+            &published.block_hash,
+            &published.execution_result,
+        )
 }
 
 fn headers(
@@ -156,20 +251,23 @@ fn headers(
     genesis_used: usize,
     amx: &[u8],
     lane: Span,
-) -> bool {
+    parent_wire: &[u8],
+    parent_size: usize,
+    height: u64,
+) -> Option<[u8; 32]> {
     if transfer_input::ordinary_fields(&data, used) == None {
-        return false;
+        return None;
     }
     let block = match compact_record::signed_block(&data, used) {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
     let g = match compact_record::signed_block(&genesis, genesis_used) {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
     let p = at(&data, block, 1);
@@ -179,10 +277,32 @@ fn headers(
     let policies = some(&data, at(&data, p, 3));
     let genesis_policies = some(&genesis, at(&genesis, gp, 3));
     let conf = at(&data, h, 9);
-    word(&data, at(&data, h, 0), 8) == Some(2u64)
+    let genesis_id = match identity(&genesis, gh) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let prior = match compact_record::signed_block(&parent_wire, parent_size) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let parent_header = at(&parent_wire, at(&parent_wire, prior, 1), 0);
+    let parent_id = match identity(&parent_wire, parent_header) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let link = some(&data, at(&data, h, 1));
+    if word(&data, at(&data, h, 0), 8) == Some(height)
         && word(&genesis, at(&genesis, gh, 0), 8) == Some(1u64)
         && word(&data, at(&data, h, 8), 8) == Some(0u64)
-        && parent_hash(&genesis, gh, &data, at(&data, h, 1))
+        && parent_id.height == height - 1
+        && link.end - link.start == 32
+        && prefix(&data, link, &parent_id.hash)
         && committed(&data, at(&data, h, 3), &data, policies)
         && committed(&genesis, at(&genesis, gh, 3), &genesis, genesis_policies)
         && same(&data, policies, &genesis, genesis_policies)
@@ -191,11 +311,13 @@ fn headers(
         && same(&data, conf, &genesis, at(&genesis, gh, 9))
         && word(&data, at(&data, h, 4), 1) == Some(0u64)
         && word(&data, at(&data, h, 5), 1) == Some(0u64)
-        && word(&data, at(&data, h, 6), 1) == Some(0u64)
-        && word(&data, at(&data, p, 5), 1) == Some(0u64)
         && committed(&data, at(&data, h, 10), &data, some(&data, at(&data, p, 7)))
         && word(&data, at(&data, h, 11), 1) == Some(0u64)
-        && word(&data, at(&data, p, 6), 1) == Some(0u64)
+        && word(&data, at(&data, p, 6), 1) == Some(0u64) {
+        Some(genesis_id.hash)
+    } else {
+        None
+    }
 }
 
 fn named(data: &[u8], s: Span, name: &[u8]) -> bool {
@@ -417,6 +539,74 @@ fn seed_keys(data: &[u8], used: usize) -> bool {
     done(&r)
 }
 
+fn common(
+    proposal: &[u8],
+    used: usize,
+    genesis: &[u8],
+    genesis_used: usize,
+    world: &[u8],
+    world_size: usize,
+    parent_root: [u8; 32],
+    amx: &[u8],
+    amx_used: usize,
+    amx_hash: [u8; 32],
+    contract_keys: &[u8],
+    keys_used: usize,
+    parameters: &[u8],
+    params_used: usize,
+    parent_wire: &[u8],
+    parent_size: usize,
+    height: u64,
+) -> bool {
+    let handshake = match genesis_consensus::read(&genesis, genesis_used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if handshake.dataspace_id != 0 || handshake.nexus_amx_context_hash != amx_hash {
+        return false;
+    }
+    let lane = match genesis_route::static_lane(&amx, amx_used, amx_hash) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let body = match compact_record::signed_block(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let p = at(&proposal, body, 1);
+    let network = match headers(
+        &proposal,
+        used,
+        &genesis,
+        genesis_used,
+        &amx,
+        lane,
+        &parent_wire,
+        parent_size,
+        height,
+    ) {
+        Some(h) => h,
+        None => {
+            return false;
+        }
+    };
+    let mut txs = reader(&proposal, at(&proposal, p, 1));
+    let count = compact_record::count(&proposal, &mut txs);
+    count > 0
+        && count <= 2
+        && used <= 4096
+        && policy(&parameters, params_used)
+        && seed_keys(&contract_keys, keys_used)
+        && supply_custody::keys_proven(&world, world_size, parent_root, &contract_keys, keys_used)
+        && static_world(&world, world_size, network, &parameters, params_used)
+}
+
 pub fn verify(
     proposal: &[u8],
     used: usize,
@@ -433,41 +623,107 @@ pub fn verify(
     parameters: &[u8],
     params_used: usize,
 ) -> bool {
-    let lane = match genesis_route::static_lane(&amx, amx_used, amx_hash) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
     let body = match compact_record::signed_block(&proposal, used) {
         Some(v) => v,
         None => {
             return false;
         }
     };
-    let p = at(&proposal, body, 1);
-    let header = at(&proposal, p, 0);
-    let parent = some(&proposal, at(&proposal, header, 1));
-    if parent.end - parent.start != 32 {
+    let app = at(&proposal, body, 1);
+    let h = at(&proposal, app, 0);
+    word(&proposal, at(&proposal, h, 6), 1) == Some(0u64)
+        && word(&proposal, at(&proposal, app, 5), 1) == Some(0u64)
+        && common(
+            &proposal,
+            used,
+            &genesis,
+            genesis_used,
+            &world,
+            world_size,
+            parent_root,
+            &amx,
+            amx_used,
+            amx_hash,
+            &contract_keys,
+            keys_used,
+            &parameters,
+            params_used,
+            &genesis,
+            genesis_used,
+            2,
+        )
+}
+
+pub fn successor(
+    proposal: &[u8],
+    used: usize,
+    genesis: &[u8],
+    genesis_used: usize,
+    parent_wire: &[u8],
+    parent_used: usize,
+    world: &[u8],
+    world_size: usize,
+    parent_root: [u8; 32],
+    amx: &[u8],
+    amx_used: usize,
+    amx_hash: [u8; 32],
+    contract_keys: &[u8],
+    keys_used: usize,
+    parameters: &[u8],
+    params_used: usize,
+    roster: &qc_wire::AdmittedRoster,
+) -> bool {
+    let body = match compact_record::signed_block(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let app = at(&proposal, body, 1);
+    let h = at(&proposal, app, 0);
+    let height = match word(&proposal, at(&proposal, h, 0), 8) {
+        Some(n) => n,
+        None => {
+            return false;
+        }
+    };
+    if height < 3 || height > 4 {
         return false;
     }
-    let mut network = [0u8; 32];
-    let mut i: usize = 0;
-    while i < 32
-        decreases 32 - i
-    {
-        network[i] = proposal[parent.start + i];
-        i += 1;
-    }
-    let mut txs = reader(&proposal, at(&proposal, p, 1));
-    let count = compact_record::count(&proposal, &mut txs);
-    count == 1
-        && used <= 4096
-        && policy(&parameters, params_used)
-        && headers(&proposal, used, &genesis, genesis_used, &amx, lane)
-        && seed_keys(&contract_keys, keys_used)
-        && supply_custody::keys_proven(&world, world_size, parent_root, &contract_keys, keys_used)
-        && static_world(&world, world_size, network, &parameters, params_used)
+    let prior = match compact_record::signed_block(&parent_wire, parent_used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    common(
+        &proposal,
+        used,
+        &genesis,
+        genesis_used,
+        &world,
+        world_size,
+        parent_root,
+        &amx,
+        amx_used,
+        amx_hash,
+        &contract_keys,
+        keys_used,
+        &parameters,
+        params_used,
+        &parent_wire,
+        parent_used,
+        height,
+    )
+        && service(
+            &proposal,
+            at(&proposal, h, 6),
+            at(&proposal, app, 5),
+            &parent_wire,
+            prior,
+            height,
+            &roster,
+        )
 }
 
 fn text_value(data: &[u8], wrapped: Span) -> Span {
