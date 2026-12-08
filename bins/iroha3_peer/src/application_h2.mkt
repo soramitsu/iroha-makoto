@@ -328,7 +328,19 @@ fn named(data: &[u8], s: Span, name: &[u8]) -> bool {
 // These families carry initialized ledger assets, authority, configuration,
 // routing and consensus originals. The execution and admission paths open
 // their relevant values independently under the same authenticated root.
-fn variable(data: &[u8], s: Span) -> bool {
+fn variable(data: &[u8], s: Span, npos: bool) -> bool {
+    if npos {
+        let active = b"world.global_beacon_active_session";
+        let sessions = b"world.global_beacon_key_sessions";
+        let latest = b"world.global_beacon_latest_pulse";
+        let pulses = b"world.global_beacon_pulses";
+        if named(&data, s, &active)
+            || named(&data, s, &sessions)
+            || named(&data, s, &latest)
+            || named(&data, s, &pulses) {
+            return true;
+        }
+    }
     let n0 = b"world.account_permissions";
     let n1 = b"world.accounts";
     let n2 = b"world.asset_definitions";
@@ -403,6 +415,7 @@ fn static_world(
     parameters: &[u8],
     params_used: usize,
     separate_fee_asset: bool,
+    npos: bool,
 ) -> bool {
     let mut snapshot = reader(&world, Span { start: 40, end: used });
     let schema = field(&world, &mut snapshot);
@@ -456,7 +469,7 @@ fn static_world(
             parameter_matches = value.end - value.start == 32
                 && prefix(&world, value, &expected_parameters);
         }
-        if !variable(&world, id) {
+        if !variable(&world, id, npos) {
             let mut length = (row.end - row.start) as u64;
             let mut size = [0u8; 8];
             let mut k: usize = 0;
@@ -562,6 +575,7 @@ fn common(
     height: u64,
     origin_view: u64,
     separate_fee_asset: bool,
+    scheduled: Option<ordinary_topology::Initial>,
 ) -> bool {
     let policy_original = match genesis_consensus::initial(&genesis, genesis_used) {
         Some(v) => v,
@@ -570,11 +584,16 @@ fn common(
         }
     };
     let handshake = policy_original.handshake;
-    let last = match genesis_consensus::initial_election(&policy_original) {
+    let npos = genesis_consensus::initial_election(&policy_original);
+    let last = match npos {
         Some(election) => election.epoch_length_blocks,
         None => u64::MAX,
     };
-    if !application_window::covers(height, last)
+    let valid_window = match scheduled {
+        Some(slot) => slot.context.height == height && application_window::covers(height, u64::MAX),
+        None => application_window::covers(height, last),
+    };
+    if !valid_window
         || handshake.dataspace_id != 0
         || handshake.nexus_amx_context_hash != amx_hash {
         return false;
@@ -625,10 +644,18 @@ fn common(
     };
     count > 0
         && count <= cap as usize
-        && ordinary_parameters(&parameters, params_used)
+        && parameters_for(&parameters, params_used, npos)
         && seed_keys(&contract_keys, keys_used)
         && supply_custody::keys_proven(&world, world_size, parent_root, &contract_keys, keys_used)
-        && static_world(&world, world_size, network, &parameters, params_used, separate_fee_asset)
+        && static_world(
+            &world,
+            world_size,
+            network,
+            &parameters,
+            params_used,
+            separate_fee_asset,
+            npos != None,
+        )
 }
 
 pub fn verify(
@@ -679,6 +706,7 @@ pub fn verify(
             2,
             origin_view,
             separate_fee_asset,
+            None,
         )
 }
 
@@ -702,6 +730,7 @@ pub fn successor(
     roster: &qc_wire::AdmittedRoster,
     origin_view: u64,
     separate_fee_asset: bool,
+    scheduled: Option<ordinary_topology::Initial>,
 ) -> bool {
     let body = match compact_record::signed_block(&proposal, used) {
         Some(v) => v,
@@ -746,6 +775,7 @@ pub fn successor(
         height,
         origin_view,
         separate_fee_asset,
+        scheduled,
     )
         && service(
             &proposal,
@@ -830,6 +860,9 @@ fn permits_ed25519(data: &[u8], s: Span) -> bool {
 }
 
 pub fn ordinary_parameters(data: &[u8], used: usize) -> bool {
+    parameters_for(&data, used, None)
+}
+fn parameters_for(data: &[u8], used: usize, expected: Option<genesis_consensus::Election>) -> bool {
     let all = Span { start: 0, end: used };
     let block = at(&data, all, 1);
     let output = at(&data, block, 2);
@@ -889,6 +922,8 @@ pub fn ordinary_parameters(data: &[u8], used: usize) -> bool {
     let handshake = b"consensus_handshake_meta";
     let staking = b"public_lane_staking_v1";
     let fees = b"root_fees_v1";
+    let npos = b"sumeragi_npos_parameters";
+    let mut election: Option<genesis_consensus::Election> = None;
     let mut found = false;
     let mut i: usize = 0;
     while i < n && map.ok
@@ -915,6 +950,14 @@ pub fn ordinary_parameters(data: &[u8], used: usize) -> bool {
             if !named(&data, j, &root_value) {
                 return false;
             }
+        } else if named(&data, id, &npos) {
+            if election != None {
+                return false;
+            }
+            election = genesis_consensus::election_parameters(&data, j);
+            if election == None {
+                return false;
+            }
         } else if !named(&data, id, &handshake)
             && !named(&data, id, &fees)
             && !named(&data, id, &staking) {
@@ -922,5 +965,5 @@ pub fn ordinary_parameters(data: &[u8], used: usize) -> bool {
         }
         i += 1;
     }
-    done(&map) && found
+    done(&map) && found && (expected == None || election == expected)
 }

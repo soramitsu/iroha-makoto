@@ -34,13 +34,13 @@ pub fn verify(
     separate_fee_asset: bool,
 ) -> bool;
 
-/// An ordinary successor reuses the signed genesis policy while the entire
-/// schedule window through height + 2 fits its genesis epoch authorization.
-/// For NPoS this stops before the pre-boundary pulse. Permissioned genesis
-/// authorizes through the largest u64 height, subject to the same window.
-/// The parent-header link and proposed inner CommitQC select the published cut.
-/// The caller supplies the certified parent, its complete post-World and the
-/// unchanged ordinary epoch roster and original proposal view admitted by round consensus.
+/// Open the original Inner service CommitQC under the authenticated parent roster.
+/// A successor with a locally opened Ready slot may cross the first epoch. The round
+/// worker verifies its schedule, mandatory control, retained-election result and
+/// certified ancestry independently. Without that slot the genesis window applies.
+/// A signed NPoS genesis binds the complete election policy in parent Parameters.
+/// Ordinary application execution preserves the four native beacon storage families.
+/// Their due writes are separately authenticated against this same parent World.
 pub fn successor(
     proposal: &[u8],
     used: usize,
@@ -61,6 +61,7 @@ pub fn successor(
     roster: &qc_wire::AdmittedRoster,
     origin_view: u64,
     separate_fee_asset: bool,
+    scheduled: Option<ordinary_topology::Initial>,
 ) -> bool;
 
 /// Verify bootstrap output policy and admission of the Ed25519 controller.
