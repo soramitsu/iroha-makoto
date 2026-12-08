@@ -17,6 +17,7 @@ from check_instruction_world import INPUTS, ROOT, require_refusal, run, verify_o
 MEMBERSHIP = {
     2: "8f553281a61fddae6cd5df66b28ef10c15a5475b99017e5da9898fb715886877",
     3: "624862682080e5508dfe17af8985096da483594e5dd4ecefa3dcfc2bf1047d0d",
+    4: "2cd1060f2316496a117c1e1811ec22fbba2e7cca8c1491761513294a9149ac75",
 }
 
 
@@ -43,7 +44,7 @@ def check(peer, fixtures, work):
     snapshot = None
     root = None
     parent_state = None
-    for height, directory in ((2, fixtures), (3, fixtures / "height-3")):
+    for height, directory in ((2, fixtures), (3, fixtures / "height-3"), (4, fixtures / "height-4")):
         case = json.loads((directory / "manifest.json").read_bytes())
         if case["height"] != height or case["closing_root"] != case["applied_root"]:
             raise AssertionError("unexpected certified cut or post-publication change")
@@ -172,7 +173,7 @@ def check(peer, fixtures, work):
         tampered[-1] ^= 1
         schedule.write_bytes(tampered)
         require_refusal(run(peer, inputs, case, mode="execute-scheduled"), "altered original schedule")
-    print("World, transaction membership, events, executed wire, witness roots and complete consensus results match Rust at both heights.")
+    print("World, transaction membership, events, executed wire, witness roots and complete consensus results match Rust across three certified heights.")
 
 
 if __name__ == "__main__":
