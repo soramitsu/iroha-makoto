@@ -8,7 +8,7 @@ pub struct Overlay {
     checked: [bool; 128],
     permissions: [bool; 128],
     asset_signers: [bool; 128],
-    chain: u32,
+    pub chain: u32,
     keys: [u8; 4096],
     original: [bool; 128],
     current: [bool; 128],
@@ -31,6 +31,7 @@ pub fn prepare(
     chain: u32,
     keys: &[u8],
     accounts: usize,
+    definition: [u8; 16],
     owner: Option<[u8; 32]>,
 ) -> Option<Overlay>;
 

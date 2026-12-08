@@ -165,6 +165,7 @@ pub fn prepare(
     chain: u32,
     keys: &[u8],
     accounts: usize,
+    definition: [u8; 16],
     owner: Option<[u8; 32]>,
 ) -> Option<Overlay> {
     if used > proposal.len() {
@@ -342,7 +343,12 @@ pub fn prepare(
                     }
                     None => match asset_amount_isi::decode(&proposal, wrapped) {
                         Some(leg) => {
-                            if !account_authority::owns_asset(owner, batch.authority, leg) {
+                            let asset_owner = if leg.asset.definition == definition {
+                                owner
+                            } else {
+                                None
+                            };
+                            if !account_authority::owns_asset(asset_owner, batch.authority, leg) {
                                 let signer = match account_authority::index(
                                     &keys,
                                     accounts,

@@ -8,19 +8,28 @@ pub struct Holdings {
 }
 
 #[derive(Copy)]
+pub struct AssetTerms {
+    max_scale: u32,
+    issuer_subjects: issuer_policy::Subjects,
+    owner_known: bool,
+    owner: [u8; 32],
+    infinite: bool,
+}
+
+#[derive(Copy)]
 pub struct Ledger {
     pub originals: ledger_originals::Book,
     pub parent_height: u64,
     pub parent_hash: [u8; 32],
     pub parent_result: [u8; 32],
     pub definition: [u8; 16],
-    max_scale: u32,
+    terms: AssetTerms,
+    fee_terms: AssetTerms,
     pub chain_discriminant: u32,
     definition_claim: [u8; 96],
     opening_definition_hash: [u8; 32],
     parameters_claim: [u8; 96],
     pub fees: fee_receipt::Schedule,
-    issuer_subjects: issuer_policy::Subjects,
     pub keys: [u8; 4096],
     pub accounts: usize,
     holdings: Holdings,
@@ -28,9 +37,6 @@ pub struct Ledger {
     fee_definition_claim: [u8; 96],
     fee_supply: Quantity,
     selected_supply: Quantity,
-    owner_known: bool,
-    owner: [u8; 32],
-    infinite: bool,
     pub previous_root: [u8; 32],
     supply_cut: bool,
     mint_targets: [bool; 128],
@@ -134,6 +140,24 @@ pub fn cold(
     requested: Option<Ledger>,
     chain: u32,
 ) -> Option<Ledger>;
+
+/// A locally retained Global currency, reopened from the authenticated parent or transaction overlay.
+#[derive(Copy)]
+pub struct StoredCurrency {
+    pub id: [u8; 16],
+    pub original: [u8; 16384],
+    pub used: usize,
+    pub incarnation: [u8; 32],
+    pub supply: Quantity,
+    profile: AssetTerms,
+    amounts: Holdings,
+}
+pub fn parked(
+    ledger: &Ledger,
+    book: &ledger_originals::Book,
+    id: [u8; 16],
+) -> Option<StoredCurrency>;
+pub fn as_selected(ledger: &Ledger, currency: &StoredCurrency) -> Option<Ledger>;
 
 /// Keep the typed genesis originals for Global currencies outside the first block's working set.
 pub fn retain_genesis_currencies(

@@ -69,11 +69,13 @@ pub fn open(
         index: index,
         entry: entry,
         asset_inc: capture.asset_inc,
+        fee_inc: capture.fee_inc,
         journal: fastpq_source::begin(entry),
     })
 }
 pub fn change(
     invocation: &mut Invocation,
+    incarnation: [u8; 32],
     signer: [u8; 32],
     leg: asset_amount_isi::Instruction,
     facts: fastpq_source::SupplyFacts,
@@ -81,7 +83,6 @@ pub fn change(
     if leg.kind == Kind::Transfer {
         return false;
     }
-    let incarnation = invocation.asset_inc;
     let applied = fastpq_source::supply(
         &mut invocation.journal,
         leg.asset.definition,
@@ -98,6 +99,7 @@ pub fn transfer(
     invocation: &mut Invocation,
     groups: &mut transfer_transcripts::Groups,
     slots: &mut [u8],
+    incarnation: [u8; 32],
     signer: [u8; 32],
     leg: asset_amount_isi::Instruction,
     from_before: quantity::Quantity,
@@ -119,7 +121,6 @@ pub fn transfer(
         supply_before: zero,
         supply_after: zero,
     };
-    let incarnation = invocation.asset_inc;
     let applied = fastpq_source::transfer(
         &mut invocation.journal,
         leg.asset.definition,

@@ -5,6 +5,7 @@ use transfer_effects::Ledger;
 pub struct Opening {
     ledger: Ledger,
     registry: account_changes::Overlay,
+    pub other_supplies: asset_totals::Table,
 }
 
 /// Number of local transaction verdicts and distinct changed World positions.

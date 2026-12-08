@@ -27,7 +27,8 @@ pub fn start(
 pub struct Invocation {
     pub entry: fastpq_source::Entry,
     pub index: usize,
-    asset_inc: [u8; 32],
+    pub asset_inc: [u8; 32],
+    pub fee_inc: [u8; 32],
     journal: fastpq_source::Journal,
 }
 pub fn open(
@@ -38,6 +39,7 @@ pub fn open(
 ) -> Option<Invocation>;
 pub fn change(
     invocation: &mut Invocation,
+    incarnation: [u8; 32],
     signer: [u8; 32],
     leg: asset_amount_isi::Instruction,
     facts: fastpq_source::SupplyFacts,
@@ -46,6 +48,7 @@ pub fn transfer(
     invocation: &mut Invocation,
     groups: &mut transfer_transcripts::Groups,
     slots: &mut [u8],
+    incarnation: [u8; 32],
     signer: [u8; 32],
     leg: asset_amount_isi::Instruction,
     from_before: quantity::Quantity,

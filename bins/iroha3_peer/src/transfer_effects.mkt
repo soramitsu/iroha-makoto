@@ -4,6 +4,15 @@ use transfer_input::Batch;
 use payload::Layout;
 use asset_amount_isi::Kind;
 
+fn unavailable_terms() -> AssetTerms {
+    AssetTerms {
+        max_scale: 0,
+        issuer_subjects: issuer_policy::Subjects { required: true, bound: [false; 128] },
+        owner_known: false,
+        owner: [0u8; 32],
+        infinite: false,
+    }
+}
 fn empty() -> Ledger {
     let zero = quantity::zero();
     Ledger {
@@ -12,7 +21,8 @@ fn empty() -> Ledger {
         parent_hash: [0u8; 32],
         parent_result: [0u8; 32],
         definition: [0u8; 16],
-        max_scale: 0,
+        terms: unavailable_terms(),
+        fee_terms: unavailable_terms(),
         chain_discriminant: 65536,
         definition_claim: [0u8; 96],
         opening_definition_hash: [0u8; 32],
@@ -24,7 +34,6 @@ fn empty() -> Ledger {
             per_instruction: zero,
             per_gas: zero,
         },
-        issuer_subjects: issuer_policy::Subjects { required: true, bound: [false; 128] },
         keys: [0u8; 4096],
         accounts: 0,
         fee_holdings: Holdings {
@@ -35,9 +44,6 @@ fn empty() -> Ledger {
         fee_definition_claim: [0u8; 96],
         fee_supply: zero,
         selected_supply: zero,
-        owner_known: false,
-        owner: [0u8; 32],
-        infinite: false,
         previous_root: [0u8; 32],
         supply_cut: false,
         mint_targets: [false; 128],
@@ -230,6 +236,13 @@ pub fn bind_fee_definition(ledger: &mut Ledger, data: &[u8], used: usize) -> boo
             || world_snapshot::value_hash(&data, 0, used) != Some(ledger.opening_definition_hash)) {
         return false;
     }
+    let profile = match terms(&ledger, &data, used, id) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    ledger.fee_terms = profile;
     ledger.fee_definition_claim = row;
     ledger.fee_supply = opened;
     true
@@ -262,7 +275,7 @@ fn insert(ledger: &mut Ledger, data: &[u8], member: Span) -> bool {
                 return false;
             }
         };
-        if amount.scale > ledger.max_scale {
+        if amount.scale > ledger.terms.max_scale {
             return false;
         }
         let index = ledger.accounts;
@@ -349,7 +362,7 @@ pub fn opening(data: &[u8], used: usize) -> Option<Ledger> {
         || scale > 28 {
         return None;
     }
-    ledger.max_scale = scale as u32;
+    ledger.terms.max_scale = scale as u32;
     let members = operator_json::field(&f, 5);
     if members.end - members.start < 2 || data[members.start] != 91 || data[members.end - 1] != 93 {
         return None;
@@ -388,7 +401,7 @@ pub fn opening(data: &[u8], used: usize) -> Option<Ledger> {
 
 // Mint authority is the authenticated definition owner; this corridor burns only the signer's own holding.
 fn change_supply(
-    ledger: &Ledger,
+    profile: &AssetTerms,
     leg: asset_amount_isi::Instruction,
     holder: usize,
     state: &mut Holdings,
@@ -407,13 +420,13 @@ fn change_supply(
     if !mint && !quantity::at_most(leg.amount, held) {
         return Some(130u8);
     }
-    if leg.amount.scale > ledger.max_scale || (!mint && leg.amount == zero) {
+    if leg.amount.scale > profile.max_scale || (!mint && leg.amount == zero) {
         return None;
     }
-    if ledger.issuer_subjects.required && !ledger.issuer_subjects.bound[holder] {
+    if profile.issuer_subjects.required && !profile.issuer_subjects.bound[holder] {
         return Some(2u8 + holder as u8);
     }
-    if mint && !ledger.infinite {
+    if mint && !profile.infinite {
         return None;
     }
     let changed = if mint {
@@ -451,22 +464,26 @@ struct LocalOutcome {
     gas: u64,
 }
 
-pub fn definition_owner(ledger: &Ledger) -> Option<[u8; 32]> {
-    if ledger.owner_known { Some(ledger.owner) } else { None }
+fn owner_of(profile: &AssetTerms) -> Option<[u8; 32]> {
+    if profile.owner_known { Some(profile.owner) } else { None }
 }
-
+pub fn definition_owner(ledger: &Ledger) -> Option<[u8; 32]> {
+    owner_of(&ledger.terms)
+}
 fn ordinary_authority(
-    ledger: &Ledger,
+    profile: &AssetTerms,
     signer: [u8; 32],
     leg: asset_amount_isi::Instruction,
 ) -> bool {
-    account_authority::owns_asset(definition_owner(&ledger), signer, leg)
+    account_authority::owns_asset(owner_of(&profile), signer, leg)
 }
 
 fn apply_asset(
     leg: asset_amount_isi::Instruction,
     signer_key: [u8; 32],
     registry: &account_changes::Overlay,
+    profile: &AssetTerms,
+    incarnation: [u8; 32],
     invocation: &mut Option<execution_journal::Invocation>,
     groups: &mut transfer_transcripts::Groups,
     slots: &mut [u8],
@@ -477,16 +494,13 @@ fn apply_asset(
     created: &mut bool,
 ) -> Option<u8> {
     let mut outcome = earlier;
-    if leg.asset.definition != ledger.definition {
-        return None;
-    }
     let from = match account(&ledger, leg.asset.holder) {
         Some(i) => i,
         None => {
             return None;
         }
     };
-    if !ordinary_authority(&ledger, signer_key, leg) {
+    if !ordinary_authority(&profile, signer_key, leg) {
         let signer = match account(&ledger, signer_key) {
             Some(v) => v,
             None => {
@@ -529,7 +543,7 @@ fn apply_asset(
             }
             let balance_before = amount_at(&staged, from);
             let supply_before = total;
-            let changed = change_supply(&ledger, leg, from, &mut staged, &mut total);
+            let changed = change_supply(&profile, leg, from, &mut staged, &mut total);
             outcome = match changed {
                 Some(v) => v,
                 None => {
@@ -546,7 +560,13 @@ fn apply_asset(
                             supply_before: supply_before,
                             supply_after: total,
                         };
-                        let captured = execution_journal::change(&mut next, signer_key, leg, facts);
+                        let captured = execution_journal::change(
+                            &mut next,
+                            incarnation,
+                            signer_key,
+                            leg,
+                            facts,
+                        );
                         if !captured {
                             return None;
                         }
@@ -563,10 +583,10 @@ fn apply_asset(
                 return None;
             }
         };
-        if outcome == 1 && ledger.issuer_subjects.required {
-            if !ledger.issuer_subjects.bound[from] {
+        if outcome == 1 && profile.issuer_subjects.required {
+            if !profile.issuer_subjects.bound[from] {
                 outcome = 2u8 + from as u8;
-            } else if !ledger.issuer_subjects.bound[to] {
+            } else if !profile.issuer_subjects.bound[to] {
                 outcome = 2u8 + to as u8;
             }
         }
@@ -576,7 +596,7 @@ fn apply_asset(
                 balance(&staged, to),
                 leg.amount,
                 from == to,
-                ledger.max_scale,
+                profile.max_scale,
             );
             match next {
                 Some(v) => {
@@ -590,6 +610,7 @@ fn apply_asset(
                                 &mut next_invocation,
                                 &mut groups,
                                 &mut slots,
+                                incarnation,
                                 signer_key,
                                 leg,
                                 amount_at(&staged, from),
@@ -615,7 +636,7 @@ fn apply_asset(
                             return None;
                         }
                     };
-                    if leg.amount.scale > ledger.max_scale || quantity::at_most(leg.amount, held) {
+                    if leg.amount.scale > profile.max_scale || quantity::at_most(leg.amount, held) {
                         return None;
                     }
                     outcome = 0;
@@ -634,6 +655,7 @@ fn transaction(
     ledger: &mut Ledger,
     state: &mut Holdings,
     supply: &mut Quantity,
+    complete_assets: bool,
     registry: &mut account_changes::Overlay,
     invocation: &mut Option<execution_journal::Invocation>,
     creation_bits: &mut [u8],
@@ -645,6 +667,8 @@ fn transaction(
     }
     let mut staged: Holdings = state;
     let mut total: Quantity = supply;
+    let mut fee_staged = ledger.fee_holdings;
+    let mut fee_total = ledger.fee_supply;
     let mut outcome = 1u8;
     let mut gas = 0u64;
     let mut kind = 0u8;
@@ -672,16 +696,48 @@ fn transaction(
                 };
                 let previous = outcome;
                 let mut created = false;
+                let main = leg.asset.definition == ledger.definition;
+                let fees = leg.asset.definition == ledger.fees.asset;
+                let mut parked_currency: Option<StoredCurrency> = None;
+                let mut profile = if main { ledger.terms } else { ledger.fee_terms };
+                let mut amounts = if main { staged } else { fee_staged };
+                let mut available = if main { total } else { fee_total };
+                let mut inc = match invocation {
+                    Some(v) => if main { v.asset_inc } else { v.fee_inc },
+                    None => [0u8; 32],
+                };
+                if !main && !complete_assets {
+                    return None;
+                }
+                if !main && !fees {
+                    let currency = match parked(
+                        &ledger,
+                        &registrations.values,
+                        leg.asset.definition,
+                    ) {
+                        Some(v) => v,
+                        None => {
+                            return None;
+                        }
+                    };
+                    profile = currency.profile;
+                    amounts = currency.amounts;
+                    available = currency.supply;
+                    inc = currency.incarnation;
+                    parked_currency = Some(currency);
+                }
                 let applied = apply_asset(
                     leg,
                     batch.authority,
                     &registrations,
+                    &profile,
+                    inc,
                     &mut invocation,
                     &mut groups,
                     &mut slots,
                     &mut ledger,
-                    &mut staged,
-                    &mut total,
+                    &mut amounts,
+                    &mut available,
                     outcome,
                     &mut created,
                 );
@@ -691,6 +747,32 @@ fn transaction(
                         return None;
                     }
                 };
+                if outcome == 1 {
+                    if main {
+                        staged = amounts;
+                        total = available;
+                    } else if fees {
+                        fee_staged = amounts;
+                        fee_total = available;
+                    } else {
+                        let other = match parked_currency {
+                            Some(v) => v,
+                            None => {
+                                return None;
+                            }
+                        };
+                        let stored = keep_parked(
+                            &mut registrations.values,
+                            ledger.accounts,
+                            &other,
+                            &amounts,
+                            available,
+                        );
+                        if !stored {
+                            return None;
+                        }
+                    }
+                }
                 if outcome == 1 && created && creation_bits.len() > 0 {
                     let marked = ordinary_events::record_creation(
                         &mut creation_bits,
@@ -749,13 +831,42 @@ fn transaction(
                                 tag = 8;
                                 price = 96;
                                 if outcome == 1 {
+                                    let mut id = ledger.definition;
+                                    let mut owner = definition_owner(&ledger);
+                                    match supply_permission::transfer_scope(
+                                        &data,
+                                        change.token,
+                                        registrations.chain,
+                                    ) {
+                                        Some(scope) => {
+                                            if !scope.exact && scope.definition != id {
+                                                id = scope.definition;
+                                                if id == ledger.fees.asset {
+                                                    owner = owner_of(&ledger.fee_terms);
+                                                } else {
+                                                    let currency = match parked(
+                                                        &ledger,
+                                                        &registrations.values,
+                                                        id,
+                                                    ) {
+                                                        Some(v) => v,
+                                                        None => {
+                                                            return None;
+                                                        }
+                                                    };
+                                                    owner = owner_of(&currency.profile);
+                                                }
+                                            }
+                                        }
+                                        None => {}
+                                    }
                                     let applied = account_changes::change_permission(
                                         &mut registrations,
                                         &data,
                                         change,
                                         batch.authority,
-                                        ledger.definition,
-                                        definition_owner(&ledger),
+                                        id,
+                                        owner,
                                     );
                                     outcome = match applied {
                                         Some(v) => v,
@@ -798,6 +909,8 @@ fn transaction(
         state = staged;
         supply = total;
         registry = registrations;
+        ledger.fee_holdings = fee_staged;
+        ledger.fee_supply = fee_total;
     }
     Some(LocalOutcome {
         rejected_instruction: rejected_instruction,
@@ -968,12 +1081,15 @@ fn apply_block(
             }
             None => {}
         }
+        ledger.fee_holdings = fee_holdings;
+        ledger.fee_supply = fee_total;
         let outcome = transaction(
             &data,
             &mut batch,
             &mut ledger,
             &mut staged,
             &mut total,
+            selected_signers,
             &mut registrations,
             &mut invocation,
             &mut created,
@@ -999,7 +1115,7 @@ fn apply_block(
                 return None;
             }
         };
-        let mut funds = if shared { staged } else { fee_holdings };
+        let mut funds = if shared { staged } else { ledger.fee_holdings };
         if fee != quantity::zero() {
             if batch.fee_asset != ledger.fees.asset || !quantity::at_most(fee, batch.fee_limit) {
                 return None;
@@ -1022,10 +1138,9 @@ fn apply_block(
                     return None;
                 }
             };
-            if !quantity::at_most(fee, available)
-                || (shared
-                    && ledger.issuer_subjects.required
-                    && !ledger.issuer_subjects.bound[payer]) {
+            if shared
+                && ledger.terms.issuer_subjects.required
+                && !ledger.terms.issuer_subjects.bound[payer] {
                 return None;
             }
             let ending = balance(&funds, payer);
@@ -1033,17 +1148,23 @@ fn apply_block(
                 Some(q) => quantity::checked_sub(q, fee),
                 None => None,
             };
+            let verdict = match fee_supply::settle_verdict(
+                code,
+                quantity::at_most(fee, available),
+                remaining != None,
+            ) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
             let after = match remaining {
                 Some(q) => q,
                 None => {
-                    if !shared || code != 1 {
-                        return None;
-                    }
-                    // Rust's burn custody check treats a missing row as zero before subtracting the fee.
-                    code = 130;
+                    // The original admission balance covers the fee. Drop every provisional currency and account write.
                     registrations = prior_registrations;
-                    // The failed burn rolls back every instruction; Rust settles the same measured charge in a fresh overlay.
-                    funds = before;
+                    funds = if shared { before } else { fee_holdings };
+                    staged = before;
                     total = initial_total;
                     match quantity::checked_sub(available, fee) {
                         Some(q) => q,
@@ -1053,10 +1174,17 @@ fn apply_block(
                     }
                 }
             };
+            code = verdict;
             store(&mut funds, payer, after != quantity::zero(), after);
         }
         // The fee burn follows the committed supply effects, or their complete rollback.
-        let before_burn = if shared { total } else { fee_total };
+        let before_burn = if shared {
+            total
+        } else if code == 1 {
+            ledger.fee_supply
+        } else {
+            fee_total
+        };
         fee_total = match quantity::checked_sub(before_burn, fee) {
             Some(value) => value,
             None => {
@@ -1074,6 +1202,8 @@ fn apply_block(
                 };
                 let physical_before = if shared {
                     if code == 1 { amount_at(&staged, payer) } else { amount_at(&before, payer) }
+                } else if code == 1 {
+                    amount_at(&ledger.fee_holdings, payer)
                 } else {
                     amount_at(&fee_holdings, payer)
                 };
@@ -1270,62 +1400,76 @@ fn print_quantity(q: Option<Quantity>) -> bool
     true
 }
 
-pub fn bind_definition(ledger: &mut Ledger, definition: &[u8], used: usize) -> bool {
-    let id = ledger.definition;
-    let scale = ledger.max_scale;
-    let policy = match issuer_policy::subjects(
-        &definition,
+fn terms(ledger: &Ledger, data: &[u8], used: usize, id: [u8; 16]) -> Option<AssetTerms> {
+    let fields = match asset_rows::definition_fields(&data, used, id) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let subjects = match issuer_policy::subjects(
+        &data,
         used,
         ledger.chain_discriminant,
         &ledger.keys,
         ledger.accounts,
     ) {
-        Some(permitted) => permitted,
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let key = account_id::ed25519_key_at(&data, fields.owner.start, fields.owner.end);
+    let owner = match key {
+        Some(v) => v,
+        None => [0u8; 32],
+    };
+    Some(AssetTerms {
+        max_scale: fields.scale,
+        issuer_subjects: subjects,
+        owner_known: key != None,
+        owner: owner,
+        infinite: compact_record::word(&data, fields.mintable, 4) == Some(0u64),
+    })
+}
+pub fn bind_definition(ledger: &mut Ledger, definition: &[u8], used: usize) -> bool {
+    let id = ledger.definition;
+    let profile = match terms(&ledger, &definition, used, id) {
+        Some(v) => v,
         None => {
             return false;
         }
     };
+    if profile.max_scale != ledger.terms.max_scale {
+        return false;
+    }
     let bound = asset_rows::definition_claim(
         &mut ledger.definition_claim,
         0,
         id,
-        scale,
+        profile.max_scale,
         &definition,
         used,
     );
-    if bound {
-        ledger.opening_definition_hash = match world_snapshot::value_hash(&definition, 0, used) {
-            Some(v) => v,
-            None => {
-                return false;
-            }
-        };
-        ledger.issuer_subjects = policy;
-        let fields = match asset_rows::definition_fields(&definition, used, id) {
-            Some(v) => v,
-            None => {
-                return false;
-            }
-        };
-        let owner = account_id::ed25519_key_at(&definition, fields.owner.start, fields.owner.end);
-        match owner {
-            Some(v) => {
-                ledger.owner_known = true;
-                ledger.owner = v;
-            }
-            None => {
-                ledger.owner_known = false;
-            }
-        }
-        ledger.infinite = compact_record::word(&definition, fields.mintable, 4) == Some(0u64);
-        ledger.selected_supply = match fee_supply::opening(&definition, used, id) {
-            Some(v) => v,
-            None => {
-                return false;
-            }
-        };
+    if !bound {
+        return false;
     }
-    bound
+    let hash = match world_snapshot::value_hash(&definition, 0, used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let total = match fee_supply::opening(&definition, used, id) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    ledger.opening_definition_hash = hash;
+    ledger.selected_supply = total;
+    ledger.terms = profile;
+    true
 }
 
 pub fn bind_parameters(ledger: &mut Ledger, parameters: &[u8], used: usize) -> bool {
@@ -1641,11 +1785,11 @@ fn opening_distinguishes_absence_and_checks_parent_fields() {
 #[test]
 fn account_table_rejects_an_unknown_precision_or_duplicate_key() {
     let mut ledger = empty();
-    ledger.max_scale = 1;
+    ledger.terms.max_scale = 1;
     let row = b"{\"key\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"balance\":\"1.25\"}";
     let bad_scale = insert(&mut ledger, &row, Span { start: 0, end: row.len() });
     assert !bad_scale && ledger.accounts == 0;
-    ledger.max_scale = 2;
+    ledger.terms.max_scale = 2;
     let ok = insert(&mut ledger, &row, Span { start: 0, end: row.len() });
     let double = insert(&mut ledger, &row, Span { start: 0, end: row.len() });
     assert ok && !double && ledger.accounts == 1;
@@ -1694,9 +1838,9 @@ fn same_currency_requires_identical_opening_holdings() {
 #[test]
 fn typed_supply_adjusts_the_same_global_quantity_as_its_leaf() {
     let mut ledger = empty();
-    ledger.infinite = true;
-    ledger.max_scale = 0;
-    ledger.issuer_subjects.required = false;
+    ledger.terms.infinite = true;
+    ledger.terms.max_scale = 0;
+    ledger.terms.issuer_subjects.required = false;
     let mut state = ledger.holdings;
     let mut supply = quantity::from_u64(100);
     let id = transfer_input::Bucket { holder: [1u8; 32], definition: [2u8; 16] };
@@ -1706,22 +1850,22 @@ fn typed_supply_adjusts_the_same_global_quantity_as_its_leaf() {
         recipient: id.holder,
         amount: quantity::from_u64(7),
     };
-    let minted = change_supply(&ledger, op, 0, &mut state, &mut supply);
+    let minted = change_supply(&ledger.terms, op, 0, &mut state, &mut supply);
     let held = balance(&state, 0);
     let seven = quantity::from_u64(7);
     let full = quantity::from_u64(107);
     assert minted == Some(1u8) && held == Some(seven) && supply == full;
     op.kind = Kind::Burn;
     op.amount = quantity::from_u64(8);
-    let short = change_supply(&ledger, op, 0, &mut state, &mut supply);
+    let short = change_supply(&ledger.terms, op, 0, &mut state, &mut supply);
     op.amount = quantity::from_u64(7);
-    let burned = change_supply(&ledger, op, 0, &mut state, &mut supply);
+    let burned = change_supply(&ledger.terms, op, 0, &mut state, &mut supply);
     let gone = balance(&state, 0);
     let initial = quantity::from_u64(100);
     assert short == Some(130u8) && burned == Some(1u8) && gone == None && supply == initial;
     op.kind = Kind::Mint;
     op.amount = quantity::zero();
-    let zero = change_supply(&ledger, op, 0, &mut state, &mut supply);
+    let zero = change_supply(&ledger.terms, op, 0, &mut state, &mut supply);
     assert zero == Some(131u8);
 }
 
@@ -1730,20 +1874,20 @@ fn direct_authority_handles_definition_owners_and_holders() {
     let issuer = [7u8; 32];
     let holder = [8u8; 32];
     let mut ledger = empty();
-    ledger.owner = issuer;
+    ledger.terms.owner = issuer;
     let mut leg = asset_amount_isi::Instruction {
         kind: Kind::Mint,
         asset: transfer_input::Bucket { definition: [1u8; 16], holder: holder },
         recipient: holder,
         amount: quantity::from_u64(1),
     };
-    let unknown = ordinary_authority(&ledger, issuer, leg);
-    ledger.owner_known = true;
-    let valid_mint = ordinary_authority(&ledger, issuer, leg);
-    let foreign_mint = ordinary_authority(&ledger, holder, leg);
+    let unknown = ordinary_authority(&ledger.terms, issuer, leg);
+    ledger.terms.owner_known = true;
+    let valid_mint = ordinary_authority(&ledger.terms, issuer, leg);
+    let foreign_mint = ordinary_authority(&ledger.terms, holder, leg);
     leg.kind = Kind::Burn;
-    let valid_burn = ordinary_authority(&ledger, holder, leg);
-    let external_burn = ordinary_authority(&ledger, issuer, leg);
+    let valid_burn = ordinary_authority(&ledger.terms, holder, leg);
+    let external_burn = ordinary_authority(&ledger.terms, issuer, leg);
     assert !unknown && valid_mint && !foreign_mint && valid_burn && external_burn;
 }
 
@@ -1781,7 +1925,10 @@ fn put_amount(value: Option<Quantity>, output: &mut [u8], at: usize) -> Option<u
 }
 
 pub fn encode_holdings(ledger: &Ledger, output: &mut [u8]) -> Option<usize> {
-    if ledger.accounts == 0 || ledger.accounts > 128 || output.len() < 18 || ledger.max_scale > 28 {
+    if ledger.accounts == 0
+        || ledger.accounts > 128
+        || output.len() < 18
+        || ledger.terms.max_scale > 28 {
         return None;
     }
     let mut i: usize = 0;
@@ -1791,7 +1938,7 @@ pub fn encode_holdings(ledger: &Ledger, output: &mut [u8]) -> Option<usize> {
         output[i] = ledger.definition[i];
         i += 1;
     }
-    output[16] = ledger.max_scale as u8;
+    output[16] = ledger.terms.max_scale as u8;
     output[17] = ledger.accounts as u8;
     let mut at: usize = 18;
     i = 0;
@@ -1868,7 +2015,7 @@ pub fn decode_holdings(input: &[u8], used: usize, height: u64) -> Option<Ledger>
     }
     let mut ledger = empty();
     ledger.parent_height = height;
-    ledger.max_scale = input[16] as u32;
+    ledger.terms.max_scale = input[16] as u32;
     let count = input[17] as usize;
     let mut i: usize = 0;
     while i < 16
@@ -1951,7 +2098,7 @@ pub fn cold(
     };
     let mut rebuilt = empty();
     rebuilt.definition = id;
-    rebuilt.max_scale = scale;
+    rebuilt.terms.max_scale = scale;
     rebuilt.parent_height = 1;
     rebuilt.parent_hash = network;
     rebuilt.parent_result = result_hash;
@@ -1964,7 +2111,7 @@ pub fn cold(
                 || v.parent_hash != network
                 || v.parent_result != result_hash
                 || v.definition != id
-                || v.max_scale != scale {
+                || v.terms.max_scale != scale {
                 return None;
             }
             n = v.accounts;
@@ -2046,7 +2193,8 @@ fn currency_key(id: [u8; 16]) -> [u8; 32] {
 }
 
 fn save_currency(
-    ledger: &mut Ledger,
+    book: &mut ledger_originals::Book,
+    accounts: usize,
     id: [u8; 16],
     incarnation: [u8; 32],
     definition: &[u8],
@@ -2077,8 +2225,8 @@ fn save_currency(
     }
     let mut at = 34 + used;
     i = 0;
-    while i < ledger.accounts
-        decreases ledger.accounts - i
+    while i < accounts
+        decreases accounts - i
     {
         let wrote = put_amount(balance(&amounts, i), &mut record, at);
         at = match wrote {
@@ -2090,7 +2238,7 @@ fn save_currency(
         i += 1;
     }
     let published = ledger_originals::set(
-        &mut ledger.originals,
+        &mut book,
         currency_key(id),
         2,
         &record,
@@ -2160,7 +2308,16 @@ pub fn retain_genesis_currencies(
                 store(&mut amounts, i, q != quantity::zero(), q);
                 i += 1;
             }
-            let kept = save_currency(&mut ledger, id, inc, &definition, n, &amounts);
+            let holders = ledger.accounts;
+            let kept = save_currency(
+                &mut ledger.originals,
+                holders,
+                id,
+                inc,
+                &definition,
+                n,
+                &amounts,
+            );
             if !kept {
                 return false;
             }
@@ -2168,6 +2325,127 @@ pub fn retain_genesis_currencies(
         asset += 1;
     }
     true
+}
+
+pub fn parked(
+    ledger: &Ledger,
+    book: &ledger_originals::Book,
+    id: [u8; 16],
+) -> Option<StoredCurrency> {
+    let record = match ledger_originals::get(&book, currency_key(id), 2) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if record.end - record.start < 34 || ledger.accounts == 0 || ledger.accounts > 128 {
+        return None;
+    }
+    let n = book.wire[record.start] as usize + 256 * book.wire[record.start + 1] as usize;
+    if n == 0 || n > record.end - record.start - 34 {
+        return None;
+    }
+    let mut original = [0u8; 16384];
+    let start = record.start + 34;
+    let copied = ledger_originals::copy(
+        &book.wire,
+        Span { start: start, end: start + n },
+        &mut original,
+    );
+    if copied != n {
+        return None;
+    }
+    let profile = match terms(&ledger, &original, n, id) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let supply = match fee_supply::opening(&original, n, id) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut inc = [0u8; 32];
+    let mut j: usize = 0;
+    while j < 32
+        decreases 32 - j
+    {
+        inc[j] = book.wire[record.start + 2 + j];
+        j += 1;
+    }
+    let mut amounts = Holdings {
+        present: [false; 128],
+        magnitudes: [0u8; 8192],
+        scales: [0u32; 128],
+    };
+    let mut at = start + n;
+    j = 0;
+    while j < ledger.accounts
+        decreases ledger.accounts - j
+    {
+        let decoded = read_amount(&book.wire, record.end, at, &mut amounts, j);
+        at = match decoded {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        j += 1;
+    }
+    if at != record.end {
+        return None;
+    }
+    Some(StoredCurrency {
+        id: id,
+        original: original,
+        used: n,
+        incarnation: inc,
+        profile: profile,
+        supply: supply,
+        amounts: amounts,
+    })
+}
+pub fn as_selected(ledger: &Ledger, currency: &StoredCurrency) -> Option<Ledger> {
+    let mut next: Ledger = ledger;
+    next.definition = currency.id;
+    next.terms = currency.profile;
+    next.holdings = currency.amounts;
+    let bound = bind_definition(&mut next, &currency.original, currency.used);
+    if bound { Some(next) } else { None }
+}
+fn keep_parked(
+    book: &mut ledger_originals::Book,
+    accounts: usize,
+    currency: &StoredCurrency,
+    amounts: &Holdings,
+    supply: Quantity,
+) -> bool {
+    let mut original = [0u8; 16384];
+    let rewritten = fee_supply::materialize_total(
+        &currency.original,
+        currency.used,
+        currency.id,
+        supply,
+        &mut original,
+    );
+    let n = match rewritten {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let stored = save_currency(
+        &mut book,
+        accounts,
+        currency.id,
+        currency.incarnation,
+        &original,
+        n,
+        &amounts,
+    );
+    stored
 }
 
 pub fn select_currency(
@@ -2196,72 +2474,26 @@ pub fn select_currency(
         next.holdings = ledger.fee_holdings;
     } else {
         let key = currency_key(requested);
-        let record = match ledger_originals::get(&ledger.originals, key, 2) {
+        let stored = match parked(&ledger, &ledger.originals, requested) {
             Some(v) => v,
             None => {
                 return None;
             }
         };
-        if record.end - record.start < 34 {
-            return None;
-        }
-        n = ledger.originals.wire[record.start] as usize
-            + 256 * ledger.originals.wire[record.start + 1] as usize;
-        if n == 0 || n > incoming.len() || n > record.end - record.start - 34 {
-            return None;
-        }
-        let mut i: usize = 0;
-        while i < 32
-            decreases 32 - i
-        {
-            new_inc[i] = ledger.originals.wire[record.start + 2 + i];
-            i += 1;
-        }
-        let start = record.start + 34;
-        let copied = ledger_originals::copy(
-            &ledger.originals.wire,
-            Span { start: start, end: start + n },
-            &mut incoming,
-        );
-        if copied != n {
-            return None;
-        }
-        let mut at = start + n;
-        next.holdings = Holdings {
-            present: [false; 128],
-            magnitudes: [0u8; 8192],
-            scales: [0u32; 128],
-        };
-        i = 0;
-        while i < next.accounts
-            decreases next.accounts - i
-        {
-            let decoded = read_amount(
-                &ledger.originals.wire,
-                record.end,
-                at,
-                &mut next.holdings,
-                i,
-            );
-            at = match decoded {
-                Some(v) => v,
-                None => {
-                    return None;
-                }
-            };
-            i += 1;
-        }
-        if at != record.end {
-            return None;
-        }
+        n = stored.used;
+        incoming = stored.original;
+        new_inc = stored.incarnation;
+        next.holdings = stored.amounts;
         let removed = ledger_originals::remove(&mut next.originals, key, 2);
         if !removed {
             return None;
         }
     }
     if ledger.definition != ledger.fees.asset {
+        let holders = next.accounts;
         let kept = save_currency(
-            &mut next,
+            &mut next.originals,
+            holders,
             ledger.definition,
             incarnation,
             &definition,
@@ -2279,7 +2511,7 @@ pub fn select_currency(
         }
     };
     next.definition = requested;
-    next.max_scale = fields.scale;
+    next.terms.max_scale = fields.scale;
     let bound = bind_definition(&mut next, &incoming, n);
     let fee_bound = bind_fee_definition(&mut next, &fees, fee_size);
     if !bound || !fee_bound || n > definition.len() {

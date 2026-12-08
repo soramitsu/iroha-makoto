@@ -866,6 +866,7 @@ fn execute(
             &proposal,
             used,
             network,
+            ledger.fees.asset,
             ledger.definition,
         ) {
             Some(v) => v,
@@ -1337,6 +1338,7 @@ fn execute(
             previous_ms,
             identity.creation_time_ms,
             &executed.removed,
+            &opening.other_supplies,
             &mut events,
         );
         event_root = match commitment {

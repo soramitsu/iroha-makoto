@@ -24,6 +24,8 @@ PROFILES = {
     "permissions": ("grant", "duplicate", "revoke", "missing", "rollback-grant", "foreign-grant", "foreign-revoke"),
     "delegation": ("grant-and-use", "revoke-and-deny", "reciprocal-grants", "partial-revoke"),
     "ordered": ("mixed-grant-use", "mixed-revoke-rollback", "mixed-transfer-rollback"),
+    "multi_currency": ("two-currency", "cross-currency-rollback", "three-currency", "three-currency-rollback",
+                       "cross-currency-fee-rollback", "cross-currency-supply"),
     "transfer_delegation": ("no-transfer-grant", "exact-transfer-grant", "replace-transfer-grant",
                             "definition-transfer-grant", "other-transfer-grant",
                             "foreign-transfer-grants", "standalone-transfer-grant"),
@@ -35,15 +37,15 @@ PROFILES = {
 def check(peer, fixtures, work, profile, former_permissions=None):
     names = PROFILES[profile]
     account_only = profile in ("permissions", "delegation")
-    cold = account_only or profile in ("ordered", "rotation", "transfer_delegation")
+    cold = account_only or profile in ("ordered", "rotation", "transfer_delegation", "multi_currency")
     genesis, checkpoint = work / "genesis", work / "checkpoint.json"
     first, _ = bootstrap(fixtures / names[0], genesis, checkpoint)
     if cold:
-        for name in DERIVED:
+        for name in (*DERIVED, "opening.nrt", "consensus-schedule.bare"):
             (genesis / name).unlink(missing_ok=True)
     archive = work / "committed"
     archive.mkdir()
-    anchor = (genesis, checkpoint, first["opening_root"])
+    anchor = (genesis, checkpoint, "genesis" if cold else first["opening_root"])
 
     def run(*args):
         return subprocess.run([peer, *args], env={**os.environ, "PATH": ""}, cwd=work,
@@ -113,14 +115,16 @@ def check(peer, fixtures, work, profile, former_permissions=None):
             require_refusal(run("draft-round", *anchor, altered, app, draft), "altered transfer grant")
             assert not list(draft.iterdir())
 
-        if profile == "rotation" and height in (3, 5, 6, 7):
+        if ((profile == "rotation" and height in (3, 5, 6, 7)) or
+                (profile == "multi_currency" and height >= 4)):
             # A fresh process must authenticate even an inactive currency retained several blocks ago.
             altered = work / f"currency-substitution-{height}"
             shutil.copytree(archive, altered)
             original = archive / (previous_result + ".state")
             fields = list(bank_fields(original))
             record = fields[3]
-            currency = bytes.fromhex(json.loads((case / "opening.json").read_text())["definition"])
+            currency = ((fixtures / "third-definition-id.bin").read_bytes() if profile == "multi_currency" else
+                        bytes.fromhex(json.loads((case / "opening.json").read_text())["definition"]))
             prefix = bytes([2]) + currency + bytes(16)
             assert record.count(prefix) == 1
             entry = record.index(prefix)
@@ -183,6 +187,7 @@ if __name__ == "__main__":
     parser.add_argument("--former-permissions", type=Path, help="Compare certificates from before the Rust sparse-row fix")
     parser.add_argument("--delegation", dest="profile", action="store_const", const="delegation", help="Compare permission use by two independently signing accounts")
     parser.add_argument("--ordered", dest="profile", action="store_const", const="ordered", help="Compare transfers, permissions, metadata and logs in a single transaction")
+    parser.add_argument("--multi-currency", dest="profile", action="store_const", const="multi_currency", help="Compare signed batches spanning multiple Global asset definitions")
     parser.add_argument("--transfer-delegation", dest="profile", action="store_const", const="transfer_delegation", help="Compare owner and delegated source transfers across revocation")
     parser.add_argument("--rotation", dest="profile", action="store_const", const="rotation", help="Compare alternating transfer currencies across committed blocks")
     args = parser.parse_args()

@@ -425,8 +425,33 @@ pub fn selected(
     proposal: &[u8],
     used: usize,
     network: [u8; 32],
-    fee: [u8; 16],
+    fees: [u8; 16],
+    previous: [u8; 16],
 ) -> Option<[u8; 16]> {
+    let touched = match currencies(&proposal, used, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut i: usize = 0;
+    while i < touched.count
+        decreases touched.count - i
+    {
+        let id = match asset_totals::id_at(&touched, i) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if id != fees {
+            return Some(id);
+        }
+        i += 1;
+    }
+    if touched.count > 0 { Some(fees) } else { Some(previous) }
+}
+pub fn currencies(proposal: &[u8], used: usize, network: [u8; 32]) -> Option<asset_totals::Table> {
     let entries = match transfer_input::entries(&proposal, used) {
         Some(v) => v,
         None => {
@@ -435,8 +460,7 @@ pub fn selected(
     };
     let mut seq = reader(&proposal, entries);
     let n = compact_record::count(&proposal, &mut seq);
-    let mut selected = fee;
-    let mut chose = false;
+    let mut touched = asset_totals::empty();
     let mut i: usize = 0;
     while i < n
         decreases n - i
@@ -485,11 +509,10 @@ pub fn selected(
             };
             match requested {
                 Some(id) => {
-                    if chose && selected != id {
+                    let recorded = asset_totals::set(&mut touched, id, quantity::zero());
+                    if !recorded {
                         return None;
                     }
-                    selected = id;
-                    chose = true;
                 }
                 None => {}
             }
@@ -497,7 +520,7 @@ pub fn selected(
         }
         i += 1;
     }
-    if done(&seq) { Some(selected) } else { None }
+    if done(&seq) { Some(touched) } else { None }
 }
 
 pub fn incarnation(

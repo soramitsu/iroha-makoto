@@ -99,7 +99,13 @@ pub fn derive(
     }
     let asset = match requested {
         Some(v) => v.definition,
-        None => match genesis_assets::selected(&proposal, proposal_size, network, policy.asset) {
+        None => match genesis_assets::selected(
+            &proposal,
+            proposal_size,
+            network,
+            policy.asset,
+            policy.asset,
+        ) {
             Some(v) => v,
             None => {
                 return None;

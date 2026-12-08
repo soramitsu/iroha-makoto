@@ -109,6 +109,7 @@ pub fn authenticate(
         state.chain_discriminant,
         &state.keys,
         state.accounts,
+        state.definition,
         transfer_effects::definition_owner(&state),
     ) {
         Some(v) => v,
@@ -116,7 +117,59 @@ pub fn authenticate(
             return None;
         }
     };
-    Some(Opening { ledger: state, registry: registry })
+    let touched = match genesis_assets::currencies(&proposal, proposal_used, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut other = asset_totals::empty();
+    let mut i: usize = 0;
+    while i < touched.count
+        decreases touched.count - i
+    {
+        let id = match asset_totals::id_at(&touched, i) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if id != state.definition && id != state.fees.asset {
+            let original = match transfer_effects::parked(&state, &state.originals, id) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let selected = match transfer_effects::as_selected(&state, &original) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if !transfer_effects::balances_proven(&selected, &world, used, root)
+                || !ordinary_accounts(&selected, &world, used, root)
+                || !fastpq_source::verify_assets(
+                    &world,
+                    used,
+                    root,
+                    id,
+                    original.incarnation,
+                    id,
+                    original.incarnation,
+                )
+                || ordinary_events::event_supply(&original.original, original.used, id)
+                    != Some(original.supply) {
+                return None;
+            }
+            let inserted = asset_totals::set(&mut other, id, original.supply);
+            if !inserted {
+                return None;
+            }
+        }
+        i += 1;
+    }
+    Some(Opening { ledger: state, registry: registry, other_supplies: other })
 }
 
 fn balance_writes(
@@ -308,6 +361,61 @@ pub fn derive(
     } else if world_snapshot::value_hash(&definition, 0, definition_size)
         != world_snapshot::value_hash(&fee_definition, 0, fee_size) {
         return None;
+    }
+    let mut i: usize = 0;
+    while i < opening.other_supplies.count
+        decreases opening.other_supplies.count - i
+    {
+        let id = match asset_totals::id_at(&opening.other_supplies, i) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let original = match transfer_effects::parked(&parent, &parent.originals, id) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let final_asset = match transfer_effects::parked(&next, &registry.values, id) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if final_asset.incarnation != original.incarnation {
+            return None;
+        }
+        let prior = match transfer_effects::as_selected(&parent, &original) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let closing_asset = match transfer_effects::as_selected(&next, &final_asset) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let changed = asset_writes(
+            &prior,
+            &closing_asset,
+            false,
+            &original.original,
+            original.used,
+            &mut before,
+            &mut after,
+            writes,
+        );
+        writes = match changed {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        i += 1;
     }
     let account_outcome = account_changes::changes(&registry, &mut before, &mut after, writes);
     writes = match account_outcome {
