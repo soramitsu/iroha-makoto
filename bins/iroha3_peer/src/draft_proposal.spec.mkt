@@ -1,12 +1,15 @@
 /// A fresh, unsigned Sumeragi value derived from an original application and
 /// the certified parent. The signer separately requires full application
 /// admission, execution and a fresh clock before making any signature.
+/// At H2/view one, the checked timeout frame selects the leader and skipped keys.
 #[derive(Copy)]
 pub struct Candidate {
     pub genesis_tip: checkpoint::Tip,
     pub parent: checkpoint::Root,
     pub authority: ordinary_topology::Initial,
     pub core: sync_wire::Header,
+    pub timeout: [u8; 1064],
+    pub timeout_len: usize,
     pub header: [u8; 512],
     pub header_size: usize,
     pub content: [u8; 32772],

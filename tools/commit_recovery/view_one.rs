@@ -60,6 +60,19 @@ pub(super) fn generate(capture: &Path, output: &Path, result_file: &Path) {
         WireMessage::Tc(Box::new(tc.clone())).encode().unwrap(),
     )
     .unwrap();
+    for suffix in ["wrong-timeout", "locked-timeout"] {
+        let bytes = fs::read(source.join(format!("{suffix}.nrt"))).unwrap();
+        let WireMessage::Proposal(alternate) = WireMessage::decode(&bytes, bytes.len()).unwrap()
+        else {
+            panic!("expected stock view-one control proposal");
+        };
+        let alternate = alternate.proposal.justify.as_ref().unwrap();
+        fs::write(
+            output.join(format!("{suffix}-cert.nrt")),
+            norito::encode_canonical(alternate).unwrap(),
+        )
+        .unwrap();
+    }
     assert!(tc.entries.iter().all(|e| e.hq.is_none()) && tc.high_pqc.is_none());
     let schedule: ConsensusSchedule =
         norito::codec::decode_adaptive(&fs::read(capture.join("consensus-schedule.bare")).unwrap())
@@ -282,6 +295,35 @@ pub(super) fn generate(capture: &Path, output: &Path, result_file: &Path) {
         .map(|e| &timeouts[e.signer as usize])
         .collect::<Vec<_>>();
     assert_eq!(form_tc(&crypto, keys.len(), &selected).unwrap(), tc);
+    // A quorum may exclude the next leader. It can enter directly from its installed
+    // H1 record and must keep the exact certificate that authorized its proposal.
+    let others: Vec<_> = timeouts.iter().filter(|t| t.signer != h.proposer).collect();
+    let alternate_tc = form_tc(&crypto, keys.len(), &others).unwrap();
+    verifier.verify_tc(&alternate_tc).unwrap();
+    assert_ne!(alternate_tc, tc);
+    let alternate = output.join("nonreporting-leader");
+    fs::create_dir(&alternate).unwrap();
+    fs::write(
+        alternate.join("timeout-cert.nrt"),
+        norito::encode_canonical(&alternate_tc).unwrap(),
+    )
+    .unwrap();
+    let mut direct = (*proposal).clone();
+    direct.proposal.justify = Some(alternate_tc);
+    direct.proposal.sig = author
+        .sign(&direct.proposal.signing_preimage(&crypto))
+        .unwrap();
+    verifier
+        .verify_proposal_signature(h.proposer, &direct.proposal)
+        .unwrap();
+    leader::generate(
+        &inits[h.proposer as usize],
+        &direct,
+        body.payload().as_slice(),
+        &make_crypto,
+        &author,
+        &alternate,
+    );
     let mut replicas = Vec::new();
     let mut prepares = Vec::new();
     for (seat, init) in inits.iter().enumerate() {

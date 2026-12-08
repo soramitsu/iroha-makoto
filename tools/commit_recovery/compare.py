@@ -53,6 +53,8 @@ pub fn roster(d:&Draft)->qc_wire::AdmittedRoster {d.roster}
 pub fn leader(d:&Draft)->u32 {4294967295}
 pub fn parent_leader(d:&Draft)->Option<u32> {None}
 pub fn availability_rows(d:&Draft)->usize {0}
+pub fn view(d:&Draft)->u64 {0}
+pub fn first_timeout(d:&Draft)->Option<qc_wire::FirstTimeout> {None}
 pub fn parent_commit(d:&Draft)->Option<qc_wire::Certificate> {None}
 pub fn block_hash(d:&Draft)->[u8;32] {[0u8;32]}
 pub fn body_sha256(d:&Draft)->[u8;32] {[0u8;32]}

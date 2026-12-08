@@ -56,7 +56,8 @@ pub fn commit(
 ) -> Option<qc_wire::SignedVote>
     uses io;
 
-/// First fresh view-zero proposal from an elected key's explicitly installed store.
+/// First fresh proposal from the elected key's installed store at view zero or H2/view one.
+/// A fallback reservation binds the verified opening TimeoutCert and retains the local timeout.
 /// The worker authenticates the supplied original bytes against its admitted application, available block,
 /// election and parent. Sync a digest-addressed original before atomically reserving the
 /// exact proposal. Check application time at its first signature. Commit its successful

@@ -69,4 +69,32 @@ theorem timeoutNeedsEnoughReports {V : Type} {r f q : Nat} {report : Bool}
   cases h
   omega
 
+/-- A fresh selection contains the complete preceding certificate and the header hash.
+    Different certificate encodings can legitimately authorize the same block hash. -/
+def selection {V : Type} (s : Generation V) : Option (Bool × V) :=
+  match s with
+  | .genesis | .timed => none
+  | .reserved b v | .signed b v | .locked b v => some (b, v)
+
+theorem keepsSelection {V : Type} {r f q : Nat} {report : Bool}
+    {check fresh qc : V → Prop} {s t event selectionValue}
+    (h : Step r f q report check fresh qc s event t)
+    (hs : selection s = some selectionValue) : selection t = some selectionValue := by
+  cases h <;> simp_all [selection]
+
+inductive Reach {V : Type} (step : Generation V → Option (Release V) → Generation V → Prop) :
+    Generation V → Generation V → Prop where
+  | start s : Reach step s s
+  | advance : Reach step s m → step m e t → Reach step s t
+
+theorem fallbackReservationCannotChange {Certificate Block : Type} {r f q : Nat} {report : Bool}
+    {check fresh qc : Certificate × Block → Prop} {s : Generation (Certificate × Block)}
+    {tc : Certificate} {block : Block} {ownTimeout : Bool}
+    (h : Reach (Step r f q report check fresh qc) (.reserved ownTimeout (tc, block)) s) :
+    selection s = some (ownTimeout, (tc, block)) := by
+  generalize hs : Generation.reserved ownTimeout (tc, block) = opening at h
+  induction h with
+  | start => cases hs; rfl
+  | advance _ step ih => exact keepsSelection step ih
+
 end FirstTimeout

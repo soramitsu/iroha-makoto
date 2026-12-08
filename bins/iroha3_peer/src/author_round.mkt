@@ -46,6 +46,20 @@ pub fn parent_commit(draft: &Draft) -> Option<qc_wire::Certificate> {
     qc_wire::decode_frame(&draft.verified.cert, draft.verified.cert_len)
 }
 
+pub fn view(draft: &Draft) -> u64 {
+    draft.verified.source.core.origin_view
+}
+
+pub fn first_timeout(draft: &Draft) -> Option<qc_wire::FirstTimeout> {
+    let source = draft.verified.source;
+    qc_wire::first_timeout(
+        &source.timeout,
+        source.timeout_len,
+        source.core.context,
+        &source.authority.admitted,
+    )
+}
+
 pub fn parent_leader(draft: &Draft) -> Option<u32> {
     if draft.verified.cert_len == 0 { None } else { Some(draft.verified.prior_leader) }
 }
@@ -203,7 +217,19 @@ pub fn envelope(
     let header = encoder::begin_field(&mut w, &mut out);
     proposal_fields::octets(&mut w, &mut out, &source.header, 40, source.header_size);
     encoder::finish_field(&mut w, &mut out, header);
-    proposal_fields::number(&mut w, &mut out, 1, 0);
+    let justify = encoder::begin_field(&mut w, &mut out);
+    if source.timeout_len == 0 {
+        encoder::write_bool(&mut w, &mut out, false);
+    } else {
+        if source.timeout_len <= 40 || source.timeout_len > source.timeout.len() {
+            return None;
+        }
+        encoder::write_bool(&mut w, &mut out, true);
+        let tc_body = encoder::begin_field(&mut w, &mut out);
+        proposal_fields::octets(&mut w, &mut out, &source.timeout, 40, source.timeout_len);
+        encoder::finish_field(&mut w, &mut out, tc_body);
+    }
+    encoder::finish_field(&mut w, &mut out, justify);
     let previous = encoder::begin_field(&mut w, &mut out);
     let cert_len = draft.verified.cert_len;
     if cert_len == 0 {

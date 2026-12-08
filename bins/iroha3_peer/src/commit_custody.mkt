@@ -967,6 +967,7 @@ fn install_body(
 
 fn first_author_state(
     draft: &author_round::Draft,
+    timeout: Option<qc_wire::FirstTimeout>,
     roster: &qc_wire::AdmittedRoster,
     seat: u32,
     key: &[u8; 48],
@@ -976,6 +977,13 @@ fn first_author_state(
     uses io
 {
     let ctx = author_round::context(&draft);
+    match timeout {
+        Some(tc) => {
+            let block = author_round::block_hash(&draft);
+            return qc_wire::first_fallback_author(&bytes, n, &tc, &roster, seat, &block);
+        }
+        None => {}
+    };
     let parent = author_round::parent_commit(&draft);
     let prior = match qc_wire::record_height(&bytes, n) {
         Some(v) => v,
@@ -1055,6 +1063,7 @@ fn raw_signature(key: &[u8; 48], secret: &[u8; 32], digest: &[u8; 32]) -> Option
 
 fn author_shares(
     draft: &author_round::Draft,
+    timeout: Option<qc_wire::FirstTimeout>,
     state: &PrepareRecord,
     key: &[u8; 48],
     secret: &[u8; 32],
@@ -1096,15 +1105,18 @@ fn author_shares(
         return Some(state.signature);
     }
     let block = author_round::block_hash(&draft);
-    let digest = match qc_wire::opening_digest(
-        author_round::context(&draft),
-        &block,
-        author_round::parent_commit(&draft),
-    ) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
+    let digest = match timeout {
+        Some(tc) => qc_wire::first_fallback_digest(&tc, &block),
+        None => match qc_wire::opening_digest(
+            author_round::context(&draft),
+            &block,
+            author_round::parent_commit(&draft),
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        },
     };
     let observed = os_unix_time_ms();
     if observed < 0 || !author_round::fresh_at_signing(&draft, observed as u64) {
@@ -1170,6 +1182,41 @@ fn install_rows(
     installed && cleanup == 0
 }
 
+fn author_record(
+    draft: &author_round::Draft,
+    timeout: Option<qc_wire::FirstTimeout>,
+    key: &[u8; 48],
+    block: &[u8; 32],
+    timed_out: bool,
+    share: Option<[u8; 96]>,
+    bytes: &mut [u8],
+) -> Option<usize> {
+    match timeout {
+        Some(tc) => {
+            let n = qc_wire::first_fallback_proposal(
+                &tc,
+                &key,
+                &block,
+                share,
+                timed_out,
+                &mut bytes,
+            );
+            n
+        }
+        None => {
+            let n = qc_wire::proposal_record(
+                author_round::context(&draft),
+                &key,
+                &block,
+                author_round::parent_commit(&draft),
+                share,
+                &mut bytes,
+            );
+            n
+        }
+    }
+}
+
 fn author_locked(
     draft: &author_round::Draft,
     original: &[u8],
@@ -1211,19 +1258,23 @@ fn author_locked(
             return None;
         }
     };
-    let state = match first_author_state(&draft, &roster, seat, &key, &bytes, n) {
+    let timeout = author_round::first_timeout(&draft);
+    if (author_round::view(&draft) > 0) != (timeout != None) {
+        return None;
+    }
+    let timed_out = qc_wire::has_timeout_entry(&bytes, n);
+    let state = match first_author_state(&draft, timeout, &roster, seat, &key, &bytes, n) {
         Some(v) => v,
         None => {
             return None;
         }
     };
     let block = author_round::block_hash(&draft);
-    let parent = author_round::parent_commit(&draft);
     if !install_body(&draft, &original, &directory, used, handle) {
         return None;
     }
     if state.state == Preparation::Fresh {
-        let encoded = qc_wire::proposal_record(ctx, &key, &block, parent, None, &mut bytes);
+        let encoded = author_record(&draft, timeout, &key, &block, timed_out, None, &mut bytes);
         let len = match encoded {
             Some(v) => v,
             None => {
@@ -1261,7 +1312,7 @@ fn author_locked(
     let mut secret = [0u8; 32];
     let received = read_durable(fd, &mut secret);
     let output = if received == Some(32) {
-        author_shares(&draft, &state, &key, &secret, &mut shares, rows)
+        author_shares(&draft, timeout, &state, &key, &secret, &mut shares, rows)
     } else {
         None
     };
@@ -1280,7 +1331,15 @@ fn author_locked(
         return None;
     }
     if state.state != Preparation::Signed {
-        let encoded = qc_wire::proposal_record(ctx, &key, &block, parent, Some(share), &mut bytes);
+        let encoded = author_record(
+            &draft,
+            timeout,
+            &key,
+            &block,
+            timed_out,
+            Some(share),
+            &mut bytes,
+        );
         let len = match encoded {
             Some(v) => v,
             None => {

@@ -9,6 +9,8 @@ fn header(
     parent: checkpoint::Tip,
     authority: &ordinary_topology::Initial,
     data: &cut_wire::PayloadCommitment,
+    view: u64,
+    roles: &round_parent::Roles,
     out: &mut [u8],
 ) -> Option<usize> {
     let mut w = encoder::start(Layout::Compact, 8);
@@ -18,15 +20,34 @@ fn header(
     digest(&mut w, &mut out, &authority.context.epoch_context);
     encoder::finish_field(&mut w, &mut out, epoch);
     proposal_fields::number(&mut w, &mut out, 8, authority.context.height);
-    proposal_fields::number(&mut w, &mut out, 8, 0);
+    proposal_fields::number(&mut w, &mut out, 8, view);
     digest(&mut w, &mut out, &parent.hash);
     digest(&mut w, &mut out, &parent.result_hash);
     digest(&mut w, &mut out, &data.payload_hash);
     digest(&mut w, &mut out, &data.availability_digest);
     proposal_fields::number(&mut w, &mut out, 4, data.length as u64);
     proposal_fields::number(&mut w, &mut out, 4, authority.leader as u64);
-    // View zero skips no leaders. The ordinary application has no control witness.
-    proposal_fields::number(&mut w, &mut out, 8, 0);
+    let skipped = encoder::begin_field(&mut w, &mut out);
+    encoder::write_count(&mut w, &mut out, roles.skipped_len as u64);
+    let mut i: usize = 0;
+    while i < roles.skipped_len
+        decreases roles.skipped_len - i
+    {
+        let key = match qc_wire::roster_key(&authority.admitted, roles.order[i] as u32) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let entry = encoder::begin_field(&mut w, &mut out);
+        let inner = encoder::begin_field(&mut w, &mut out);
+        encoder::write_bytes(&mut w, &mut out, &key);
+        encoder::finish_field(&mut w, &mut out, inner);
+        encoder::finish_field(&mut w, &mut out, entry);
+        i += 1;
+    }
+    encoder::finish_field(&mut w, &mut out, skipped);
+    // The ordinary application has no control witness.
     proposal_fields::number(&mut w, &mut out, 8, 0);
     let name = b"iroha_sumeragi::BlockHeader";
     let schema = sha256::schema_hash(&name);
@@ -147,7 +168,7 @@ pub fn load(
         h += 1;
     }
     let parent = next_round::history_checkpoint(&history);
-    let authority = next_round::history_authority(&history);
+    let mut authority = next_round::history_authority(&history);
     if assemble {
         let clock = os_unix_time_ms();
         if clock < 0 {
@@ -185,11 +206,68 @@ pub fn load(
             return None;
         }
     };
-    if application.view != 0
+    if application.view > 1
+        || (application.view == 1 && (height != 2 || assemble))
         || application.parent != parent.iroha_block_hash
         || authority.context.height != application.height
         || used > authority.max_block_bytes {
         return None;
+    }
+    let roles = match round_parent::roles(
+        &authority.permutation,
+        authority.seats,
+        height,
+        application.view,
+        authority.demoted,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut timeout = [0u8; 1064];
+    let mut timeout_len: usize = 0;
+    if !assemble {
+        let tc_name = b"timeout-cert.nrt";
+        let mut path = [0u8; 1024];
+        let named = evidence_io::named_input(6, 0, &tc_name, &mut path);
+        let path_len = match named {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let fd = os_open(&path, path_len, 0);
+        if fd >= 0 {
+            let read = evidence_io::read_file(fd, &mut timeout);
+            let closed = os_close(fd);
+            let n = match read {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if closed != 0 || application.view != 1 {
+                return None;
+            }
+            let checked = qc_wire::first_timeout(
+                &timeout,
+                n,
+                authority.context,
+                &authority.admitted,
+            );
+            timeout_len = n;
+            if checked == None {
+                return None;
+            }
+        } else if fd != -2 || application.view != 0 {
+            return None;
+        }
+    }
+    authority.leader = roles.leader as usize;
+    authority.set_a = roles.set_a;
+    if authority.stage == 0 {
+        authority.eligible_mask = roles.set_a;
     }
     let mut content = [0u8; 32772];
     let described = cut_wire::describe(&bytes, used, authority.layout, &mut stripe, &mut content);
@@ -200,7 +278,7 @@ pub fn load(
         }
     };
     let mut original = [0u8; 512];
-    let wrote = header(parent.tip, &authority, &payload, &mut original);
+    let wrote = header(parent.tip, &authority, &payload, application.view, &roles, &mut original);
     let size = match wrote {
         Some(n) => n,
         None => {
@@ -222,6 +300,8 @@ pub fn load(
         parent: parent,
         authority: authority,
         core: core,
+        timeout: timeout,
+        timeout_len: timeout_len,
         header: original,
         header_size: size,
         content: content,
