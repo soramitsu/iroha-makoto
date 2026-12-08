@@ -63,7 +63,9 @@ def check(peer, fixtures, work):
         block_store.mkdir()
         block = run(peer, block_input, case, block_store, mode="execute-block", parent_state=parent_state,
                     membership=MEMBERSHIP.get(height - 1))
-        verify_output(block, case, stage="scheduled-world", events=True, membership=MEMBERSHIP[height])
+        execution = json.loads((directory / "execution.json").read_bytes())
+        verify_output(block, case, stage="scheduled-world", events=True, membership=MEMBERSHIP[height],
+                      execution=execution)
         saved = block_store / "ordinary-state.nrt"
         fields = bank_fields(saved)
         if fields[2].hex() != root or fields[8] != (directory / "closing-consensus-schedule.bare").read_bytes() or fields[9] != world:
@@ -108,7 +110,7 @@ def check(peer, fixtures, work):
         tampered[-1] ^= 1
         schedule.write_bytes(tampered)
         require_refusal(run(peer, inputs, case, mode="execute-scheduled"), "altered original schedule")
-    print("Both World and event commitments match Rust. The second block ran from locally retained State.")
+    print("World, events, transaction inputs, outputs and membership match Rust at both heights.")
 
 
 if __name__ == "__main__":

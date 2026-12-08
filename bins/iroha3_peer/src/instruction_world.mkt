@@ -465,6 +465,8 @@ fn execute(
     };
     let scheduled = phase != Phase::Instructions;
     let mut event_root = [0u8; 32];
+    let mut input_root = [0u8; 32];
+    let mut output_root = [0u8; 32];
     let mut events = 0u64;
     let mut membership_root = [0u8; 32];
     let mut cursor = [0u8; 88];
@@ -537,6 +539,20 @@ fn execute(
                 return 18;
             }
         };
+        let complete = ordinary_results::roots(
+            &proposal,
+            used,
+            network,
+            height,
+            ledger.fees,
+            &outcomes,
+            executed.transactions,
+            &mut input_root,
+            &mut output_root,
+        );
+        if !complete {
+            return 18;
+        }
     }
     let mut schedule_size: usize = 0;
     let mut writes = executed.writes;
@@ -663,6 +679,16 @@ fn execute(
         print_str("transaction-membership ");
         print_uint(height);
         print_digest(membership_root);
+        print_str("transaction-input ");
+        print_uint(height);
+        print_str(" ");
+        print_uint(executed.transactions as u64);
+        print_digest(input_root);
+        print_str("transaction-output ");
+        print_uint(height);
+        print_str(" ");
+        print_uint(executed.transactions as u64);
+        print_digest(output_root);
     }
     0
 }
