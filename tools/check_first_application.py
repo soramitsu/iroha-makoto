@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Compare Makoto's ordinary first-height application checks with the stock certified Rust worker."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+PEER = ROOT / "bins/iroha3_peer"
+VARIABLE = {
+    "account_permissions", "accounts", "asset_definitions", "assets", "axt_asset_incarnations",
+    "consensus_keys", "consensus_keys_by_pk", "consensus_schedule", "domains",
+    "musubi_resolver_index_checkpoints", "parameters", "peers", "smart_contract_state", "tx_sequences",
+}
+
+
+def field_list(data):
+    """Read all original compact field payloads."""
+    result = []
+    i = 0
+    while i < len(data):
+        length = shift = 0
+        while True:
+            b = data[i]
+            length |= (b & 127) << shift
+            shift += 7
+            i += 1
+            if b < 128:
+                break
+        if i + length > len(data):
+            raise ValueError("truncated compact field")
+        result.append(data[i:i + length])
+        i += length
+    return result
+
+
+def profile(snapshot):
+    schema, seq = field_list(snapshot[40:])
+    rows = field_list(seq[8:])
+    assert len(schema) == 32 and len(rows) == int.from_bytes(seq[:8], "little")
+    digest = hashlib.blake2b(b"iroha:ordinary-first-height:static-world:v1\0", digest_size=32)
+    for row in rows:
+        name, *_ = field_list(row)
+        (key,) = field_list(name)
+        if key.decode().removeprefix("world.") not in VARIABLE:
+            digest.update(struct.pack("<Q", len(row)))
+            digest.update(row)
+    return digest.digest()
+
+
+def compile_peer(kamotsu, tmp):
+    src = tmp / "src"
+    src.mkdir()
+    modules = ["application_h2", "genesis_route"]
+    for name in modules:
+        for suffix in (".mkt", ".spec.mkt"):
+            source = name + suffix
+            shutil.copyfile(PEER / "src" / source, src / source)
+    manifest = (PEER / "Kamotsu.toml").read_text().replace("../../libraries", os.path.relpath(ROOT / "libraries", tmp))
+    (tmp / "Kamotsu.toml").write_text(manifest)
+    main = src / "main.mkt"
+    mods = [f"mod {name};" for name in modules]
+    main.write_text("\n".join(mods) + "\n" + (PEER / "tests/application_h2.mkt").read_text())
+    subprocess.run([kamotsu, "--package", tmp, "build"], check=True)
+    return tmp / "target/debug/iroha3_peer"
+
+
+def marked(data):
+    raw = bytearray(hashlib.blake2b(data, digest_size=32).digest())
+    raw[-1] |= 1
+    return bytes(raw)
+
+
+def check(executable, fixtures):
+    def read(name):
+        return (fixtures / name).read_bytes()
+
+    case = json.loads(read("manifest.json"))
+    root = bytes.fromhex(case["opening_root"])
+    amx = read("genesis-amx.bare")
+    reference = [read("block.nrt"), read("genesis.wire"), read("opening.nrt"), amx,
+                 read("contract-keys.bare"), read("parameters.bare"), root, marked(amx)]
+    fixed = profile(read("default-world.nrt"))
+    if fixed != profile(reference[2]):
+        raise ValueError("native ordinary genesis differs from the stock empty maintenance profile")
+    count = 0
+
+    def attempt(name, expected, **replacements):
+        nonlocal count
+        values = list(reference)
+        for key, value in replacements.items():
+            values[int(key[1:])] = value
+        wire = b"".join(struct.pack("<I", len(value)) + value for value in values)
+        proc = subprocess.run([executable], input=wire, capture_output=True, timeout=60)
+        if proc.returncode != int(not expected):
+            raise AssertionError(f"{name}: expected {expected}, got {proc.returncode} {proc.stderr!r}")
+        count += 1
+
+    attempt("stock H2", True)
+    attempt("actual leader's H2", True, i0=read("fresh-proposal/payload.nrt"))
+    for name, error in (("wrong-da-policy", "DaProofPolicyMismatch"),
+                        ("wrong-confidential-features", "ConfidentialFeatureDigestMismatch")):
+        if not read(name + ".txt").decode().endswith(f"Some({error})"):
+            raise AssertionError("wrong stock worker rejection")
+        attempt(name, False, i0=read(name + ".nrt"))
+    attempt("wrong parent World", False, i6=bytes(32))
+    attempt("wrong signed AMX", False, i7=bytes(32))
+    attempt("wrong contract originals", False, i4=bytes(8))
+    attempt("wrong Parameters original", False, i5=reference[5].replace(b"ed25519", b"unknown"))
+    attempt("not first height", False, i0=read("height-3/block.nrt"))
+    # These are independently rerooted canonical states outside the ordinary projection.
+    for name in ("casting", "fee-head", "lane-state"):
+        base = "witness-exclusions/" + name
+        attempt(name, False, i2=read(base + ".nrt"), i6=bytes.fromhex(read(base + ".root").decode()))
+    for name, expected, has_parameters in (
+        ("ed-only", True, True), ("mixed", True, True), ("without-ed", False, True),
+        ("other-output-policy", False, True), ("musubi", False, False),
+        ("unopened-definition", False, False),
+    ):
+        base = "application-controls/" + name
+        changes = {"i2": read(base + "/opening.nrt"), "i6": bytes.fromhex(read(base + "/opening.root").decode())}
+        if has_parameters:
+            changes["i5"] = read(base + "/parameters.bare")
+        attempt(name, expected, **changes)
+    print(f"Matched {count} ordinary first-height and refused proposal/state cases.")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--fixtures", required=True, type=Path, help="output of makoto_certified_world_execution")
+    p.add_argument("--kamotsu", default=ROOT / ".toolchain/target-observer/release/kamotsu", type=Path)
+    args = p.parse_args()
+    with tempfile.TemporaryDirectory(prefix="makoto-h2-application-") as temp:
+        check(compile_peer(args.kamotsu.resolve(), Path(temp).resolve()), args.fixtures.resolve())
+
+
+if __name__ == "__main__":
+    main()

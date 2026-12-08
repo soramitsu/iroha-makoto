@@ -1,0 +1,89 @@
+fn block_data(out: &mut [u8]) -> usize
+    uses io
+{
+    let mut n: usize = 0;
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let b = match read_byte() {
+            Some(v) => v,
+            None => {
+                assert false;
+                return 0;
+            }
+        };
+        n |= (b as usize) << ((i * 8) as u32);
+        i += 1;
+    }
+    assert n <= out.len();
+    i = 0;
+    while i < n
+        decreases n - i
+    {
+        let b = match read_byte() {
+            Some(v) => v,
+            None => {
+                assert false;
+                return 0;
+            }
+        };
+        out[i] = b;
+        i += 1;
+    }
+    n
+}
+
+fn run(
+    proposal: &mut [u8],
+    genesis: &mut [u8],
+    world: &mut [u8],
+    amx: &mut [u8],
+    keys: &mut [u8],
+    params: &mut [u8],
+) -> bool
+    uses io
+{
+    let a = block_data(&mut proposal);
+    let b = block_data(&mut genesis);
+    let c = block_data(&mut world);
+    let d = block_data(&mut amx);
+    let e = block_data(&mut keys);
+    let f = block_data(&mut params);
+    let mut root = [0u8; 32];
+    let mut digest = [0u8; 32];
+    let x = block_data(&mut root);
+    let y = block_data(&mut digest);
+    x == 32
+        && y == 32
+        && application_h2::verify(
+            &proposal,
+            a,
+            &genesis,
+            b,
+            &world,
+            c,
+            root,
+            &amx,
+            d,
+            digest,
+            &keys,
+            e,
+            &params,
+            f,
+        )
+}
+
+fn main() -> u8
+    uses io
+{
+    let ok = run(
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(2097152),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+    );
+    if ok { 0 } else { 1 }
+}
