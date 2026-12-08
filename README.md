@@ -21,7 +21,7 @@ Protocol libraries are separate repositories named `soramitsu/makoto-<library>`,
 
 ## Build
 
-Use arm64 macOS with Rust, Python 3.11 or newer, OpenSSL 3.5 or newer and Git. Fetch the pinned libraries into `libraries/`. Each one is an independent Git checkout verified against its commit and source digest in [`libraries/sources.toml`](libraries/sources.toml).
+Use arm64 macOS with the Xcode command-line tools, Rust, Python 3.11 or newer, Git with SHA-256 repository support, and OpenSSL 3.5 or newer in the Homebrew `openssl@3` prefix. Fetch the pinned libraries into `libraries/`. Each one is an independent Git checkout verified against its commit and source digest in [`libraries/sources.toml`](libraries/sources.toml).
 
 ```sh
 python3 libraries/checkout.py
@@ -40,7 +40,20 @@ git -C .toolchain/observer-makoto.git archive FETCH_HEAD | tar -x -C .toolchain/
 (cd .toolchain/observer-src && RUSTC_WRAPPER= CARGO_TARGET_DIR="$PWD/../target-observer" cargo build --locked --release -p kamotsu)
 ```
 
-Stage the blst C library as described in section 6.4 of `.toolchain/observer-src/kotowari/01-language.md` and set `MAKOTO_BLST_PREFIX` to its directory. Then build and test the peer.
+Build and stage the blst C library for the native host runtime.
+
+```sh
+git init --object-format=sha1 .toolchain/blst-c
+git -C .toolchain/blst-c fetch --depth=1 --no-tags https://github.com/supranational/blst.git e7f90de551e8df682f3cc99067d204d8b90d27ad
+git -C .toolchain/blst-c checkout --detach FETCH_HEAD
+(cd .toolchain/blst-c && ./build.sh)
+export MAKOTO_BLST_PREFIX="$PWD/.toolchain/blst-c/stage"
+mkdir -p "$MAKOTO_BLST_PREFIX/include" "$MAKOTO_BLST_PREFIX/lib"
+cp .toolchain/blst-c/bindings/blst.h .toolchain/blst-c/bindings/blst_aux.h "$MAKOTO_BLST_PREFIX/include/"
+cp .toolchain/blst-c/libblst.a "$MAKOTO_BLST_PREFIX/lib/"
+```
+
+Build and test the peer.
 
 ```sh
 .toolchain/target-observer/release/kamotsu --package bins/iroha3_peer build
@@ -59,6 +72,28 @@ tools/check.sh
 `tools/bench_replay.py` compares certified block replay with the Rust node, and `tools/profile_sample.py` summarises a macOS `sample` profile of a Makoto build by source function. [Performance](docs/PARITY.md#performance)
 
 The checks that compare the node with running Rust validators are in the Rust repository. Run them from a sibling `iroha` checkout as described in `../iroha/tests/interop/makoto/README.md`.
+
+## Reproduce the 192-block Rust replay
+
+Build the peer from a clean clone using the steps above. The [Rust replay capture](https://github.com/soramitsu/iroha-makoto/releases/tag/rust-capture-20261203) contains the signed genesis, checkpoint, canonical Rust Kura store, and recorded Rust receipts for heights 2–193 from the 4→7→4 committee rotation test.
+
+From the repository root, download and verify the archive, then compare the Makoto replay with the recorded Rust heights, block hashes, and execution-result hashes.
+
+```sh
+capture_dir=target/rust-replay
+archive=iroha-rust-capture-192.tar.gz
+mkdir -p "$capture_dir" &&
+curl --fail --location --output "$capture_dir/$archive" \
+  https://github.com/soramitsu/iroha-makoto/releases/download/rust-capture-20261203/iroha-rust-capture-192.tar.gz &&
+(cd "$capture_dir" &&
+  printf '%s  %s\n' 'f80110377d7caeb6b62532f2e82da9345e3fd041ecc987c80ff07547285937bf' "$archive" | shasum -a 256 --check &&
+  tar -xzf "$archive") &&
+python3 tools/bench_replay.py --verify-capture \
+  --capture "$capture_dir/makoto-native-4-7-4-20261203T2315Z" \
+  --peer bins/iroha3_peer/target/debug/iroha3_peer --through 193
+```
+
+The command prints `Verified 192 certified receipts for heights 2 through 193.` and exits successfully when every receipt matches.
 
 ## License
 

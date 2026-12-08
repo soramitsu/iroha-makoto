@@ -15,6 +15,9 @@ print one receipt (height, block hash, execution result) per height.
 
 `--candidate NAME=PATH` adds further Makoto builds, for example one linked against an integration
 candidate of a library; every round then runs each implementation once, in a rotating order.
+
+`--verify-capture` compares one offline Makoto replay with the saved Rust receipts. This mode
+needs only the Makoto peer and the capture files.
 """
 
 import argparse
@@ -101,25 +104,52 @@ def summary(runs, key):
 MEASURES = ("cpu_seconds", "wall_seconds", "instructions", "cycles")
 
 
-def compare(args):
-    anchor = args.capture / "checkpoint.json"
+def capture_receipts(capture, through):
+    anchor = capture / "checkpoint.json"
     if json.loads(anchor.read_text())["height"] != 1:
         raise AssertionError("the capture checkpoint must be the signed genesis")
-    evidence = json.loads((args.capture / "rust-kura-receipts.json").read_text())
+    evidence = json.loads((capture / "rust-kura-receipts.json").read_text())
     records = next(iter(evidence.values())) if isinstance(evidence, dict) else evidence
-    expected = [(r["height"], r["core_hash"], r["result"]) for r in records if 1 < r["height"] <= args.through]
-    if len(expected) != args.through - 1:
-        raise AssertionError("the Rust receipts do not cover the requested heights")
+    expected = [(r["height"], r["core_hash"], r["result"]) for r in records if 1 < r["height"] <= through]
+    if [height for height, _, _ in expected] != list(range(2, through + 1)):
+        raise AssertionError("the Rust receipts must cover the requested heights in order")
+    return expected
+
+
+def extract_wire_archive(store, archive, through):
+    size = 0
+    for height in range(2, through + 1):
+        wire = stored_block(store, height)
+        (archive / f"{height}.wire").write_bytes(wire)
+        size += len(wire)
+    return size
+
+
+def verify_capture(args):
+    expected = capture_receipts(args.capture, args.through)
+    with tempfile.TemporaryDirectory(prefix="replay-verify-") as directory:
+        archive = Path(directory)
+        extract_wire_archive(args.capture / "canonical", archive, args.through)
+        command = [args.peer.resolve(), "replay-wire", args.capture / "checkpoint.json", archive, str(args.through)]
+        run = subprocess.run(command, capture_output=True, text=True, timeout=900,
+                             env={**os.environ, "PATH": ""})
+        if run.returncode:
+            detail = run.stderr.strip() or run.stdout.strip().split("\n")[-1] or "no diagnostic"
+            raise SystemExit(f"Makoto replay failed (exit {run.returncode}): {detail}")
+        if native_receipts(run.stdout) != expected:
+            raise AssertionError("receipts differ from the Rust Kura receipts")
+    print(f"Verified {len(expected)} certified receipts for heights 2 through {args.through}.")
+
+
+def compare(args):
+    anchor = args.capture / "checkpoint.json"
+    expected = capture_receipts(args.capture, args.through)
     candidates = dict(args.candidate)
     names = ["rust", "makoto", *candidates]
     results = {name: [] for name in names}
     with tempfile.TemporaryDirectory(prefix="replay-bench-") as directory:
         archive = Path(directory)
-        size = 0
-        for height in range(2, args.through + 1):
-            wire = stored_block(args.capture / "canonical", height)
-            (archive / f"{height}.wire").write_bytes(wire)
-            size += len(wire)
+        size = extract_wire_archive(args.capture / "canonical", archive, args.through)
         commands = {
             "rust": ([args.rust, "--genesis", args.capture / "genesis.signed.nrt", "--genesis-hash",
                       args.genesis_hash, "--chain-id", args.chain, "--store", args.capture / "canonical",
@@ -165,16 +195,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture", type=Path, required=True)
     parser.add_argument("--peer", type=Path, required=True)
-    parser.add_argument("--rust", type=Path, required=True)
     parser.add_argument("--through", type=int, required=True)
-    parser.add_argument("--chain", required=True)
-    parser.add_argument("--genesis-hash", required=True)
+    parser.add_argument("--verify-capture", action="store_true", help="verify against the saved receipts without timing")
+    parser.add_argument("--rust", type=Path, help="Rust checkpoint exporter, required for benchmarking")
+    parser.add_argument("--chain", help="chain ID, required for benchmarking")
+    parser.add_argument("--genesis-hash", help="signed genesis hash, required for benchmarking")
     parser.add_argument("--candidate", action="append", default=[], type=candidate, metavar="NAME=PATH",
                         help="another Makoto peer build to measure in the same rounds")
     parser.add_argument("--samples", type=int, default=30)
     parser.add_argument("--out", type=Path, help="also write the JSON result here")
     parser.add_argument("--progress", action="store_true")
     args = parser.parse_args()
+    if args.verify_capture:
+        if args.through < 2:
+            parser.error("--verify-capture requires --through to be at least 2")
+        verify_capture(args)
+        return
+    if args.rust is None or args.chain is None or args.genesis_hash is None:
+        parser.error("benchmarking requires --rust, --chain, and --genesis-hash")
     if args.samples < 1:
         parser.error("at least one sample is required")
     result = compare(args)
