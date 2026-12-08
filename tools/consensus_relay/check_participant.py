@@ -28,9 +28,9 @@ def exact(link, size):
     return bytes(data)
 
 
-def receive(link):
+def receive(link, limit=512):
     size, = struct.unpack("<I", exact(link, 4))
-    assert size <= 512
+    assert size <= limit
     return exact(link, size)
 
 
@@ -47,18 +47,27 @@ def one_height(args, height, work, stores, links, anchor, actors, run):
     source = args.stock if height == 2 else args.stock / f"fresh-height-{height}"
     proposal = json.loads((source / "fresh-proposal/manifest.json").read_text())
     leader, elected = proposal["leader"], set(proposal["set_a"])
-    assert 3 in elected and leader != 3
-    base = stores[leader]
+    assert leader in elected
     draft, output = work / f"application-{height}", work / f"authored-{height}"
     draft.mkdir()
     output.mkdir()
     shutil.copyfile(source / "block.nrt", draft / "block.nrt")
-    subprocess.run([args.peer, "author-round", *anchor, base / "archive", draft,
-                    base / "records", base / "id", str(leader), output], check=True, timeout=180)
-    message = (output / "proposal-message.nrt").read_bytes()
-    body = (output / "block.nrt").read_bytes()
+    if leader == 3:
+        body = (draft / "block.nrt").read_bytes()
+        packet(links[3], body)
+        message = receive(links[3], 16 << 20)
+        (output / "proposal-message.nrt").write_bytes(message)
+        (output / "block.nrt").write_bytes(body)
+    else:
+        base = stores[leader]
+        subprocess.run([args.peer, "author-round", *anchor, base / "archive", draft,
+                        base / "records", base / "id", str(leader), output], check=True, timeout=180)
+        message = (output / "proposal-message.nrt").read_bytes()
+        body = (output / "block.nrt").read_bytes()
     assert message == (source / "fresh-proposal/message.nrt").read_bytes()
-    for link in links.values():
+    for i, link in links.items():
+        if i == leader == 3:
+            continue
         packet(link, message)
         packet(link, body)
     prepares = {i: receive(link) for i, link in links.items()}
@@ -77,25 +86,27 @@ def one_height(args, height, work, stores, links, anchor, actors, run):
     if not args.continuous:
         # Reopen a signed Prepare across an abrupt interruption. The current
         # elected leader must also preserve its durable authorship.
-        link = restart(leader, "prepared")
+        restarted = leader if leader != 3 else min(elected - {3})
+        link = restart(restarted, "prepared")
         packet(link, message)
         packet(link, body)
-        assert receive(link) == prepares[leader]
+        assert receive(link) == prepares[restarted]
     for seat in elected - {3}:
         for i in sorted(elected):
             packet(links[seat], prepares[i])
     authorizations = [receive(links[i]) for i in elected - {3}]
     assert len(set(authorizations)) == 1
     (work / f"prepare-{height}.nrt").write_bytes(authorizations[0])
-    packet(links[3], authorizations[0])
-    for voter in sorted(elected - {3}):
-        packet(links[3], prepares[voter])
+    if 3 in elected:
+        packet(links[3], authorizations[0])
+        for voter in sorted(elected - {3}):
+            packet(links[3], prepares[voter])
     commits = {i: receive(links[i]) for i in elected}
     print("Locked", height, sorted(commits), flush=True)
     if not args.continuous:
         # A locked signer resumes only Commit on the independently validated
         # subject. Its old Prepare is never reissued after the lock.
-        seat = (elected - {leader, 3}).pop()
+        seat = min(elected - {restarted, 3})
         link = restart(seat, "locked")
         for data in (authorizations[0], message, body):
             packet(link, data)
@@ -106,11 +117,11 @@ def one_height(args, height, work, stores, links, anchor, actors, run):
             packet(links[i], commits[voter])
     certified = {i: receive(links[i]) for i in stores}
     assert len(set(certified.values())) == 1
-    (work / f"commit-{height}.nrt").write_bytes(certified[leader])
-    packet(links[3], certified[leader])
+    (work / f"commit-{height}.nrt").write_bytes(certified[0])
+    packet(links[3], certified[0])
     for voter in sorted(elected - {3}):
         packet(links[3], commits[voter])
-    assert receive(links[3]) == certified[leader]
+    assert receive(links[3]) == certified[0]
     rust = work / "rust"
     wire = (rust / f"{height}.wire").read_bytes()
     state = (rust / f"{height}.world.nrt").read_bytes()
@@ -241,8 +252,8 @@ def compare(args, work):
     anchor = [inputs, cp, "genesis"]
     stores = {i: install(args, work / f"seat-{i}", i) for i in range(3)}
     with ExitStack() as stack:
-        stock, rust = rust_actor(stack, args, work, 3)
-        for first, through in ([(2, 3)] if args.continuous else [(2, 2), (3, 3)]):
+        stock, rust = rust_actor(stack, args, work, args.through)
+        for first, through in ([(2, args.through)] if args.continuous else [(h, h) for h in range(2, args.through + 1)]):
             with ExitStack() as run:
                 actors = {i: follower(run, args, work, base, i, anchor, through) for i, base in stores.items()}
                 links = {i: actor[1] for i, actor in actors.items()} | {3: rust}
@@ -260,6 +271,7 @@ if __name__ == "__main__":
     for name in ("peer", "stock", "participant", "custody"):
         parser.add_argument("--" + name, type=lambda s: Path(s).resolve(), required=True)
     parser.add_argument("--work", type=Path)
+    parser.add_argument("--through", type=int, choices=range(2, 7), default=6)
     parser.add_argument("--continuous", action="store_true")
     args = parser.parse_args()
     if args.work:
