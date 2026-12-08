@@ -1,6 +1,6 @@
 /// Check every mapping in the initial account, asset definition, AXT registration and
-/// Global holdings tables, including their exact counts. The native runtime catalog
-/// and remaining World fields still depend on the independently pinned opening root.
+/// Global holdings tables, including their exact counts. The cold runtime catalog and other
+/// World families are authenticated separately.
 pub fn ledger(
     data: &[u8],
     inventory: &genesis_assets::Inventory,

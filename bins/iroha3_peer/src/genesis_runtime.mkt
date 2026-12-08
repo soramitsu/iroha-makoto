@@ -1,0 +1,96 @@
+fn key(id: &[u8; 32]) -> Option<[u8; 32]> {
+    let mut stored = [0u8; 33];
+    stored[0] = 32;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        stored[i + 1] = id[i];
+        i += 1;
+    }
+    world_snapshot::value_hash(&stored, 0, 33)
+}
+pub fn verify(world: &[u8], used: usize, root: [u8; 32], scratch: &mut [u8]) -> bool {
+    let built = runtime_catalog::build(&mut scratch);
+    let catalog = match built {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut claims = [0u8; 49152];
+    let table = b"world.runtime_definitions";
+    let chosen = b"world.runtime_selection";
+    let count = world_snapshot::table_count(&mut claims, 0, &table, 771);
+    if !count {
+        return false;
+    }
+    let selected = runtime_catalog::selection(&catalog, &mut scratch);
+    let length = match selected {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let value = match world_snapshot::value_hash(&scratch, 40, length) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let cell = world_snapshot::cell(&mut claims, 1, &chosen, value);
+    if !cell {
+        return false;
+    }
+    let mut slot: usize = 2;
+    let mut i: usize = 0;
+    while i < 771
+        decreases 771 - i
+    {
+        let original = runtime_catalog::descriptor(&catalog, i, &mut scratch);
+        let size = match original {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let id = match runtime_catalog::identity_at(&catalog, i) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let name = match key(&id) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let entry = match world_snapshot::value_hash(&scratch, 40, size) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let required = world_snapshot::claim(&mut claims, slot, &table, name, Some(entry));
+        if !required {
+            return false;
+        }
+        slot += 1;
+        if slot == 512 {
+            if !world_snapshot::verify(
+                &world,
+                used,
+                asset_rows::baseline_schema(),
+                root,
+                &claims,
+                slot,
+            ) {
+                return false;
+            }
+            slot = 0;
+        }
+        i += 1;
+    }
+    world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, slot)
+}

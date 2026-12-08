@@ -129,7 +129,8 @@ def checked(peer, fixture, stock, world_oracle, work):
         forged = command([peer, "execute-round", inputs, checkpoint, substituted_root.lower()], work)
         assert forged.returncode == 19, (label, forged.returncode)
     opening.write_bytes(clean_world)
-    assert len(variants.stdout.splitlines()) == 8
+    world_count = len(variants.stdout.splitlines())
+    assert world_count == 12
 
     authored = fixture / "fresh-proposal"
     app, draft = work / "proposal", work / "draft"
@@ -147,7 +148,7 @@ def checked(peer, fixture, stock, world_oracle, work):
     complete = authored / "certified.wire"
     if not complete.exists():
         # Earlier handler fixtures retain the candidate's R and typed World without its elected certificate.
-        print(f"{fixture.name}: matched elected H2 header and result, refused {8 + len(refused) + len(stock_hints)} originals")
+        print(f"{fixture.name}: matched elected H2 header and result, refused {world_count + len(refused) + len(stock_hints)} originals")
         return
     certificate = work / "commit.nrt"
     certificate.write_bytes(Block(complete.read_bytes()).qc)
@@ -169,7 +170,7 @@ def checked(peer, fixture, stock, world_oracle, work):
         successor = bytes.fromhex(json.loads((after / "manifest.json").read_bytes())["result"])
         assert bank_fields(archive / (successor.hex() + ".state"))[9] == (after / "applied.nrt").read_bytes()
     print(f"{fixture.name}: published stock H2{', restarted into H3' if (after / '3.wire').exists() else ''}; "
-          f"refused {len(refused)} signature substitutions, {len(stock_hints)} conflicting originals and eight re-rooted Worlds")
+          f"refused {len(refused)} signature substitutions, {len(stock_hints)} conflicting originals and {world_count} re-rooted Worlds")
 
 
 def main():
