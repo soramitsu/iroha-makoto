@@ -13,6 +13,9 @@ pub fn roster(draft: &Draft) -> qc_wire::AdmittedRoster;
 pub fn block_hash(draft: &Draft) -> [u8; 32];
 pub fn body_sha256(draft: &Draft) -> [u8; 32];
 pub fn parent_commit(draft: &Draft) -> Option<qc_wire::Certificate>;
+pub fn view(draft: &Draft) -> u64;
+/// Authenticated opening timeout for the first fallback at H2.
+pub fn first_timeout(draft: &Draft) -> Option<qc_wire::FirstTimeout>;
 pub fn parent_leader(draft: &Draft) -> Option<u32>;
 pub fn availability_rows(draft: &Draft) -> usize;
 /// Position zero signs the manifest. Subsequent positions sign successive rows.
@@ -24,7 +27,7 @@ pub fn body_size(draft: &Draft, original: &[u8]) -> Option<usize>;
 pub fn command(assemble: bool) -> u8
     uses io;
 
-/// Encode the locally retained header, optional parent certificate, and original author shares.
+/// Encode the locally retained header, original timeout and parent certificates, and author shares.
 pub fn envelope(
     draft: &Draft,
     signature: &[u8; 96],

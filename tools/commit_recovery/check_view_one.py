@@ -1,5 +1,6 @@
 """Compare the first fallback view from installed H1 custody with the in-process Rust Core."""
 import argparse
+import hashlib
 import itertools
 import os
 from pathlib import Path
@@ -43,7 +44,6 @@ def check(peer, capture, stock, work):
         shutil.copytree(expected / "records", store)
         record = next(store.glob("*/*.record"))
         record.write_bytes((expected / "initial.record").read_bytes())
-        shutil.copy(capture / "fresh-proposal/payload.nrt", store / "proposal.body")
         local = [store, expected / "id", str(seat)]
         stores.append((local, record))
         others = [shares[i] for i in range(4) if i != seat]
@@ -68,11 +68,15 @@ def check(peer, capture, stock, work):
         native.append(vote)
     formed = []
     stock_tc = (capture / "fresh-proposal/timeout.nrt").read_bytes()
+    alternate = None
+    stock_alternate = stock / "nonreporting-leader"
     for combination in itertools.combinations(native, 3):
         certificate = run("form-timeout", [*anchor, archive], list(reversed(combination))) / "timeout-cert.nrt"
         if certificate.read_bytes() == stock_tc:
             formed.append(certificate)
-    assert len(formed) == 1
+        elif certificate.read_bytes() == (stock_alternate / "timeout-cert.nrt").read_bytes():
+            alternate = certificate
+    assert len(formed) == 1 and alternate is not None
     packet = run("round-packet", [formed[0]]) / "round-message.nrt"
     assert packet.read_bytes() == (stock / "timeout-cert.wire").read_bytes()
     run("round-packet", [stock / "seat-0/initial.record"], accepted=False)
@@ -80,6 +84,54 @@ def check(peer, capture, stock, work):
 
     proposal = inputs / "proposal-message.nrt"
     leader = 1
+    local, record = stores[leader]
+    opening = (stock / "seat-1/timeout.record").read_bytes()
+    source = work / "unsigned"
+    source.mkdir()
+    payload = (capture / "fresh-proposal/payload.nrt").read_bytes()
+    (source / "block.nrt").write_bytes(payload)
+    actor = [*anchor, archive, source, *local]
+    run("prepare-round", [*anchor, *local], accepted=False)
+    run("author-round", actor, accepted=False)
+    assert record.read_bytes() == opening
+    for name in ["prepare-qc.nrt", "wrong-timeout-cert.nrt", "locked-timeout-cert.nrt"]:
+        shutil.copy(stock / name, source / "timeout-cert.nrt")
+        run("author-round", actor, accepted=False)
+        assert record.read_bytes() == opening
+    clean = work / "direct-leader"
+    shutil.copytree(local[0], clean)
+    direct_record = next(clean.glob("*/*.record"))
+    direct_record.write_bytes((stock / "seat-1/initial.record").read_bytes())
+    shutil.copy(alternate, source / "timeout-cert.nrt")
+    direct = run("author-round", [*anchor, archive, source, clean, *local[1:]])
+    assert (direct / "proposal-message.nrt").read_bytes() == (stock_alternate / "author/message.nrt").read_bytes()
+    assert direct_record.read_bytes() == (stock_alternate / "author/signed.record").read_bytes()
+    shutil.copy(formed[0], source / "timeout-cert.nrt")
+    run("author-round", [*anchor, archive, source, *stores[2][0]], accepted=False)
+    assert stores[2][1].read_bytes() == (stock / "seat-2/timeout.record").read_bytes()
+    key, offline = local[0] / "validator.key", local[0] / "offline"
+    key.rename(offline)
+    run("author-round", actor, accepted=False)
+    assert record.read_bytes() == (stock / "author-refused/reserved.record").read_bytes()
+    offline.rename(key)
+    produced = run("author-round", actor)
+    assert record.read_bytes() == (stock / "author/signed.record").read_bytes()
+    assert (produced / "proposal-message.nrt").read_bytes() == (stock / "author/message.nrt").read_bytes()
+    assert (produced / "block.nrt").read_bytes() == payload
+    assert (local[0] / (hashlib.sha256(payload).hexdigest() + ".body")).read_bytes() == payload
+    assert next(local[0].glob("*.rows")).read_bytes() == (stock / "author/availability-shares.bin").read_bytes()
+    key.rename(offline)
+    replay = run("author-round", actor)
+    assert (replay / "proposal-message.nrt").read_bytes() == (produced / "proposal-message.nrt").read_bytes()
+    shutil.copy(alternate, source / "timeout-cert.nrt")
+    run("author-round", actor, accepted=False)
+    assert record.read_bytes() == (stock / "author/signed.record").read_bytes()
+    shutil.copy(formed[0], source / "timeout-cert.nrt")
+    offline.rename(key)
+    shutil.copy(produced / "proposal-message.nrt", proposal)
+    for seat, (member, _) in enumerate(stores):
+        if seat != leader:
+            shutil.copy(produced / "block.nrt", member[0] / "proposal.body")
     voters = {}
     for phase in ["prepare", "commit"]:
         originals = []
@@ -97,11 +149,6 @@ def check(peer, capture, stock, work):
                 run("prepare-round", args, accepted=False)
                 assert record.read_bytes() == (base / "reserved.record").read_bytes()
                 (local[0] / "offline").rename(local[0] / "validator.key")
-            if phase == "prepare" and seat == leader:
-                # This original leader already signed and broadcast the view-one envelope.
-                run("prepare-round", args, accepted=False)
-                assert record.read_bytes() == (base / "timeout.record").read_bytes()
-                record.write_bytes((stock / "author/signed.record").read_bytes())
             extra = [voters["prepare"]] if phase == "commit" else []
             if phase == "commit" and seat == 0:
                 run("commit-round", args, [stock / "commit-qc.nrt"], False)
@@ -127,11 +174,18 @@ def check(peer, capture, stock, work):
         assert certified.read_bytes() == (stock / certified.name).read_bytes()
         voters[phase] = certified
 
+    locked = (stock / "seat-1/locked.record").read_bytes()
+    assert stores[leader][1].read_bytes() == locked
+    key.rename(offline)
+    after_lock = run("author-round", actor)
+    assert (after_lock / "proposal-message.nrt").read_bytes() == (produced / "proposal-message.nrt").read_bytes()
+    assert stores[leader][1].read_bytes() == locked
+    offline.rename(key)
     result = subprocess.run([peer, "finalize-round", *anchor, voters["commit"], archive], check=True,
                             capture_output=True, timeout=300)
     assert (archive / "2.wire").read_bytes() == (capture / "2.wire").read_bytes()
     run("join-timeout", [*anchor, archive, *stores[0][0]], native[1:3], False)
-    print(f"Four original timeout votes, exact TC, six active votes, both QCs and H2 Kura matched. "
+    print(f"Four original timeout votes, exact TC, locally authored view-one proposal, six active votes, both QCs and H2 Kura matched. "
           f"{refusals} refused releases, durable offline-key cuts and restarted votes verified.")
 
 

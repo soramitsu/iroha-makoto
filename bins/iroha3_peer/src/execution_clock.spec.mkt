@@ -6,7 +6,7 @@ pub enum Evidence {
     CommitVotes,
     Certified,
 }
-/// Before cold ordinary execution, a local clock ahead of the governed allowance
+/// Before cold ordinary execution, a proposal later than the local clock plus the governed allowance
 /// defers with status 75. An authenticated retained decision pins the single R
 /// that the independent execution must reproduce. Invalid certified input returns 19.
 pub fn admit(

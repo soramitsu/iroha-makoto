@@ -21,7 +21,7 @@ def instrument(kamotsu, source_root, work, selector, marker):
         start = text.index("fn " + function + "(")
         end = text.index("\n}", start)
         assert text.count(needle, start, end) == 1, (function, needle)
-        at = text.index(needle, start, end)
+        at = text.index(needle, start, end) + int(needle.startswith("\n"))
         text = text[:at] + f"    pause_author({ord(label)});\n" + text[at:]
     insert("install_body", "    let unlinked =", "A")
     insert("install_body", "    if !body_matches(os_open(", "B")
@@ -34,7 +34,7 @@ def instrument(kamotsu, source_root, work, selector, marker):
     insert("install_rows", "    let link = os_link(", "I")
     insert("install_rows", "    let installed = link", "J")
     insert("author_locked", "    if state.state != Preparation::Signed {", "K")
-    insert("author_locked", "    Some(share)", "L")
+    insert("author_locked", "\n    Some(share)", "L")
     insert("author_with_scratch", "    let closed_guard =", "M")
     clock = "observed < 0 || !author_round::fresh_at_signing"
     assert text.count(clock) == 1
@@ -73,8 +73,12 @@ def check(kamotsu, peer, fixtures, custody, work, source_root=ROOT, command="aut
     case, _ = bootstrap(fixtures, genesis, checkpoint)
     archive.mkdir()
     import json
-    leader = json.loads((fixtures / "fresh-proposal/manifest.json").read_text())["leader"]
-    original = custody / f"genesis-seat-{leader}"
+    meta = json.loads((fixtures / "fresh-proposal/manifest.json").read_text())
+    leader = meta["leader"]
+    fallback = meta.get("view", 0) == 1
+    original = custody / (f"seat-{leader}" if fallback else f"genesis-seat-{leader}")
+    if fallback:
+        shutil.copy(fixtures / "fresh-proposal/timeout.nrt", genesis / "timeout-cert.nrt")
     outputs = custody / "author"
     reserved, signed = [(outputs / (label+".record")).read_bytes() for label in ["reserved", "signed"]]
     args = [command, genesis, checkpoint, case["opening_root"], archive, genesis]
@@ -83,8 +87,10 @@ def check(kamotsu, peer, fixtures, custody, work, source_root=ROOT, command="aut
         shutil.copytree(original, live)
         out.mkdir()
         dir_ = live / "records"
-        (dir_ / "proposal.body").unlink()
+        (dir_ / "proposal.body").unlink(missing_ok=True)
         slot = next(dir_.glob("*/*.record"))
+        if fallback:
+            slot.write_bytes((original / "timeout.record").read_bytes())
         opening = slot.read_bytes()
         # Re-enter from an actual unsigned reservation to exercise the second physical exchange.
         if len(label) == 2:

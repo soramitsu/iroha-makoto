@@ -122,7 +122,7 @@ The stock `Core` comparison drives both first-publication decisions from its own
 
 At H2, `join-timeout` accepts at least f+1 distinct authenticated reports from other seats before quorum. The committed directory must still be at genesis. The local record must be its untouched installation or the same stock timed-out generation. The peer syncs the timeout record before signing. `form-timeout` combines exactly one quorum of distinct reports under the parent roster. It writes `timeout-cert.nrt`. `round-packet` wraps these votes and certificates for Rust. The join accepts both the typed vote and its original boxed network message.
 
-The original admitted H2/view-one proposal binds the preceding no-high TimeoutCert, elected seat, availability and local execution. Preparing it preserves the timeout and the full justification. A signer named in the TimeoutCert must have retained its own timeout. The leader must already hold its successful proposal record. The stock generator obtains that leader record by driving Core's actual build, control and availability actions. A later Commit requires the exact signed local Prepare and the matching durable PrepareQC.
+The original admitted H2/view-one proposal binds the preceding no-high TimeoutCert, elected seat, availability and local execution. Preparing it preserves the timeout and the full justification. A signer named in the TimeoutCert must have retained its own timeout. The elected leader produces its own proposal with `author-round`. Supply the unsigned view-one Iroha application in `PROPOSAL_DIR/block.nrt` and the checked quorum evidence in `PROPOSAL_DIR/timeout-cert.nrt`. The worker derives the skipped keys and elected seat from this view. It reserves the complete justification before signing the proposal and retains it across a later Prepare and lock. A later Commit requires the exact signed local Prepare and the matching durable PrepareQC.
 
 Generate the two sides of this offline comparison with the same stock capture and checked peer.
 
@@ -132,7 +132,7 @@ python3 tools/commit_recovery/check_view_one.py --peer "$PEER" --capture "$FALLB
 lean tools/commit_recovery/FirstTimeout.lean
 ```
 
-The stock run emits local pacemaker timeouts from all four installations and independently repeats the f+1 peer-triggered transition. The Makoto check exercises peer-triggered joining, retries after key unavailability, exact boxed messages, quorum construction, WAL restoration, member selection and final Kura publication. The Lean model checks the release threshold, persistent timeout and vote/lock prerequisites.
+The stock run emits local pacemaker timeouts from all four installations and independently repeats the f+1 peer-triggered transition. The Makoto check exercises peer-triggered joining, retries after key unavailability, exact boxed messages, quorum construction, first-publication admission, WAL restoration, member selection and final Kura publication. The elected leader's reservation, successful record, complete proposal, manifest and every availability share are compared to the Rust Core. The Lean models check the release threshold, retention of the selected certificate and vote/lock prerequisites.
 
 ### Full-State execution clock
 

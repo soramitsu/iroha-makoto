@@ -873,7 +873,10 @@ fn execute(
         };
         let origin_view = match held {
             Some(v) => v.core.origin_view,
-            None => 0u64,
+            None => match draft {
+                Some(source) => source.core.origin_view,
+                None => 0u64,
+            },
         };
         match governed {
             Some(authority) => {
