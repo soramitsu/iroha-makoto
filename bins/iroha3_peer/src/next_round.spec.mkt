@@ -155,3 +155,20 @@ pub fn advance(
 
 /// Current certified parent. JSON spans still refer to the genesis checkpoint.
 pub fn history_checkpoint(h: &History) -> checkpoint::Root;
+
+/// Verify the supplied original received through transport against the complete retained chain.
+pub fn load_supplied(
+    wanted: Option<u64>,
+    message_len: usize,
+    genesis: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    message: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Loaded>
+    uses io;

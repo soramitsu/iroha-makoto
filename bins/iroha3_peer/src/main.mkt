@@ -48,6 +48,7 @@ mod round_signer;
 mod round_votes;
 mod round_relay;
 mod round_session;
+mod round_service;
 mod round_stream;
 mod round_store;
 mod next_round;
@@ -2189,6 +2190,70 @@ fn open_network(profile: &Profile) -> Option<Channel>
     }
 }
 
+fn observe_round(following: bool) -> u8
+    uses io
+{
+    let index = if following { 7usize } else { 5usize };
+    let mut extra = [0u8; 1];
+    let argc = os_arg(index + 3, &mut extra);
+    if argc != -2 {
+        return 64;
+    }
+    let mut encoded = [0u8; 65535];
+    let loaded = file_arg(index, 0, &mut encoded);
+    let n = match loaded {
+        Some(v) => v,
+        None => {
+            return 13;
+        }
+    };
+    let mut secret = [0u8; 32];
+    let read = file_arg(index + 1, 4, &mut secret);
+    let mut profile = peer_profile::empty();
+    let parsed = peer_profile::parse(&encoded, n, secret, &mut profile);
+    let wiped = zeroize::bytes(&mut secret);
+    if read != Some(32) || !parsed || wiped != 0 {
+        return 13;
+    }
+    let checkpoint_bytes = file_arg(3, 0, &mut encoded);
+    let size = match checkpoint_bytes {
+        Some(v) => v,
+        None => {
+            return 13;
+        }
+    };
+    let root = match checkpoint::root(&encoded, size) {
+        Some(v) => v,
+        None => {
+            return 13;
+        }
+    };
+    if profile.config.network != root.network {
+        return 13;
+    }
+    let opened = open_network(&profile);
+    let cleared = zeroize::bytes(&mut profile.config.secret);
+    let mut channel = match opened {
+        Some(v) => v,
+        None => {
+            return 14;
+        }
+    };
+    if cleared != 0 {
+        let closed = credit_session::close(&mut channel);
+        return 13;
+    }
+    let handled = round_session::observe(
+        following,
+        root.instance,
+        &profile,
+        index + 2,
+        &mut channel,
+    );
+    let closed = credit_session::close(&mut channel);
+    if handled != 0 { handled } else if !closed { 14u8 } else { 0u8 }
+}
+
 fn synchronize(
     authority: &mut Authority,
     root: &checkpoint::Root,
@@ -2767,6 +2832,18 @@ fn main() -> u8
 {
     let mut mode = [0u8; 24];
     let n = os_arg(1, &mut mode);
+    let observe = b"observe-round";
+    if n == observe.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: observe.len() }, &observe) {
+        let code = observe_round(false);
+        return code;
+    }
+    let observe_next = b"observe-next-round";
+    if n == observe_next.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: observe_next.len() }, &observe_next) {
+        let code = observe_round(true);
+        return code;
+    }
     let session = b"run-round-session";
     if n == session.len() as i64
         && operator_json::same(&mode, Span { start: 0, end: session.len() }, &session) {

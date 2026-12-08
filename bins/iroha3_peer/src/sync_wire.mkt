@@ -1606,3 +1606,115 @@ fn append_header_field(data: &mut [u8], offset: usize, field: &[u8]) -> usize {
     }
     offset + i
 }
+
+pub fn requested(data: &[u8], used: usize, instance: &[u8; 32]) -> Option<Requested> {
+    let span = match message(&data, used, 6) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(span);
+    let id = hash32(&data, &mut r);
+    let h = field(&data, &mut r);
+    let count = field(&data, &mut r);
+    let limit = field(&data, &mut r);
+    if !complete(&r) || id != instance {
+        return None;
+    }
+    let height = compact_record::word(&data, h, 8);
+    let num = match compact_record::word(&data, count, 2) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let maximum = compact_record::word(&data, limit, 4);
+    if maximum == None {
+        return None;
+    }
+    match height {
+        Some(h) => Some(Requested { height: h, count: num as u16 }),
+        None => None,
+    }
+}
+
+fn write_span(w: &mut encoder::Writer, out: &mut [u8], data: &[u8], span: Span) {
+    let mut i = span.start;
+    while i < span.end
+        decreases span.end - i
+    {
+        encoder::write_word(&mut w, &mut out, 1, data[i] as u64);
+        i += 1;
+    }
+}
+pub fn committed_response(
+    instance: &[u8; 32],
+    original: &[u8],
+    used: usize,
+    header: Span,
+    table: Span,
+    certificate: &qc_wire::Certificate,
+    out: &mut [u8],
+) -> Option<usize> {
+    if header.start >= header.end
+        || header.end > used
+        || table.start >= table.end
+        || table.end > used
+        || used > original.len() {
+        return None;
+    }
+    let mut framed = [0u8; 512];
+    let encoded = qc_wire::encode_frame(&certificate, &mut framed);
+    let n = match encoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if n <= 40 || n > framed.len() {
+        return None;
+    }
+    let mut w = encoder::start(Layout::Compact, 8);
+    let arm = begin_response(&mut w, &mut out, &instance);
+    let list = encoder::begin_field(&mut w, &mut out);
+    encoder::write_count(&mut w, &mut out, 1);
+    let entry = encoder::begin_field(&mut w, &mut out);
+    let manifest = encoder::begin_field(&mut w, &mut out);
+    let h = encoder::begin_field(&mut w, &mut out);
+    write_span(&mut w, &mut out, &original, header);
+    encoder::finish_field(&mut w, &mut out, h);
+    let a = encoder::begin_field(&mut w, &mut out);
+    encoder::write_count(&mut w, &mut out, (table.end - table.start) as u64);
+    write_span(&mut w, &mut out, &original, table);
+    encoder::finish_field(&mut w, &mut out, a);
+    encoder::finish_field(&mut w, &mut out, manifest);
+    let q = encoder::begin_field(&mut w, &mut out);
+    write_span(&mut w, &mut out, &framed, Span { start: 40, end: n });
+    encoder::finish_field(&mut w, &mut out, q);
+    encoder::finish_field(&mut w, &mut out, entry);
+    encoder::finish_field(&mut w, &mut out, list);
+    encoder::finish_field(&mut w, &mut out, arm);
+    let schema_id = schema();
+    encoder::seal(&w, &mut out, &schema_id)
+}
+
+pub fn empty_response(instance: &[u8; 32], out: &mut [u8]) -> Option<usize> {
+    let mut w = encoder::start(Layout::Compact, 8);
+    let arm = begin_response(&mut w, &mut out, &instance);
+    let list = encoder::begin_field(&mut w, &mut out);
+    encoder::write_count(&mut w, &mut out, 0);
+    encoder::finish_field(&mut w, &mut out, list);
+    encoder::finish_field(&mut w, &mut out, arm);
+    let schema_id = schema();
+    encoder::seal(&w, &mut out, &schema_id)
+}
+
+fn begin_response(w: &mut encoder::Writer, out: &mut [u8], instance: &[u8; 32]) -> encoder::Mark {
+    encoder::write_tag(&mut w, &mut out, 7);
+    let arm = encoder::begin_field(&mut w, &mut out);
+    let id = encoder::begin_field(&mut w, &mut out);
+    encoder::write_field(&mut w, &mut out, &instance);
+    encoder::finish_field(&mut w, &mut out, id);
+    arm
+}

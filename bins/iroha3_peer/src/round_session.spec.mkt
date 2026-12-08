@@ -12,3 +12,13 @@ pub fn run(
     original: &mut [u8],
 ) -> u8
     uses io;
+
+/// Handle a directly authenticated observer service, persist native signed consensus originals and serve the certified range from the local cut.
+pub fn observe(
+    following: bool,
+    instance: [u8; 32],
+    profile: &peer_profile::Profile,
+    store: usize,
+    channel: &mut credit_session::Channel,
+) -> u8
+    uses io;

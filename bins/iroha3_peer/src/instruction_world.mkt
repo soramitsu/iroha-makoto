@@ -352,6 +352,7 @@ fn execute(
     round: Option<checkpoint::Root>,
     purpose: Purpose,
     session_commit: Option<SessionCommit>,
+    received_len: usize,
     owner: &mut Option<VerifiedRound>,
     draft_output: &mut Option<VerifiedCandidate>,
     original_body: &mut [u8],
@@ -444,18 +445,45 @@ fn execute(
         expected_hash = source.parent.iroha_block_hash;
         draft = Some(source);
     } else if fresh_successor {
-        let loaded = next_round::load(
-            parent_root,
-            &mut world,
-            &mut next_schedule,
-            &mut parameters,
-            &mut parent_wire,
-            &mut bank,
-            &mut executed_wire,
-            &mut proposal,
-            &mut message,
-            &mut successor,
-        );
+        let loaded = if received_len > 0 {
+            let copied = execution_state::copy(
+                &original_body,
+                payload::Span { start: 0, end: received_len },
+                &mut message,
+            );
+            if copied != received_len {
+                return 19;
+            }
+            let checked = next_round::load_supplied(
+                None,
+                copied,
+                parent_root,
+                &mut world,
+                &mut next_schedule,
+                &mut parameters,
+                &mut parent_wire,
+                &mut bank,
+                &mut executed_wire,
+                &mut proposal,
+                &mut message,
+                &mut successor,
+            );
+            checked
+        } else {
+            let checked = next_round::load(
+                parent_root,
+                &mut world,
+                &mut next_schedule,
+                &mut parameters,
+                &mut parent_wire,
+                &mut bank,
+                &mut executed_wire,
+                &mut proposal,
+                &mut message,
+                &mut successor,
+            );
+            checked
+        };
         let previous = match loaded {
             Some(v) => v,
             None => {
@@ -613,7 +641,20 @@ fn execute(
                             }
                             let ss = original(Part::Schedule, cached, &bank, &mut next_schedule);
                             let name = b"proposal-message.nrt";
-                            let ms = input(&name, &mut message);
+                            let ms = if received_len > 0 {
+                                let copied = execution_state::copy(
+                                    &original_body,
+                                    payload::Span { start: 0, end: received_len },
+                                    &mut message,
+                                );
+                                if copied != received_len {
+                                    return 19;
+                                }
+                                copied
+                            } else {
+                                let n = input(&name, &mut message);
+                                n
+                            };
                             if ss == 0 || ms == 0 {
                                 return 12;
                             }
@@ -1486,6 +1527,8 @@ fn execute(
         };
         let execution = VerifiedExecution {
             message_digest: raw_digest(&message, authorized.message_len),
+            manifest_header: authorized.original,
+            manifest_table: authorized.table,
             timeout: timeout,
             timeout_len: timeout_len,
             parent_leader: parent_leader,
@@ -1642,6 +1685,7 @@ pub fn run(height: u64, phase: Phase) -> u8 {
         None,
         Purpose::Report,
         None,
+        0,
         &mut owner,
         &mut no_draft,
         &mut empty,
@@ -1719,7 +1763,7 @@ pub fn verify_author(
     draft = None;
     let mut no_vote: Option<VerifiedRound> = None;
     let purpose = if assemble { Purpose::Assemble } else { Purpose::Author };
-    open_worker(purpose, None, false, &mut no_vote, &mut draft, &mut original_body)
+    open_worker(purpose, None, 0, false, &mut no_vote, &mut draft, &mut original_body)
 }
 
 fn open_round(purpose: Purpose, following: bool, owner: &mut Option<VerifiedRound>) -> u8
@@ -1727,7 +1771,7 @@ fn open_round(purpose: Purpose, following: bool, owner: &mut Option<VerifiedRoun
 {
     let mut no_draft: Option<VerifiedCandidate> = None;
     let mut empty = [0u8; 1];
-    open_worker(purpose, None, following, &mut owner, &mut no_draft, &mut empty)
+    open_worker(purpose, None, 0, following, &mut owner, &mut no_draft, &mut empty)
 }
 
 pub fn publish_session(
@@ -1742,6 +1786,7 @@ pub fn publish_session(
     open_worker(
         Purpose::Finalize,
         Some(custody),
+        0,
         following,
         &mut no_round,
         &mut no_draft,
@@ -1749,9 +1794,48 @@ pub fn publish_session(
     )
 }
 
+pub fn verify_received(
+    following: bool,
+    message: &mut [u8],
+    used: usize,
+    owner: &mut Option<VerifiedRound>,
+) -> u8 {
+    owner = None;
+    if used == 0 || used > message.len() {
+        return 19;
+    }
+    let mut no_draft: Option<VerifiedCandidate> = None;
+    open_worker(Purpose::Authorize, None, used, following, &mut owner, &mut no_draft, &mut message)
+}
+
+pub fn publish_received(
+    following: bool,
+    cert: &qc_wire::Certificate,
+    writer: &round_store::Writer,
+    message: &mut [u8],
+    used: usize,
+) -> u8 {
+    if used == 0 || used > message.len() {
+        return 19;
+    }
+    let custody = SessionCommit { certificate: cert, writer: writer };
+    let mut no_round: Option<VerifiedRound> = None;
+    let mut no_draft: Option<VerifiedCandidate> = None;
+    open_worker(
+        Purpose::Finalize,
+        Some(custody),
+        used,
+        following,
+        &mut no_round,
+        &mut no_draft,
+        &mut message,
+    )
+}
+
 fn open_worker(
     purpose: Purpose,
     session_commit: Option<SessionCommit>,
+    received_len: usize,
     following: bool,
     owner: &mut Option<VerifiedRound>,
     draft: &mut Option<VerifiedCandidate>,
@@ -1794,6 +1878,7 @@ fn open_worker(
         Some(anchor),
         purpose,
         session_commit,
+        received_len,
         &mut owner,
         &mut draft,
         &mut original_body,
@@ -1812,6 +1897,7 @@ fn dispatch(
     round: Option<checkpoint::Root>,
     purpose: Purpose,
     session_commit: Option<SessionCommit>,
+    received_len: usize,
     owner: &mut Option<VerifiedRound>,
     draft: &mut Option<VerifiedCandidate>,
     original_body: &mut [u8],
@@ -1830,6 +1916,7 @@ fn dispatch(
         round,
         purpose,
         session_commit,
+        received_len,
         &mut owner,
         &mut draft,
         &mut original_body,
@@ -1988,4 +2075,11 @@ pub fn candidate_result(candidate: &VerifiedCandidate) -> [u8; 32] {
 
 pub fn original_message(owner: &VerifiedExecution, data: &[u8], size: usize) -> bool {
     size > 0 && size <= data.len() && raw_digest(&data, size) == owner.message_digest
+}
+
+pub fn manifest(owner: &VerifiedExecution, data: &[u8], used: usize) -> Option<ManifestSpans> {
+    if !original_message(&owner, &data, used) {
+        return None;
+    }
+    Some(ManifestSpans { header: owner.manifest_header, table: owner.manifest_table })
 }

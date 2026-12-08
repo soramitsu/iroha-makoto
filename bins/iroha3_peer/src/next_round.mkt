@@ -140,6 +140,37 @@ fn load_selected(
 {
     let message_name = b"proposal-message.nrt";
     let message_len = input(6, &message_name, &mut message);
+    let checked = load_supplied(
+        wanted,
+        message_len,
+        genesis,
+        &mut world,
+        &mut schedule,
+        &mut parameters,
+        &mut wire,
+        &mut state,
+        &mut preimage,
+        &mut app,
+        &mut message,
+        &mut stripe,
+    );
+    checked
+}
+
+pub fn load_supplied(
+    wanted: Option<u64>,
+    message_len: usize,
+    genesis: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    message: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Loaded> {
     let target = match sync_wire::proposal_height(&message, message_len) {
         Some(v) => v,
         None => {

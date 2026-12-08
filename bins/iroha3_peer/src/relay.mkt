@@ -208,7 +208,7 @@ pub fn decode(
     instance: &[u8; 32],
     class_id: u8,
 ) -> Option<usize> {
-    unpack(&mut out, &data, used, &local, &remote, &instance, class_id, false)
+    unpack(&mut out, &data, used, &local, &remote, &instance, class_id, false, false)
 }
 
 pub fn captured(
@@ -220,7 +220,7 @@ pub fn captured(
     instance: &[u8; 32],
     class_id: u8,
 ) -> Option<usize> {
-    unpack(&mut out, &data, used, &local, &remote, &instance, class_id, true)
+    unpack(&mut out, &data, used, &local, &remote, &instance, class_id, true, true)
 }
 
 fn unpack(
@@ -232,6 +232,7 @@ fn unpack(
     instance: &[u8; 32],
     class_id: u8,
     captured: bool,
+    rounds: bool,
 ) -> Option<usize> {
     let id = schema();
     let head = match frame::open_frame(&data, used, &id, 8) {
@@ -364,7 +365,11 @@ fn unpack(
     if checksum != h.checksum {
         return None;
     }
-    let selected = if captured { item <= 2 } else { item == 7 || item == 11 };
+    let selected = if rounds {
+        item <= 2 || (!captured && item == 6)
+    } else {
+        item == 7 || item == 11
+    };
     if !same(&data, instance_field, &instance) || !selected {
         return Some(0);
     }
@@ -442,4 +447,30 @@ fn rust_transport_class_by_wire_tag() {
         assert class == classes[i];
         i += 1;
     }
+}
+
+pub fn observer_round(
+    out: &mut [u8],
+    data: &[u8],
+    used: usize,
+    local: &[u8; 48],
+    remote: &[u8; 48],
+    instance: &[u8; 32],
+    class_id: u8,
+) -> Option<usize> {
+    unpack(&mut out, &data, used, &local, &remote, &instance, class_id, false, true)
+}
+
+pub fn serve(
+    out: &mut [u8],
+    local: &[u8; 48],
+    remote: &[u8; 48],
+    instance: &[u8; 32],
+    wire: &[u8],
+    used: usize,
+) -> Option<usize> {
+    if sync_wire::response(&wire, used, &instance) == None {
+        return None;
+    }
+    wrap(&mut out, &local, &remote, &instance, &wire, used)
 }
