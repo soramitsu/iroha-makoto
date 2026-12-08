@@ -622,7 +622,6 @@ fn common(
     };
     count > 0
         && count <= cap as usize
-        && used <= 4096
         && ordinary_parameters(&parameters, params_used)
         && seed_keys(&contract_keys, keys_used)
         && supply_custody::keys_proven(&world, world_size, parent_root, &contract_keys, keys_used)

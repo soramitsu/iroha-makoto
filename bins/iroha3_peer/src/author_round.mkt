@@ -1,15 +1,15 @@
 use payload::Layout;
-pub fn load(draft: &mut Option<Draft>) -> u8 {
-    let verified = source(false, &mut draft);
+pub fn load(draft: &mut Option<Draft>, original_body: &mut [u8]) -> u8 {
+    let verified = source(false, &mut draft, &mut original_body);
     verified
 }
 
-fn source(assemble: bool, draft: &mut Option<Draft>) -> u8
+fn source(assemble: bool, draft: &mut Option<Draft>, original_body: &mut [u8]) -> u8
     uses io
 {
     draft = None;
     let mut candidate: Option<instruction_world::VerifiedCandidate> = None;
-    let status = instruction_world::verify_author(assemble, &mut candidate);
+    let status = instruction_world::verify_author(assemble, &mut candidate, &mut original_body);
     if status != 0 {
         return status;
     }
@@ -108,27 +108,28 @@ pub fn fresh_at_signing(draft: &Draft, observed_ms: u64) -> bool {
     draft.verified.source.application.creation_time_ms <= observed_ms
 }
 
-pub fn copy_body(draft: &Draft, out: &mut [u8]) -> Option<usize> {
-    let source = draft.verified.source;
-    let n = execution_state::copy(
-        &source.bytes,
-        payload::Span { start: 0, end: source.used },
-        &mut out,
-    );
-    if n == 0 { None } else { Some(n) }
+pub fn body_size(draft: &Draft, original: &[u8]) -> Option<usize> {
+    instruction_world::candidate_body(&draft.verified, &original)
 }
 
 pub fn command(assemble: bool) -> u8 {
+    let status = publish(assemble, &mut scratch_bytes(16777216));
+    status
+}
+
+fn publish(assemble: bool, original_body: &mut [u8]) -> u8
+    uses io
+{
     let mut arg = [0u8; 1024];
     let dest = os_arg(7, &mut arg);
-    let max = if assemble { 136usize } else { 8usize };
+    let max = if assemble { 4104usize } else { 8usize };
     let extra = os_arg(max, &mut arg);
     let first = os_arg(8, &mut arg);
     if dest <= 0 || extra != -2 || (assemble && first <= 0) {
         return 64;
     }
     let mut draft: Option<Draft> = None;
-    let status = source(assemble, &mut draft);
+    let status = source(assemble, &mut draft, &mut original_body);
     if status != 0 {
         return status;
     }
@@ -140,11 +141,17 @@ pub fn command(assemble: bool) -> u8 {
             let digest = b"result.bin";
             if assemble {
                 let block = b"block.nrt";
+                let size = match body_size(&v, &original_body) {
+                    Some(n) => n,
+                    None => {
+                        return 19;
+                    }
+                };
                 let built = evidence_io::publish_pair(
                     7,
                     &block,
-                    &source.bytes,
-                    source.used,
+                    &original_body,
+                    size,
                     &digest,
                     &commitment,
                     32,

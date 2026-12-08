@@ -347,6 +347,7 @@ fn execute(
     purpose: Purpose,
     owner: &mut Option<VerifiedRound>,
     draft_output: &mut Option<VerifiedCandidate>,
+    original_body: &mut [u8],
     message: &mut [u8],
     arena: &mut [u8],
     hashes: &mut [u8],
@@ -392,6 +393,7 @@ fn execute(
             &mut parent_wire,
             &mut bank,
             &mut executed_wire,
+            &mut original_body,
             &mut proposal,
             &mut message,
             &mut successor,
@@ -550,7 +552,7 @@ fn execute(
     let used = match draft {
         Some(source) => {
             let n = execution_state::copy(
-                &source.bytes,
+                &original_body,
                 payload::Span { start: 0, end: source.used },
                 &mut proposal,
             );
@@ -1560,6 +1562,7 @@ pub fn run(height: u64, phase: Phase) -> u8 {
     };
     let mut owner: Option<VerifiedRound> = None;
     let mut no_draft: Option<VerifiedCandidate> = None;
+    let mut empty = [0u8; 1];
     dispatch(
         height,
         network,
@@ -1573,6 +1576,7 @@ pub fn run(height: u64, phase: Phase) -> u8 {
         Purpose::Report,
         &mut owner,
         &mut no_draft,
+        &mut empty,
     )
 }
 
@@ -1639,18 +1643,23 @@ pub fn verify_next_round(owner: &mut Option<VerifiedRound>) -> u8 {
     open_round(Purpose::Authorize, true, &mut owner)
 }
 
-pub fn verify_author(assemble: bool, draft: &mut Option<VerifiedCandidate>) -> u8 {
+pub fn verify_author(
+    assemble: bool,
+    draft: &mut Option<VerifiedCandidate>,
+    original_body: &mut [u8],
+) -> u8 {
     draft = None;
     let mut no_vote: Option<VerifiedRound> = None;
     let purpose = if assemble { Purpose::Assemble } else { Purpose::Author };
-    open_worker(purpose, false, &mut no_vote, &mut draft)
+    open_worker(purpose, false, &mut no_vote, &mut draft, &mut original_body)
 }
 
 fn open_round(purpose: Purpose, following: bool, owner: &mut Option<VerifiedRound>) -> u8
     uses io
 {
     let mut no_draft: Option<VerifiedCandidate> = None;
-    open_worker(purpose, following, &mut owner, &mut no_draft)
+    let mut empty = [0u8; 1];
+    open_worker(purpose, following, &mut owner, &mut no_draft, &mut empty)
 }
 
 fn open_worker(
@@ -1658,6 +1667,7 @@ fn open_worker(
     following: bool,
     owner: &mut Option<VerifiedRound>,
     draft: &mut Option<VerifiedCandidate>,
+    original_body: &mut [u8],
 ) -> u8
     uses io
 {
@@ -1697,6 +1707,7 @@ fn open_worker(
         purpose,
         &mut owner,
         &mut draft,
+        &mut original_body,
     )
 }
 
@@ -1713,6 +1724,7 @@ fn dispatch(
     purpose: Purpose,
     owner: &mut Option<VerifiedRound>,
     draft: &mut Option<VerifiedCandidate>,
+    original_body: &mut [u8],
 ) -> u8
     uses io
 {
@@ -1729,6 +1741,7 @@ fn dispatch(
         purpose,
         &mut owner,
         &mut draft,
+        &mut original_body,
         &mut scratch_bytes(16777216),
         &mut scratch_bytes(16777216),
         &mut scratch_bytes(131072),
@@ -1863,6 +1876,15 @@ pub fn verified_parent_commit(owner: &VerifiedExecution) -> Option<qc_wire::Cert
 
 pub fn verified_parent_leader(owner: &VerifiedExecution) -> Option<u32> {
     if owner.parent_commit_size == 0 { None } else { Some(owner.parent_leader) }
+}
+
+pub fn candidate_body(draft: &VerifiedCandidate, bytes: &[u8]) -> Option<usize> {
+    let used = draft.source.used;
+    if used == 0 || used > bytes.len() || raw_digest(&bytes, used) != draft.sha {
+        None
+    } else {
+        Some(used)
+    }
 }
 
 pub fn candidate_result(candidate: &VerifiedCandidate) -> [u8; 32] {

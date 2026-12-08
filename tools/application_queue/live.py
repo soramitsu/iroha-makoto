@@ -14,7 +14,7 @@ from check_initial_round import bootstrap
 from tamper_replay import Block
 
 
-def check(peer, oracle, fixtures, custody, work, count):
+def check(peer, oracle, fixtures, custody, work, count, refusal):
     opening, checkpoint = work / "genesis", work / "genesis.json"
     case, _ = bootstrap(fixtures, opening, checkpoint)
     anchor = [opening, checkpoint, case["opening_root"]]
@@ -29,6 +29,16 @@ def check(peer, oracle, fixtures, custody, work, count):
         subprocess.run([peer, *command], env={**os.environ, "PATH": ""}, check=True,
                        capture_output=True, cwd=work, timeout=300)
     subprocess.run([oracle, exchange, "--issue-queue-input", str(count)], check=True, timeout=180)
+    if refusal:
+        inputs = [exchange / f"input-{i}.nrt" for i in range(count)]
+        rejected = subprocess.run([peer, "build-round", *anchor, archive, "2", exchange, *inputs],
+                                  env={**os.environ, "PATH": ""}, capture_output=True, cwd=work, timeout=300)
+        assert rejected.returncode == 19, (rejected.returncode, rejected.stderr)
+        assert not (exchange / "block.nrt").exists() and not (exchange / "result.bin").exists()
+        subprocess.run([oracle, exchange, "--check-queue-application", str(count), "--expect-capacity-refusal"],
+                       check=True, timeout=180)
+        print(f"Both implementations rejected {count} signed inputs above the frozen source capacity.")
+        return
     def build():
         run("build-round", *anchor, archive, "2", exchange, *(exchange / f"input-{i}.nrt" for i in range(count)))
     build()
@@ -64,6 +74,7 @@ if __name__ == "__main__":
     for arg in ("peer", "oracle", "fixtures", "custody"):
         p.add_argument("--" + arg, type=Path, required=True)
     p.add_argument("--inputs", type=int, default=1, choices=range(1, 129))
+    p.add_argument("--expect-capacity-refusal", action="store_true")
     args = p.parse_args()
     with tempfile.TemporaryDirectory(prefix="live-queue-") as tmp:
-        check(args.peer.resolve(), args.oracle.resolve(), args.fixtures.resolve(), args.custody.resolve(), Path(tmp), args.inputs)
+        check(args.peer.resolve(), args.oracle.resolve(), args.fixtures.resolve(), args.custody.resolve(), Path(tmp), args.inputs, args.expect_capacity_refusal)

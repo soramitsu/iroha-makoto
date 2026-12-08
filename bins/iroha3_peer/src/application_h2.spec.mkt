@@ -5,8 +5,9 @@ use payload::Span;
 /// verified Global World root. Round admission separately verifies signatures,
 /// clock, roster, transaction admission, ordinary ledger scope and the result.
 /// This profile requires static primary-lane DA and the release confidential
-/// configuration. Ordinary transactions fit both the committed FASTPQ and terminal reservation capacity and a 4096-byte proposal,
-/// use Ed25519 admitted by committed Parameters, and open the sole, transparent
+/// configuration. The paid input count fits the authenticated FASTPQ and terminal
+/// reservation. Round admission enforces the scheduled application size. These
+/// transactions use Ed25519 admitted by Parameters and open the sole transparent
 /// asset definition for the business instruction and fees. Output and FASTPQ
 /// capacities have their release bootstrap values. The stock initial World
 /// determines every maintenance and registry row outside initialized ledger and
