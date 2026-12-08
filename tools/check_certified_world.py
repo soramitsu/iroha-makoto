@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import tempfile
 
-from tamper_replay import compact, fields as compact_fields, reframe, varint
+from tamper_replay import Block, compact, fields as compact_fields, reframe, varint
 from check_instruction_world import INPUTS, ROOT, require_refusal, run, verify_output
 
 
@@ -24,7 +24,7 @@ def bank_fields(path):
     data = path.read_bytes()
     if len(data) < 40 or data[:4] != b"NRT0":
         raise AssertionError("invalid state frame")
-    return compact_fields(data, 40, len(data), 13)
+    return compact_fields(data, 40, len(data), 17)
 
 
 def transfer_map(directory):
@@ -69,7 +69,8 @@ def check(peer, fixtures, work):
         block_input.mkdir()
         # After bootstrap, the peer receives only the new proposal, the authenticated
         # parent header carrier and its *own* previously published execution state.
-        bootstrap = () if parent_state else (*INPUTS, "consensus-schedule.bare")
+        bootstrap = () if parent_state else (*INPUTS, "consensus-schedule.bare", "genesis-amx.bare",
+                                             "asset-incarnation.bare")
         for filename in {*bootstrap, "block.nrt", "parent.wire"}:
             shutil.copyfile(directory / filename, block_input / filename)
         block_store = work / f"block-store-{height}"
@@ -77,21 +78,54 @@ def check(peer, fixtures, work):
         block = run(peer, block_input, case, block_store, mode="execute-block", parent_state=parent_state,
                     membership=MEMBERSHIP.get(height - 1))
         execution = json.loads((directory / "execution.json").read_bytes())
+        preimage = Block((directory / f"{height}.wire").read_bytes()).preimage
         verify_output(block, case, stage="scheduled-world", events=True, membership=MEMBERSHIP[height],
-                      execution=execution, transcripts=transfer_map(directory))
+                      execution=execution, transcripts=transfer_map(directory), preimage_size=len(preimage))
         saved = block_store / "ordinary-state.nrt"
         fields = bank_fields(saved)
         if fields[2].hex() != root or fields[8] != (directory / "closing-consensus-schedule.bare").read_bytes() or fields[9] != world:
             raise AssertionError("saved World or typed schedule differs from Rust")
         if fields[12] != (directory / "executed.wire").read_bytes():
             raise AssertionError(f"height {height}: complete locally executed wire differs from Rust")
+        if fields[13] != (fixtures / "genesis-amx.bare").read_bytes():
+            raise AssertionError("local archive lost its original signed Nexus/AMX opening")
+        if fields[14] != fields[15] or b"\x20" + fields[14] != (directory / "asset-incarnation.bare").read_bytes():
+            raise AssertionError("retained ordinary asset incidence differs from the predecessor World")
+        if fields[16] != preimage:
+            raise AssertionError(f"height {height}: complete execution result preimage differs from Rust")
         if height == 2:
+            for name in ("genesis-amx.bare", "asset-incarnation.bare"):
+                original = (block_input / name).read_bytes()
+                altered = bytearray(original)
+                altered[-1] ^= 2
+                (block_input / name).write_bytes(altered)
+                invalid = run(peer, block_input, case, mode="execute-block")
+                require_refusal(invalid, f"altered bootstrap {name}")
+                (block_input / name).write_bytes(original)
             following = fixtures / "height-3"
             for index, filename in ((4, "definition.bare"), (5, "fee-definition.bare"),
                                     (6, "parameters.bare"), (7, "contract-keys.bare")):
                 if fields[index] != (following / filename).read_bytes():
                     raise AssertionError(f"independently retained {filename} differs from Rust")
         if parent_state:
+            altered_fields = bank_fields(parent_state)
+            modified = bytearray(altered_fields[16])
+            modified[-1] ^= 1
+            altered_fields[16] = bytes(modified)
+            altered_state = work / "altered-result-preimage.nrt"
+            altered_state.write_bytes(reframe(parent_state.read_bytes(), compact(*altered_fields)))
+            mismatch = run(peer, block_input, case, block_store, mode="execute-block", parent_state=altered_state,
+                           membership=MEMBERSHIP[height - 1])
+            require_refusal(mismatch, "changed previous result preimage")
+            candidate = bank_fields(parent_state)
+            altered = bytearray(candidate[13])
+            altered[-1] ^= 2
+            candidate[13] = bytes(altered)
+            changed_bank = work / "altered-lane-state.nrt"
+            changed_bank.write_bytes(reframe(parent_state.read_bytes(), compact(*candidate)))
+            wrong = run(peer, block_input, case, block_store, mode="execute-block", parent_state=changed_bank,
+                        membership=MEMBERSHIP[height - 1])
+            require_refusal(wrong, "substituted local lane configuration")
             # Change only the pre-certificate execution archive, preserving both CRCs.
             prior_fields = bank_fields(parent_state)
             stored = prior_fields[12]
@@ -138,7 +172,7 @@ def check(peer, fixtures, work):
         tampered[-1] ^= 1
         schedule.write_bytes(tampered)
         require_refusal(run(peer, inputs, case, mode="execute-scheduled"), "altered original schedule")
-    print("World, events, transaction inputs, outputs, membership and the full executed wire match Rust at both heights.")
+    print("World, transaction membership, events, executed wire, witness roots and complete consensus results match Rust at both heights.")
 
 
 if __name__ == "__main__":

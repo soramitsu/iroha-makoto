@@ -1,0 +1,16 @@
+/// Witness roots for the five ordinary protocol writes and the original
+/// retained native-lane commitment and its inclusion path. The caller admits
+/// only the ordinary asset and direct-fee rules with no contract KV reads.
+#[derive(Copy)]
+pub struct Cut {
+    pub roots: witness_smt::Roots,
+    pub lane_size: usize,
+}
+
+pub fn complete(
+    state: witness_records::Scope,
+    source: &[u8],
+    source_size: usize,
+    lane: &mut [u8],
+    siblings: &mut [u8],
+) -> Option<Cut>;

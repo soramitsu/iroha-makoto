@@ -1,0 +1,115 @@
+use witness_records::Kind;
+
+fn copy(dst: &mut [u8], start: usize, src: &[u8], size: usize) -> bool {
+    if start > dst.len() || size > dst.len() - start || size > src.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < size
+        decreases size - i
+    {
+        dst[start + i] = src[i];
+        i += 1;
+    }
+    true
+}
+
+fn append(
+    arena: &mut [u8],
+    rows: &mut [usize],
+    count: usize,
+    start: usize,
+    key: &[u8],
+    ks: usize,
+    value: &[u8],
+    size: usize,
+) -> Option<usize> {
+    let k = copy(&mut arena, start, &key, ks);
+    if !k {
+        return None;
+    }
+    let pos = start + ks;
+    let v = copy(&mut arena, pos, &value, size);
+    let ok = witness_smt::row(
+        &mut rows,
+        count,
+        witness_smt::Pair { key: start, key_len: ks, value: pos, value_len: size },
+    );
+    if v && ok { Some(pos + size) } else { None }
+}
+
+pub fn complete(
+    state: witness_records::Scope,
+    source: &[u8],
+    source_size: usize,
+    lane: &mut [u8],
+    siblings: &mut [u8],
+) -> Option<Cut> {
+    let mut arena = [0u8; 4096];
+    let mut rows = [0usize; 20];
+    let mut key = [0u8; 128];
+    let mut value = [0u8; 1024];
+    let mut at: usize = 0;
+    let mut i: usize = 0;
+    let mut lane_size: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let kind = match i {
+            0 => Kind::LaneState,
+            1 => Kind::ValidationPolicy,
+            2 => Kind::CastingContexts,
+            _ => Kind::FeeEvidence,
+        };
+        let written = witness_records::write(state, kind, &mut key, &mut value);
+        let size = match written {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if i == 0 {
+            lane_size = size.value;
+            let saved = copy(&mut lane, 0, &value, lane_size);
+            if !saved {
+                return None;
+            }
+        }
+        let added = append(&mut arena, &mut rows, i, at, &key, size.key, &value, size.value);
+        at = match added {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        i += 1;
+    }
+    let source_key = b"\xd7iroha:fastpq:ordinary-source-statements:v1";
+    let manifest = append(
+        &mut arena,
+        &mut rows,
+        4,
+        at,
+        &source_key,
+        source_key.len(),
+        &source,
+        source_size,
+    );
+    if manifest == None || source_size == 0 {
+        return None;
+    }
+    let mut nodes = [0u8; 320];
+    let root = witness_smt::inclusion(&arena, &rows, 5, 0, &mut nodes, &mut siblings);
+    let post = match root {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let empty = b"";
+    let parent = iroha_hash::hash_bytes(&empty);
+    Some(Cut {
+        roots: witness_smt::Roots { parent: parent, post: post, writes: post },
+        lane_size: lane_size,
+    })
+}

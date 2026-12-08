@@ -15,6 +15,10 @@ pub struct Inputs {
     pub cursor: Span,
     pub nodes: Span,
     pub executed: Span,
+    pub amx: Span,
+    pub asset_inc: Span,
+    pub fee_inc: Span,
+    pub preimage: Span,
 }
 
 pub fn open(
@@ -24,6 +28,7 @@ pub fn open(
     height: u64,
     root: [u8; 32],
 ) -> Option<Inputs>;
+pub fn same_hash(data: &[u8], s: Span, hash: [u8; 32]) -> bool;
 pub fn copy(data: &[u8], s: Span, out: &mut [u8]) -> usize;
 pub fn publish(
     height: u64,
@@ -47,6 +52,12 @@ pub fn publish(
     extent: usize,
     executed: &[u8],
     executed_size: usize,
+    amx: &[u8],
+    amx_size: usize,
+    asset_inc: [u8; 32],
+    fee_inc: [u8; 32],
+    preimage: &[u8],
+    preimage_size: usize,
     output: &mut [u8],
     scratch: &mut [u8],
 ) -> bool

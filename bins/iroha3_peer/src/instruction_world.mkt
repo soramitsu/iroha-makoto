@@ -1,4 +1,5 @@
 use transaction_history::Status;
+use payload::Layout;
 // All eight required originals have nonempty encodings, including empty vectors.
 fn input(name: &[u8], buffer: &mut [u8]) -> usize
     uses io
@@ -18,6 +19,7 @@ enum Part {
     Keys,
     Schedule,
     World,
+    GenesisAmx,
 }
 
 fn original(
@@ -38,6 +40,7 @@ fn original(
                 Part::Keys => items.keys,
                 Part::Schedule => items.schedule,
                 Part::World => items.world,
+                Part::GenesisAmx => items.amx,
             };
             let size = execution_state::copy(&frame, span, &mut output);
             size
@@ -74,6 +77,11 @@ fn original(
                     let n = input(&name, &mut output);
                     n
                 }
+                Part::GenesisAmx => {
+                    let name = b"genesis-amx.bare";
+                    let n = input(&name, &mut output);
+                    n
+                }
                 Part::World => {
                     let name = b"opening.nrt";
                     let n = input(&name, &mut output);
@@ -82,6 +90,44 @@ fn original(
             }
         }
     }
+}
+
+fn incarnation(cached: Option<execution_state::Inputs>, bank: &[u8], fee: bool) -> Option<[u8; 32]>
+    uses io
+{
+    let mut hash = [0u8; 32];
+    match cached {
+        Some(v) => {
+            let span = if fee { v.fee_inc } else { v.asset_inc };
+            let copied = execution_state::copy(&bank, span, &mut hash);
+            if copied != 32 {
+                return None;
+            }
+        }
+        None => {
+            let mut original = [0u8; 33];
+            let n = if fee {
+                let name = b"fee-asset-incarnation.bare";
+                let size = input(&name, &mut original);
+                size
+            } else {
+                let name = b"asset-incarnation.bare";
+                let size = input(&name, &mut original);
+                size
+            };
+            if n != 33 || original[0] != 32 {
+                return None;
+            }
+            let mut i: usize = 0;
+            while i < 32
+                decreases 32 - i
+            {
+                hash[i] = original[1 + i];
+                i += 1;
+            }
+        }
+    }
+    if hash[31] & 1 == 1 { Some(hash) } else { None }
 }
 
 fn header(proposal: &[u8], size: usize, network: [u8; 32]) -> Option<block_header::Identity> {
@@ -163,7 +209,34 @@ fn parent_time(parent: &[u8], used: usize, height: u64, parent_hash: [u8; 32]) -
 // signatures, signed payload and complete result. Certificate publication
 // appends the last field only. A resultless carrier still authenticates the
 // same signed payload, and cannot authorize an archived result.
-fn same_archived_parent(local: &[u8], used: usize, parent: &[u8], size: usize) -> bool {
+fn same_bytes(left: &[u8], x: payload::Span, right: &[u8], y: payload::Span) -> bool {
+    if x.start > x.end
+        || x.end > left.len()
+        || y.start > y.end
+        || y.end > right.len()
+        || x.end - x.start != y.end - y.start {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < x.end - x.start
+        decreases x.end - x.start - i
+    {
+        if left[x.start + i] != right[y.start + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn same_archived_parent(
+    local: &[u8],
+    used: usize,
+    parent: &[u8],
+    size: usize,
+    bank: &[u8],
+    preimage: payload::Span,
+) -> bool {
     let local_frame = match compact_record::signed_block(&local, used) {
         Some(v) => v,
         None => {
@@ -191,26 +264,49 @@ fn same_archived_parent(local: &[u8], used: usize, parent: &[u8], size: usize) -
             return false;
         }
         if i < 2 || compact_record::word(&parent, y, 1) != Some(0u64) {
-            if x.end - x.start != y.end - y.start {
+            if !same_bytes(&local, x, &parent, y) {
                 return false;
-            }
-            let mut k: usize = 0;
-            while k < x.end - x.start
-                decreases x.end - x.start - k
-            {
-                if local[x.start + k] != parent[y.start + k] {
-                    return false;
-                }
-                k += 1;
             }
         }
         i += 1;
     }
     let seal = compact_record::field(&local, &mut a);
     let cert = compact_record::field(&parent, &mut b);
-    compact_record::done(&a)
-        && compact_record::done(&b)
-        && compact_record::word(&local, seal, 1) == Some(0u64)
+    if !compact_record::done(&a)
+        || !compact_record::done(&b)
+        || compact_record::word(&local, seal, 1) != Some(0u64) {
+        return false;
+    }
+    let layout = Layout::Compact;
+    let option = match payload::read_option(&parent, cert.start, cert.end, layout) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if option.end != cert.end {
+        return false;
+    }
+    if option.tag == 0 {
+        return true;
+    }
+    let mut record = compact_record::reader(
+        &parent,
+        payload::Span { start: option.start, end: option.end },
+    );
+    let header = compact_record::field(&parent, &mut record);
+    let qc = compact_record::field(&parent, &mut record);
+    let body = compact_record::field(&parent, &mut record);
+    let availability = compact_record::field(&parent, &mut record);
+    let original = match payload::read_bytes(&parent, body.start, body.end, layout) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    compact_record::done(&record)
+        && original.end == body.end
+        && same_bytes(&bank, preimage, &parent, original)
 }
 
 fn print_digest(root: [u8; 32])
@@ -369,6 +465,7 @@ fn execute(
     successor: &mut [u8],
     next_schedule: &mut [u8],
     executed_wire: &mut [u8],
+    amx: &mut [u8],
     world: &mut [u8],
     parent_wire: &mut [u8],
     proposal: &mut [u8],
@@ -491,6 +588,82 @@ fn execute(
     if !admitted {
         return 19;
     }
+    let mut capture: Option<execution_journal::Capture> = None;
+    let mut amx_size: usize = 0;
+    let mut asset_inc = [0u8; 32];
+    let mut fee_inc = [0u8; 32];
+    let mut amx_hash = [0u8; 32];
+    if phase == Phase::Block {
+        amx_size = original(Part::GenesisAmx, cached, &bank, &mut amx);
+        if amx_size == 0 {
+            return 12;
+        }
+        let selected = incarnation(cached, &bank, false);
+        asset_inc = match selected {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        fee_inc = asset_inc;
+        if ledger.definition != ledger.fees.asset {
+            let fees = incarnation(cached, &bank, true);
+            fee_inc = match fees {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+        } else {
+            match cached {
+                Some(saved) => {
+                    if !execution_state::same_hash(&bank, saved.fee_inc, asset_inc) {
+                        return 19;
+                    }
+                }
+                None => {}
+            }
+        }
+        amx_hash = match root_fee_policy::nexus_amx(&parameters, parameters_size) {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let lane = match genesis_route::primary(&amx, amx_size, amx_hash) {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        if !fastpq_source::verify_assets(
+            &world,
+            world_size,
+            parent_root,
+            ledger.definition,
+            asset_inc,
+            ledger.fees.asset,
+            fee_inc,
+        ) {
+            return 19;
+        }
+        capture = execution_journal::start(
+            &proposal,
+            used,
+            network,
+            height,
+            identity.creation_time_ms,
+            lane,
+            asset_inc,
+            fee_inc,
+        );
+        match capture {
+            Some(v) => {},
+            None => {
+                return 18;
+            }
+        }
+    }
     let mut before = [0u8; 24864];
     let mut after = [0u8; 24864];
     let mut outcomes = [0u8; 4096];
@@ -510,7 +683,7 @@ fn execute(
         &mut outcomes,
         &mut kinds,
         &mut created,
-        phase == Phase::Block,
+        &mut capture,
         &mut successor,
         &mut ledger,
     );
@@ -539,6 +712,17 @@ fn execute(
         if size == 0 {
             return 12;
         }
+        if height == 2 {
+            let metadata = match genesis_consensus::read(&parent_wire, size) {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            if metadata.dataspace_id != 0 || metadata.nexus_amx_context_hash != amx_hash {
+                return 19;
+            }
+        }
         let previous_ms = match parent_time(&parent_wire, size, height - 1, parent_hash) {
             Some(v) => v,
             None => {
@@ -548,7 +732,14 @@ fn execute(
         match cached {
             Some(previous) => {
                 let archived = execution_state::copy(&bank, previous.executed, &mut executed_wire);
-                if !same_archived_parent(&executed_wire, archived, &parent_wire, size) {
+                if !same_archived_parent(
+                    &executed_wire,
+                    archived,
+                    &parent_wire,
+                    size,
+                    &bank,
+                    previous.preimage,
+                ) {
                     return 19;
                 }
             }
@@ -665,8 +856,8 @@ fn execute(
     let mut schedule_size: usize = 0;
     let mut writes = executed.writes;
     if scheduled {
-        // Reuse proposal storage only after its transaction and event commitments are complete.
-        schedule_size = original(Part::Schedule, cached, &bank, &mut proposal);
+        // The parent carrier is free once all local block outputs have been encoded.
+        schedule_size = original(Part::Schedule, cached, &bank, &mut parent_wire);
         if schedule_size == 0 {
             return 12;
         }
@@ -675,7 +866,7 @@ fn execute(
             network,
             &parameters,
             parameters_size,
-            &proposal,
+            &parent_wire,
             schedule_size,
             &mut next_schedule,
             &mut before,
@@ -688,7 +879,14 @@ fn execute(
         writes += 1;
     }
     let mut root = [0u8; 32];
-    if export {
+    let mut result_hash = [0u8; 32];
+    let mut result_size: usize = 0;
+    let mut witness_roots = witness_smt::Roots {
+        parent: [0u8; 32],
+        post: [0u8; 32],
+        writes: [0u8; 32],
+    };
+    if export || phase == Phase::Block {
         let encoded = materialize(
             &world,
             world_size,
@@ -707,7 +905,83 @@ fn execute(
                 return 19;
             }
         };
-        let published = if phase == Phase::Block {
+        if phase == Phase::Block {
+            let scope = match witness_records::open(
+                &successor,
+                size,
+                root,
+                &parameters,
+                parameters_size,
+                network,
+                height,
+                identity.creation_time_ms,
+            ) {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            let journal = match capture {
+                Some(v) => v,
+                None => {
+                    return 18;
+                }
+            };
+            let mut d7 = [0u8; 1024];
+            let finished = execution_journal::finish(journal, &mut d7);
+            let length = match finished {
+                Some(v) => v,
+                None => {
+                    return 18;
+                }
+            };
+            let mut lane = [0u8; 512];
+            let mut siblings = [0u8; 8192];
+            let closed = ordinary_witness::complete(scope, &d7, length, &mut lane, &mut siblings);
+            let cut = match closed {
+                Some(v) => v,
+                None => {
+                    return 18;
+                }
+            };
+            witness_roots = cut.roots;
+            let written = ordinary_result_commitment::write(
+                &proposal,
+                used,
+                network,
+                height,
+                &successor,
+                size,
+                asset_rows::baseline_schema(),
+                parent_root,
+                root,
+                &next_schedule,
+                schedule_size,
+                witness_roots,
+                &lane,
+                cut.lane_size,
+                &siblings,
+                event_root,
+                events,
+                input_root,
+                output_root,
+                executed.transactions as u64,
+                &executed_wire,
+                wire_size,
+                &mut bank,
+                &mut parent_wire,
+                &mut result_hash,
+            );
+            result_size = match written {
+                Some(n) => n,
+                None => {
+                    return 18;
+                }
+            };
+        }
+        let published = if !export {
+            true
+        } else if phase == Phase::Block {
             let saved = execution_state::publish(
                 height,
                 network,
@@ -730,6 +1004,12 @@ fn execute(
                 extent,
                 &executed_wire,
                 wire_size,
+                &amx,
+                amx_size,
+                asset_inc,
+                fee_inc,
+                &parent_wire,
+                result_size,
                 &mut bank,
                 &mut proposal,
             );
@@ -809,6 +1089,20 @@ fn execute(
         print_str(" ");
         print_uint(wire_size as u64);
         print_digest(wire_hash);
+        print_str("witness-parent ");
+        print_uint(height);
+        print_digest(witness_roots.parent);
+        print_str("witness-post ");
+        print_uint(height);
+        print_digest(witness_roots.post);
+        print_str("witness-writes ");
+        print_uint(height);
+        print_digest(witness_roots.writes);
+        print_str("consensus-result ");
+        print_uint(height);
+        print_str(" ");
+        print_uint(result_size as u64);
+        print_digest(result_hash);
     }
     0
 }
@@ -869,6 +1163,7 @@ pub fn run(height: u64, phase: Phase) -> u8 {
         &mut scratch_bytes(33554432),
         &mut scratch_bytes(1048576),
         &mut scratch_bytes(33554432),
+        &mut scratch_bytes(1048576),
         &mut scratch_bytes(33554432),
         &mut scratch_bytes(16777216),
         &mut scratch_bytes(16777216),
@@ -894,4 +1189,12 @@ pub fn verified_result(owner: &VerifiedExecution) -> [u8; 32] {
 
 pub fn verified_body(owner: &VerifiedExecution) -> [u8; 32] {
     owner.body
+}
+
+pub fn initial_prepare_seat(owner: &VerifiedExecution, seat: u32) -> bool {
+    false
+}
+
+pub fn permits_first_prepare(owner: &VerifiedExecution, seat: u32) -> bool {
+    false
 }

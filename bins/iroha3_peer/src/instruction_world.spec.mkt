@@ -27,3 +27,9 @@ pub fn verified_context(owner: &VerifiedExecution) -> sumeragi::Context;
 pub fn verified_block(owner: &VerifiedExecution) -> [u8; 32];
 pub fn verified_result(owner: &VerifiedExecution) -> [u8; 32];
 pub fn verified_body(owner: &VerifiedExecution) -> [u8; 32];
+
+/// Live initial Prepare authorization is unavailable until the worker owns the
+/// current authenticated proposal, elected seat and freshness facts at signing.
+pub fn initial_prepare_seat(owner: &VerifiedExecution, seat: u32) -> bool;
+pub fn permits_first_prepare(owner: &VerifiedExecution, seat: u32) -> bool
+    uses io;

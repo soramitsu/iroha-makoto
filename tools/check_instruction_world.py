@@ -44,7 +44,7 @@ def run(peer, inputs, case, output=None, mode="execute-instructions", parent_sta
 
 
 def verify_output(result, case, stage="instruction-world", events=False, membership=None, execution=None,
-                  transcripts=None):
+                  transcripts=None, preimage_size=None):
     if result.returncode:
         raise AssertionError(f"{case['case']}: Makoto exited {result.returncode}\n{result.stdout}{result.stderr}")
     root = bytes.fromhex(case["closing_root"])
@@ -69,6 +69,13 @@ def verify_output(result, case, stage="instruction-world", events=False, members
         size = execution["executed_wire_len"]
         digest = bytes.fromhex(execution["executed_wire_hash"])
         expected.append(" ".join(["executed-wire", str(case["height"]), str(size), *map(str, digest)]))
+        for label, key in (("parent", "parent_state_root"), ("post", "post_state_root"),
+                           ("writes", "ordinary_writes_root")):
+            digest = bytes.fromhex(execution[key])
+            expected.append(" ".join([f"witness-{label}", str(case["height"]), *map(str, digest)]))
+    if preimage_size is not None:
+        digest = bytes.fromhex(case["result"])
+        expected.append(" ".join(["consensus-result", str(case["height"]), str(preimage_size), *map(str, digest)]))
     if result.stdout.splitlines() != expected:
         raise AssertionError(f"{case['case']}: expected {expected!r}, got {result.stdout!r}")
 
