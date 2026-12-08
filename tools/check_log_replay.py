@@ -19,7 +19,7 @@ def compile_reference(core, output):
     fingerprint = fingerprints / core.stem[3:] / "lib-iroha_core.json"
     command = ["rustc", "--edition=2024", "-L", f"dependency={deps}", "--extern", f"iroha_core={core}"]
     for _, name, _, digest in json.loads(fingerprint.read_text())["deps"]:
-        if name in {"iroha_data_model", "iroha_crypto", "iroha_model_base", "norito"}:
+        if name in {"iroha_data_model", "iroha_crypto", "iroha_model_base", "mv", "norito"}:
             stamp = digest.to_bytes(8, "little").hex()
             record = next(r for r in fingerprints.glob(f"*/lib-{name}") if r.read_text().strip() == stamp)
             command += ["--extern", f"{name}={deps}/lib{record.parent.name}.rlib"]
