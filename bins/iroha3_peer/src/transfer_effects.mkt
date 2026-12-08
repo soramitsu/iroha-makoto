@@ -650,12 +650,10 @@ fn transaction(
     let mut staged: Holdings = state;
     let mut total: Quantity = supply;
     let mut outcome = 1u8;
-    let input: Batch = batch;
     let mut gas = 0u64;
     let mut kind = 0u8;
     let mut registrations = registry;
     let mut rejected_instruction = 0u32;
-    let mut has_log = false;
     while batch.remaining > 0
         decreases batch.remaining
     {
@@ -667,13 +665,10 @@ fn transaction(
             }
         };
         let mut tag = 5u8;
+        let mut price = 0u64;
         match asset_amount_isi::decode(&data, wrapped) {
             Some(leg) => {
-                let cost = asset_amount_isi::gas(leg);
-                if cost > u64::MAX - gas {
-                    return None;
-                }
-                gas += cost;
+                price = asset_amount_isi::gas(leg);
                 tag = match leg.kind {
                     Kind::Transfer => 1u8,
                     Kind::Mint => 2u8,
@@ -717,11 +712,7 @@ fn transaction(
                 match account_registration::decode(&data, wrapped) {
                     Some(op) => {
                         tag = 6;
-                        let cost = account_registration::gas();
-                        if cost > u64::MAX - gas {
-                            return None;
-                        }
-                        gas += cost;
+                        price = account_registration::gas();
                         if outcome == 1 {
                             let account_outcome = account_changes::register(&mut registrations, op);
                             outcome = match account_outcome {
@@ -738,11 +729,7 @@ fn transaction(
                     None => match account_metadata::decode(&data, wrapped) {
                         Some(change) => {
                             tag = 7;
-                            let price = account_metadata::gas(change);
-                            if price == 0 || price > u64::MAX - gas {
-                                return None;
-                            }
-                            gas += price;
+                            price = account_metadata::gas(change);
                             if outcome == 1 {
                                 let applied = account_changes::set_value(
                                     &mut registrations,
@@ -764,10 +751,7 @@ fn transaction(
                         None => match grant_history::direct_instruction(&data, wrapped) {
                             Some(change) => {
                                 tag = 8;
-                                if gas > u64::MAX - 96 {
-                                    return None;
-                                }
-                                gas += 96;
+                                price = 96;
                                 if outcome == 1 {
                                     let applied = account_changes::change_permission(
                                         &mut registrations,
@@ -788,32 +772,29 @@ fn transaction(
                                 }
                             }
                             None => {
-                                let id = b"\x09iroha.log";
-                                let name = b"iroha_data_model::isi::transparent::Log";
-                                if transfer_input::typed_box(&data, wrapped, &id, &name) == None {
-                                    return None;
-                                }
-                                has_log = true;
+                                price = match asset_amount_isi::ordinary_log_gas(&data, wrapped) {
+                                    Some(v) => v,
+                                    None => {
+                                        return None;
+                                    }
+                                };
                             }
                         },
                     },
                 }
             }
         }
+        gas = match ordinary_results::add_gas(gas, price) {
+            Some(n) => n,
+            None => {
+                return None;
+            }
+        };
         if kind == 0 {
             kind = tag;
         } else if kind != tag {
             kind = 4;
         }
-    }
-    // The same typed meter prices the certified fee receipt and admits only ordinary logs.
-    if has_log {
-        gas = match asset_amount_isi::batch_gas(&data, input) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
     }
     if outcome == 1 {
         state = staged;

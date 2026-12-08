@@ -15,7 +15,7 @@ from tamper_replay import Block, compact, reframe
 
 
 def check(peer, fixtures, work, supply, shared=False, grants=False, batches=False, mixed=False,
-          permissions=False, former_permissions=None, delegation=False):
+          permissions=False, former_permissions=None, delegation=False, ordered=False):
     names = (("mint-receiver", "burn-payer", "close-payer", "reopen-payer", "reject-burn")
              if supply else ("transfer", "reject-and-transfer", "fee-only"))
     if shared:
@@ -30,10 +30,12 @@ def check(peer, fixtures, work, supply, shared=False, grants=False, batches=Fals
         names = ("grant", "duplicate", "revoke", "missing", "rollback-grant", "foreign-grant", "foreign-revoke")
     if delegation:
         names = ("grant-and-use", "revoke-and-deny", "reciprocal-grants", "partial-revoke")
+    if ordered:
+        names = ("mixed-grant-use", "mixed-revoke-rollback", "mixed-transfer-rollback")
     account_only = permissions or delegation
     genesis, checkpoint = work / "genesis", work / "checkpoint.json"
     first, _ = bootstrap(fixtures / names[0], genesis, checkpoint)
-    if account_only:
+    if account_only or ordered:
         for name in DERIVED:
             (genesis / name).unlink(missing_ok=True)
     archive = work / "committed"
@@ -55,7 +57,7 @@ def check(peer, fixtures, work, supply, shared=False, grants=False, batches=Fals
         shutil.copyfile(case / "fresh-proposal/payload.nrt", app / "block.nrt")
         shutil.copyfile(case / "fresh-proposal/message.nrt", app / "proposal-message.nrt")
 
-        if height == 2 and not shared and not account_only:
+        if height == 2 and not shared and not account_only and not ordered:
             for fee, business in (("fee-definition.bare", "definition.bare"),
                                   ("fee-asset-incarnation.bare", "asset-incarnation.bare")):
                 fee_file = genesis / fee
@@ -80,11 +82,11 @@ def check(peer, fixtures, work, supply, shared=False, grants=False, batches=Fals
             parent.write_bytes(reframe(parent.read_bytes(), compact(*parts)))
             require_refusal(run("draft-round", *anchor, corrupted, app, draft), "substituted retained fee incarnation")
             assert not list(draft.iterdir())
-            if grants or account_only:
+            if grants or account_only or ordered:
                 original = next(archive.glob("*.state"))
                 parts = list(bank_fields(original))
                 book = bytearray(parts[3])
-                marker = (b"CanModifyAccountMetadata" if account_only else
+                marker = (b"CanModifyAccountMetadata" if account_only or ordered else
                           b"CanMintAsset" if b"CanMintAsset" in book else b"CanReadCertifiedOriginals")
                 at = book.index(marker)
                 book[at] ^= 1
@@ -137,9 +139,10 @@ if __name__ == "__main__":
     parser.add_argument("--permissions", action="store_true", help="Compare sparse direct permission changes")
     parser.add_argument("--former-permissions", type=Path, help="Compare certificates from before the Rust sparse-row fix")
     parser.add_argument("--delegation", action="store_true", help="Compare permission use by two independently signing accounts")
+    parser.add_argument("--ordered", action="store_true", help="Compare transfers, permissions, metadata and logs in a single transaction")
     args = parser.parse_args()
     if args.former_permissions and not args.permissions:
         parser.error("--former-permissions requires --permissions")
     with tempfile.TemporaryDirectory(prefix="separate-assets-") as tmp:
         check(args.peer.resolve(), args.fixtures.resolve(), Path(tmp), args.supply, args.shared, args.grants,
-              args.batches, args.mixed, args.permissions, args.former_permissions, args.delegation)
+              args.batches, args.mixed, args.permissions, args.former_permissions, args.delegation, args.ordered)
