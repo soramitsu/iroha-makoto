@@ -130,7 +130,7 @@ fn incarnation(cached: Option<execution_state::Inputs>, bank: &[u8], fee: bool) 
     if hash[31] & 1 == 1 { Some(hash) } else { None }
 }
 
-fn header(proposal: &[u8], size: usize, network: [u8; 32]) -> Option<block_header::Identity> {
+pub fn header(proposal: &[u8], size: usize, network: [u8; 32]) -> Option<block_header::Identity> {
     let mut prefix = [0u8; 41];
     if size < prefix.len() || size > proposal.len() {
         return None;
@@ -229,7 +229,7 @@ fn same_bytes(left: &[u8], x: payload::Span, right: &[u8], y: payload::Span) -> 
     true
 }
 
-fn same_archived_parent(
+pub fn same_archived_parent(
     local: &[u8],
     used: usize,
     parent: &[u8],
@@ -450,6 +450,12 @@ fn membership_parent(
     }
 }
 
+enum Purpose {
+    Report,
+    Authorize,
+    Finalize,
+}
+
 fn execute(
     height: u64,
     network: [u8; 32],
@@ -460,6 +466,9 @@ fn execute(
     resuming: bool,
     membership_pin: [u8; 32],
     round: Option<checkpoint::Root>,
+    purpose: Purpose,
+    owner: &mut Option<VerifiedRound>,
+    message: &mut [u8],
     arena: &mut [u8],
     hashes: &mut [u8],
     bank: &mut [u8],
@@ -572,7 +581,7 @@ fn execute(
             }
             let ss = original(Part::Schedule, cached, &bank, &mut next_schedule);
             let name = b"proposal-message.nrt";
-            let ms = input(&name, &mut parent_wire);
+            let ms = input(&name, &mut message);
             if ss == 0 || ms == 0 {
                 return 12;
             }
@@ -585,7 +594,7 @@ fn execute(
                 ss,
                 &parameters,
                 parameters_size,
-                &parent_wire,
+                &message,
                 ms,
                 &proposal,
                 used,
@@ -772,8 +781,29 @@ fn execute(
         };
         match held {
             Some(v) => {
-                if identity.creation_time_ms < previous_ms
-                    || identity.creation_time_ms - previous_ms < v.authority.block_time_ms {
+                if !application_h2::verify(
+                    &proposal,
+                    used,
+                    &parent_wire,
+                    size,
+                    &world,
+                    world_size,
+                    parent_root,
+                    &amx,
+                    amx_size,
+                    amx_hash,
+                    &keys,
+                    keys_size,
+                    &parameters,
+                    parameters_size,
+                ) {
+                    return 19;
+                }
+                if !round_time::parent_elapsed(
+                    previous_ms,
+                    identity.creation_time_ms,
+                    v.authority.block_time_ms,
+                ) {
                     return 19;
                 }
             }
@@ -1029,10 +1059,10 @@ fn execute(
                 }
             };
         }
-        let published = if !export {
+        let published = if !export && purpose != Purpose::Finalize {
             true
         } else if phase == Phase::Block {
-            let saved = execution_state::publish(
+            let state = execution_state::encode(
                 height,
                 network,
                 root,
@@ -1063,7 +1093,61 @@ fn execute(
                 &mut bank,
                 &mut proposal,
             );
-            saved
+            let state_size = match state {
+                Some(v) => v,
+                None => {
+                    return 12;
+                }
+            };
+            if purpose == Purpose::Finalize {
+                let opened = match held {
+                    Some(v) => v,
+                    None => {
+                        return 19;
+                    }
+                };
+                let mut cert = [0u8; 512];
+                let loaded = evidence_io::file_arg(5, 0, &mut cert);
+                let qc_size = match loaded {
+                    Some(v) => v,
+                    None => {
+                        return 12;
+                    }
+                };
+                let assembled = round_seal::write(
+                    &opened,
+                    &message,
+                    &executed_wire,
+                    wire_size,
+                    &parent_wire,
+                    result_size,
+                    &cert,
+                    qc_size,
+                    result_hash,
+                    &mut proposal,
+                    &mut successor,
+                );
+                let certified_size = match assembled {
+                    Some(v) => v,
+                    None => {
+                        return 19;
+                    }
+                };
+                let saved = round_store::publish(
+                    6,
+                    height,
+                    result_hash,
+                    &bank,
+                    state_size,
+                    &successor,
+                    certified_size,
+                );
+                saved
+            } else {
+                let name = b"ordinary-state.nrt";
+                let saved = evidence_io::publish_named(7, &name, &bank, state_size);
+                saved
+            }
         } else if scheduled {
             let name = b"scheduled-world.nrt";
             let saved = evidence_io::publish_named(7, &name, &successor, size);
@@ -1091,6 +1175,28 @@ fn execute(
                 return 19;
             }
         };
+    }
+    if purpose == Purpose::Authorize {
+        let authorized = match held {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let body = raw_digest(&proposal, used);
+        let execution = VerifiedExecution {
+            context: authorized.core.context,
+            block: authorized.core.block_hash,
+            result_digest: result_hash,
+            body: body,
+            set_a: authorized.authority.set_a,
+            leader: authorized.core.proposer,
+            proposal_signature: authorized.signature,
+            creation_time_ms: identity.creation_time_ms,
+            drift_ms: authorized.authority.drift_ms,
+        };
+        owner = Some(VerifiedRound { execution: execution, roster: authorized.authority.admitted });
+        return 0;
     }
     let mut i: usize = 0;
     while i < executed.transactions
@@ -1208,7 +1314,20 @@ pub fn run(height: u64, phase: Phase) -> u8 {
             return 64;
         }
     };
-    dispatch(height, network, parent_root, parent_hash, path_size > 0, phase, extra > 0, pin, None)
+    let mut owner: Option<VerifiedRound> = None;
+    dispatch(
+        height,
+        network,
+        parent_root,
+        parent_hash,
+        path_size > 0,
+        phase,
+        extra > 0,
+        pin,
+        None,
+        Purpose::Report,
+        &mut owner,
+    )
 }
 
 pub fn run_round() -> u8 {
@@ -1217,6 +1336,30 @@ pub fn run_round() -> u8 {
     if extra != -2 {
         return 64;
     }
+    let mut owner: Option<VerifiedRound> = None;
+    open_round(Purpose::Report, &mut owner)
+}
+
+pub fn finalize_round() -> u8 {
+    let mut path = [0u8; 1024];
+    let qc_path = os_arg(5, &mut path);
+    let output = os_arg(6, &mut path);
+    let extra = os_arg(7, &mut path);
+    if qc_path <= 0 || output <= 0 || extra != -2 {
+        return 64;
+    }
+    let mut owner: Option<VerifiedRound> = None;
+    open_round(Purpose::Finalize, &mut owner)
+}
+
+pub fn verify_round(owner: &mut Option<VerifiedRound>) -> u8 {
+    owner = None;
+    open_round(Purpose::Authorize, &mut owner)
+}
+
+fn open_round(purpose: Purpose, owner: &mut Option<VerifiedRound>) -> u8
+    uses io
+{
     let world = match evidence_io::hash_arg(4) {
         Some(v) => v,
         None => {
@@ -1250,6 +1393,8 @@ pub fn run_round() -> u8 {
         false,
         [0u8; 32],
         Some(anchor),
+        purpose,
+        &mut owner,
     )
 }
 
@@ -1263,6 +1408,8 @@ fn dispatch(
     resuming: bool,
     pin: [u8; 32],
     round: Option<checkpoint::Root>,
+    purpose: Purpose,
+    owner: &mut Option<VerifiedRound>,
 ) -> u8
     uses io
 {
@@ -1276,6 +1423,9 @@ fn dispatch(
         resuming,
         pin,
         round,
+        purpose,
+        &mut owner,
+        &mut scratch_bytes(16777216),
         &mut scratch_bytes(16777216),
         &mut scratch_bytes(131072),
         &mut scratch_bytes(58720256),
@@ -1310,8 +1460,46 @@ pub fn verified_body(owner: &VerifiedExecution) -> [u8; 32] {
     owner.body
 }
 
+fn raw_digest(data: &[u8], used: usize) -> [u8; 32]
+    requires used <= data.len()
+{
+    let mut state = sha2::new();
+    let mut chunk = [0u8; 64];
+    let mut at: usize = 0;
+    while used - at >= 64
+        invariant at <= used
+        decreases used - at
+    {
+        let mut i: usize = 0;
+        while i < 64
+            decreases 64 - i
+        {
+            chunk[i] = data[at + i];
+            i += 1;
+        }
+        sha2::update(&mut state, &chunk);
+        at += 64;
+    }
+    while at < used
+        decreases used - at
+    {
+        let byte = [data[at]];
+        sha2::update(&mut state, &byte);
+        at += 1;
+    }
+    sha2::finalize(&state)
+}
+
+pub fn local_proposal(owner: &VerifiedExecution, seat: u32) -> Option<[u8; 96]> {
+    if seat == owner.leader { Some(owner.proposal_signature) } else { None }
+}
+
+pub fn prepare_fresh_at(owner: &VerifiedExecution, observed_ms: u64) -> bool {
+    round_time::fresh(owner.creation_time_ms, observed_ms, owner.drift_ms)
+}
+
 pub fn initial_prepare_seat(owner: &VerifiedExecution, seat: u32) -> bool {
-    false
+    seat < 31 && (owner.set_a & (1u32 << seat)) != 0
 }
 
 pub fn permits_first_prepare(owner: &VerifiedExecution, seat: u32) -> bool {

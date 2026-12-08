@@ -1,0 +1,16 @@
+/// Attach the independently verified CommitQC, signed availability and local
+/// result preimage to the complete executed block. All spans refer to the
+/// same original message that the caller authenticated before executing.
+pub fn write(
+    opened: &round_proposal::Opening,
+    message: &[u8],
+    executed: &[u8],
+    executed_size: usize,
+    preimage: &[u8],
+    preimage_size: usize,
+    qc: &[u8],
+    qc_size: usize,
+    local_result: [u8; 32],
+    availability: &mut [u8],
+    wire: &mut [u8],
+) -> Option<usize>;

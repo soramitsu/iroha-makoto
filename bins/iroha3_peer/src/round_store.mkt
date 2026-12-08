@@ -1,0 +1,139 @@
+use hex::LetterCase;
+
+fn state_name(execution: [u8; 32]) -> [u8; 70] {
+    let mut name = [0u8; 70];
+    let mut encoded = [0u8; 64];
+    let ok = hex::encode(&execution, &mut encoded, LetterCase::Lower);
+    let mut i: usize = 0;
+    while i < 64
+        decreases 64 - i
+    {
+        name[i] = encoded[i];
+        i += 1;
+    }
+    let suffix = b".state";
+    i = 0;
+    while i < suffix.len()
+        decreases suffix.len() - i
+    {
+        name[64 + i] = suffix[i];
+        i += 1;
+    }
+    name
+}
+
+pub fn read_state(dir_arg: usize, execution: [u8; 32], out: &mut [u8]) -> Option<usize> {
+    let name = state_name(execution);
+    let read = evidence_io::read_named(dir_arg, 0, &name, &mut out);
+    read
+}
+
+fn matches(fd: i64, expected: &[u8], length: usize) -> bool
+    uses io
+{
+    if length > expected.len() {
+        return false;
+    }
+    let mut bytes = [0u8; 4096];
+    let mut at: usize = 0;
+    while at < length
+        invariant at <= length
+        decreases length - at
+    {
+        let remaining = length - at;
+        let want = if remaining < bytes.len() { remaining } else { bytes.len() };
+        let n = os_read(fd, &mut bytes, 0, want);
+        if n <= 0 || n as usize > want {
+            return false;
+        }
+        let mut i: usize = 0;
+        while i < n as usize
+            decreases n as usize - i
+        {
+            if expected[at + i] != bytes[i] {
+                return false;
+            }
+            i += 1;
+        }
+        at += n as usize;
+    }
+    let eof = os_read(fd, &mut bytes, 0, 1);
+    eof == 0
+}
+
+fn immutable(
+    dir_arg: usize,
+    directory: i64,
+    path: &[u8],
+    n: usize,
+    data: &[u8],
+    size: usize,
+) -> bool
+    uses io
+{
+    if size == 0 || size > data.len() {
+        return false;
+    }
+    let fd = os_open(&path, n, 0);
+    if fd >= 0 {
+        let same = matches(fd, &data, size);
+        let synced = same && os_sync(fd) == 0;
+        let closed = os_close(fd);
+        // A prior writer may have been interrupted immediately after linking.
+        return synced && closed == 0 && os_sync(directory) == 0;
+    }
+    let published = evidence_io::publish_evidence(dir_arg, directory, &path, n, &data, size);
+    published
+}
+
+pub fn publish(
+    dir_arg: usize,
+    height: u64,
+    execution: [u8; 32],
+    state: &[u8],
+    state_len: usize,
+    wire: &[u8],
+    wire_len: usize,
+) -> bool {
+    let mut path = [0u8; 1024];
+    let n = os_arg(dir_arg, &mut path);
+    if height == 0 || n <= 0 {
+        return false;
+    }
+    let directory = os_open(&path, n as usize, 2);
+    if directory < 0 {
+        return false;
+    }
+    let lock_name = b".evidence.lock";
+    let lock_path = evidence_io::named_input(dir_arg, 0, &lock_name, &mut path);
+    let lock = match lock_path {
+        Some(v) => os_open(&path, v, 3),
+        None => -1,
+    };
+    let mut published = false;
+    if lock >= 0 {
+        let suffix = state_name(execution);
+        let dst = evidence_io::named_input(dir_arg, 0, &suffix, &mut path);
+        let state_saved = match dst {
+            Some(v) => {
+                let saved = immutable(dir_arg, directory, &path, v, &state, state_len);
+                saved
+            }
+            None => false,
+        };
+        if state_saved {
+            let wire_suffix = b".wire";
+            let marker = evidence_io::named_input(dir_arg, height, &wire_suffix, &mut path);
+            match marker {
+                Some(v) => {
+                    published = immutable(dir_arg, directory, &path, v, &wire, wire_len);
+                }
+                None => {}
+            }
+        }
+        let closed = os_close(lock);
+        published = published && closed == 0;
+    }
+    let closed = os_close(directory);
+    published && closed == 0
+}

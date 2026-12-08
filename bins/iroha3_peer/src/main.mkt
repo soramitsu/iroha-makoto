@@ -24,8 +24,15 @@ mod ledger_writes;
 mod instruction_world;
 mod commit_custody;
 mod genesis_route;
+mod application_h2;
 mod ordinary_witness;
 mod round_proposal;
+mod round_signer;
+mod round_votes;
+mod round_store;
+mod next_round;
+mod round_seal;
+mod round_time;
 mod execution_journal;
 mod execution_state;
 mod membership_bank;
@@ -2742,6 +2749,34 @@ fn main() -> u8
     let n = os_arg(1, &mut mode);
     let execute = b"execute-instructions";
     let window = b"execute-scheduled";
+    let finalize = b"finalize-round";
+    if n == finalize.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: finalize.len() }, &finalize) {
+        let status = instruction_world::finalize_round();
+        return status;
+    }
+    let form = b"form-round";
+    if n == form.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: form.len() }, &form) {
+        let status = round_votes::form();
+        return status;
+    }
+    let recover = b"resume-round";
+    if n == recover.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: recover.len() }, &recover) {
+        let status = round_signer::resume();
+        return status;
+    }
+    let next_round_mode = b"open-next-round";
+    if n == next_round_mode.len() as i64
+        && operator_json::same(
+            &mode,
+            Span { start: 0, end: next_round_mode.len() },
+            &next_round_mode,
+        ) {
+        let status = next_round::command();
+        return status;
+    }
     let opening_round = b"execute-round";
     if n == opening_round.len() as i64
         && operator_json::same(&mode, Span { start: 0, end: opening_round.len() }, &opening_round) {
@@ -2963,7 +2998,7 @@ fn main() -> u8
     if (!derive && !sync && !follow && !replay_only && !effects && !fetch && !collect && !lookup)
         || surplus != -2 {
         print_str(
-            "usage: iroha3_peer execute-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT | execute-block INPUT_DIR NETWORK_ID PARENT_WORLD_ROOT PARENT_IROHA_HASH HEIGHT [OUTPUT_DIR [PARENT_STATE PARENT_MEMBERSHIP]] | execute-instructions|execute-scheduled INPUT_DIR NETWORK_ID PARENT_WORLD_ROOT PARENT_IROHA_HASH HEIGHT [OUTPUT_DIR] | checkpoint-wire CHECKPOINT EVIDENCE_DIR HEIGHT OUTPUT_DIR [CHAIN_LABEL] | follow-wire CHECKPOINT EVIDENCE_DIR TORII_ORIGIN READER_SEED TARGET | replay-wire CHECKPOINT EVIDENCE_DIR HEIGHT | contract-identity CHECKPOINT EVIDENCE_DIR HEIGHT | contract-boolean CHECKPOINT EVIDENCE_DIR HEIGHT | contract-chain-id CHECKPOINT EVIDENCE_DIR HEIGHT | contract-authority CHECKPOINT EVIDENCE_DIR HEIGHT | contract-context CHECKPOINT EVIDENCE_DIR HEIGHT | proof-receipt CHECKPOINT EVIDENCE_DIR VESTA_PARAMS [HEIGHT] | verify-confidential RELATION PROOF_BACKEND ENVELOPE KEY_BACKEND COMPILED_KEY EXPECTED_COLUMN VESTA_PARAMS | peer-profile OBSERVER_TOML SIGNED_GENESIS GENESIS_SHA256 REMOTE_BLS_KEY_HEX POLICY_JSON OUTPUT_DIR | genesis-anchor SIGNED_GENESIS GENESIS_SHA256 GENESIS_RESULT OUTPUT_DIR CHAIN_LABEL GENESIS_ED25519_KEY_HEX [CHAIN_DISCRIMINANT] | genesis-roster CHECKPOINT SIGNED_GENESIS GENESIS_SHA256 [GENESIS_ED25519_KEY_HEX] | checkpoint-at CHECKPOINT HISTORY HEIGHT OUTPUT_DIR [CHAIN_LABEL] | keyed-directory SCHEMA_PIN_FILE BUNDLE OUTPUT_DIR | replay CHECKPOINT HISTORY | follow-evidence CHECKPOINT HISTORY HEIGHT_OR_FOREVER PROFILE PRIVATE_KEY TORII_ORIGIN EVIDENCE_DIR READER_SEED FROM [OPENING.json|- [PROFILE TORII_ORIGIN]...] | fetch-evidence CHECKPOINT HISTORY HEIGHT EVIDENCE_DIR TORII_ORIGIN READER_SEED [OPENING.json] | lookup-state CHECKPOINT HISTORY HEIGHT EVIDENCE_DIR TORII_ORIGIN READER_SEED SELECTION DIRECTORY TABLE KEY_FILE [TABLE KEY_FILE]... | transfer-effects CHECKPOINT HISTORY THROUGH OPENING.json EVIDENCE_DIR | sync CHECKPOINT HISTORY HEIGHT PROFILE PRIVATE_KEY [TORII_ORIGIN] | follow CHECKPOINT HISTORY HEIGHT_OR_FOREVER PROFILE PRIVATE_KEY [TORII_ORIGIN [PROFILE TORII_ORIGIN]...]",
+            "usage: iroha3_peer finalize-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMIT_QC OUTPUT_DIR | form-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT prepare|commit OUTPUT_DIR VOTE_FILE... | resume-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR | execute-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT | execute-block INPUT_DIR NETWORK_ID PARENT_WORLD_ROOT PARENT_IROHA_HASH HEIGHT [OUTPUT_DIR [PARENT_STATE PARENT_MEMBERSHIP]] | execute-instructions|execute-scheduled INPUT_DIR NETWORK_ID PARENT_WORLD_ROOT PARENT_IROHA_HASH HEIGHT [OUTPUT_DIR] | checkpoint-wire CHECKPOINT EVIDENCE_DIR HEIGHT OUTPUT_DIR [CHAIN_LABEL] | follow-wire CHECKPOINT EVIDENCE_DIR TORII_ORIGIN READER_SEED TARGET | replay-wire CHECKPOINT EVIDENCE_DIR HEIGHT | contract-identity CHECKPOINT EVIDENCE_DIR HEIGHT | contract-boolean CHECKPOINT EVIDENCE_DIR HEIGHT | contract-chain-id CHECKPOINT EVIDENCE_DIR HEIGHT | contract-authority CHECKPOINT EVIDENCE_DIR HEIGHT | contract-context CHECKPOINT EVIDENCE_DIR HEIGHT | proof-receipt CHECKPOINT EVIDENCE_DIR VESTA_PARAMS [HEIGHT] | verify-confidential RELATION PROOF_BACKEND ENVELOPE KEY_BACKEND COMPILED_KEY EXPECTED_COLUMN VESTA_PARAMS | peer-profile OBSERVER_TOML SIGNED_GENESIS GENESIS_SHA256 REMOTE_BLS_KEY_HEX POLICY_JSON OUTPUT_DIR | genesis-anchor SIGNED_GENESIS GENESIS_SHA256 GENESIS_RESULT OUTPUT_DIR CHAIN_LABEL GENESIS_ED25519_KEY_HEX [CHAIN_DISCRIMINANT] | genesis-roster CHECKPOINT SIGNED_GENESIS GENESIS_SHA256 [GENESIS_ED25519_KEY_HEX] | checkpoint-at CHECKPOINT HISTORY HEIGHT OUTPUT_DIR [CHAIN_LABEL] | keyed-directory SCHEMA_PIN_FILE BUNDLE OUTPUT_DIR | open-next-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT | replay CHECKPOINT HISTORY | follow-evidence CHECKPOINT HISTORY HEIGHT_OR_FOREVER PROFILE PRIVATE_KEY TORII_ORIGIN EVIDENCE_DIR READER_SEED FROM [OPENING.json|- [PROFILE TORII_ORIGIN]...] | fetch-evidence CHECKPOINT HISTORY HEIGHT EVIDENCE_DIR TORII_ORIGIN READER_SEED [OPENING.json] | lookup-state CHECKPOINT HISTORY HEIGHT EVIDENCE_DIR TORII_ORIGIN READER_SEED SELECTION DIRECTORY TABLE KEY_FILE [TABLE KEY_FILE]... | transfer-effects CHECKPOINT HISTORY THROUGH OPENING.json EVIDENCE_DIR | sync CHECKPOINT HISTORY HEIGHT PROFILE PRIVATE_KEY [TORII_ORIGIN] | follow CHECKPOINT HISTORY HEIGHT_OR_FOREVER PROFILE PRIVATE_KEY [TORII_ORIGIN [PROFILE TORII_ORIGIN]...]",
         );
         println();
         return 64;

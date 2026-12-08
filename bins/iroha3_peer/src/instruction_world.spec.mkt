@@ -12,6 +12,10 @@ pub enum Phase {
 pub fn run(height: u64, phase: Phase) -> u8
     uses io;
 
+/// Re-execute the proposal and publish its State and certified Kura wire once the exact CommitQC verifies.
+pub fn finalize_round() -> u8
+    uses io;
+
 /// Authenticate an original signed round message and execute its available proposal at height two.
 pub fn run_round() -> u8
     uses io;
@@ -25,15 +29,47 @@ pub struct VerifiedExecution {
     block: [u8; 32],
     result_digest: [u8; 32],
     body: [u8; 32],
+    set_a: u32,
+    leader: u32,
+    proposal_signature: [u8; 96],
+    creation_time_ms: u64,
+    drift_ms: u64,
 }
+
+/// A successfully executed round and the authenticated committee that admitted it.
+#[derive(Copy)]
+pub struct VerifiedRound {
+    pub execution: VerifiedExecution,
+    pub roster: qc_wire::AdmittedRoster,
+}
+
+/// Read the same three opening arguments as execute-round. No receipts are printed.
+/// Write the capability only after the signed proposal and exact local result pass.
+pub fn verify_round(owner: &mut Option<VerifiedRound>) -> u8
+    uses io;
 
 pub fn verified_context(owner: &VerifiedExecution) -> sumeragi::Context;
 pub fn verified_block(owner: &VerifiedExecution) -> [u8; 32];
 pub fn verified_result(owner: &VerifiedExecution) -> [u8; 32];
 pub fn verified_body(owner: &VerifiedExecution) -> [u8; 32];
 
-/// Live initial Prepare authorization is unavailable until the worker owns the
-/// current authenticated proposal, elected seat and freshness facts at signing.
+/// Eligibility in the authenticated view-zero stage-zero voting set.
+pub fn local_proposal(owner: &VerifiedExecution, seat: u32) -> Option<[u8; 96]>;
+pub fn prepare_fresh_at(owner: &VerifiedExecution, observed_ms: u64) -> bool;
 pub fn initial_prepare_seat(owner: &VerifiedExecution, seat: u32) -> bool;
 pub fn permits_first_prepare(owner: &VerifiedExecution, seat: u32) -> bool
     uses io;
+
+/// Authenticate the complete streamed application header against its deployment.
+pub fn header(proposal: &[u8], size: usize, network: [u8; 32]) -> Option<block_header::Identity>;
+
+/// Compare the retained execution with the result-bearing committed carrier and
+/// require its exact local commitment preimage.
+pub fn same_archived_parent(
+    local: &[u8],
+    used: usize,
+    parent: &[u8],
+    size: usize,
+    bank: &[u8],
+    preimage: payload::Span,
+) -> bool;

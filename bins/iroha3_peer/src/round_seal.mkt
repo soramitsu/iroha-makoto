@@ -1,0 +1,149 @@
+use payload::Layout;
+use payload::Span;
+
+fn copy(out: &mut [u8], at: usize, data: &[u8], span: Span) -> usize {
+    if span.start > span.end
+        || span.end > data.len()
+        || at > out.len()
+        || span.end - span.start > out.len() - at {
+        return 0;
+    }
+    let size = span.end - span.start;
+    let mut i: usize = 0;
+    while i < size
+        decreases size - i
+    {
+        out[at + i] = data[span.start + i];
+        i += 1;
+    }
+    at + size
+}
+
+fn vector_size(length: usize) -> usize
+    requires length <= 67_108_864
+{
+    let field = 8 + length;
+    payload::length_size(Layout::Compact, field as u64) + field
+}
+
+fn vector(out: &mut [u8], at: usize, bytes: &[u8], size: usize) -> usize {
+    if at == 0 || size > 67_108_864 || size > bytes.len() {
+        return 0;
+    }
+    let prefix = payload::write_length(&mut out, at, Layout::Compact, (8 + size) as u64);
+    let start = match prefix {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    let body = payload::write_word(&mut out, start, 8, size as u64);
+    let data = match body {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    let end = copy(&mut out, data, &bytes, Span { start: 0, end: size });
+    end
+}
+
+pub fn write(
+    opened: &round_proposal::Opening,
+    message: &[u8],
+    executed: &[u8],
+    executed_size: usize,
+    preimage: &[u8],
+    preimage_size: usize,
+    qc: &[u8],
+    qc_size: usize,
+    local_result: [u8; 32],
+    availability: &mut [u8],
+    wire: &mut [u8],
+) -> Option<usize> {
+    if preimage_size == 0
+        || preimage_size > 67_108_864
+        || preimage_size > preimage.len()
+        || qc_size > 512
+        || executed_size > 67_108_864
+        || executed_size > executed.len()
+        || executed_size < 43
+        || executed[executed_size - 2] != 1
+        || executed[executed_size - 1] != 0 {
+        return None;
+    }
+    let cert = match qc_wire::decode_frame(&qc, qc_size) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !qc_wire::verify_commit_admitted(
+        &cert,
+        opened.core.context,
+        &opened.authority.admitted,
+        &opened.core.block_hash,
+        &local_result,
+    ) {
+        return None;
+    }
+    let mut header = [0u8; 1024];
+    let hs = copy(&mut header, 40, &message, opened.original);
+    let header_type = b"iroha_sumeragi::BlockHeader";
+    let header_schema = sha256::schema_hash(&header_type);
+    let sealed = frame::seal_frame(&mut header, &header_schema, Layout::Compact, 8, hs);
+    if hs < 40 || sealed != Some(hs) || opened.table.end < opened.table.start {
+        return None;
+    }
+    let rows = opened.table.end - opened.table.start;
+    let count = payload::write_word(&mut availability, 40, 8, rows as u64);
+    let fs = copy(&mut availability, 48, &message, opened.table);
+    let avail_type = b"iroha_sumeragi::availability::AvailabilityFrame";
+    let avail_schema = sha256::schema_hash(&avail_type);
+    let framed = frame::seal_frame(&mut availability, &avail_schema, Layout::Fixed, 8, fs);
+    if count != Some(48usize) || fs < 48 || fs > 67_108_864 || framed != Some(fs) {
+        return None;
+    }
+    let record = vector_size(hs)
+        + vector_size(qc_size)
+        + vector_size(preimage_size)
+        + vector_size(fs);
+    let option = 1 + payload::length_size(Layout::Compact, record as u64) + record;
+    let prefix = executed_size - 2;
+    let end = prefix + payload::length_size(Layout::Compact, option as u64) + option;
+    if end > wire.len() || end - 41 > 67_108_864 {
+        return None;
+    }
+    let copied = copy(&mut wire, 0, &executed, Span { start: 0, end: prefix });
+    let outer = payload::write_length(&mut wire, copied, Layout::Compact, option as u64);
+    let tag = match outer {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    wire[tag] = 1;
+    let inner = payload::write_length(&mut wire, tag + 1, Layout::Compact, record as u64);
+    let mut at = match inner {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    at = vector(&mut wire, at, &header, hs);
+    at = vector(&mut wire, at, &qc, qc_size);
+    at = vector(&mut wire, at, &preimage, preimage_size);
+    at = vector(&mut wire, at, &availability, fs);
+    if at != end {
+        return None;
+    }
+    let crc = match frame::extend_crc_range(0, &wire, 41, end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let length = payload::write_word(&mut wire, 24, 8, (end - 41) as u64);
+    let checksum = payload::write_word(&mut wire, 32, 8, crc);
+    if length == Some(32usize) && checksum == Some(40usize) { Some(end) } else { None }
+}

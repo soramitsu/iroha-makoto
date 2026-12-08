@@ -1,0 +1,94 @@
+use sumeragi::VoteKind;
+
+pub fn form() -> u8 {
+    let mut arg = [0u8; 1024];
+    let n = os_arg(5, &mut arg);
+    if n <= 0 {
+        return 64;
+    }
+    let word = payload::Span { start: 0, end: n as usize };
+    let prepare = b"prepare";
+    let commit = b"commit";
+    let kind = if operator_json::same(&arg, word, &prepare) {
+        VoteKind::Prepare
+    } else if operator_json::same(&arg, word, &commit) {
+        VoteKind::Commit
+    } else {
+        return 64;
+    };
+    let out = os_arg(6, &mut arg);
+    let first = os_arg(7, &mut arg);
+    let surplus = os_arg(38, &mut arg);
+    if out <= 0 || first <= 0 || surplus != -2 {
+        return 64;
+    }
+    let mut owner: Option<instruction_world::VerifiedRound> = None;
+    let status = instruction_world::verify_round(&mut owner);
+    if status != 0 {
+        return status;
+    }
+    let round = match owner {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let subject = sumeragi::Qc {
+        kind: kind,
+        context: instruction_world::verified_context(&round.execution),
+        view: 0,
+    };
+    let block = instruction_world::verified_block(&round.execution);
+    let execution = instruction_world::verified_result(&round.execution);
+    let mut pool = match qc_wire::start_votes(&round.roster, subject, &block, &execution) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let mut frame = [0u8; 512];
+    let mut i: usize = 7;
+    let mut path = first;
+    while i < 38 && path != -2
+        decreases 38 - i
+    {
+        let loaded = evidence_io::file_arg(i, 0, &mut frame);
+        let size = match loaded {
+            Some(v) => v,
+            None => {
+                return 12;
+            }
+        };
+        match qc_wire::decode_vote_frame(&frame, size) {
+            Some(vote) => {
+                let counted = qc_wire::insert_vote(&mut pool, &vote);
+            }
+            None => {}
+        }
+        i += 1;
+        path = os_arg(i, &mut arg);
+    }
+    let cert = match qc_wire::form_votes(&pool) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let encoded = qc_wire::encode_frame(&cert, &mut frame);
+    let size = match encoded {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let saved = if kind == VoteKind::Prepare {
+        let name = b"prepare-qc.nrt";
+        let ok = evidence_io::publish_named(6, &name, &frame, size);
+        ok
+    } else {
+        let name = b"commit-qc.nrt";
+        let ok = evidence_io::publish_named(6, &name, &frame, size);
+        ok
+    };
+    if saved { 0 } else { 12 }
+}
