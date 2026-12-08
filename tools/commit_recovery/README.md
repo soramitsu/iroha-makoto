@@ -120,6 +120,12 @@ The stock `Core` comparison drives both first-publication decisions from its own
 
 ### First fallback view
 
+An idle validator at H2 can originate the first view-zero timeout by running the following command. It checks the installed local key record and parent authority, then waits on its process-local monotonic clock. The active ready slot supplies the payload retry interval. At level zero the local defaults add 200 ms for building and 2,000 ms for a committee of fewer than ten, or 3,000 ms for a larger committee. An installed timeout instead waits for the first rebroadcast at 500 or 1,000 ms. A restart starts the elapsed time at zero. The signer releases the unchanged original only while the same height and record are still current. This command covers an idle genesis successor with an empty store record or its retained opening timeout.
+
+```sh
+iroha3_peer await-timeout GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR
+```
+
 At H2, `join-timeout` accepts at least f+1 distinct authenticated reports from other seats before quorum. The committed directory must still be at genesis. The local record must be its untouched installation or the same stock timed-out generation. The peer syncs the timeout record before signing. `form-timeout` combines exactly one quorum of distinct reports under the parent roster. It writes `timeout-cert.nrt`. `round-packet` wraps these votes and certificates for Rust. The join accepts both the typed vote and its original boxed network message.
 
 The original admitted H2/view-one proposal binds the preceding no-high TimeoutCert, elected seat, availability and local execution. Preparing it preserves the timeout and the full justification. A signer named in the TimeoutCert must have retained its own timeout. The elected leader produces its own proposal with `author-round`. Supply the unsigned view-one Iroha application in `PROPOSAL_DIR/block.nrt` and the checked quorum evidence in `PROPOSAL_DIR/timeout-cert.nrt`. The worker derives the skipped keys and elected seat from this view. It reserves the complete justification before signing the proposal and retains it across a later Prepare and lock. A later Commit requires the exact signed local Prepare and the matching durable PrepareQC.
@@ -129,10 +135,12 @@ Generate the two sides of this offline comparison with the same stock capture an
 ```sh
 python3 tools/commit_recovery/view_one.py --iroha "$IROHA" --core "$CORE" --capture "$FALLBACK" --output "$STOCK"
 python3 tools/commit_recovery/check_view_one.py --peer "$PEER" --capture "$FALLBACK" --stock "$STOCK"
+python3 tools/commit_recovery/check_idle_deadline.py --kamotsu "$KAMOTSU" --capture "$FALLBACK" --stock "$STOCK"
+lean tools/commit_recovery/IdleDeadline.lean
 lean tools/commit_recovery/FirstTimeout.lean
 ```
 
-The stock run emits local pacemaker timeouts from all four installations and independently repeats the f+1 peer-triggered transition. The Makoto check exercises peer-triggered joining, retries after key unavailability, exact boxed messages, quorum construction, first-publication admission, WAL restoration, member selection and final Kura publication. The elected leader's reservation, successful record, complete proposal, manifest and every availability share are compared to the Rust Core. The Lean models check the release threshold, retention of the selected certificate and vote/lock prerequisites.
+The stock run emits local pacemaker timeouts from all four installations and independently repeats the f+1 peer-triggered transition. The Makoto check starts two independent local timers and feeds their original reports to the other two installations. It exercises peer-triggered joining, retries after key unavailability, exact boxed messages, quorum construction, first-publication admission, WAL restoration, member selection and final Kura publication. The elected leader's reservation, successful record, complete proposal, manifest and every availability share are compared to the Rust Core. The Lean models check the release threshold, retention of the selected certificate and vote/lock prerequisites.
 
 ### Full-State execution clock
 

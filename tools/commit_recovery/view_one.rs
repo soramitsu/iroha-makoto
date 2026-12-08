@@ -229,13 +229,14 @@ pub(super) fn generate(capture: &Path, output: &Path, result_file: &Path) {
         }
     };
     let inits = (0..keys.len()).map(initial).collect::<Vec<_>>();
+    let local = LocalParams::for_committee_size(keys.len());
     let start = |seat: usize, init: Init| {
         let signer = Arc::new(ObservedSigner {
             signer: KeyPairSigner::new(&keys[seat]).unwrap(),
             log: Mutex::new(vec![]),
         });
         let (core, actions) = Core::new(
-            LocalParams::default(),
+            local,
             init,
             vec![signer.clone()],
             Box::new(make_crypto()),
@@ -288,6 +289,81 @@ pub(super) fn generate(capture: &Path, output: &Path, result_file: &Path) {
             }
         }
         timeouts.push(found.expect("local deadline emitted an ordinary timeout"));
+    }
+    // Compare the exact default-column and saturation boundaries used by the native tests.
+    for (seats, retry, expected, resend) in [
+        (4, 5_000, 7_200, 500),
+        (10, 5_000, 8_200, 1_000),
+        (9, 19_001, 21_201, 500),
+        (4, u64::MAX, u64::MAX, 500),
+    ] {
+        let setting = LocalParams::for_committee_size(seats);
+        let mut scheduled = cfg.params;
+        scheduled.payload_retry_interval = retry;
+        let pacing = iroha_sumeragi::pacemaker::Pacemaker::new(&setting, setting.t_max);
+        let at = iroha_sumeragi::pacemaker::anchor(0, 0, None, &scheduled, setting.build_timeout);
+        assert_eq!(pacing.view_deadline(at, 0), expected);
+        assert_eq!(setting.rebroadcast_interval, resend);
+    }
+    let pm = iroha_sumeragi::pacemaker::Pacemaker::new(
+        &local,
+        iroha_sumeragi::pacemaker::effective_t_max(&local, &cfg),
+    );
+    let entered = 100;
+    let anchor =
+        iroha_sumeragi::pacemaker::anchor(entered, 0, None, &cfg.params, local.build_timeout);
+    let deadline = pm.view_deadline(anchor, 0);
+    fs::write(
+        output.join("idle-deadlines.txt"),
+        format!("{} {}\n", deadline - entered, local.rebroadcast_interval),
+    )
+    .unwrap();
+    for (seat, init) in inits.iter().enumerate() {
+        for restored in [false, true] {
+            let mut opening = init.clone();
+            let persisted = fs::read(output.join(format!("seat-{seat}/timeout.record"))).unwrap();
+            let due = if restored {
+                opening.records[0].1 = RecordState::Present(persisted.clone());
+                entered + local.rebroadcast_interval
+            } else {
+                deadline
+            };
+            let (mut core, boot, _) = start(seat, opening);
+            let ours = |a: &Action| {
+                matches!(a, Action::Broadcast {
+                msg: WireMessage::Timeout(t), ..
+            } if t.signer == seat as u32)
+            };
+            assert!(!boot.iter().any(ours));
+            let early = core.handle(due - 1, Event::Tick);
+            assert!(!early.iter().any(ours));
+            assert!(
+                !early
+                    .iter()
+                    .any(|a| matches!(a, Action::PersistSafety(r) if r.timeout.is_some()))
+            );
+            let released = core.handle(due, Event::Tick);
+            assert!(released.iter().any(ours));
+            let mut writes = 0;
+            for a in &released {
+                match a {
+                    Action::Broadcast {
+                        msg: WireMessage::Timeout(t),
+                        ..
+                    } => {
+                        assert_eq!(**t, timeouts[seat]);
+                        assert!(restored || writes == 1);
+                    }
+                    Action::PersistSafety(r) if r.timeout.is_some() => {
+                        assert_eq!(r.encode(&crypto).unwrap(), persisted);
+                        writes += 1;
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(writes, usize::from(!restored));
+            assert!(!core.handle(due, Event::Tick).iter().any(ours));
+        }
     }
     let selected = tc
         .entries
