@@ -1,0 +1,36 @@
+/// Ordered FASTPQ census for one locally executing ordinary block. start receives
+/// lineage and asset incarnations authenticated by the caller against the chain.
+#[derive(Copy)]
+pub struct Capture {
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+    lane: [u8; 32],
+    asset_inc: [u8; 32],
+    fee_inc: [u8; 32],
+    wire_set: [u8; 32],
+    census: fastpq_source::Census,
+}
+pub fn start(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+    lane: [u8; 32],
+    asset_inc: [u8; 32],
+    fee_inc: [u8; 32],
+) -> Option<Capture>;
+/// Append the completed original invocation. The caller supplies only retained business
+/// quantities and the subsequent direct fee burn, including charges on rejected transactions.
+pub fn record(
+    capture: &mut Capture,
+    input: [u8; 32],
+    payer: [u8; 32],
+    transfer: Option<asset_amount_isi::Instruction>,
+    fee_asset: [u8; 16],
+    fee: quantity::Quantity,
+    facts: fastpq_source::Facts,
+) -> bool;
+/// Emit D7 after exactly one completed original for every transaction has been observed.
+pub fn finish(capture: Capture, out: &mut [u8]) -> Option<usize>;

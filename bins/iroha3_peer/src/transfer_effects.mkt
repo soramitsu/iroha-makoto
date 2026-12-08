@@ -674,6 +674,7 @@ fn apply(
 ) -> Option<usize> {
     let mut unused = [0u8; 0];
     let mut slots = [0u8; 0];
+    let mut no_capture: Option<execution_journal::Capture> = None;
     let applied = apply_block(
         &mut ledger,
         &data,
@@ -683,7 +684,7 @@ fn apply(
         &mut kinds,
         &mut unused,
         false,
-        false,
+        &mut no_capture,
         &mut slots,
     );
     applied
@@ -697,7 +698,7 @@ pub fn apply_selected(
     verdicts: &mut [u8],
     kinds: &mut [u8],
     created: &mut [u8],
-    capture_transcripts: bool,
+    capture: &mut Option<execution_journal::Capture>,
     transcript_slots: &mut [u8],
 ) -> Option<usize> {
     let mut staged: Ledger = ledger;
@@ -711,7 +712,7 @@ pub fn apply_selected(
         &mut kinds,
         &mut created,
         true,
-        capture_transcripts,
+        &mut capture,
         &mut transcript_slots,
     );
     if projected != None {
@@ -727,44 +728,23 @@ fn amount_at(h: &Holdings, index: usize) -> Quantity {
     }
 }
 
-// The materialized transcript sees the just-applied business overlay. The
-// same transaction may still lose all its business effects to fee settlement.
-fn record_transfer(
+// A transaction's business balance changes precede its fee. A fee-settlement
+// failure can roll back a completed business overlay before that fee is charged.
+fn record_execution(
+    capture: &mut execution_journal::Capture,
     data: &[u8],
     envelope: Span,
     input: Batch,
     ledger: &Ledger,
     before: &Holdings,
-    after: &Holdings,
+    staged: &Holdings,
+    code: u8,
+    kind: u8,
+    fee: Quantity,
+    facts: fastpq_source::Facts,
     index: usize,
     slots: &mut [u8],
 ) -> bool {
-    if input.count != 1 {
-        return false;
-    }
-    let mut batch = input;
-    let next = asset_amount_isi::next(&data, &mut batch);
-    let leg = match next {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    if leg.asset.holder != batch.authority {
-        return false;
-    }
-    let from = match account(&ledger, leg.asset.holder) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let to = match account(&ledger, leg.recipient) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
     let mut r = compact_record::reader(&data, envelope);
     let signature = compact_record::field(&data, &mut r);
     let body = compact_record::field(&data, &mut r);
@@ -777,15 +757,70 @@ fn record_transfer(
             return false;
         }
     };
-    let ok = transfer_transcripts::record(
-        &mut slots,
-        index,
+    let mut committed = facts;
+    let mut transfer: Option<asset_amount_isi::Instruction> = None;
+    if code == 1 && kind == 1 {
+        if input.count != 1 {
+            return false;
+        }
+        let mut batch = input;
+        let next = asset_amount_isi::next(&data, &mut batch);
+        let leg = match next {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if leg.kind != Kind::Transfer || leg.asset.holder != batch.authority {
+            return false;
+        }
+        let from = match account(&ledger, leg.asset.holder) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let to = match account(&ledger, leg.recipient) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        committed.source_before = amount_at(&before, from);
+        committed.source_after = amount_at(&staged, from);
+        committed.destination_before = amount_at(&before, to);
+        committed.destination_after = amount_at(&staged, to);
+        let ok = transfer_transcripts::record(
+            &mut slots,
+            index,
+            hash,
+            leg,
+            committed.source_before,
+            committed.source_after,
+            committed.destination_before,
+            committed.destination_after,
+        );
+        if !ok {
+            return false;
+        }
+        transfer = Some(leg);
+    } else {
+        if code == 1 && kind != 5 {
+            return false;
+        }
+        let absent = transfer_transcripts::omit(&mut slots, index);
+        if !absent {
+            return false;
+        }
+    }
+    let ok = execution_journal::record(
+        &mut capture,
         hash,
-        leg,
-        amount_at(&before, from),
-        amount_at(&after, from),
-        amount_at(&before, to),
-        amount_at(&after, to),
+        input.authority,
+        transfer,
+        ledger.fees.asset,
+        fee,
+        committed,
     );
     ok
 }
@@ -799,7 +834,7 @@ fn apply_block(
     kinds: &mut [u8],
     created: &mut [u8],
     selected_signers: bool,
-    capture_transcripts: bool,
+    capture: &mut Option<execution_journal::Capture>,
     transcript_slots: &mut [u8],
 ) -> Option<usize> {
     let entries = match transfer_input::entries(&data, used) {
@@ -827,6 +862,7 @@ fn apply_block(
     ledger.supply_cut = false;
     let mut fee_holdings = ledger.fee_holdings;
     let mut fee_total = ledger.fee_supply;
+    let mut candidate = capture;
     let mut at = count.next;
     let mut i: usize = 0;
     while i < count.value as usize
@@ -932,27 +968,6 @@ fn apply_block(
             };
             store(&mut funds, payer, after != quantity::zero(), after);
         }
-        if capture_transcripts {
-            let ok = if code == 1 && execution.kind == 1 {
-                let wrote = record_transfer(
-                    &data,
-                    envelope,
-                    input,
-                    &ledger,
-                    &before,
-                    &staged,
-                    i,
-                    &mut transcript_slots,
-                );
-                wrote
-            } else {
-                let empty = transfer_transcripts::omit(&mut transcript_slots, i);
-                empty
-            };
-            if !ok {
-                return None;
-            }
-        }
         // The fee burn follows the committed supply effects, or their complete rollback.
         let before_burn = if shared { total } else { fee_total };
         fee_total = match quantity::checked_sub(before_burn, fee) {
@@ -961,6 +976,53 @@ fn apply_block(
                 return None;
             }
         };
+        match candidate {
+            Some(current) => {
+                let mut next = current;
+                let payer = match account(&ledger, input.authority) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                let physical_before = if shared {
+                    if code == 1 { amount_at(&staged, payer) } else { amount_at(&before, payer) }
+                } else {
+                    amount_at(&fee_holdings, payer)
+                };
+                let zero = quantity::zero();
+                let facts = fastpq_source::Facts {
+                    source_before: zero,
+                    source_after: zero,
+                    destination_before: zero,
+                    destination_after: zero,
+                    fee_before: physical_before,
+                    fee_after: amount_at(&funds, payer),
+                    supply_before: before_burn,
+                    supply_after: fee_total,
+                };
+                let captured = record_execution(
+                    &mut next,
+                    &data,
+                    envelope,
+                    input,
+                    &ledger,
+                    &before,
+                    &staged,
+                    code,
+                    execution.kind,
+                    fee,
+                    facts,
+                    i,
+                    &mut transcript_slots,
+                );
+                if !captured {
+                    return None;
+                }
+                candidate = Some(next);
+            }
+            None => {}
+        }
         if shared {
             total = fee_total;
             staged = funds;
@@ -976,6 +1038,7 @@ fn apply_block(
     if at != entries.end {
         return None;
     }
+    capture = candidate;
     ledger.holdings = staged;
     ledger.selected_supply = total;
     ledger.fee_holdings = fee_holdings;

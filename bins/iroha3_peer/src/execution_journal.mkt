@@ -1,0 +1,109 @@
+use asset_amount_isi::Kind;
+
+pub fn start(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+    lane: [u8; 32],
+    asset_inc: [u8; 32],
+    fee_inc: [u8; 32],
+) -> Option<Capture> {
+    if height == 0 || (network[31] & lane[31] & asset_inc[31] & fee_inc[31] & 1) == 0 {
+        return None;
+    }
+    let entries = match transfer_input::entries(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut reader = compact_record::reader(&proposal, entries);
+    let count = compact_record::count(&proposal, &mut reader);
+    if !reader.ok || count > u32::MAX as usize {
+        return None;
+    }
+    let wire_set = match fastpq_source::wire_set(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Capture {
+        network: network,
+        height: height,
+        time: time,
+        lane: lane,
+        asset_inc: asset_inc,
+        fee_inc: fee_inc,
+        wire_set: wire_set,
+        census: fastpq_source::census(network, height, count as u32),
+    })
+}
+pub fn record(
+    capture: &mut Capture,
+    input: [u8; 32],
+    payer: [u8; 32],
+    transfer: Option<asset_amount_isi::Instruction>,
+    fee_asset: [u8; 16],
+    fee: quantity::Quantity,
+    facts: fastpq_source::Facts,
+) -> bool {
+    let entry = fastpq_source::Entry {
+        network: capture.network,
+        height: capture.height,
+        lane_incarnation: capture.lane,
+        input: input,
+    };
+    let mut journal = fastpq_source::begin(entry);
+    match transfer {
+        Some(leg) => {
+            if leg.kind != Kind::Transfer || leg.asset.holder != payer {
+                return false;
+            }
+            let applied = fastpq_source::transfer(
+                &mut journal,
+                leg.asset.definition,
+                capture.asset_inc,
+                payer,
+                leg.recipient,
+                leg.amount,
+                facts,
+            );
+            if !applied {
+                return false;
+            }
+        }
+        None => {}
+    }
+    if fee != quantity::zero() {
+        let burned = fastpq_source::fee(
+            &mut journal,
+            fee_asset,
+            capture.fee_inc,
+            payer,
+            fee,
+            facts,
+        );
+        if !burned {
+            return false;
+        }
+    }
+    // The caller authenticated the empty role tree in this execution profile.
+    let time = capture.time;
+    let wire_set = capture.wire_set;
+    let observed = fastpq_source::observe(
+        &mut capture.census,
+        entry,
+        journal,
+        time,
+        [0u8; 32],
+        wire_set,
+    );
+    observed
+}
+pub fn finish(capture: Capture, out: &mut [u8]) -> Option<usize> {
+    let size = fastpq_source::close(capture.census, &mut out);
+    size
+}

@@ -64,7 +64,7 @@ pub fn apply_selected(
     verdicts: &mut [u8],
     kinds: &mut [u8],
     created: &mut [u8],
-    capture_transcripts: bool,
+    capture: &mut Option<execution_journal::Capture>,
     transcript_slots: &mut [u8],
 ) -> Option<usize>;
 /// Stage the complete fee holdings list in opening order. The World must authenticate every value.

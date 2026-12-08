@@ -47,7 +47,7 @@ pub fn derive(
     verdicts: &mut [u8],
     kinds: &mut [u8],
     created: &mut [u8],
-    capture_transcripts: bool,
+    capture: &mut Option<execution_journal::Capture>,
     transcript_slots: &mut [u8],
     closing: &mut Ledger,
 ) -> Option<Projection>;

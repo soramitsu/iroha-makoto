@@ -214,12 +214,13 @@ pub fn derive(
     verdicts: &mut [u8],
     kinds: &mut [u8],
     created: &mut [u8],
-    capture_transcripts: bool,
+    capture: &mut Option<execution_journal::Capture>,
     transcript_slots: &mut [u8],
     closing: &mut Ledger,
 ) -> Option<Projection> {
     let parent = opening.ledger;
     let mut next = parent;
+    let mut candidate = capture;
     let execution = transfer_effects::apply_selected(
         &mut next,
         &proposal,
@@ -228,7 +229,7 @@ pub fn derive(
         &mut verdicts,
         &mut kinds,
         &mut created,
-        capture_transcripts,
+        &mut candidate,
         &mut transcript_slots,
     );
     let count = match execution {
@@ -279,6 +280,7 @@ pub fn derive(
         != world_snapshot::value_hash(&fee_definition, 0, fee_size) {
         return None;
     }
+    capture = candidate;
     closing = next;
     Some(Projection { transactions: count, writes: writes })
 }
