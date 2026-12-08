@@ -32,6 +32,8 @@ pub fn open(
 pub struct Loaded {
     /// The original native pulse checked under the parent World at the scheduled height.
     pub control: epoch_pulse_world::Control,
+    /// The immutable boundary election from its original B−1 World, when due.
+    pub frozen: retained_election::Frozen,
     /// Genesis identities are copied. Its JSON spans refer to the supplied checkpoint file.
     pub genesis: checkpoint::Root,
     pub parent: checkpoint::Tip,

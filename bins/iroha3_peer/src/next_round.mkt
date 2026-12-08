@@ -217,6 +217,59 @@ pub fn load_supplied(
     target_cut
 }
 
+fn freeze_election(
+    world: &[u8],
+    schedule: &[u8],
+    parameters: &[u8],
+    step: &Committed,
+    context: sumeragi::Context,
+    network: [u8; 32],
+    anchor: &beacon_pulse::Parent,
+    session: &mut [u8],
+    keys: &mut [u8],
+    pulses: &mut [u8],
+) -> Option<retained_election::Frozen>
+    uses io
+{
+    let mut active = [0u8; 32];
+    let mut currency = [0u8; 65535];
+    let active_file = b"active-session.bin";
+    let recorded = input(6, &active_file, &mut active);
+    if recorded != 32 {
+        return None;
+    }
+    let currency_file = b"xor-definition.bare";
+    let cs = input(6, &currency_file, &mut currency);
+    let key_file = b"election-keys.bare";
+    let ks = input(6, &key_file, &mut keys);
+    let pulse_file = b"election-pulses.bare";
+    let ps = input(6, &pulse_file, &mut pulses);
+    let session_file = b"beacon-session.bare";
+    let ss = input(6, &session_file, &mut session);
+    retained_election::freeze(
+        &world,
+        step.world_len,
+        step.post_world,
+        context,
+        network,
+        step.identity.hash,
+        &anchor,
+        &schedule,
+        step.schedule_len,
+        &parameters,
+        step.params_len,
+        &currency,
+        cs,
+        &keys,
+        ks,
+        active,
+        &session,
+        ss,
+        &pulses,
+        ps,
+    )
+}
+
 fn walk_to(
     history: &mut History,
     target: u64,
@@ -238,6 +291,11 @@ fn walk_to(
     while height < target
         decreases target - height
     {
+        let anchor = beacon_pulse::Parent {
+            core: history.parent.tip.hash,
+            result_hash: history.parent.tip.result_hash,
+            iroha: history.parent.iroha_block_hash,
+        };
         let advanced = advance(
             &mut history,
             5,
@@ -329,8 +387,30 @@ fn walk_to(
             } else {
                 epoch_pulse_world::absent()
             };
+            let mut frozen = retained_election::absent();
+            if step.authority.pulse_required {
+                let cut = freeze_election(
+                    &world,
+                    &schedule,
+                    &parameters,
+                    &step,
+                    opened.core.context,
+                    history.genesis.network,
+                    &anchor,
+                    &mut sidecar,
+                    &mut scratch_bytes(16777216),
+                    &mut scratch_bytes(16777216),
+                );
+                frozen = match cut {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+            }
             return Some(Loaded {
                 control: control,
+                frozen: frozen,
                 genesis: history.genesis,
                 parent: step.tip,
                 certificate: step.certificate,
