@@ -1,0 +1,81 @@
+use payload::Layout;
+use payload::Span;
+use hex::LetterCase;
+fn record(label: &[u8], suffix: u8, prefix: &[u8], out: &mut [u8], at: usize) -> usize {
+    let mut state = blake3::start();
+    let version = blake3::push(&mut state, 1);
+    let high = blake3::push(&mut state, 16);
+    let low = blake3::push(&mut state, suffix);
+    if !version || !high || !low {
+        return usize::MAX;
+    }
+    let mut i: usize = 0;
+    while i < label.len()
+        decreases label.len() - i
+    {
+        let added = blake3::push(&mut state, label[i]);
+        if !added {
+            return usize::MAX;
+        }
+        i += 1;
+    }
+    let digest = blake3::finish(&state);
+    let mut hexed = [0u8; 64];
+    let encoded = hex::encode(&digest, &mut hexed, LetterCase::Lower);
+    if !encoded || prefix.len() > 64 {
+        return usize::MAX;
+    }
+    let mut raw = [0u8; 128];
+    i = 0;
+    while i < prefix.len()
+        decreases prefix.len() - i
+    {
+        raw[i] = prefix[i];
+        i += 1;
+    }
+    i = 0;
+    while i < 64
+        decreases 64 - i
+    {
+        raw[prefix.len() + i] = hexed[i];
+        i += 1;
+    }
+    let mut string = [0u8; 130];
+    let length = genesis_program::put_field(
+        &raw,
+        Span { start: 0, end: prefix.len() + 64 },
+        &mut string,
+        0,
+    );
+    genesis_program::put_field(&string, Span { start: 0, end: length }, &mut out, at)
+}
+pub fn keys(out: &mut [u8]) -> Option<usize> {
+    let count = payload::write_count(&mut out, 0, Layout::Compact, 5);
+    let mut at = match count {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut policy = b"\x11sns/policies/4097";
+    let mut i: usize = 0;
+    while i < 3
+        decreases 3 - i
+    {
+        policy[17] = 55 + i as u8;
+        at = genesis_program::put_field(
+            &policy,
+            Span { start: 0, end: policy.len() },
+            &mut out,
+            at,
+        );
+        i += 1;
+    }
+    let domain = b"genesis.universal";
+    let space = b"universal";
+    let domains = b"sns/records/4098/";
+    let spaces = b"sns/records/4099/";
+    at = record(&domain, 2, &domains, &mut out, at);
+    at = record(&space, 3, &spaces, &mut out, at);
+    if at == usize::MAX { None } else { Some(at) }
+}

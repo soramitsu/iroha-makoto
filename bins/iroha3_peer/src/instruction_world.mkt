@@ -534,27 +534,91 @@ fn execute(
             }
         }
     }
-    let size = original(Part::Holdings, cached, &bank, &mut executed_wire);
-    if size == 0 {
-        return 12;
+    let world_size = original(Part::World, cached, &bank, &mut world);
+    let mut cold: Option<genesis_opening::Opening> = None;
+    if phase == Phase::Block && height == 2 && !resuming {
+        match round {
+            Some(anchor) => {
+                let name = b"parent.wire";
+                let size = input(&name, &mut parent_wire);
+                let source_size = match draft {
+                    Some(source) => {
+                        let saved = execution_state::copy(
+                            &original_body,
+                            payload::Span { start: 0, end: source.used },
+                            &mut proposal,
+                        );
+                        saved
+                    }
+                    None => {
+                        let body = b"block.nrt";
+                        let saved = input(&body, &mut proposal);
+                        saved
+                    }
+                };
+                if size == 0 || source_size == 0 {
+                    return 12;
+                }
+                cold = genesis_opening::derive(
+                    &parent_wire,
+                    size,
+                    network,
+                    anchor.tip.result_hash,
+                    &world,
+                    world_size,
+                    parent_root,
+                    &proposal,
+                    source_size,
+                    &mut definition,
+                    &mut fee_definition,
+                    &mut parameters,
+                    &mut executed_wire,
+                );
+                match cold {
+                    Some(v) => {}
+                    None => {
+                        return 19;
+                    }
+                }
+            }
+            None => {}
+        }
     }
-    let decoded = if resuming {
-        transfer_effects::decode_holdings(&executed_wire, size, height - 1)
-    } else {
-        transfer_effects::opening(&executed_wire, size)
-    };
-    let mut ledger = match decoded {
-        Some(v) => v,
+    let mut definition_size: usize = 0;
+    let mut parameters_size: usize = 0;
+    let mut fee_size: usize = 0;
+    let mut ledger = match cold {
+        Some(v) => {
+            definition_size = v.definition;
+            parameters_size = v.parameters;
+            fee_size = v.fee;
+            v.ledger
+        }
         None => {
-            return 19;
+            let size = original(Part::Holdings, cached, &bank, &mut executed_wire);
+            if size == 0 {
+                return 12;
+            }
+            let decoded = if resuming {
+                transfer_effects::decode_holdings(&executed_wire, size, height - 1)
+            } else {
+                transfer_effects::opening(&executed_wire, size)
+            };
+            let original_ledger = match decoded {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            definition_size = original(Part::Definition, cached, &bank, &mut definition);
+            parameters_size = original(Part::Parameters, cached, &bank, &mut parameters);
+            fee_size = original(Part::FeeDefinition, cached, &bank, &mut fee_definition);
+            original_ledger
         }
     };
     if ledger.parent_height != height - 1 {
         return 19;
     }
-    let definition_size = original(Part::Definition, cached, &bank, &mut definition);
-    let parameters_size = original(Part::Parameters, cached, &bank, &mut parameters);
-    let fee_size = original(Part::FeeDefinition, cached, &bank, &mut fee_definition);
     if definition_size == 0 || parameters_size == 0 || fee_size == 0 {
         return 12;
     }
@@ -568,7 +632,7 @@ fn execute(
     if !asset_bound || !schedule_bound || !fee_bound {
         return 19;
     }
-    if !resuming {
+    if !resuming && cold == None {
         let holdings_file = b"fee-holdings.json";
         let holdings = input(&holdings_file, &mut proposal);
         if holdings == 0 {
@@ -579,8 +643,22 @@ fn execute(
             return 19;
         }
     }
-    let keys_size = original(Part::Keys, cached, &bank, &mut keys);
-    let world_size = original(Part::World, cached, &bank, &mut world);
+    let keys_size: usize = match cold {
+        Some(v) => {
+            let computed = genesis_opening::keys(&mut keys, &mut executed_wire);
+            match computed {
+                Some(n) => n,
+                None => {
+                    return 19;
+                }
+            }
+        }
+        None => {
+            let n = original(Part::Keys, cached, &bank, &mut keys);
+            n
+        }
+    };
+
     if keys_size == 0 || world_size == 0 {
         return 12;
     }
@@ -802,7 +880,13 @@ fn execute(
         if amx_size == 0 {
             return 12;
         }
-        let selected = incarnation(cached, &bank, false);
+        let selected = match cold {
+            Some(v) => Some(v.asset_inc),
+            None => {
+                let found = incarnation(cached, &bank, false);
+                found
+            }
+        };
         asset_inc = match selected {
             Some(v) => v,
             None => {
@@ -811,7 +895,13 @@ fn execute(
         };
         fee_inc = asset_inc;
         if ledger.definition != ledger.fees.asset {
-            let fees = incarnation(cached, &bank, true);
+            let fees = match cold {
+                Some(v) => Some(v.fee_inc),
+                None => {
+                    let found = incarnation(cached, &bank, true);
+                    found
+                }
+            };
             fee_inc = match fees {
                 Some(v) => v,
                 None => {
