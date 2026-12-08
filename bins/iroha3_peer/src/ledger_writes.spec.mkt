@@ -34,6 +34,7 @@ pub fn authenticate(
     proposal: &[u8],
     proposal_used: usize,
     network: [u8; 32],
+    measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<Opening>;
 
 /// Authenticate each signed transaction, execute its ordinary batch and direct fee, and derive
@@ -60,6 +61,7 @@ pub fn derive(
     groups: &mut transfer_transcripts::Groups,
     transcript_slots: &mut [u8],
     closing: &mut Ledger,
+    measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<Projection>;
 
 /// Fill the materializer's path originals from the authenticated position of each ledger write.

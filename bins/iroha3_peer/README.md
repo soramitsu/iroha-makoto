@@ -53,7 +53,11 @@ The companion `contract-authority CHECKPOINT EVIDENCE_DIR HEIGHT` command authen
 `contract-state CHECKPOINT EVIDENCE_DIR HEIGHT` authenticates the same signed
 registration and predecessor World. It reexecutes a public Unit entry with one
 read-only scalar and requires successful STATE_HAS and STATE_LEN observations.
-The bound address determines the physical key. For a present row, supply
+The bound address determines the physical key. Supply
+`<parent>.subject-binding.bare` for the revision-one active direct deployment.
+The caller must be the original owner. The peer checks the derived runtime
+subject and account, both code hashes and absence of a pending owner, delegation
+or emergency hold. For a present row, supply
 `<parent>.state.bare`, the original compact byte vector including its eight-byte
 count. The peer checks its commitment and reports presence, payload length and
 the actual gas charge. For an absent row it ignores loose value files.
@@ -62,8 +66,23 @@ The stock in-process example `makoto_certified_world_execution` with arguments
 `OUTPUT --contract-state` registers and deploys the code in a signed transaction,
 executes the two reads and certifies a later out-of-gas refusal at the second
 read. Run `python3 tools/check_contract_state.py PEER OUTPUT` to compare the
-receipt with the stock Worker and check altered or missing originals. This
-receipt authenticates a previous deployment through its certified World.
+receipt with the stock Worker and check altered or missing originals.
+
+The same test runs `execute-block` on the original signed proposal. It supplies
+the code, manifest, signing frame, artifact key and subject binding under their
+parent-height filenames in the input directory. Include
+`<parent>.owner-account.bare` when the deployer's original account is not
+already retained. A cold report at height three or later also needs
+`genesis.wire` and intervening numbered wires before `parent.wire`. The operator
+supplies the trusted parent header and World hashes. The peer reconstructs
+transaction membership along that header chain. Normal voting also checks the
+stored cursor, node arena and certified history.
+
+This execution profile admits one direct, empty-metadata, zero-argument call
+that returns Unit after observing both scalar reads. The VM supplies measured
+gas to fee settlement, event generation and result assembly. The comparison
+checks the complete successor World, executed wire and consensus preimage.
+Unfunded calls currently refuse execution without publishing a successor.
 
 `contract-chain-id CHECKPOINT EVIDENCE_DIR HEIGHT` supplies the chain label authenticated by the checkpoint to the deployed guest. It checks the original Blob returned by SYSVAR_CHAIN_ID and reports the gas used. The stock CoreHost charged 134 gas for the test contract. A missing or changed label is refused. Replay the corresponding four-validator capture with `--chain-id`.
 

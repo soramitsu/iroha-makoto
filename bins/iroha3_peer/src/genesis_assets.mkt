@@ -457,8 +457,9 @@ pub fn selected(
     network: [u8; 32],
     fees: [u8; 16],
     previous: [u8; 16],
+    measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<[u8; 16]> {
-    let touched = match currencies(&proposal, used, network) {
+    let touched = match currencies(&proposal, used, network, measured) {
         Some(v) => v,
         None => {
             return None;
@@ -481,7 +482,12 @@ pub fn selected(
     }
     if touched.count > 0 { Some(fees) } else { Some(previous) }
 }
-pub fn currencies(proposal: &[u8], used: usize, network: [u8; 32]) -> Option<asset_totals::Table> {
+pub fn currencies(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<asset_totals::Table> {
     let entries = match transfer_input::entries(&proposal, used) {
         Some(v) => v,
         None => {
@@ -505,7 +511,12 @@ pub fn currencies(proposal: &[u8], used: usize, network: [u8; 32]) -> Option<ass
                 return None;
             }
         };
-        let mut batch = match transfer_input::open(&proposal, envelope, network) {
+        let mut batch = match transfer_input::open_measured(
+            &proposal,
+            envelope,
+            network,
+            measured,
+        ) {
             Some(v) => v,
             None => {
                 return None;

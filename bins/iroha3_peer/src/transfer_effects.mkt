@@ -687,7 +687,15 @@ fn transaction(
     slots: &mut [u8],
 ) -> Option<LocalOutcome> {
     if batch.count == 0 {
-        return None;
+        if batch.remaining != 0 {
+            return None;
+        }
+        return Some(LocalOutcome {
+            rejected_instruction: 0,
+            code: 1,
+            kind: 6,
+            gas: batch.contract_gas,
+        });
     }
     let mut staged: Holdings = state;
     let mut total: Quantity = supply;
@@ -985,6 +993,7 @@ fn apply(
         &mut slots,
         &mut unavailable,
         &mut no_failure,
+        None,
     );
     applied
 }
@@ -1002,6 +1011,7 @@ pub fn apply_selected(
     transcript_slots: &mut [u8],
     registry: &mut account_changes::Overlay,
     rejected: &mut [u32],
+    measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<usize> {
     let mut staged: Ledger = ledger;
     staged.capture_permissions = false;
@@ -1019,6 +1029,7 @@ pub fn apply_selected(
         &mut transcript_slots,
         &mut registry,
         &mut rejected,
+        measured,
     );
     if projected != None {
         ledger = staged;
@@ -1047,6 +1058,7 @@ fn apply_block(
     transcript_slots: &mut [u8],
     registry: &mut account_changes::Overlay,
     rejected: &mut [u32],
+    measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<usize> {
     let entries = match transfer_input::entries(&data, used) {
         Some(s) => s,
@@ -1094,7 +1106,7 @@ fn apply_block(
                 return None;
             }
         };
-        let mut batch = match transfer_input::open(&data, envelope, network) {
+        let mut batch = match transfer_input::open_measured(&data, envelope, network, measured) {
             Some(b) => b,
             None => {
                 return None;

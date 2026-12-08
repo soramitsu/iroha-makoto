@@ -68,3 +68,18 @@ pub fn from_archive(
     wire: &mut [u8],
 ) -> Option<Parent>
     uses io;
+
+/// Rebuild every intent from the network-bound genesis through the pinned parent.
+pub fn reconstruct(
+    directory: usize,
+    network: [u8; 32],
+    parent: block_header::Identity,
+    genesis_wire: &[u8],
+    genesis_size: usize,
+    last: &[u8],
+    last_size: usize,
+    arena: &mut [u8],
+    hashes: &mut [u8],
+    wire: &mut [u8],
+) -> Option<Parent>
+    uses io;

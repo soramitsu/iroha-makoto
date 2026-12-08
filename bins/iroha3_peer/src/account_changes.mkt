@@ -167,6 +167,7 @@ pub fn prepare(
     accounts: usize,
     definition: [u8; 16],
     owner: Option<[u8; 32]>,
+    measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<Overlay> {
     if used > proposal.len() {
         return None;
@@ -217,7 +218,7 @@ pub fn prepare(
                 return None;
             }
         };
-        let mut batch = match transfer_input::open(&proposal, env, network) {
+        let mut batch = match transfer_input::open_measured(&proposal, env, network, measured) {
             Some(v) => v,
             None => {
                 return None;

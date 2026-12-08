@@ -532,6 +532,7 @@ struct Scalar {
     length: usize,
 }
 fn attach_scalar(
+    directory: usize,
     host: &mut baseline_host::State,
     call: Call,
     parent: u64,
@@ -547,6 +548,17 @@ fn attach_scalar(
 ) -> Option<Scalar>
     uses io
 {
+    let subject_file = b".subject-binding.bare";
+    let got = evidence_io::read_named(directory, parent, &subject_file, &mut raw);
+    let n = match got {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !direct_binding(call, &raw, n, &world, count, root) {
+        return None;
+    }
     let mut selected = Selected { after_interface: 0, cycles: 0 };
     let binding = contract_binding::select(
         &image,
@@ -588,7 +600,7 @@ fn attach_scalar(
     let mut length = 0usize;
     if present {
         let suffix = b".state.bare";
-        let size_input = evidence_io::read_named(3, parent, &suffix, &mut raw);
+        let size_input = evidence_io::read_named(directory, parent, &suffix, &mut raw);
         let size = match size_input {
             Some(v) => v,
             None => {
@@ -620,6 +632,9 @@ fn attach_scalar(
 }
 
 fn execute(
+    directory: usize,
+    report: bool,
+    gas: &mut u64,
     chain: &ChainLabel,
     receipt: ContractReceipt,
     call: Call,
@@ -654,6 +669,7 @@ fn execute(
     let mut scalar = Scalar { present: false, length: 0 };
     if receipt == ContractReceipt::State {
         let read = attach_scalar(
+            directory,
             &mut host,
             call,
             height - 1,
@@ -770,6 +786,10 @@ fn execute(
         if !baseline_host::observed_scalar(&host) {
             return false;
         }
+        gas = call.gas - vm.gas;
+        if !report {
+            return true;
+        }
         print_str("State ");
         print_uint(height);
         print_str(" ");
@@ -872,6 +892,10 @@ fn execute(
 }
 
 fn registered(
+    directory: usize,
+    report: bool,
+    gas: &mut u64,
+    nw: usize,
     chain: &ChainLabel,
     receipt: ContractReceipt,
     call: Call,
@@ -879,14 +903,14 @@ fn registered(
     time: u64,
     root: [u8; 32],
     raw: &mut [u8],
-    world: &mut [u8],
+    world: &[u8],
     image: &mut [u8],
 ) -> bool
     uses io
 {
     let parent = height - 1;
     let artifact = b".artifact.bare";
-    let ka_input = evidence_io::read_named(3, parent, &artifact, &mut raw);
+    let ka_input = evidence_io::read_named(directory, parent, &artifact, &mut raw);
     let ka = match ka_input {
         Some(v) => v,
         None => {
@@ -900,7 +924,7 @@ fn registered(
         }
     };
     let code = b".code.bare";
-    let nc_input = evidence_io::read_named(3, parent, &code, &mut raw);
+    let nc_input = evidence_io::read_named(directory, parent, &code, &mut raw);
     let nc = match nc_input {
         Some(v) => v,
         None => {
@@ -930,7 +954,7 @@ fn registered(
         }
     };
     let manifest = b".manifest.bare";
-    let nm_input = evidence_io::read_named(3, parent, &manifest, &mut raw);
+    let nm_input = evidence_io::read_named(directory, parent, &manifest, &mut raw);
     let nm = match nm_input {
         Some(v) => v,
         None => {
@@ -945,7 +969,7 @@ fn registered(
     };
     let mut frame = [0u8; 65535];
     let signing = b".signing.nrt";
-    let nf_input = evidence_io::read_named(3, parent, &signing, &mut frame);
+    let nf_input = evidence_io::read_named(directory, parent, &signing, &mut frame);
     let nf = match nf_input {
         Some(v) => v,
         None => {
@@ -958,18 +982,13 @@ fn registered(
             return false;
         }
     };
-    let snapshot = b".world.nrt";
-    let nw_input = evidence_io::read_named(3, parent, &snapshot, &mut world);
-    let nw = match nw_input {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
     if !world_matches(call, &world, nw, root, key, code_pin, manifest_pin) {
         return false;
     }
     execute(
+        directory,
+        report,
+        &mut gas,
         &chain,
         receipt,
         call,
@@ -1085,7 +1104,20 @@ pub fn run(receipt: ContractReceipt, wire: &mut [u8], world: &mut [u8], scratch:
             return 1;
         }
     };
+    let snapshot = b".world.nrt";
+    let size = evidence_io::read_named(3, cut.original.height - 1, &snapshot, &mut world);
+    let nw = match size {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let mut gas = 0u64;
     let ok = registered(
+        3,
+        true,
+        &mut gas,
+        nw,
         &chain,
         receipt,
         call,
@@ -1093,7 +1125,7 @@ pub fn run(receipt: ContractReceipt, wire: &mut [u8], world: &mut [u8], scratch:
         cut.original.creation_time_ms,
         before,
         &mut wire,
-        &mut world,
+        &world,
         &mut scratch,
     );
     if ok { 0 } else { 19 }
@@ -1335,4 +1367,241 @@ fn reviewed_boolean_binds_the_signed_record_to_the_authenticated_member_name_and
     let absent = reviewed_argument(&schema, &selected, &review, &record, record.len());
     let short = reviewed_argument(&schema, &selected, &review, &record, record.len() - 1);
     assert yes == Some(1) && wrong == None && other == None && absent == Some(1) && short == None;
+}
+
+// Ordinary direct deployments begin at revision one with no delegation, ownership
+// transfer, suspension or emergency hold. Check every lifecycle field before
+// opening the subject and accepting execution in this bounded profile.
+fn active_hash(data: &[u8], span: Span, hash: [u8; 32]) -> bool {
+    let item = match payload::read_option(&data, span.start, span.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    item.tag == 1
+        && item.end == span.end
+        && equal_range(
+            &data,
+            Span { start: item.start, end: item.end },
+            &hash,
+            Span { start: 0, end: 32 },
+        )
+}
+fn direct_binding(
+    call: Call,
+    data: &[u8],
+    used: usize,
+    world: &[u8],
+    count: usize,
+    root: [u8; 32],
+) -> bool {
+    let mut r = reader(&data, Span { start: 0, end: used });
+    let subject = field(&data, &mut r);
+    let control = field(&data, &mut r);
+    if !done(&r) {
+        return false;
+    }
+    let key = match baseline_host::subject_key(&call.address_text) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if account_id::ed25519_key_at(&data, subject.start, subject.end) != Some(key) {
+        return false;
+    }
+    let mut life = reader(&data, control);
+    let version = field(&data, &mut life);
+    let origin = field(&data, &mut life);
+    let holder = field(&data, &mut life);
+    let pending = field(&data, &mut life);
+    let delegation = field(&data, &mut life);
+    let active = field(&data, &mut life);
+    let retained = field(&data, &mut life);
+    let revision = field(&data, &mut life);
+    let hold = field(&data, &mut life);
+    if !done(&life)
+        || word(&data, version, 2) != Some(1)
+        || word(&data, pending, 1) != Some(0)
+        || word(&data, delegation, 4) != Some(0)
+        || !active_hash(&data, active, call.registered)
+        || !active_hash(&data, retained, call.registered)
+        || word(&data, revision, 8) != Some(1)
+        || word(&data, hold, 1) != Some(0) {
+        return false;
+    }
+    let direct = match compact_record::variant(&data, origin, 0) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut source = reader(&data, direct);
+    let author = field(&data, &mut source);
+    let owner = match compact_record::variant(&data, holder, 0) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if !done(&source)
+        || !equal_range(&data, author, &data, owner)
+        || account_id::ed25519_key_at(&data, author.start, author.end) != Some(call.caller) {
+        return false;
+    }
+    let mut claims = [0u8; 192];
+    let binding = b"world.contract_subject_bindings";
+    let accounts = b"world.accounts";
+    let value = world_snapshot::value_hash(&data, 0, used);
+    let subject_hash = match world_snapshot::value_hash(&data, subject.start, subject.end) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if value == None {
+        return false;
+    }
+    let a = world_snapshot::claim(&mut claims, 0, &binding, call.address, value);
+    let b = world_snapshot::present(&mut claims, 1, &accounts, subject_hash);
+    a && b && world_snapshot::verify(&world, count, asset_rows::baseline_schema(), root, &claims, 2)
+}
+
+pub fn measure(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    directory: usize,
+    book: &mut ledger_originals::Book,
+) -> Option<transfer_input::MeasuredCall> {
+    let outcome = measure_with(
+        &mut scratch_bytes(8388608),
+        &proposal,
+        used,
+        network,
+        height,
+        time,
+        &world,
+        size,
+        root,
+        directory,
+        &mut book,
+    );
+    outcome
+}
+fn measure_with(
+    raw: &mut [u8],
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    directory: usize,
+    book: &mut ledger_originals::Book,
+) -> Option<transfer_input::MeasuredCall>
+    uses io
+{
+    if height < 3 {
+        return None;
+    }
+    let entries = match transfer_input::entries(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut rows = reader(&proposal, entries);
+    let count = compact_record::count(&proposal, &mut rows);
+    let entry = field(&proposal, &mut rows);
+    if count != 1 || !done(&rows) {
+        return None;
+    }
+    let tx = match transfer_input::envelope(&proposal, entry) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    // Inspect only the discriminant before authentication so native calls keep their existing path.
+    let mut signed = reader(&proposal, tx);
+    let signature = field(&proposal, &mut signed);
+    let body = field(&proposal, &mut signed);
+    let mut payload_fields = reader(&proposal, body);
+    let deployment = field(&proposal, &mut payload_fields);
+    let authority = field(&proposal, &mut payload_fields);
+    let created = field(&proposal, &mut payload_fields);
+    let executable = field(&proposal, &mut payload_fields);
+    if !signed.ok
+        || !payload_fields.ok
+        || compact_record::variant(&proposal, executable, 1) == None {
+        return None;
+    }
+    let call = match select(&proposal, tx, network, time, false) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let source = match transaction::external_hash(&proposal, body) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+
+    let mut gas = 0u64;
+    let chain = ChainLabel { bytes: [0u8; 128], used: 0 };
+    let ok = registered(
+        directory,
+        false,
+        &mut gas,
+        size,
+        &chain,
+        ContractReceipt::State,
+        call,
+        height,
+        time,
+        root,
+        &mut raw,
+        &world,
+        &mut scratch_bytes(8388608),
+    );
+    if !ok {
+        return None;
+    }
+    // The ordinary account gate authenticates the exact value in this book
+    // under the same World before any fee, result or successor can be published.
+    match ledger_originals::get(&book, call.caller, 0) {
+        Some(_) => {},
+        None => {
+            let owner = b".owner-account.bare";
+            let got = evidence_io::read_named(directory, height - 1, &owner, &mut raw);
+            let n = match got {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let stored = ledger_originals::set(
+                &mut book,
+                call.caller,
+                0,
+                &raw,
+                Span { start: 0, end: n },
+            );
+            if !stored {
+                return None;
+            }
+        }
+    }
+    Some(transfer_input::MeasuredCall { source: source, gas: gas })
 }

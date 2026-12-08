@@ -33,6 +33,7 @@ pub fn prepare(
     accounts: usize,
     definition: [u8; 16],
     owner: Option<[u8; 32]>,
+    measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<Overlay>;
 
 /// Apply the native Initial executor's authorization before the ledger existence check.
