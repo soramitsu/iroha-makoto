@@ -193,6 +193,7 @@ fn advance_schedule(
     height: u64,
     active: Option<sumeragi::Context>,
     pulse: &epoch_pulse_world::Control,
+    frozen: &retained_election::Frozen,
     network: [u8; 32],
     parameters: &[u8],
     params_size: usize,
@@ -214,7 +215,15 @@ fn advance_schedule(
         params_size,
         &mut next,
     );
-    let written = if epoch_pulse_world::present(&pulse) {
+    let written = if retained_election::present(&frozen) {
+        let rolled = retained_election::schedule(&frozen, &original, size, &mut next);
+        match rolled {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        }
+    } else if epoch_pulse_world::present(&pulse) {
         let authority = match active {
             Some(v) => v,
             None => {
@@ -1407,6 +1416,10 @@ fn execute(
         Some(v) => v.control,
         None => epoch_pulse_world::absent(),
     };
+    let frozen = match following {
+        Some(v) => v.frozen,
+        None => retained_election::absent(),
+    };
     let mut schedule_size: usize = 0;
     let mut writes = executed.writes;
     if scheduled {
@@ -1436,6 +1449,7 @@ fn execute(
             height,
             governed,
             &pulse,
+            &frozen,
             network,
             &parameters,
             parameters_size,
@@ -1546,6 +1560,7 @@ fn execute(
             witness_roots = cut.roots;
             let written = ordinary_result_commitment::write_control(
                 &pulse,
+                &frozen,
                 &proposal,
                 used,
                 network,

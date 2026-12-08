@@ -21,7 +21,7 @@ from tamper_replay import Block, compact, reframe
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("peer", type=Path)
-    parser.add_argument("capture", type=Path, help="makoto_epoch_execution --elected or --on-chain")
+    parser.add_argument("capture", type=Path, help="makoto_epoch_execution --signed-genesis, --on-chain, --elected or --missing-currency")
     args = parser.parse_args()
     peer = args.peer.resolve()
     source = args.capture.resolve()
@@ -32,8 +32,13 @@ def main():
     one = Block((first / "2.wire").read_bytes())
     label = b"sumeragi-certified-test-chain"
     instance = (first / "instance.bin").read_bytes()
-    meta = json.loads((source / "epoch-execution.json").read_text())
-    continuous = meta["h8_certified_root"] == meta["h9_execution_parent"]
+    refused = (source / "height-10/refusal.txt").exists()
+    if refused:
+        assert "Some(Invalid)" in (source / "height-10/refusal.txt").read_text()
+        continuous = True
+    else:
+        meta = json.loads((source / "epoch-execution.json").read_text())
+        continuous = meta["h8_certified_root"] == meta["h9_execution_parent"]
 
     with tempfile.TemporaryDirectory(prefix="epoch-kura-") as tmp:
         work = Path(tmp)
@@ -49,7 +54,7 @@ def main():
                                                execution_result=one.header_fields[5][1:].hex(), instance=instance.hex(),
                                                epochs=[], chain_id_hex=label.hex())))
         records = {}
-        for height in range(2, 21):
+        for height in range(2, 10 if refused else 21):
             h = source / f"height-{height}"
             name = f"{height}.wire"
             shutil.copyfile(h / name, archive / name)
@@ -69,7 +74,7 @@ def main():
             records[height] = saved
 
         candidates = {}
-        for h in (9, 19):
+        for h in ((9,) if refused else (9, 19)):
             path = work / f"round-{h}"
             path.mkdir()
             current = source / f"height-{h}"
@@ -81,6 +86,22 @@ def main():
             if (opening / "beacon-latest.bare").exists():
                 shutil.copyfile(opening / "beacon-latest.bare", path / "opening-beacon-latest.bare")
             candidates[h] = path
+
+        if continuous:
+            for height in ((10,) if refused else (10, 20)):
+                path = work / f"round-{height}"
+                path.mkdir()
+                opening = source / f"height-{height-1}"
+                current = source / f"height-{height}"
+                for name in ("block.nrt", "proposal-message.nrt"):
+                    shutil.copyfile(current / name, path / name)
+                for name in ("active-session.bin", "beacon-session.bare", "xor-definition.bare",
+                             "election-keys.bare", "election-pulses.bare"):
+                    if refused and name == "xor-definition.bare":
+                        assert not (opening / name).exists()
+                    else:
+                        shutil.copyfile(opening / name, path / name)
+                candidates[height] = path
 
         def run(height, ok):
             path = candidates.get(height, source / f"height-{height}")
@@ -99,6 +120,12 @@ def main():
 
         for height in (3,8):
             run(height, True)
+        if refused:
+            run(9, True)
+            run(10, False)
+            assert (source / "height-10/world.nrt").read_bytes() == (source / "height-9/world.nrt").read_bytes()
+            print("Both stock Rust and Makoto refused the genuinely proposed H10 without the signed network currency.")
+            return
         if continuous:
             for height in (9, 10, 11, 18, 19, 20, 21):
                 run(height, True)
@@ -108,6 +135,12 @@ def main():
             cursor = candidates[19] / "opening-beacon-latest.bare"
             cursor.unlink()
             run(19, False)
+            keys = candidates[10] / "election-keys.bare"
+            keys.write_bytes(bytes(8))
+            run(10, False)
+            tail = candidates[20] / "election-pulses.bare"
+            tail.write_bytes((source / "height-9/election-pulses.bare").read_bytes())
+            run(20, False)
             original = records[10].read_bytes()
             records[10].write_bytes(records[9].read_bytes())
             run(11, False)
@@ -115,7 +148,7 @@ def main():
         else:
             run(9, False)
             run(10, False)
-        print("Continuous opening through H21, including both native pulses. A different active key, missing second cursor and stale boundary state were refused." if continuous else
+        print("Continuous opening through H21, including both authenticated native pulses and retained boundary elections. Wrong key, cursor, key inventory, pulse history and stale boundary state were refused." if continuous else
               "Ordinary H3 and H8 opening verified. The externally seeded H9 World prevents opening H10.")
 
 
