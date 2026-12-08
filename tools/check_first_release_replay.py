@@ -50,7 +50,9 @@ def compare(args, work):
     verifier = work / "rust-verify"
     build_verifier(args.rust_model_lib.resolve(strict=True), verifier, fixture)
     oracle = [verifier, work, manifest["chain_id"], entries[0]["block_hash"], "3"]
-    peer = [args.peer.resolve(strict=True), "replay-wire", args.checkpoint.resolve(strict=True), work, "3"]
+    binary = args.peer.resolve(strict=True)
+    trusted = args.checkpoint.resolve(strict=True)
+    peer = [binary, "replay-wire", trusted, work, "3"]
     environment = {**os.environ, "PATH": ""}
 
     def run(case, reject_at=None):
@@ -72,6 +74,22 @@ def compare(args, work):
     if control[-1] != (tip["height"], tip["core_hash"].lower(), tip["result"].lower()):
         raise AssertionError("verified tip differs from the Rust manifest")
     print("Complete history matched Rust at heights 2 and 3.")
+
+    export = work / "export"
+    export.mkdir()
+    checkpoint = export / "checkpoint.json"
+    cut = [binary, "checkpoint-wire", trusted, work, "2", export, manifest["chain_id"]]
+    created = subprocess.run(cut, capture_output=True, text=True, env=environment, check=True, timeout=300)
+    anchor = json.loads(checkpoint.read_bytes())
+    if (anchor["height"], anchor["block_hash"], anchor["execution_result"]) != control[0]:
+        raise AssertionError("exported checkpoint differs from the Rust finality receipt")
+    if anchor["iroha_block_hash"] != entries[1]["block_hash"]:
+        raise AssertionError("exported checkpoint differs from the Rust block header hash")
+    resumed = subprocess.run([binary, "replay-wire", checkpoint, work, "3"], capture_output=True,
+                             text=True, env=environment, check=True, timeout=300)
+    if native_receipts(created.stdout) != control[:1] or native_receipts(resumed.stdout) != control[1:]:
+        raise AssertionError("resumed replay differs from the Rust receipt sequence")
+    print("The height-2 checkpoint matched both Rust hashes and replayed height 3.")
 
     for case, height, replacement in [
         ("truncated height 2", 2, originals[2][:-1]),
