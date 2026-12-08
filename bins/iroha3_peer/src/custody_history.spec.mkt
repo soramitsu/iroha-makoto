@@ -1,0 +1,12 @@
+/// Check a historical local slot against the ordinary archive that supplies this verified
+/// execution. Resolve the local key under each actual committee. Later certified local
+/// authorship or Commit participation requires a later physical generation. Return the
+/// admitted parent committee only after reaching the worker's exact retained CommitQC.
+pub fn authenticate(
+    owner: &instruction_world::VerifiedExecution,
+    key: &[u8; 48],
+    data: &[u8],
+    used: usize,
+    recorded: u64,
+) -> Option<qc_wire::AdmittedRoster>
+    uses io;

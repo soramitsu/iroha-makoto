@@ -58,4 +58,25 @@ theorem sameHeightRetainsSlot {a : Record V C S → Nat → V → C → Prop} {r
     | capture => exact ih height
     | lock => exact ih height
 
+/-- Observable participation in the authenticated ordered history for one fixed
+    public key, after resolving its seat in the committee of each cut. -/
+structure Observed where
+  height : Nat
+  authored : Bool
+  committed : Bool
+
+def observedFloor : List Observed → Nat
+  | [] => 0
+  | x :: xs =>
+    if x.authored || x.committed then max x.height (observedFloor xs) else observedFloor xs
+
+theorem floorBound (xs : List Observed) (recorded : Nat) :
+    observedFloor xs ≤ recorded ↔
+      ∀ x ∈ xs, (x.authored = true ∨ x.committed = true) → x.height ≤ recorded := by
+  induction xs with
+  | nil => simp [observedFloor]
+  | cons x xs ih =>
+    cases ha : x.authored <;> cases hc : x.committed <;>
+      simp [observedFloor, ha, hc, ih, Nat.max_le]
+
 end Makoto.HeightAdvance

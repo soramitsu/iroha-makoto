@@ -1,0 +1,210 @@
+use qc_wire::Preparation;
+
+fn same_parent(
+    recorded: Option<qc_wire::Certificate>,
+    local: Option<qc_wire::Certificate>,
+) -> bool {
+    match local {
+        None => recorded == None,
+        Some(expected) => match recorded {
+            Some(actual) => actual.subject.context == expected.subject.context
+                && actual.block_hash == expected.block_hash
+                && actual.execution_result == expected.execution_result,
+            None => false,
+        },
+    }
+}
+
+fn matching_record(
+    data: &[u8],
+    used: usize,
+    authority: &ordinary_topology::Initial,
+    previous_roster: &qc_wire::AdmittedRoster,
+    previous: Option<qc_wire::Certificate>,
+    current: &qc_wire::Certificate,
+    seat: u32,
+    leader: u32,
+) -> bool {
+    let authored = qc_wire::record_proposal_signature(&data, used);
+    let retained_parent = qc_wire::record_parent(&data, used);
+    if (authored != None) != (seat == leader) || !same_parent(retained_parent, previous) {
+        return false;
+    }
+    let lock = qc_wire::record_lock(&data, used);
+    let participated = sumeragi::signer_bit(&current.bitmap, seat);
+    if participated && (lock == None || current.subject.view != 0) {
+        return false;
+    }
+    let recognized = qc_wire::read_scheduled_record(
+        &data,
+        used,
+        authority.context,
+        &authority.admitted,
+        seat,
+        &current.block_hash,
+        &current.execution_result,
+        authored,
+        lock,
+        retained_parent,
+        &previous_roster,
+    );
+    match recognized {
+        Some(state) => !participated || state.state == Preparation::Signed,
+        None => false,
+    }
+}
+
+pub fn authenticate(
+    owner: &instruction_world::VerifiedExecution,
+    key: &[u8; 48],
+    data: &[u8],
+    used: usize,
+    recorded: u64,
+) -> Option<qc_wire::AdmittedRoster> {
+    run(
+        &owner,
+        &key,
+        &data,
+        used,
+        recorded,
+        &mut scratch_bytes(33554432),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(58720256),
+        &mut scratch_bytes(58720256),
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(33554432),
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(8388608),
+    )
+}
+
+fn run(
+    owner: &instruction_world::VerifiedExecution,
+    key: &[u8; 48],
+    data: &[u8],
+    used: usize,
+    recorded: u64,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    params: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    proposal: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<qc_wire::AdmittedRoster>
+    uses io
+{
+    let ctx = instruction_world::verified_context(&owner);
+    let expected = match instruction_world::verified_parent_commit(&owner) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if ctx.height < 3 || recorded == 0 || recorded > ctx.height {
+        return None;
+    }
+    let world_root = match evidence_io::hash_arg(4) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let started = next_round::begin_history(world_root, &mut world, &mut schedule, &mut params);
+    let mut history = match started {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let genesis = next_round::history_authority(&history);
+    let mut prior_roster = genesis.admitted;
+    let mut previous: Option<qc_wire::Certificate> = None;
+    let mut verified = recorded == ctx.height;
+    if recorded == 1 {
+        let seat = match qc_wire::key_seat(&genesis.admitted, &key) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        verified = qc_wire::installed_genesis(
+            &data,
+            used,
+            genesis.context,
+            &genesis.admitted,
+            seat,
+        );
+        if !verified {
+            return None;
+        }
+    }
+    let mut height = 2u64;
+    while height < ctx.height
+        invariant 2 <= height && height <= ctx.height
+        decreases ctx.height - height
+    {
+        let advanced = next_round::advance(
+            &mut history,
+            5,
+            &mut world,
+            &mut schedule,
+            &mut params,
+            &mut wire,
+            &mut state,
+            &mut preimage,
+            &mut app,
+            &mut proposal,
+            &mut stripe,
+        );
+        let cut = match advanced {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if cut.tip.height != height {
+            return None;
+        }
+        match qc_wire::key_seat(&cut.authority.admitted, &key) {
+            Some(seat) => {
+                if recorded == height {
+                    verified = matching_record(
+                        &data,
+                        used,
+                        &cut.authority,
+                        &prior_roster,
+                        previous,
+                        &cut.certificate,
+                        seat,
+                        cut.leader,
+                    );
+                    if !verified {
+                        return None;
+                    }
+                } else if height > recorded
+                    && (seat == cut.leader || sumeragi::signer_bit(&cut.certificate.bitmap, seat)) {
+                    return None;
+                }
+            }
+            None => {
+                if height == recorded {
+                    return None;
+                }
+            }
+        };
+        if height == ctx.height - 1 {
+            if !verified || cut.certificate != expected || cut.next.context != ctx {
+                return None;
+            }
+            return Some(cut.authority.admitted);
+        }
+        previous = Some(cut.certificate);
+        prior_roster = cut.authority.admitted;
+        height += 1;
+    }
+    None
+}

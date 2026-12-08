@@ -17,7 +17,7 @@ def main():
     parser.add_argument("--capture-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--successor", action="append", default=[], type=Path,
-                        help="supply each successive H3 and H4 execution capture in height order")
+                        help="supply each successive certified execution capture in height order")
     args = parser.parse_args()
     build = runpy.run_path(str(ROOT / "libraries/iroha_data_model/conformance/proposal_admission/compare.py"))["compile_reference"]
     with tempfile.TemporaryDirectory(prefix="stock-first-round-") as temp:

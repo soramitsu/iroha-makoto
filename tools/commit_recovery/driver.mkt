@@ -1,4 +1,5 @@
 mod commit_custody;
+mod custody_history;
 mod evidence_io;
 mod instruction_world;
 

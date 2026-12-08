@@ -15,7 +15,7 @@ pub(super) fn generate(
 ) -> (BlockHeader, Qc) {
     let header = history.last().expect("committed predecessor header");
     let height = parent_qc.height.checked_add(1).unwrap();
-    assert!((3..=4).contains(&height));
+    assert!(height >= 3 && height < u64::MAX);
     let source = capture.join("fresh-proposal");
     let mut message = {
         let wire = fs::read(source.join("message.nrt")).unwrap();
