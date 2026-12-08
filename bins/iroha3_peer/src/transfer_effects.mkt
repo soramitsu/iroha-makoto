@@ -583,6 +583,9 @@ fn apply_asset(
                 return None;
             }
         };
+        if outcome == 1 && leg.amount == quantity::zero() {
+            return Some(143u8);
+        }
         if outcome == 1 && profile.issuer_subjects.required {
             if !profile.issuer_subjects.bound[from] {
                 outcome = 2u8 + from as u8;
@@ -614,8 +617,8 @@ fn apply_asset(
                                 signer_key,
                                 leg,
                                 amount_at(&staged, from),
-                                v.source,
-                                amount_at(&staged, to),
+                                v.debited,
+                                v.credit_before,
                                 v.destination,
                             );
                             if !captured {
@@ -625,18 +628,23 @@ fn apply_asset(
                         }
                         None => {}
                     }
-                    store(&mut staged, from, v.source_present, v.source);
+                    if from != to {
+                        store(&mut staged, from, v.source_present, v.source);
+                    }
                     store(&mut staged, to, true, v.destination);
                 }
                 None => {
-                    // Rust distinguishes a missing holding, invalid scale and overflow from a debit overdraft.
+                    // The admitted transfer opens a typed Find error for an absent physical holding.
+                    if leg.amount.scale > profile.max_scale {
+                        return None;
+                    }
                     let held = match balance(&staged, from) {
                         Some(q) => q,
                         None => {
-                            return None;
+                            return Some(144u8);
                         }
                     };
-                    if leg.amount.scale > profile.max_scale || quantity::at_most(leg.amount, held) {
+                    if quantity::at_most(leg.amount, held) {
                         return None;
                     }
                     outcome = 0;
@@ -782,7 +790,8 @@ fn transaction(
                         return None;
                     }
                 }
-                if previous == 1 && (outcome == 137 || outcome == 138 || outcome == 142) {
+                if previous == 1
+                    && (outcome == 137 || outcome == 138 || (outcome >= 142 && outcome <= 144)) {
                     rejected_instruction = (batch.count - batch.remaining) as u32;
                 }
             }

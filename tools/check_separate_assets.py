@@ -24,6 +24,7 @@ PROFILES = {
     "permissions": ("grant", "duplicate", "revoke", "missing", "rollback-grant", "foreign-grant", "foreign-revoke"),
     "delegation": ("grant-and-use", "revoke-and-deny", "reciprocal-grants", "partial-revoke"),
     "ordered": ("mixed-grant-use", "mixed-revoke-rollback", "mixed-transfer-rollback"),
+    "identity_transfers": ("self-partial", "self-exact", "self-overdraw", "self-missing", "self-zero"),
     "multi_currency": ("two-currency", "cross-currency-rollback", "three-currency", "three-currency-rollback",
                        "cross-currency-fee-rollback", "cross-currency-supply"),
     "transfer_delegation": ("no-transfer-grant", "exact-transfer-grant", "replace-transfer-grant",
@@ -37,7 +38,7 @@ PROFILES = {
 def check(peer, fixtures, work, profile, former_permissions=None):
     names = PROFILES[profile]
     account_only = profile in ("permissions", "delegation")
-    cold = account_only or profile in ("ordered", "rotation", "transfer_delegation", "multi_currency")
+    cold = account_only or profile in ("ordered", "rotation", "transfer_delegation", "multi_currency", "identity_transfers")
     genesis, checkpoint = work / "genesis", work / "checkpoint.json"
     first, _ = bootstrap(fixtures / names[0], genesis, checkpoint)
     if cold:
@@ -187,6 +188,7 @@ if __name__ == "__main__":
     parser.add_argument("--former-permissions", type=Path, help="Compare certificates from before the Rust sparse-row fix")
     parser.add_argument("--delegation", dest="profile", action="store_const", const="delegation", help="Compare permission use by two independently signing accounts")
     parser.add_argument("--ordered", dest="profile", action="store_const", const="ordered", help="Compare transfers, permissions, metadata and logs in a single transaction")
+    parser.add_argument("--identity-transfers", dest="profile", action="store_const", const="identity_transfers", help="Compare both transfer journal legs when they share one holding")
     parser.add_argument("--multi-currency", dest="profile", action="store_const", const="multi_currency", help="Compare signed batches spanning multiple Global asset definitions")
     parser.add_argument("--transfer-delegation", dest="profile", action="store_const", const="transfer_delegation", help="Compare owner and delegated source transfers across revocation")
     parser.add_argument("--rotation", dest="profile", action="store_const", const="rotation", help="Compare alternating transfer currencies across committed blocks")

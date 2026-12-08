@@ -10,7 +10,8 @@ pub struct Groups {
     counts: [u32; 4096],
 }
 pub fn empty() -> Groups;
-/// Append one original transfer in execution order to the active transaction.
+/// Append one original transfer in execution order. An aliased credit starts at the
+/// exact intermediate debit and restores the opening balance.
 pub fn record(
     groups: &mut Groups,
     slots: &mut [u8],

@@ -111,7 +111,13 @@ pub fn record(
 ) -> bool {
     if index >= groups.counts.len()
         || leg.kind != Kind::Transfer
-        || leg.asset.holder == leg.recipient
+        || !asset_balance::journal_consistent(
+            leg.asset.holder == leg.recipient,
+            from_before,
+            from_after,
+            to_before,
+            to_after,
+        )
         || batch_hash[31] & 1 != 1 {
         return false;
     }
