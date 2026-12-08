@@ -71,5 +71,11 @@ pub fn open(
     if !checked {
         return None;
     }
-    Some(Opening { core: original.core, signature: original.signature, authority: authority })
+    Some(Opening {
+        original: original.original,
+        table: original.table,
+        core: original.core,
+        signature: original.signature,
+        authority: authority,
+    })
 }

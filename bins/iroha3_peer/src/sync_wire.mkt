@@ -290,12 +290,13 @@ pub fn header(data: &[u8], span: Span, seats: usize) -> Option<Header> {
     })
 }
 
-// At the first Global height justify and parent_qc are both absent. The
-// attachment hash and the statement are consensus preimages, independent
-// of either the transport encoding or the eventual quorum certificate.
-fn opening_signature(core: &Header, key: &[u8; 48], signature: &[u8; 96]) -> bool {
-    let attachment = b"sumeragi/attach\0\0";
-    let attachments = iroha_hash::hash_prefix(&attachment, attachment.len());
+// Encode the original fresh-view leader statement after authenticating its attachments.
+fn opening_signature(
+    core: &Header,
+    key: &[u8; 48],
+    signature: &[u8; 96],
+    attachments: [u8; 32],
+) -> bool {
     let mut statement = [0u8; 165];
     let tag = b"sumeragi/sig";
     let mut i: usize = 0;
@@ -316,8 +317,8 @@ fn opening_signature(core: &Header, key: &[u8; 48], signature: &[u8; 96]) -> boo
         statement[133 + i] = attachments[i];
         i += 1;
     }
-    // Initial epoch and both views are zero, height two in network byte order.
-    statement[92] = 2;
+    // This opening path accepts epoch zero, view zero and precisely heights two and three.
+    statement[92] = core.context.height as u8;
     let digest = sha2::digest(&statement);
     bls_min_pk::verify_aggregate(&key, 48, &digest, &signature)
 }
@@ -333,10 +334,54 @@ pub fn opening_proposal(
     leader_key: [u8; 48],
     max_block_bytes: u32,
 ) -> Option<OpeningProposal> {
-    if expected.height != 2
-        || expected.epoch != 0
-        || !sumeragi::global_size(seats)
-        || leader as usize >= seats {
+    if expected.height != 2 {
+        return None;
+    }
+    fresh(&data, used, expected, parent, previous, seats, leader, leader_key, max_block_bytes, None)
+}
+
+pub fn following_proposal(
+    data: &[u8],
+    used: usize,
+    expected: Context,
+    parent: [u8; 32],
+    previous: [u8; 32],
+    seats: usize,
+    leader: u32,
+    leader_key: [u8; 48],
+    max_block_bytes: u32,
+    prior: qc_wire::AdmittedRoster,
+) -> Option<OpeningProposal> {
+    if expected.height != 3 {
+        return None;
+    }
+    fresh(
+        &data,
+        used,
+        expected,
+        parent,
+        previous,
+        seats,
+        leader,
+        leader_key,
+        max_block_bytes,
+        Some(prior),
+    )
+}
+
+fn fresh(
+    data: &[u8],
+    used: usize,
+    expected: Context,
+    parent: [u8; 32],
+    previous: [u8; 32],
+    seats: usize,
+    leader: u32,
+    leader_key: [u8; 48],
+    max_block_bytes: u32,
+    prior: Option<qc_wire::AdmittedRoster>,
+) -> Option<OpeningProposal> {
+    if expected.epoch != 0 || !sumeragi::global_size(seats) || leader as usize >= seats {
         return None;
     }
     let contents = match message(&data, used, 0) {
@@ -364,16 +409,49 @@ pub fn opening_proposal(
     let view = word(&data, &mut r, 8);
     let original = field(&data, &mut r);
     let justify = word(&data, &mut r, 1);
-    let parent_qc = word(&data, &mut r, 1);
+    let parent_qc = field(&data, &mut r);
     let signature_field = field(&data, &mut r);
     if !complete(&r)
         || instance != expected.instance
-        || height != 2
+        || height != expected.height
         || view != 0
-        || justify != 0
-        || parent_qc != 0 {
+        || justify != 0 {
         return None;
     }
+    let attachments = match prior {
+        None => {
+            if compact_record::word(&data, parent_qc, 1) != Some(0) {
+                return None;
+            }
+            let empty = b"sumeragi/attach\0\0";
+            iroha_hash::hash_prefix(&empty, empty.len())
+        },
+        Some(roster) => {
+            let item = match payload::read_option(
+                &data,
+                parent_qc.start,
+                parent_qc.end,
+                Layout::Compact,
+            ) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if item.tag != 1 || item.end != parent_qc.end {
+                return None;
+            }
+            let qc = qc_wire::decode(&data, item.start, item.end);
+            let mut parent_context = expected;
+            parent_context.height = 2;
+            match round_parent::attachment(parent_context, &roster, parent, previous, false, qc) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            }
+        }
+    };
     let core = match header(&data, original, seats) {
         Some(v) => v,
         None => {
@@ -408,10 +486,10 @@ pub fn opening_proposal(
             return None;
         }
     };
-    if table.end != avail.end || !opening_signature(&core, &leader_key, &signature) {
+    if table.end != avail.end || !opening_signature(&core, &leader_key, &signature, attachments) {
         return None;
     }
-    Some(OpeningProposal { core: core, signature: signature, table: table })
+    Some(OpeningProposal { core: core, signature: signature, original: original, table: table })
 }
 
 pub fn entry(data: &[u8], span: Span, seats: usize) -> Option<Entry> {

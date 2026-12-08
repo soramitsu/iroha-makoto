@@ -1,6 +1,9 @@
 /// The authenticated header and the original scheduled round that authorized it.
 #[derive(Copy)]
 pub struct Opening {
+    /// Original core header and availability table in the authenticated proposal message.
+    pub original: payload::Span,
+    pub table: payload::Span,
     pub core: sync_wire::Header,
     pub signature: [u8; 96],
     pub authority: ordinary_topology::Initial,
