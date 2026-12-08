@@ -137,3 +137,118 @@ fn certified_rust_membership_survives_restart_and_refuses_repeated_inputs() {
         && repeat_failed.cursor == final_cut.cursor
         && repeat_failed.extent == final_cut.extent;
 }
+
+fn append_certified(
+    parent: &Parent,
+    identity: block_header::Identity,
+    wire: &[u8],
+    size: usize,
+    arena: &mut [u8],
+    hashes: &mut [u8],
+) -> Option<Parent> {
+    let inventory = transaction_history::external_hashes(
+        &wire,
+        size,
+        identity.height,
+        identity.hash,
+        &mut hashes,
+    );
+    let count = match inventory {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    // The entrypoint Merkle tree commits to wire order. The persistent
+    // radix arena uses the sorted intent order returned by ordinary admission.
+    let unique = proposal_admission::order_unique(&mut hashes, count);
+    if !unique {
+        return None;
+    }
+    let cut = transaction_history::append(&parent.tip, &mut arena, &hashes, count, identity.height);
+    if cut.status == Status::Ready { Some(Parent { tip: cut.tip }) } else { None }
+}
+
+pub fn from_archive(
+    network: [u8; 32],
+    parent: block_header::Identity,
+    genesis_wire: &[u8],
+    genesis_size: usize,
+    last: &[u8],
+    last_size: usize,
+    state: &[u8],
+    fields: execution_state::Inputs,
+    arena: &mut [u8],
+    hashes: &mut [u8],
+    wire: &mut [u8],
+) -> Option<Parent> {
+    if parent.height < 2 {
+        return None;
+    }
+    let seeded = genesis(&genesis_wire, genesis_size, network, &mut arena, &mut hashes);
+    let mut history = match seeded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut predecessor = network;
+    let suffix = b".wire";
+    let mut h = 2u64;
+    while h < parent.height
+        decreases parent.height - h
+    {
+        let file = evidence_io::read_named(5, h, &suffix, &mut wire);
+        let size = match file {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let original = match round_block::header(&wire, size, network) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if original.height != h || original.parent != predecessor {
+            return None;
+        }
+        let advanced = append_certified(&history, original, &wire, size, &mut arena, &mut hashes);
+        history = match advanced {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        predecessor = original.hash;
+        h += 1;
+    }
+    if parent.parent != predecessor {
+        return None;
+    }
+    let advanced = append_certified(&history, parent, &last, last_size, &mut arena, &mut hashes);
+    let final_parent = match advanced {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let cursor = transaction_history::save(&final_parent.tip);
+    let extent = transaction_history::retained(&final_parent.tip);
+    if !round_block::same_bytes(
+        &state,
+        fields.cursor,
+        &cursor,
+        payload::Span { start: 0, end: cursor.len() },
+    )
+        || !round_block::same_bytes(
+            &state,
+            fields.nodes,
+            &arena,
+            payload::Span { start: 0, end: extent },
+        ) {
+        return None;
+    }
+    Some(final_parent)
+}

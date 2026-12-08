@@ -31,8 +31,11 @@ pub fn verify(
     params_used: usize,
 ) -> bool;
 
-/// The next two ordinary application heights reuse the signed genesis policy and
-/// authenticate the actual parent-header link and the proposed inner CommitQC.
+/// An ordinary successor reuses the signed genesis policy while the entire
+/// schedule window through height + 2 fits its genesis epoch authorization.
+/// For NPoS this stops before the pre-boundary pulse. Permissioned genesis
+/// authorizes through the largest u64 height, subject to the same window.
+/// The parent-header link and proposed inner CommitQC select the published cut.
 /// The caller supplies the certified parent, its complete post-World and the
 /// unchanged ordinary epoch roster admitted by round consensus.
 pub fn successor(

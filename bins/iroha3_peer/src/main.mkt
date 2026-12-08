@@ -25,6 +25,7 @@ mod instruction_world;
 mod commit_custody;
 mod genesis_route;
 mod application_h2;
+mod application_window;
 mod ordinary_witness;
 mod round_proposal;
 mod round_block;

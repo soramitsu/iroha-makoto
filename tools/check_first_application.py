@@ -56,7 +56,7 @@ def profile(snapshot):
 def compile_peer(kamotsu, tmp):
     src = tmp / "src"
     src.mkdir()
-    modules = ["application_h2", "genesis_route"]
+    modules = ["application_h2", "application_window", "genesis_route"]
     for name in modules:
         for suffix in (".mkt", ".spec.mkt"):
             source = name + suffix
@@ -68,6 +68,18 @@ def compile_peer(kamotsu, tmp):
     main.write_text("\n".join(mods) + "\n" + (PEER / "tests/application_h2.mkt").read_text())
     subprocess.run([kamotsu, "--package", tmp, "build"], check=True)
     return tmp / "target/debug/iroha3_peer"
+
+
+def prove_window(kamotsu, tmp):
+    src = tmp / "src"
+    src.mkdir(parents=True)
+    for source in (PEER / "src").glob("application_window*.mkt"):
+        shutil.copyfile(source, src / source.name)
+    (tmp / "Kamotsu.toml").write_text(
+        '[package]\nname = "application_window"\nversion = "0.1.0"\nedition = "2027"\n'
+        '[toolchain]\nmakoto = "0.1.0"\n[library]\nmodules = ["application_window"]\n'
+    )
+    subprocess.run([kamotsu, "--package", tmp, "prove"], check=True)
 
 
 def marked(data):
@@ -128,7 +140,7 @@ def check(executable, fixtures):
         if has_parameters:
             changes["i5"] = read(base + "/parameters.bare")
         attempt(name, expected, **changes)
-    for case_name in ("height-3", "height-4", "fresh-height-3", "fresh-height-4"):
+    for case_name in ("height-3", "height-4", "fresh-height-3", "fresh-height-4", "fresh-height-5", "fresh-height-6"):
         directory = fixtures / case_name
         original = (directory / "block.nrt").read_bytes()
         trusted = json.loads((directory / "manifest.json").read_bytes())
@@ -155,7 +167,7 @@ def check(executable, fixtures):
             attempt("other H2 service certificate", False, i0=read("height-3/block.nrt"), **values)
             attempt("other H2 retained certificate", False, i0=original,
                     **{**values, "i8": read("height-3/parent.wire")})
-    print(f"Matched {count} ordinary application admission cases at heights 2–4.")
+    print(f"Matched {count} ordinary application admission cases at heights 2–6.")
 
 
 def main():
@@ -164,7 +176,9 @@ def main():
     p.add_argument("--kamotsu", default=ROOT / ".toolchain/target-observer/release/kamotsu", type=Path)
     args = p.parse_args()
     with tempfile.TemporaryDirectory(prefix="makoto-h2-application-") as temp:
-        check(compile_peer(args.kamotsu.resolve(), Path(temp).resolve()), args.fixtures.resolve())
+        work = Path(temp).resolve()
+        prove_window(args.kamotsu.resolve(), work / "window")
+        check(compile_peer(args.kamotsu.resolve(), work), args.fixtures.resolve())
 
 
 if __name__ == "__main__":

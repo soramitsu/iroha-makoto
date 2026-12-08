@@ -55,9 +55,9 @@ Stage the blst C library as described in section 6.4 of `kotowari/01-language.md
 Before committing, run the complete check. It verifies every library pin, stages the pinned library sources under `target/check` so that local changes in `libraries/` cannot affect the result, then format-checks and builds both packages and runs the peer suite. Set `KAMOTSU` to try another compiler.
 
 ```sh
-tools/check.sh --revision blst=375527d --revision iroha_core=8c8ed67 \
-    --revision iroha_crypto=77c213a --revision iroha_data_model=98b993d \
-    --revision iroha_sumeragi=425f80c --revision ivm=7a3c78b
+tools/check.sh --revision blst=375527d --revision iroha_core=551c833 \
+    --revision iroha_crypto=77c213a --revision iroha_data_model=3e75e60 \
+    --revision iroha_sumeragi=b7b9c0b --revision ivm=7a3c78b
 ```
 
 `tools/bench_replay.py` compares certified block replay with the Rust node, and `tools/profile_sample.py` summarises a macOS `sample` profile of a Makoto build by source function. [Performance](docs/PARITY.md#performance)

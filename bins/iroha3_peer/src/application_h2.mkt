@@ -558,13 +558,20 @@ fn common(
     parent_size: usize,
     height: u64,
 ) -> bool {
-    let handshake = match genesis_consensus::read(&genesis, genesis_used) {
+    let policy_original = match genesis_consensus::initial(&genesis, genesis_used) {
         Some(v) => v,
         None => {
             return false;
         }
     };
-    if handshake.dataspace_id != 0 || handshake.nexus_amx_context_hash != amx_hash {
+    let handshake = policy_original.handshake;
+    let last = match genesis_consensus::initial_election(&policy_original) {
+        Some(election) => election.epoch_length_blocks,
+        None => u64::MAX,
+    };
+    if !application_window::covers(height, last)
+        || handshake.dataspace_id != 0
+        || handshake.nexus_amx_context_hash != amx_hash {
         return false;
     }
     let lane = match genesis_route::static_lane(&amx, amx_used, amx_hash) {
@@ -687,7 +694,7 @@ pub fn successor(
             return false;
         }
     };
-    if height < 3 || height > 4 {
+    if height < 3 {
         return false;
     }
     let prior = match compact_record::signed_block(&parent_wire, parent_used) {
