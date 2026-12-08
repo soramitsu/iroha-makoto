@@ -82,6 +82,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--peer", type=Path, default=ROOT / "bins/iroha3_peer/target/debug/iroha3_peer")
     parser.add_argument("--fixtures", type=Path, required=True, help="stock certified-world example including fresh H2 and height-3/")
+    parser.add_argument("--successor", type=Path, required=True,
+                        help="stock H3 application payload and schedule generated from the elected H2 parent")
     parser.add_argument("--custody", type=Path, required=True, help="stock H2 vote-custody exporter with the elected proposer")
     parser.add_argument("--archive", type=Path, required=True, help="stock published certified.wire for that H2 custody")
     parser.add_argument("--core", type=Path, required=True, help="stock iroha_core rlib built with iroha-core-tests")
@@ -95,7 +97,7 @@ def main():
         compile_reference(args.core.resolve(), args.iroha.resolve(), reference,
                           ROOT / "tools/next_round/reference.rs", ("iroha_allocation", "iroha_sumeragi"))
         originals = work / "originals"
-        subprocess.run([reference, args.fixtures.resolve(), args.custody.resolve(), originals], check=True)
+        subprocess.run([reference, args.fixtures.resolve(), args.successor.resolve(), args.custody.resolve(), originals], check=True)
         check(args.peer.resolve(), args.fixtures.resolve(), args.custody.resolve(),
               args.archive.resolve(), originals, work)
 

@@ -16,8 +16,8 @@ use std::{env, fs, path::PathBuf};
 
 fn main() {
     let arguments: Vec<_> = env::args_os().skip(1).map(PathBuf::from).collect();
-    let [fixture, custody, out] = arguments.as_slice() else {
-        panic!("fixture custody output");
+    let [fixture, h3, custody, out] = arguments.as_slice() else {
+        panic!("fixture successor custody output");
     };
     fs::create_dir_all(out).unwrap();
     let qc: Qc =
@@ -32,7 +32,6 @@ fn main() {
         qc.block_hash.0.as_slice(),
         fs::read(custody.join("block-hash")).unwrap()
     );
-    let h3 = fixture.join("height-3");
     let schedule: ConsensusSchedule =
         norito::codec::decode_adaptive(&fs::read(h3.join("consensus-schedule.bare")).unwrap())
             .unwrap();
@@ -106,12 +105,33 @@ fn main() {
         alternate
     };
     let mut header: BlockHeader =
-        norito::decode_canonical(&fs::read(h3.join("core-header.nrt")).unwrap()).unwrap();
+        norito::decode_canonical(&fs::read(fixture.join("height-3/core-header.nrt")).unwrap())
+            .unwrap();
     header.proposer = leader;
     header.parent_hash = qc.block_hash;
     header.parent_result = qc.result;
     header.availability_digest = Hash32::ZERO;
     let block = fs::read(h3.join("block.nrt")).unwrap();
+    // The application effects contain their own parent CommitQC. The historical
+    // example has the same H2 Iroha hash and R, but a different consensus block.
+    let source = decode_framed_signed_block(&block).unwrap();
+    let inner = source
+        .npos_consensus_effects()
+        .unwrap()
+        .parent_service_commit_qc
+        .as_ref()
+        .unwrap();
+    let application_parent: Qc = norito::decode_canonical(inner.as_slice()).unwrap();
+    verifier.verify_qc(&application_parent).unwrap();
+    assert_eq!(
+        (
+            application_parent.kind,
+            application_parent.height,
+            application_parent.block_hash,
+            application_parent.result
+        ),
+        (qc.kind, qc.height, qc.block_hash, qc.result)
+    );
     let budget = AllocationBudget::new(128 * 1024 * 1024);
     let author = |mut original: BlockHeader, payload: &[u8]| {
         let mut buffer = ChargedBuffer::new(payload.len(), &budget).unwrap();
@@ -129,6 +149,16 @@ fn main() {
     let body = author(header, &block);
     let parent_payload = fs::read(fixture.join("block.nrt")).unwrap();
     let parent_identity = decode_framed_signed_block(&parent_payload).unwrap().hash();
+    fs::write(
+        out.join("core-header.nrt"),
+        norito::encode_canonical(body.header()).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        out.join("availability.nrt"),
+        norito::encode_canonical(body.availability()).unwrap(),
+    )
+    .unwrap();
     let proposal = Proposal {
         instance: qc.instance,
         height: 3,
