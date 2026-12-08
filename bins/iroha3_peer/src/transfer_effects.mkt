@@ -456,6 +456,104 @@ fn ordinary_authority(
     }
 }
 
+fn apply_asset(
+    leg: asset_amount_isi::Instruction,
+    signer_key: [u8; 32],
+    ledger: &mut Ledger,
+    staged: &mut Holdings,
+    total: &mut Quantity,
+    earlier: u8,
+) -> Option<u8> {
+    let mut outcome = earlier;
+    if leg.asset.definition != ledger.definition {
+        return None;
+    }
+    let from = match account(&ledger, leg.asset.holder) {
+        Some(i) => i,
+        None => {
+            return None;
+        }
+    };
+    if !ordinary_authority(&ledger, signer_key, leg) {
+        if leg.kind == Kind::Transfer || !ledger.capture_permissions {
+            return None;
+        }
+        let signer = match account(&ledger, signer_key) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let added = delegated_supply::require(
+            &mut ledger.grants,
+            signer,
+            from,
+            leg.kind == Kind::Mint,
+        );
+        if !added {
+            return None;
+        }
+    }
+    if leg.kind != Kind::Transfer {
+        ledger.supply_cut = true;
+        if leg.kind == Kind::Mint {
+            ledger.mint_targets[from] = true;
+        }
+        if outcome == 1 {
+            let changed = change_supply(&ledger, leg, from, &mut staged, &mut total);
+            outcome = match changed {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+        }
+    } else {
+        let to = match account(&ledger, leg.recipient) {
+            Some(i) => i,
+            None => {
+                return None;
+            }
+        };
+        if outcome == 1 && ledger.issuer_subjects.required {
+            if !ledger.issuer_subjects.bound[from] {
+                outcome = 2u8 + from as u8;
+            } else if !ledger.issuer_subjects.bound[to] {
+                outcome = 2u8 + to as u8;
+            }
+        }
+        if outcome == 1 {
+            let next = asset_balance::transfer(
+                balance(&staged, from),
+                balance(&staged, to),
+                leg.amount,
+                from == to,
+                ledger.max_scale,
+            );
+            match next {
+                Some(v) => {
+                    store(&mut staged, from, v.source_present, v.source);
+                    store(&mut staged, to, true, v.destination);
+                }
+                None => {
+                    // Rust distinguishes a missing holding, invalid scale and overflow from a debit overdraft.
+                    let held = match balance(&staged, from) {
+                        Some(q) => q,
+                        None => {
+                            return None;
+                        }
+                    };
+                    if leg.amount.scale > ledger.max_scale || quantity::at_most(leg.amount, held) {
+                        return None;
+                    }
+                    outcome = 0;
+                }
+            }
+        }
+    }
+    Some(outcome)
+}
+
 // Keep the first handler refusal while decoding every signed instruction.
 // Updates become visible only if all the instructions apply.
 fn transaction(
@@ -471,120 +569,71 @@ fn transaction(
     let mut staged: Holdings = state;
     let mut total: Quantity = supply;
     let mut outcome = 1u8;
+    let input: Batch = batch;
     let mut gas = 0u64;
     let mut kind = 0u8;
+    let mut has_log = false;
     while batch.remaining > 0
         decreases batch.remaining
     {
-        let decoded = asset_amount_isi::next(&data, &mut batch);
-        let leg = match decoded {
-            Some(t) => t,
+        let next = transfer_input::next_box(&data, &mut batch);
+        let wrapped = match next {
+            Some(v) => v,
             None => {
                 return None;
             }
         };
-        let cost = asset_amount_isi::gas(leg);
-        if cost > u64::MAX - gas {
-            return None;
-        }
-        gas += cost;
-        let tag = match leg.kind {
-            Kind::Transfer => 1u8,
-            Kind::Mint => 2u8,
-            Kind::Burn => 3u8,
-        };
-        if kind == 0 {
-            kind = tag;
-        } else if kind != tag {
-            kind = 4;
-        }
-        if leg.asset.definition != ledger.definition {
-            return None;
-        }
-        let from = match account(&ledger, leg.asset.holder) {
-            Some(i) => i,
-            None => {
-                return None;
-            }
-        };
-        if !ordinary_authority(&ledger, batch.authority, leg) {
-            if leg.kind == Kind::Transfer || !ledger.capture_permissions {
-                return None;
-            }
-            let signer = match account(&ledger, batch.authority) {
-                Some(v) => v,
-                None => {
+        let mut tag = 5u8;
+        match asset_amount_isi::decode(&data, wrapped) {
+            Some(leg) => {
+                let cost = asset_amount_isi::gas(leg);
+                if cost > u64::MAX - gas {
                     return None;
                 }
-            };
-            let added = delegated_supply::require(
-                &mut ledger.grants,
-                signer,
-                from,
-                leg.kind == Kind::Mint,
-            );
-            if !added {
-                return None;
-            }
-        }
-        if leg.kind != Kind::Transfer {
-            ledger.supply_cut = true;
-            if leg.kind == Kind::Mint {
-                ledger.mint_targets[from] = true;
-            }
-            if outcome == 1 {
-                let changed = change_supply(&ledger, leg, from, &mut staged, &mut total);
-                outcome = match changed {
+                gas += cost;
+                tag = match leg.kind {
+                    Kind::Transfer => 1u8,
+                    Kind::Mint => 2u8,
+                    Kind::Burn => 3u8,
+                };
+                let applied = apply_asset(
+                    leg,
+                    batch.authority,
+                    &mut ledger,
+                    &mut staged,
+                    &mut total,
+                    outcome,
+                );
+                outcome = match applied {
                     Some(v) => v,
                     None => {
                         return None;
                     }
                 };
             }
-        } else {
-            let to = match account(&ledger, leg.recipient) {
-                Some(i) => i,
-                None => {
+            None => {
+                let id = b"\x09iroha.log";
+                let name = b"iroha_data_model::isi::transparent::Log";
+                if transfer_input::typed_box(&data, wrapped, &id, &name) == None {
                     return None;
                 }
-            };
-            if outcome == 1 && ledger.issuer_subjects.required {
-                if !ledger.issuer_subjects.bound[from] {
-                    outcome = 2u8 + from as u8;
-                } else if !ledger.issuer_subjects.bound[to] {
-                    outcome = 2u8 + to as u8;
-                }
-            }
-            if outcome == 1 {
-                let next = asset_balance::transfer(
-                    balance(&staged, from),
-                    balance(&staged, to),
-                    leg.amount,
-                    from == to,
-                    ledger.max_scale,
-                );
-                match next {
-                    Some(v) => {
-                        store(&mut staged, from, v.source_present, v.source);
-                        store(&mut staged, to, true, v.destination);
-                    }
-                    None => {
-                        // Rust distinguishes a missing holding, invalid scale and overflow from a debit overdraft.
-                        let held = match balance(&staged, from) {
-                            Some(q) => q,
-                            None => {
-                                return None;
-                            }
-                        };
-                        if leg.amount.scale > ledger.max_scale
-                            || quantity::at_most(leg.amount, held) {
-                            return None;
-                        }
-                        outcome = 0;
-                    }
-                }
+                has_log = true;
             }
         }
+        if kind == 0 {
+            kind = tag;
+        } else if kind != tag {
+            kind = 4;
+        }
+    }
+    // The same typed meter prices the certified fee receipt and admits only ordinary logs.
+    if has_log {
+        gas = match asset_amount_isi::batch_gas(&data, input) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
     }
     if outcome == 1 {
         state = staged;
@@ -779,6 +828,7 @@ fn report(ledger: &Ledger, height: u64, verdicts: &[u8], kinds: &[u8], count: us
             1 => print_str("transfer "),
             2 => print_str("mint "),
             3 => print_str("burn "),
+            5 => print_str("log "),
             _ => print_str("asset-effects "),
         }
         print_uint(height);

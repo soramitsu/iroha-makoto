@@ -1,0 +1,66 @@
+// Appended to a temporary copy of transfer_effects by tools/check_log_replay.py.
+pub fn check_log_case(
+    wire: &[u8], receipt: &[u8], wrong_charge: &[u8], wrong_gas: &[u8], network: [u8; 32], signer: [u8; 32], id: [u8; 16],
+    code: u8, kind: u8, instructions: usize, gas: u64, closing: u64,
+) -> bool {
+    let mut ledger = empty();
+    ledger.accounts = 1;
+    ledger.owner_known = true;
+    ledger.owner = signer;
+    ledger.infinite = true;
+    ledger.issuer_subjects.required = false;
+    ledger.definition = id;
+    ledger.fees.asset = id;
+    let mut i: usize = 0;
+    while i < 32 decreases 32 - i { ledger.keys[i] = signer[i]; i += 1; }
+    let opening = quantity::from_u64(1000);
+    store(&mut ledger.holdings, 0, true, opening);
+    ledger.fee_holdings = ledger.holdings;
+    ledger.fee_supply = opening;
+    ledger.selected_supply = opening;
+
+    let entries = match transfer_input::entries(&wire, wire.len()) {
+        Some(s) => s, None => { return false; }
+    };
+    let mut r = compact_record::reader(&wire, entries);
+    let n = compact_record::count(&wire, &mut r);
+    let entry = compact_record::field(&wire, &mut r);
+    if n != 1 || !compact_record::done(&r) { return false; }
+    let envelope = match transfer_input::envelope(&wire, entry) {
+        Some(s) => s, None => { return false; }
+    };
+    let batch = match transfer_input::open(&wire, envelope, network) {
+        Some(v) => v, None => { return false; }
+    };
+    if batch.count != instructions { return false; }
+    let cost = asset_amount_isi::batch_gas(&wire, batch);
+    let free = fee_receipt::governed(&wire, None, &wire, entry, network, 2, ledger.fees);
+    if code == 255 {
+        if cost != None || free { return false; }
+    } else if cost != Some(gas) || !free { return false; }
+
+    ledger.fees.per_instruction = quantity::from_u64(1);
+    ledger.fees.per_gas = quantity::from_u64(1);
+    let charge = Some(Span { start: 0, end: receipt.len() });
+    let checked_fee = fee_receipt::governed(&receipt, charge, &wire, entry, network, 2, ledger.fees);
+    if checked_fee != (code != 255) { return false; }
+    let altered = Some(Span { start: 0, end: wrong_charge.len() });
+    let accepts_charge = fee_receipt::governed(&wrong_charge, altered, &wire, entry, network, 2, ledger.fees);
+    let changed_gas = Some(Span { start: 0, end: wrong_gas.len() });
+    let accepts_gas = fee_receipt::governed(&wrong_gas, changed_gas, &wire, entry, network, 2, ledger.fees);
+    if accepts_charge || accepts_gas { return false; }
+    let missing_fee = fee_receipt::governed(&receipt, None, &wire, entry, network, 2, ledger.fees);
+    if missing_fee { return false; }
+    let mut verdicts = [0u8; 1];
+    let mut kinds = [0u8; 1];
+    let applied = apply(&mut ledger, &wire, wire.len(), network, &mut verdicts, &mut kinds);
+    if code == 255 {
+        return applied == None && selected_balance(&ledger, 0) == Some(opening)
+            && ledger.selected_supply == opening && ledger.fee_supply == opening;
+    }
+    let expected = quantity::from_u64(closing);
+    applied == Some(1usize) && verdicts[0] == code && kinds[0] == kind
+        && selected_balance(&ledger, 0) == Some(expected)
+        && ledger.fee_holdings == ledger.holdings
+        && ledger.selected_supply == expected && ledger.fee_supply == expected
+}

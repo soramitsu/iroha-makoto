@@ -70,7 +70,9 @@ pub fn opening_original_proven(
 ) -> bool;
 /// Verify the selected accounts, definition, all holdings and active Parameters against the complete World.
 pub fn balances_proven(ledger: &Ledger, world: &[u8], used: usize, root: [u8; 32]) -> bool;
-/// Run local transfers in order, compare every authenticated outcome, and authenticate the
+/// Replay ordinary transfers, supply changes and logs in signed order with atomic effects.
+/// A log leaves balances unchanged and pays for its UTF-8 message bytes. The reserved retail
+/// assessment prefix requires a separate execution context. Compare every outcome and authenticate the
 /// closing balances before releasing this height. Returns 18 for an unsupported proposal
 /// and 19 when the evidence and the computed transition disagree.
 pub fn execute(
