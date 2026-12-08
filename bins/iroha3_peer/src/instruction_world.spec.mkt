@@ -107,7 +107,7 @@ pub struct VerifiedCandidate {
     pub sha: [u8; 32],
     execution_result: [u8; 32],
 }
-pub fn verify_author(draft: &mut Option<VerifiedCandidate>) -> u8
+pub fn verify_author(assemble: bool, draft: &mut Option<VerifiedCandidate>) -> u8
     uses io;
 
 /// Result commitment computed by the same full worker that admits this source.

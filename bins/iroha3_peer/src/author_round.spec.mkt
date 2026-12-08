@@ -21,7 +21,7 @@ pub fn manifest_digest(draft: &Draft, position: usize) -> Option<[u8; 32]>;
 pub fn fresh_at_signing(draft: &Draft, observed_ms: u64) -> bool;
 pub fn copy_body(draft: &Draft, out: &mut [u8]) -> Option<usize>;
 /// Publish the executed draft's original canonical unsigned core header.
-pub fn command() -> u8
+pub fn command(assemble: bool) -> u8
     uses io;
 
 /// Encode the locally retained header, optional parent certificate, and original author shares.

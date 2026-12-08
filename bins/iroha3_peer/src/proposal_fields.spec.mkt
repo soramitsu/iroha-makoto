@@ -1,0 +1,4 @@
+/// Append the occupied range of an already bounded frame.
+pub fn octets(w: &mut encoder::Writer, out: &mut [u8], bytes: &[u8], start: usize, end: usize);
+/// Write one compact field containing a little-endian number of the specified width.
+pub fn number(w: &mut encoder::Writer, out: &mut [u8], width: usize, value: u64);

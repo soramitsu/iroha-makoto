@@ -1,8 +1,15 @@
 use payload::Layout;
 pub fn load(draft: &mut Option<Draft>) -> u8 {
+    let verified = source(false, &mut draft);
+    verified
+}
+
+fn source(assemble: bool, draft: &mut Option<Draft>) -> u8
+    uses io
+{
     draft = None;
     let mut candidate: Option<instruction_world::VerifiedCandidate> = None;
-    let status = instruction_world::verify_author(&mut candidate);
+    let status = instruction_world::verify_author(assemble, &mut candidate);
     if status != 0 {
         return status;
     }
@@ -111,15 +118,17 @@ pub fn copy_body(draft: &Draft, out: &mut [u8]) -> Option<usize> {
     if n == 0 { None } else { Some(n) }
 }
 
-pub fn command() -> u8 {
+pub fn command(assemble: bool) -> u8 {
     let mut arg = [0u8; 1024];
     let dest = os_arg(7, &mut arg);
-    let extra = os_arg(8, &mut arg);
-    if dest <= 0 || extra != -2 {
+    let max = if assemble { 10usize } else { 8usize };
+    let extra = os_arg(max, &mut arg);
+    let first = os_arg(8, &mut arg);
+    if dest <= 0 || extra != -2 || (assemble && first <= 0) {
         return 64;
     }
     let mut draft: Option<Draft> = None;
-    let status = load(&mut draft);
+    let status = source(assemble, &mut draft);
     if status != 0 {
         return status;
     }
@@ -129,6 +138,19 @@ pub fn command() -> u8 {
             let source = v.verified.source;
             let commitment = instruction_world::candidate_result(&v.verified);
             let digest = b"result.bin";
+            if assemble {
+                let block = b"block.nrt";
+                let built = evidence_io::publish_pair(
+                    7,
+                    &block,
+                    &source.bytes,
+                    source.used,
+                    &digest,
+                    &commitment,
+                    32,
+                );
+                return if built { 0 } else { 12 };
+            }
             let exported = evidence_io::publish_pair(
                 7,
                 &digest,
@@ -143,23 +165,6 @@ pub fn command() -> u8 {
         None => 19,
     }
 }
-// Write only the occupied range of a bounded frame or scratch buffer.
-fn octets(w: &mut encoder::Writer, out: &mut [u8], bytes: &[u8], start: usize, end: usize) {
-    let mut i = start;
-    while i < end && i < bytes.len()
-        decreases end - i
-    {
-        encoder::write_word(&mut w, &mut out, 1, bytes[i] as u64);
-        i += 1;
-    }
-}
-
-fn number(w: &mut encoder::Writer, out: &mut [u8], width: usize, value: u64) {
-    let mark = encoder::begin_field(&mut w, &mut out);
-    encoder::write_word(&mut w, &mut out, width, value);
-    encoder::finish_field(&mut w, &mut out, mark);
-}
-
 pub fn envelope(
     draft: &Draft,
     signature: &[u8; 96],
@@ -186,12 +191,12 @@ pub fn envelope(
     let instance = encoder::begin_field(&mut w, &mut out);
     encoder::write_field(&mut w, &mut out, &source.core.context.instance);
     encoder::finish_field(&mut w, &mut out, instance);
-    number(&mut w, &mut out, 8, source.core.context.height);
-    number(&mut w, &mut out, 8, source.core.origin_view);
+    proposal_fields::number(&mut w, &mut out, 8, source.core.context.height);
+    proposal_fields::number(&mut w, &mut out, 8, source.core.origin_view);
     let header = encoder::begin_field(&mut w, &mut out);
-    octets(&mut w, &mut out, &source.header, 40, source.header_size);
+    proposal_fields::octets(&mut w, &mut out, &source.header, 40, source.header_size);
     encoder::finish_field(&mut w, &mut out, header);
-    number(&mut w, &mut out, 1, 0);
+    proposal_fields::number(&mut w, &mut out, 1, 0);
     let previous = encoder::begin_field(&mut w, &mut out);
     let cert_len = draft.verified.cert_len;
     if cert_len == 0 {
@@ -202,7 +207,7 @@ pub fn envelope(
         }
         encoder::write_bool(&mut w, &mut out, true);
         let body = encoder::begin_field(&mut w, &mut out);
-        octets(&mut w, &mut out, &draft.verified.cert, 40, cert_len);
+        proposal_fields::octets(&mut w, &mut out, &draft.verified.cert, 40, cert_len);
         encoder::finish_field(&mut w, &mut out, body);
     }
     encoder::finish_field(&mut w, &mut out, previous);
@@ -212,8 +217,8 @@ pub fn envelope(
     encoder::finish_field(&mut w, &mut out, proposal);
     let availability = encoder::begin_field(&mut w, &mut out);
     encoder::write_count(&mut w, &mut out, (source.content_size + used) as u64);
-    octets(&mut w, &mut out, &source.content, 0, source.content_size);
-    octets(&mut w, &mut out, &shares, 0, used);
+    proposal_fields::octets(&mut w, &mut out, &source.content, 0, source.content_size);
+    proposal_fields::octets(&mut w, &mut out, &shares, 0, used);
     encoder::finish_field(&mut w, &mut out, availability);
     encoder::finish_field(&mut w, &mut out, boxed);
     encoder::finish_field(&mut w, &mut out, variant);

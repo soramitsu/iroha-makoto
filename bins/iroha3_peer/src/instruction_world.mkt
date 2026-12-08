@@ -322,6 +322,7 @@ struct Previous {
 }
 
 enum Purpose {
+    Assemble,
     Author,
     Report,
     Authorize,
@@ -374,9 +375,10 @@ fn execute(
         Some(anchor) => resuming,
         None => false,
     };
-    if purpose == Purpose::Author {
+    if purpose == Purpose::Author || purpose == Purpose::Assemble {
         let mut committed: Option<next_round::Committed> = None;
         let built = draft_proposal::load(
+            purpose == Purpose::Assemble,
             parent_root,
             &mut committed,
             &mut world,
@@ -1277,7 +1279,7 @@ fn execute(
             }
         };
     }
-    if purpose == Purpose::Author {
+    if purpose == Purpose::Author || purpose == Purpose::Assemble {
         let source = match draft {
             Some(v) => v,
             None => {
@@ -1552,10 +1554,11 @@ pub fn verify_next_round(owner: &mut Option<VerifiedRound>) -> u8 {
     open_round(Purpose::Authorize, true, &mut owner)
 }
 
-pub fn verify_author(draft: &mut Option<VerifiedCandidate>) -> u8 {
+pub fn verify_author(assemble: bool, draft: &mut Option<VerifiedCandidate>) -> u8 {
     draft = None;
     let mut no_vote: Option<VerifiedRound> = None;
-    open_worker(Purpose::Author, false, &mut no_vote, &mut draft)
+    let purpose = if assemble { Purpose::Assemble } else { Purpose::Author };
+    open_worker(purpose, false, &mut no_vote, &mut draft)
 }
 
 fn open_round(purpose: Purpose, following: bool, owner: &mut Option<VerifiedRound>) -> u8

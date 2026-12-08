@@ -289,3 +289,9 @@ With an output directory the peer publishes `ordinary-state.nrt` as one complete
 The [eight-process Rust comparison](../../../iroha/tests/interop/makoto/README.md#live-four-to-seven-to-four-sync) starts from a four-seat genesis, follows seven seats from height 129 and returns to four at height 193. It compares each of the 192 native P2P receipts with independently verified Rust Kura and replays the history offline. The [later-checkpoint rotation test](../../../iroha/tests/interop/makoto/check_late_rotation.py) verifies the same archive from checkpoints immediately before and at both committee handoffs.
 
 The fixture tests in `../iroha/tests/interop/makoto/check_peer.py` also feed deterministic wire messages to the byte-stream verifier. The older `sync.py` and Rust transport example support those adapter-based comparisons.
+
+### Building and authoring an ordinary proposal
+
+`build-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR HEIGHT OUTPUT_DIR SIGNED_TX [SIGNED_TX]` reads the trusted parent, validates the original transaction signatures and builds the application with one observation of the local clock. It executes the candidate and saves `block.nrt` and the computed `result.bin`. A retry checks the retained body, transaction order and original timestamp against the same committed parent. The current ordinary application profile accepts up to two transactions and 4,096 bytes.
+
+`author-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR PROPOSAL_DIR CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR` independently reopens the application, checks its execution and acquires the elected validator's durable signing reservation. It publishes the original `block.nrt` and the complete, signed Sumeragi `proposal-message.nrt`. The output directory can be passed directly to successor round execution.
