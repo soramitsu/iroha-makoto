@@ -402,6 +402,7 @@ fn static_world(
     network: [u8; 32],
     parameters: &[u8],
     params_used: usize,
+    separate_fee_asset: bool,
 ) -> bool {
     let mut snapshot = reader(&world, Span { start: 40, end: used });
     let schema = field(&world, &mut snapshot);
@@ -508,7 +509,8 @@ fn static_world(
         171,
         135,
     ];
-    selected == 1
+    let expected_definitions = if separate_fee_asset { 2usize } else { 1usize };
+    selected == expected_definitions
         && checkpoints == 1
         && parameter_matches
         && initialized
@@ -559,6 +561,7 @@ fn common(
     parent_size: usize,
     height: u64,
     origin_view: u64,
+    separate_fee_asset: bool,
 ) -> bool {
     let policy_original = match genesis_consensus::initial(&genesis, genesis_used) {
         Some(v) => v,
@@ -625,7 +628,7 @@ fn common(
         && ordinary_parameters(&parameters, params_used)
         && seed_keys(&contract_keys, keys_used)
         && supply_custody::keys_proven(&world, world_size, parent_root, &contract_keys, keys_used)
-        && static_world(&world, world_size, network, &parameters, params_used)
+        && static_world(&world, world_size, network, &parameters, params_used, separate_fee_asset)
 }
 
 pub fn verify(
@@ -644,6 +647,7 @@ pub fn verify(
     parameters: &[u8],
     params_used: usize,
     origin_view: u64,
+    separate_fee_asset: bool,
 ) -> bool {
     let body = match compact_record::signed_block(&proposal, used) {
         Some(v) => v,
@@ -674,6 +678,7 @@ pub fn verify(
             genesis_used,
             2,
             origin_view,
+            separate_fee_asset,
         )
 }
 
@@ -696,6 +701,7 @@ pub fn successor(
     params_used: usize,
     roster: &qc_wire::AdmittedRoster,
     origin_view: u64,
+    separate_fee_asset: bool,
 ) -> bool {
     let body = match compact_record::signed_block(&proposal, used) {
         Some(v) => v,
@@ -739,6 +745,7 @@ pub fn successor(
         parent_used,
         height,
         origin_view,
+        separate_fee_asset,
     )
         && service(
             &proposal,

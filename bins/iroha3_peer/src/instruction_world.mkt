@@ -939,6 +939,7 @@ fn execute(
                             parameters_size,
                             &authority.admitted,
                             origin_view,
+                            ledger.definition != ledger.fees.asset,
                         )
                     }
                     None => application_h2::verify(
@@ -957,6 +958,7 @@ fn execute(
                         &parameters,
                         parameters_size,
                         origin_view,
+                        ledger.definition != ledger.fees.asset,
                     ),
                 };
                 if !admitted {

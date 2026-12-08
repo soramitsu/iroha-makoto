@@ -7,8 +7,8 @@ use payload::Span;
 /// This profile requires static primary-lane DA and the release confidential
 /// configuration. The paid input count fits the authenticated FASTPQ and terminal
 /// reservation. Round admission enforces the scheduled application size. These
-/// transactions use Ed25519 admitted by Parameters and open the sole transparent
-/// asset definition for the business instruction and fees. Output and FASTPQ
+/// transactions use Ed25519 admitted by Parameters. The caller proves the active
+/// transparent business and fee definitions and whether their identifiers differ. Output and FASTPQ
 /// capacities have their release bootstrap values. The stock initial World
 /// determines every maintenance and registry row outside initialized ledger and
 /// consensus families. SNS seed storage may be present. The initial Musubi
@@ -31,6 +31,7 @@ pub fn verify(
     parameters: &[u8],
     params_used: usize,
     origin_view: u64,
+    separate_fee_asset: bool,
 ) -> bool;
 
 /// An ordinary successor reuses the signed genesis policy while the entire
@@ -59,6 +60,7 @@ pub fn successor(
     params_used: usize,
     roster: &qc_wire::AdmittedRoster,
     origin_view: u64,
+    separate_fee_asset: bool,
 ) -> bool;
 
 /// Verify bootstrap output policy and admission of the Ed25519 controller.
