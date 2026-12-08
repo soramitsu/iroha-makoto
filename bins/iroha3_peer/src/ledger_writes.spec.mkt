@@ -4,6 +4,7 @@ use transfer_effects::Ledger;
 #[derive(Copy)]
 pub struct Opening {
     ledger: Ledger,
+    registry: account_changes::Overlay,
 }
 
 /// Number of local transaction verdicts and distinct changed World positions.
@@ -11,9 +12,11 @@ pub struct Opening {
 pub struct Projection {
     pub transactions: usize,
     pub writes: usize,
+    /// One-based original position for a typed account refusal; zero for all other outcomes.
+    pub rejected_instruction: [u32; 4096],
 }
 
-/// Authenticate balances, definitions, parameters, account controls, executor and custody
+/// Authenticate balances, definitions, parameters, account registration targets, executor and custody
 /// for the ordinary Global asset slice. The contract-key list is the original compact
 /// Vec<StatePath> from the same predecessor. The caller independently trusts its World root.
 pub fn authenticate(
@@ -25,6 +28,9 @@ pub fn authenticate(
     params_size: usize,
     contract_keys: &[u8],
     keys_size: usize,
+    proposal: &[u8],
+    proposal_used: usize,
+    network: [u8; 32],
 ) -> Option<Opening>;
 
 /// Authenticate each signed transaction, execute its ordinary batch and direct fee, and derive

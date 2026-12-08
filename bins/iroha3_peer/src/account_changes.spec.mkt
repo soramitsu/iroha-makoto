@@ -1,0 +1,35 @@
+/// Original and transaction-local account membership for all registration targets.
+#[derive(Copy)]
+pub struct Overlay {
+    count: usize,
+    keys: [u8; 4096],
+    original: [bool; 128],
+    current: [bool; 128],
+}
+
+pub fn empty() -> Overlay;
+
+/// Collect distinct target IDs from the signed proposal. Open their membership against
+/// the complete predecessor, independent of the existing holdings list.
+pub fn prepare(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params: usize,
+) -> Option<Overlay>;
+
+/// Apply the native Initial executor's authorization before the ledger existence check.
+/// A newly registered ID is visible to subsequent instructions in the staged overlay.
+pub fn register(staged: &mut Overlay, op: account_registration::Registration) -> Option<u8>;
+
+/// Emit the first insertion of each surviving plain account exactly once.
+pub fn changes(
+    staged: &Overlay,
+    before: &mut [u8],
+    after: &mut [u8],
+    start: usize,
+) -> Option<usize>;

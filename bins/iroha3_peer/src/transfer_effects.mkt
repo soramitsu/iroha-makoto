@@ -453,6 +453,7 @@ fn change_supply(
 
 #[derive(Copy)]
 struct LocalOutcome {
+    rejected_instruction: u32,
     destination_created: bool,
     code: u8,
     kind: u8,
@@ -582,6 +583,7 @@ fn transaction(
     ledger: &mut Ledger,
     state: &mut Holdings,
     supply: &mut Quantity,
+    registry: &mut account_changes::Overlay,
 ) -> Option<LocalOutcome> {
     if batch.count == 0 {
         return None;
@@ -592,6 +594,8 @@ fn transaction(
     let input: Batch = batch;
     let mut gas = 0u64;
     let mut kind = 0u8;
+    let mut registrations = registry;
+    let mut rejected_instruction = 0u32;
     let mut has_log = false;
     let mut created = false;
     while batch.remaining > 0
@@ -634,12 +638,36 @@ fn transaction(
                 };
             }
             None => {
-                let id = b"\x09iroha.log";
-                let name = b"iroha_data_model::isi::transparent::Log";
-                if transfer_input::typed_box(&data, wrapped, &id, &name) == None {
-                    return None;
+                match account_registration::decode(&data, wrapped) {
+                    Some(op) => {
+                        tag = 6;
+                        let cost = account_registration::gas();
+                        if cost > u64::MAX - gas {
+                            return None;
+                        }
+                        gas += cost;
+                        if outcome == 1 {
+                            let account_outcome = account_changes::register(&mut registrations, op);
+                            outcome = match account_outcome {
+                                Some(v) => v,
+                                None => {
+                                    return None;
+                                }
+                            };
+                            if outcome != 1 {
+                                rejected_instruction = (batch.count - batch.remaining) as u32;
+                            }
+                        }
+                    }
+                    None => {
+                        let id = b"\x09iroha.log";
+                        let name = b"iroha_data_model::isi::transparent::Log";
+                        if transfer_input::typed_box(&data, wrapped, &id, &name) == None {
+                            return None;
+                        }
+                        has_log = true;
+                    }
                 }
-                has_log = true;
             }
         }
         if kind == 0 {
@@ -660,8 +688,15 @@ fn transaction(
     if outcome == 1 {
         state = staged;
         supply = total;
+        registry = registrations;
     }
-    Some(LocalOutcome { code: outcome, kind: kind, gas: gas, destination_created: created })
+    Some(LocalOutcome {
+        rejected_instruction: rejected_instruction,
+        code: outcome,
+        kind: kind,
+        gas: gas,
+        destination_created: created,
+    })
 }
 
 fn apply(
@@ -675,6 +710,8 @@ fn apply(
     let mut unused = [0u8; 0];
     let mut slots = [0u8; 0];
     let mut no_capture: Option<execution_journal::Capture> = None;
+    let mut unavailable = account_changes::empty();
+    let mut no_failure = [0u32; 0];
     let applied = apply_block(
         &mut ledger,
         &data,
@@ -686,6 +723,8 @@ fn apply(
         false,
         &mut no_capture,
         &mut slots,
+        &mut unavailable,
+        &mut no_failure,
     );
     applied
 }
@@ -700,6 +739,8 @@ pub fn apply_selected(
     created: &mut [u8],
     capture: &mut Option<execution_journal::Capture>,
     transcript_slots: &mut [u8],
+    registry: &mut account_changes::Overlay,
+    rejected: &mut [u32],
 ) -> Option<usize> {
     let mut staged: Ledger = ledger;
     staged.capture_permissions = false;
@@ -714,6 +755,8 @@ pub fn apply_selected(
         true,
         &mut capture,
         &mut transcript_slots,
+        &mut registry,
+        &mut rejected,
     );
     if projected != None {
         ledger = staged;
@@ -805,7 +848,7 @@ fn record_execution(
         }
         transfer = Some(leg);
     } else {
-        if code == 1 && kind != 5 {
+        if code == 1 && kind != 5 && kind != 6 {
             return false;
         }
         let absent = transfer_transcripts::omit(&mut slots, index);
@@ -836,6 +879,8 @@ fn apply_block(
     selected_signers: bool,
     capture: &mut Option<execution_journal::Capture>,
     transcript_slots: &mut [u8],
+    registry: &mut account_changes::Overlay,
+    rejected: &mut [u32],
 ) -> Option<usize> {
     let entries = match transfer_input::entries(&data, used) {
         Some(s) => s,
@@ -849,7 +894,8 @@ fn apply_block(
             return None;
         }
     };
-    if (selected_signers && count.value > created.len() as u64)
+    if (selected_signers
+        && (count.value > created.len() as u64 || count.value > rejected.len() as u64))
         || count.value == 0
         || count.value > verdicts.len() as u64
         || count.value > kinds.len() as u64 {
@@ -863,6 +909,7 @@ fn apply_block(
     let mut fee_holdings = ledger.fee_holdings;
     let mut fee_total = ledger.fee_supply;
     let mut candidate = capture;
+    let mut registrations = registry;
     let mut at = count.next;
     let mut i: usize = 0;
     while i < count.value as usize
@@ -893,7 +940,15 @@ fn apply_block(
         let input = batch;
         let before = staged;
         let initial_total = total;
-        let outcome = transaction(&data, &mut batch, &mut ledger, &mut staged, &mut total);
+        let prior_registrations = registrations;
+        let outcome = transaction(
+            &data,
+            &mut batch,
+            &mut ledger,
+            &mut staged,
+            &mut total,
+            &mut registrations,
+        );
         let execution = match outcome {
             Some(v) => v,
             None => {
@@ -955,6 +1010,7 @@ fn apply_block(
                     }
                     // Rust's burn custody check treats a missing row as zero before subtracting the fee.
                     code = 130;
+                    registrations = prior_registrations;
                     // The failed burn rolls back every instruction; Rust settles the same measured charge in a fresh overlay.
                     funds = before;
                     total = initial_total;
@@ -1030,6 +1086,7 @@ fn apply_block(
         fee_holdings = funds;
         verdicts[i] = code;
         if selected_signers {
+            rejected[i] = execution.rejected_instruction;
             created[i] = if code == 1 && execution.destination_created { 1 } else { 0 };
         }
         at = entry.end;
@@ -1039,6 +1096,7 @@ fn apply_block(
         return None;
     }
     capture = candidate;
+    registry = registrations;
     ledger.holdings = staged;
     ledger.selected_supply = total;
     ledger.fee_holdings = fee_holdings;

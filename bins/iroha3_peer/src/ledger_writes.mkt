@@ -72,6 +72,9 @@ pub fn authenticate(
     params_size: usize,
     contract_keys: &[u8],
     keys_size: usize,
+    proposal: &[u8],
+    proposal_used: usize,
+    network: [u8; 32],
 ) -> Option<Opening> {
     if ledger.accounts == 0 || ledger.accounts > 128 {
         return None;
@@ -93,7 +96,22 @@ pub fn authenticate(
         ) {
         return None;
     }
-    Some(Opening { ledger: state })
+    let registry = match account_changes::prepare(
+        &proposal,
+        proposal_used,
+        network,
+        &world,
+        used,
+        root,
+        &parameters,
+        params_size,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Opening { ledger: state, registry: registry })
 }
 
 fn balance_writes(
@@ -220,6 +238,8 @@ pub fn derive(
 ) -> Option<Projection> {
     let parent = opening.ledger;
     let mut next = parent;
+    let mut registry = opening.registry;
+    let mut rejected = [0u32; 4096];
     let mut candidate = capture;
     let execution = transfer_effects::apply_selected(
         &mut next,
@@ -231,6 +251,8 @@ pub fn derive(
         &mut created,
         &mut candidate,
         &mut transcript_slots,
+        &mut registry,
+        &mut rejected,
     );
     let count = match execution {
         Some(n) => n,
@@ -280,22 +302,31 @@ pub fn derive(
         != world_snapshot::value_hash(&fee_definition, 0, fee_size) {
         return None;
     }
+    let account_outcome = account_changes::changes(&registry, &mut before, &mut after, writes);
+    writes = match account_outcome {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
     capture = candidate;
     closing = next;
-    Some(Projection { transactions: count, writes: writes })
+    Some(Projection { transactions: count, writes: writes, rejected_instruction: rejected })
 }
 
-// Only these two tables can receive a write from the ordinary instruction executor.
+// Materialize only the named business table positions produced by this executor.
 pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
     if count > before.len() / 96 || count > names.len() / 193 {
         return false;
     }
     let assets = b"world.assets";
     let definitions = b"world.asset_definitions";
-    let mut tables = [0u8; 192];
+    let accounts = b"world.accounts";
+    let mut tables = [0u8; 288];
     let a = world_snapshot::table_count(&mut tables, 0, &assets, 0);
     let d = world_snapshot::table_count(&mut tables, 1, &definitions, 0);
-    if !a || !d {
+    let k = world_snapshot::table_count(&mut tables, 2, &accounts, 0);
+    if !a || !d || !k {
         return false;
     }
     let mut i: usize = 0;
@@ -304,12 +335,14 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
     {
         let mut asset = true;
         let mut definition = true;
+        let mut account = true;
         let mut j: usize = 0;
         while j < 32
             decreases 32 - j
         {
             asset = asset && before[i * 96 + j] == tables[j];
             definition = definition && before[i * 96 + j] == tables[96 + j];
+            account = account && before[i * 96 + j] == tables[192 + j];
             j += 1;
         }
         if asset {
@@ -319,6 +352,11 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
             }
         } else if definition {
             let ok = world_snapshot::field_name(&mut names, i, &definitions);
+            if !ok {
+                return false;
+            }
+        } else if account {
+            let ok = world_snapshot::field_name(&mut names, i, &accounts);
             if !ok {
                 return false;
             }

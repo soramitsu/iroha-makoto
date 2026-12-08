@@ -611,7 +611,7 @@ fn common(
     count > 0
         && count <= 2
         && used <= 4096
-        && policy(&parameters, params_used)
+        && ordinary_parameters(&parameters, params_used)
         && seed_keys(&contract_keys, keys_used)
         && supply_custody::keys_proven(&world, world_size, parent_root, &contract_keys, keys_used)
         && static_world(&world, world_size, network, &parameters, params_used)
@@ -811,7 +811,7 @@ fn permits_ed25519(data: &[u8], s: Span) -> bool {
     s.end - cursor == 2 && data[cursor] == 93 && data[cursor + 1] == 125
 }
 
-fn policy(data: &[u8], used: usize) -> bool {
+pub fn ordinary_parameters(data: &[u8], used: usize) -> bool {
     let all = Span { start: 0, end: used };
     let block = at(&data, all, 1);
     let output = at(&data, block, 2);

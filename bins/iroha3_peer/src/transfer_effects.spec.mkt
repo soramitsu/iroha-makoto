@@ -66,6 +66,8 @@ pub fn apply_selected(
     created: &mut [u8],
     capture: &mut Option<execution_journal::Capture>,
     transcript_slots: &mut [u8],
+    registry: &mut account_changes::Overlay,
+    rejected: &mut [u32],
 ) -> Option<usize>;
 /// Stage the complete fee holdings list in opening order. The World must authenticate every value.
 pub fn bind_fee_holdings(ledger: &mut Ledger, data: &[u8], used: usize) -> bool;

@@ -1,0 +1,257 @@
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+
+pub fn empty() -> Overlay {
+    Overlay { count: 0, keys: [0u8; 4096], original: [false; 128], current: [false; 128] }
+}
+
+fn key_at(overlay: &Overlay, i: usize) -> [u8; 32] {
+    let mut key = [0u8; 32];
+    let mut j: usize = 0;
+    while j < 32
+        decreases 32 - j
+    {
+        key[j] = overlay.keys[i * 32 + j];
+        j += 1;
+    }
+    key
+}
+
+fn find(overlay: &Overlay, key: [u8; 32]) -> Option<usize> {
+    let mut i: usize = 0;
+    while i < overlay.count
+        decreases overlay.count - i
+    {
+        if key_at(&overlay, i) == key {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn select(
+    overlay: &mut Overlay,
+    positions: &mut [u8],
+    data: &[u8],
+    reg: account_registration::Registration,
+) -> bool {
+    if find(&overlay, reg.key) != None {
+        return true;
+    }
+    let i = overlay.count;
+    if i >= 128 {
+        return false;
+    }
+    let hash = match world_snapshot::value_hash(&data, reg.id.start, reg.id.end) {
+        Some(h) => h,
+        None => {
+            return false;
+        }
+    };
+    let name = b"world.accounts";
+    let placed = world_snapshot::present(&mut positions, i, &name, hash);
+    if !placed {
+        return false;
+    }
+    let mut j: usize = 0;
+    while j < 32
+        decreases 32 - j
+    {
+        overlay.keys[i * 32 + j] = reg.key[j];
+        j += 1;
+    }
+    overlay.count += 1;
+    true
+}
+
+// The registered wire ID occurs literally inside every canonical RegisterBox.
+// Skip a second signature pass for proposals that cannot contain a matching box.
+// A match only requests prefetch. Execution still requires the exact typed box and root opening.
+fn contains_register(data: &[u8], used: usize) -> bool {
+    let name = b"iroha.register";
+    if used > data.len() || used < name.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i <= used - name.len()
+        decreases used - i
+    {
+        if data[i] == name[0] {
+            let mut j: usize = 1;
+            while j < name.len() && data[i + j] == name[j]
+                decreases name.len() - j
+            {
+                j += 1;
+            }
+            if j == name.len() {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+pub fn prepare(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params: usize,
+) -> Option<Overlay> {
+    if used > proposal.len() {
+        return None;
+    }
+    if !contains_register(&proposal, used) {
+        return Some(empty());
+    }
+    let entries = match transfer_input::entries(&proposal, used) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let mut it = reader(&proposal, entries);
+    let n = compact_record::count(&proposal, &mut it);
+    if !it.ok || n > 4096 {
+        return None;
+    }
+    let mut staged = empty();
+    let mut queries = [0u8; 12288];
+    let mut i: usize = 0;
+    while i < n && it.ok
+        decreases n - i
+    {
+        let entry = field(&proposal, &mut it);
+        let env = match transfer_input::envelope(&proposal, entry) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let mut batch = match transfer_input::open(&proposal, env, network) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        while batch.remaining > 0
+            decreases batch.remaining
+        {
+            let item = transfer_input::next_box(&proposal, &mut batch);
+            let wrapped = match item {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            match account_registration::decode(&proposal, wrapped) {
+                Some(op) => {
+                    let ok = select(&mut staged, &mut queries, &proposal, op);
+                    if !ok {
+                        return None;
+                    }
+                }
+                None => {}
+            }
+        }
+        i += 1;
+    }
+    if !done(&it) {
+        return None;
+    }
+    if staged.count == 0 {
+        return Some(staged);
+    }
+    // The caller authenticates Initial, the direct-fee/FX policy, every contract
+    // key, absence of retained retail data and absence of SCCP routes. A Kaigi
+    // predecessor edge can only be rebuilt from an original account rekey record.
+    let history = b"world.account_rekey_records";
+    let mut claims = [0u8; 96];
+    let zero = world_snapshot::table_count(&mut claims, 0, &history, 0);
+    let schema = asset_rows::baseline_schema();
+    if !zero
+        || !application_h2::ordinary_parameters(&parameters, params)
+        || !world_snapshot::verify(&world, size, schema, root, &claims, 1) {
+        return None;
+    }
+    let mut values = [0u8; 4096];
+    let read = world_snapshot::read_table_values(
+        &world,
+        size,
+        schema,
+        root,
+        &queries,
+        staged.count,
+        &mut values,
+    );
+    if !read {
+        return None;
+    }
+    let mut k: usize = 0;
+    while k < staged.count
+        decreases staged.count - k
+    {
+        // Real marked World digests end with an odd byte. Absence is all zero.
+        let present = values[k * 32 + 31] != 0;
+        staged.original[k] = present;
+        staged.current[k] = present;
+        k += 1;
+    }
+    Some(staged)
+}
+
+pub fn register(staged: &mut Overlay, op: account_registration::Registration) -> Option<u8> {
+    let i = match find(&staged, op.key) {
+        Some(i) => i,
+        None => {
+            return None;
+        }
+    };
+    if op.restricted {
+        return Some(132u8);
+    }
+    if staged.current[i] {
+        return Some(131u8);
+    }
+    staged.current[i] = true;
+    Some(1u8)
+}
+
+pub fn changes(
+    staged: &Overlay,
+    before: &mut [u8],
+    after: &mut [u8],
+    start: usize,
+) -> Option<usize> {
+    let mut at = start;
+    let mut i: usize = 0;
+    while i < staged.count
+        decreases staged.count - i
+    {
+        if !staged.original[i] && staged.current[i] {
+            if at >= before.len() / 96 || at >= after.len() / 96 {
+                return None;
+            }
+            let key = key_at(&staged, i);
+            let made = asset_rows::default_account(&mut after, at, key);
+            if !made {
+                return None;
+            }
+            let mut j: usize = 0;
+            while j < 96
+                decreases 96 - j
+            {
+                before[at * 96 + j] = if j < 64 { after[at * 96 + j] } else { 0u8 };
+                j += 1;
+            }
+            at += 1;
+        }
+        i += 1;
+    }
+    Some(at)
+}

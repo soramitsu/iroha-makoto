@@ -638,6 +638,9 @@ fn execute(
         parameters_size,
         &keys,
         keys_size,
+        &proposal,
+        used,
+        network,
     ) {
         Some(v) => v,
         None => {
@@ -980,6 +983,7 @@ fn execute(
             height,
             ledger.fees,
             &outcomes,
+            &executed.rejected_instruction,
             executed.transactions,
             &mut input_root,
             &mut output_root,
@@ -1008,6 +1012,7 @@ fn execute(
             height,
             ledger.fees,
             &outcomes,
+            &executed.rejected_instruction,
             executed.transactions,
             &parent_wire,
             transcript_size,
