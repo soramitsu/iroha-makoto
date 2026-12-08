@@ -1,0 +1,17 @@
+#[derive(Copy)]
+pub struct Endpoints {
+    pub stream: i64,
+    pub source: [u8; 48],
+    pub recipient: [u8; 48],
+    pub instance: [u8; 32],
+}
+
+#[derive(Copy)]
+pub struct Packet {
+    pub used: usize,
+    pub original: usize,
+}
+
+/// Authenticate one addressed stock receive-credit record. A clean frame-boundary EOF has both lengths zero.
+pub fn receive(endpoints: &Endpoints, out: &mut [u8], scratch: &mut [u8]) -> Option<Packet>
+    uses io;

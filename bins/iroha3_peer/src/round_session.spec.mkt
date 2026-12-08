@@ -1,0 +1,14 @@
+/// Dispatch consecutive Proposal, Vote and Qc records from an enrolled source to an enrolled local seat.
+/// The exact executed original opens the session. Recover the same addressed and signed packets from a
+/// height-indexed, exclusively locked journal. Authenticate every vote and QC against the local result.
+/// Fsync a newly accepted event before a response. Only the elected proxy tail announces a locally
+/// formed quorum. Replaying the admitted proposal retrieves the latest such durable announcement.
+pub fn run(
+    round: &instruction_world::VerifiedRound,
+    endpoints: &round_stream::Endpoints,
+    local: u32,
+    store: usize,
+    wire: &mut [u8],
+    original: &mut [u8],
+) -> u8
+    uses io;

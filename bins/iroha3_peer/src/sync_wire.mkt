@@ -571,7 +571,12 @@ pub fn fresh_origin(
     if !skips_match(&data, original_proposal.original, &roles, &authority.admitted) {
         return None;
     }
-    Some(Origin { proposal: original_proposal, leader: roles.leader, set_a: roles.set_a })
+    Some(Origin {
+        proposal: original_proposal,
+        proxy_tail: roles.proxy_tail,
+        leader: roles.leader,
+        set_a: roles.set_a,
+    })
 }
 
 pub fn skips_match(

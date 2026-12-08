@@ -136,6 +136,7 @@ pub fn proposal_view(data: &[u8], used: usize) -> Option<u64>;
 #[derive(Copy)]
 pub struct Origin {
     pub proposal: OpeningProposal,
+    pub proxy_tail: u32,
     pub leader: u32,
     pub set_a: u32,
 }

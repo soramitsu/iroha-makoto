@@ -22,59 +22,19 @@ fn argument(index: usize, maximum: u32) -> Option<u32>
     if value <= maximum { Some(value) } else { None }
 }
 
-#[derive(Copy)]
-struct Endpoints {
-    stream: i64,
-    source: [u8; 48],
-    recipient: [u8; 48],
-    instance: [u8; 32],
-}
-
-fn record(endpoints: &Endpoints, out: &mut [u8], scratch: &mut [u8]) -> Option<usize>
+fn record(endpoints: &round_stream::Endpoints, out: &mut [u8], scratch: &mut [u8]) -> Option<usize>
     uses io
 {
-    let mut head = [0u8; 5];
-    let mut at: usize = 0;
-    while at < 5
-        decreases 5 - at
-    {
-        let n = os_read(endpoints.stream, &mut head, at, 5 - at);
-        if n <= 0 || n as usize > 5 - at {
-            return None;
-        }
-        at += n as usize;
+    let received = round_stream::receive(&endpoints, &mut out, &mut scratch);
+    match received {
+        Some(v) => Some(v.used),
+        None => None,
     }
-    let size = head[1] as usize
-        | ((head[2] as usize) << 8)
-        | ((head[3] as usize) << 16)
-        | ((head[4] as usize) << 24);
-    if size == 0 || size > scratch.len() {
-        return None;
-    }
-    at = 0;
-    while at < size
-        decreases size - at
-    {
-        let n = os_read(endpoints.stream, &mut scratch, at, size - at);
-        if n <= 0 || n as usize > size - at {
-            return None;
-        }
-        at += n as usize;
-    }
-    relay::captured(
-        &mut out,
-        &scratch,
-        size,
-        &endpoints.recipient,
-        &endpoints.source,
-        &endpoints.instance,
-        head[0],
-    )
 }
 
 fn handle(
     round: &instruction_world::VerifiedRound,
-    endpoints: &Endpoints,
+    endpoints: &round_stream::Endpoints,
     wire: &mut [u8],
     original: &mut [u8],
 ) -> u8
@@ -205,13 +165,16 @@ fn handle(
     0
 }
 
-pub fn run(following: bool) -> u8 {
+fn connect(following: bool, durable: bool) -> u8
+    uses io
+{
     let index = if following { 7usize } else { 5usize };
     let source = argument(index, 30);
     let local = argument(index + 1, 30);
     let port = argument(index + 2, 65535);
     let mut extra = [0u8; 1];
-    let end = os_arg(index + 3, &mut extra);
+    let end_at = if durable { index + 4 } else { index + 3 };
+    let end = os_arg(end_at, &mut extra);
     if end != -2 || source == None || local == None || source == local {
         return 64;
     }
@@ -271,18 +234,39 @@ pub fn run(following: bool) -> u8 {
     if fd < 0 {
         return 14;
     }
-    let endpoints = Endpoints {
+    let endpoints = round_stream::Endpoints {
         stream: fd,
         source: origin,
         recipient: target,
         instance: ctx.instance,
     };
-    let answer = handle(
-        &round,
-        &endpoints,
-        &mut scratch_bytes(16777216),
-        &mut scratch_bytes(33554432),
-    );
+    let answer = if durable {
+        let status = round_session::run(
+            &round,
+            &endpoints,
+            local,
+            index + 3,
+            &mut scratch_bytes(16777216),
+            &mut scratch_bytes(33554432),
+        );
+        status
+    } else {
+        let status = handle(
+            &round,
+            &endpoints,
+            &mut scratch_bytes(16777216),
+            &mut scratch_bytes(33554432),
+        );
+        status
+    };
     let closed = os_close(fd);
     answer
+}
+
+pub fn run(following: bool) -> u8 {
+    connect(following, false)
+}
+
+pub fn session(following: bool) -> u8 {
+    connect(following, true)
 }
