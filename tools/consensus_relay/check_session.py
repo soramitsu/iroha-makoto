@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Compare durable single-source round sessions and recovered QC announcements with stock Rust."""
 import argparse
+import fcntl
 import json
 import shutil
+import socket
 import struct
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from check import bootstrap, record
@@ -19,14 +22,15 @@ def session(args, work):
     inputs, checkpoint = work / "inputs", work / "genesis.json"
     initial, _ = bootstrap(args.stock, inputs, checkpoint)
     opening = [inputs, checkpoint, initial["opening_root"]]
-    archive = work / "committed"
-    archive.mkdir()
     journal = work / "journal"
     journal.mkdir()
+    archive = journal
 
     for height in (2, 3):
         stock = args.stock if height == 2 else args.stock / "fresh-height-3"
-        origin = json.loads((stock / "fresh-proposal/manifest.json").read_text())["leader"]
+        round_info = json.loads((stock / "fresh-proposal/manifest.json").read_text())
+        origin = round_info["leader"]
+        state = json.loads((stock / "manifest.json").read_text())["result"] + ".state"
         votes, captured = work / f"votes-{height}", work / f"records-{height}"
         subprocess.run([args.votes, stock, votes], check=True)
 
@@ -80,6 +84,56 @@ def session(args, work):
         rows = play([(comm[1], b""), (comm[2], cc), (capture("commit-packet.nrt"), b"")])
         assert len(rows) == 7
         assert play([(proposal, cc)]) == rows
+        assert (journal / f"{height}.wire").read_bytes() == (stock / f"{height}.wire").read_bytes()
+        assert (journal / state).is_file()
+        if round_info["view"] != 0:
+            assert (journal / f"{height}.proposal.nrt").read_bytes() == (stock / "fresh-proposal/message.nrt").read_bytes()
+        # A conflicting existing Kura wire blocks release. Recovery reads the retained CC, reconstructs
+        # the complete cut, and repairs a partial publication even without another inbound record.
+        repaired = work / f"repair-{height}"
+        repaired.mkdir()
+        marker = repaired / f"{height}.wire"
+        marker.write_bytes(b"conflicting local cut")
+        play([(group(proposal, *comm), b"")], repaired, returns=12)
+        assert len(list(repaired.glob(f"{height}.relay-*"))) == 4
+        assert marker.read_bytes() == b"conflicting local cut"
+        marker.unlink()
+        play([], repaired)
+        assert marker.read_bytes() == (stock / f"{height}.wire").read_bytes()
+        assert len(list(repaired.glob("*.state"))) == 1
+        assert (journal / state).read_bytes() == (repaired / state).read_bytes()
+        play([(proposal, cc)], repaired)
+
+        # One active reader owns this height. While blocked awaiting its next packet it releases
+        # the archive writer lock so other heights and the ordinary Kura sync can publish.
+        concurrent = work / f"active-{height}"
+        concurrent.mkdir()
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(20)
+            port = str(listener.getsockname()[1])
+            with subprocess.Popen([*call, str(origin), str(proxy), port, concurrent],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as first:
+                active, _ = listener.accept()
+                with active:
+                    active.sendall(proposal)
+                    cutoff = time.monotonic() + 10
+                    while not (concurrent / f"{height}.relay-00").is_file():
+                        assert first.poll() is None and time.monotonic() < cutoff
+                        time.sleep(0.01)
+                    with (concurrent / ".evidence.lock").open("rb") as guard:
+                        while True:
+                            try:
+                                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                break
+                            except BlockingIOError:
+                                assert time.monotonic() < cutoff
+                                time.sleep(0.01)
+                        assert len(play([], concurrent, returns=12)) == 1
+                    active.shutdown(socket.SHUT_WR)
+                    assert active.recv(1) == b""
+                assert first.wait(timeout=10) == 0
 
         # A received certified Commit closes the round independently, without a prior PrepareQC.
         # It authorizes no announcement of a locally formed QC after a restart.
@@ -118,14 +172,8 @@ def session(args, work):
                         quiet, target=other)) == 7
         play([], journal, target=other, returns=19)
 
-        # Use the normal peer's independent finalization before opening the next height.
-        final = "finalize-round" if height == 2 else "finalize-next-round"
-        prefix = [*opening] if height == 2 else [*opening, archive, nxt]
-        subprocess.run([args.peer, final, *prefix, votes / "commit-packet.nrt", archive],
-                       capture_output=True, check=True)
-        assert (archive / f"{height}.wire").read_bytes() == (stock / f"{height}.wire").read_bytes()
         print(f"Height {height} verified stock proxy seat {proxy}, both quorum replies before EOF, "
-              f"restart custody, independently received commit, non-proxy silence and nine refusals.", flush=True)
+              f"restart custody, independently received commit, non-proxy silence, automatic Kura publication, repair, concurrent ownership and eleven refusals.", flush=True)
 
 
 if __name__ == "__main__":

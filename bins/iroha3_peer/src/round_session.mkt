@@ -65,6 +65,7 @@ fn voted(
     round: &instruction_world::VerifiedRound,
     phase: &mut Phase,
     vote: &qc_wire::SignedVote,
+    terminal: bool,
 ) -> Option<Decision> {
     if vote.signer > 30
         || vote.subject.context != instruction_world::verified_context(&round.execution)
@@ -74,11 +75,14 @@ fn voted(
         return None;
     }
     let bit = 1u32 << vote.signer;
-    if (phase.mask & bit) != 0 || phase.valid {
+    if terminal || (phase.mask & bit) != 0 || phase.valid {
         if !qc_wire::verify_vote_admitted(&vote, &round.roster) {
             return None;
         }
-        return Some(Decision { retain: false, answer: announce(&phase) });
+        return Some(Decision {
+            retain: false,
+            answer: if terminal { 0 } else { announce(&phase) },
+        });
     }
     let inserted = qc_wire::insert_vote(&mut phase.pool, &vote);
     if !inserted {
@@ -101,6 +105,7 @@ fn certify(
     round: &instruction_world::VerifiedRound,
     phase: &mut Phase,
     cert: &Certificate,
+    terminal: bool,
 ) -> Option<Decision> {
     let ctx = instruction_world::verified_context(&round.execution);
     let view = instruction_world::verified_view(&round.execution);
@@ -117,7 +122,7 @@ fn certify(
     if !ok {
         return None;
     }
-    let fresh = !phase.valid;
+    let fresh = !terminal && !phase.valid;
     if fresh {
         phase.certificate = cert;
         phase.valid = true;
@@ -148,17 +153,10 @@ fn apply(
     match vote {
         Some(v) => {
             if v.subject.kind == VoteKind::Commit {
-                return voted(&round, &mut current.commit, &v);
+                return voted(&round, &mut current.commit, &v, false);
             }
             let ended = current.commit.valid;
-            let accepted = voted(&round, &mut current.prepare, &v);
-            if accepted == None {
-                return None;
-            }
-            if ended {
-                return Some(Decision { retain: false, answer: 0 });
-            }
-            return accepted;
+            return voted(&round, &mut current.prepare, &v, ended);
         }
         None => {}
     }
@@ -169,17 +167,10 @@ fn apply(
         }
     };
     if cert.subject.kind == VoteKind::Commit {
-        return certify(&round, &mut current.commit, &cert);
+        return certify(&round, &mut current.commit, &cert, false);
     }
     let ended = current.commit.valid;
-    let accepted = certify(&round, &mut current.prepare, &cert);
-    if accepted == None {
-        return None;
-    }
-    if ended {
-        return Some(Decision { retain: false, answer: 0 });
-    }
-    accepted
+    certify(&round, &mut current.prepare, &cert, ended)
 }
 
 fn name(store: usize, height: u64, index: usize, path: &mut [u8]) -> Option<usize>
@@ -310,12 +301,52 @@ fn reply(fd: i64, cert: &Certificate) -> bool
     write_bytes(fd, &packet, size)
 }
 
+fn persist(
+    store: usize,
+    height: u64,
+    index: usize,
+    original: &[u8],
+    size: usize,
+    commit: Option<Certificate>,
+) -> u8
+    uses io
+{
+    let opened = round_store::open_writer(store);
+    let writer = match opened {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    let mut status: u8 = 0;
+    if size > 0 {
+        let mut path = [0u8; 1024];
+        let named = name(store, height, index, &mut path);
+        let retained = match named {
+            Some(n) => evidence_io::immutable(store, writer.directory, &path, n, &original, size),
+            None => false,
+        };
+        if !retained {
+            status = 12;
+        }
+    }
+    if status == 0 {
+        match commit {
+            Some(c) => {
+                status = instruction_world::publish_session(height > 2, &c, &writer);
+            }
+            None => {}
+        }
+    }
+    let closed = round_store::close_writer(&writer);
+    if closed { status } else { 12 }
+}
+
 fn dispatch(
     round: &instruction_world::VerifiedRound,
     endpoints: &round_stream::Endpoints,
     local: u32,
     store: usize,
-    directory: i64,
     wire: &mut [u8],
     original: &mut [u8],
 ) -> u8
@@ -342,8 +373,20 @@ fn dispatch(
         }
     };
     let ctx = instruction_world::verified_context(&round.execution);
-    let mut path = [0u8; 1024];
-    let mut remaining: usize = 4096;
+    if current.commit.valid {
+        let saved = persist(
+            store,
+            ctx.height,
+            count,
+            &original,
+            0,
+            Some(current.commit.certificate),
+        );
+        if saved != 0 {
+            return saved;
+        }
+    }
+    let mut remaining: u64 = 0xffffffffffffffffu64;
     while remaining > 0
         decreases remaining
     {
@@ -357,6 +400,7 @@ fn dispatch(
         if packet.original == 0 {
             return 0;
         }
+        let committed = current.commit.valid;
         let accepted = apply(&round, &mut current, &wire, packet.used);
         let decision = match accepted {
             Some(v) => v,
@@ -365,23 +409,14 @@ fn dispatch(
             }
         };
         if decision.retain {
-            let named = name(store, ctx.height, count, &mut path);
-            let n = match named {
-                Some(v) => v,
-                None => {
-                    return 19;
-                }
+            let final_qc = if !committed && current.commit.valid {
+                Some(current.commit.certificate)
+            } else {
+                None
             };
-            let saved = evidence_io::immutable(
-                store,
-                directory,
-                &path,
-                n,
-                &original,
-                packet.original,
-            );
-            if !saved {
-                return 12;
+            let saved = persist(store, ctx.height, count, &original, packet.original, final_qc);
+            if saved != 0 {
+                return saved;
             }
             count += 1;
         }
@@ -409,29 +444,18 @@ pub fn run(
     wire: &mut [u8],
     original: &mut [u8],
 ) -> u8 {
+    let ctx = instruction_world::verified_context(&round.execution);
     let mut path = [0u8; 1024];
-    let n = os_arg(store, &mut path);
-    if n <= 0 {
-        return 64;
-    }
-    let directory = os_open(&path, n as usize, 2);
-    if directory < 0 {
-        return 12;
-    }
-    let lock_name = b".evidence.lock";
-    let named = evidence_io::named_input(store, 0, &lock_name, &mut path);
+    let suffix = b".relay.lock";
+    let named = evidence_io::named_input(store, ctx.height, &suffix, &mut path);
     let lock = match named {
-        Some(v) => os_open(&path, v, 3),
+        Some(n) => os_open(&path, n, 3),
         None => -1,
     };
-    let mut status: u8 = 12;
-    if lock >= 0 {
-        status = dispatch(&round, &endpoints, local, store, directory, &mut wire, &mut original);
-        let closed = os_close(lock);
-        if closed != 0 {
-            status = 12;
-        }
+    if lock < 0 {
+        return 12;
     }
-    let closed = os_close(directory);
-    if closed != 0 { 12 } else { status }
+    let status = dispatch(&round, &endpoints, local, store, &mut wire, &mut original);
+    let closed = os_close(lock);
+    if closed == 0 { status } else { 12 }
 }

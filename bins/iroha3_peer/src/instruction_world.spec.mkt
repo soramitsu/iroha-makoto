@@ -139,3 +139,11 @@ pub fn verify_voters(
 
 /// Check every byte of the available proposal previously authorized by the full worker.
 pub fn original_message(owner: &VerifiedExecution, data: &[u8], size: usize) -> bool;
+
+/// Reopen and independently execute this round, check the scoped typed CommitQC, then install State and Kura wire under the caller’s archive lock.
+pub fn publish_session(
+    following: bool,
+    cert: &qc_wire::Certificate,
+    writer: &round_store::Writer,
+) -> u8
+    uses io;
