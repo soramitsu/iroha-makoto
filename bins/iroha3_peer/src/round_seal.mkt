@@ -72,7 +72,7 @@ pub fn write(
         || executed[executed_size - 1] != 0 {
         return None;
     }
-    let cert = match qc_wire::decode_frame(&qc, qc_size) {
+    let cert = match sync_wire::certificate(&qc, qc_size) {
         Some(v) => v,
         None => {
             return None;
@@ -104,8 +104,16 @@ pub fn write(
     if count != Some(48usize) || fs < 48 || fs > 67_108_864 || framed != Some(fs) {
         return None;
     }
+    let mut original_qc = [0u8; 512];
+    let size = qc_wire::encode_frame(&cert, &mut original_qc);
+    let original_size = match size {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     let record = vector_size(hs)
-        + vector_size(qc_size)
+        + vector_size(original_size)
         + vector_size(preimage_size)
         + vector_size(fs);
     let option = 1 + payload::length_size(Layout::Compact, record as u64) + record;
@@ -131,7 +139,7 @@ pub fn write(
         }
     };
     at = vector(&mut wire, at, &header, hs);
-    at = vector(&mut wire, at, &qc, qc_size);
+    at = vector(&mut wire, at, &original_qc, original_size);
     at = vector(&mut wire, at, &preimage, preimage_size);
     at = vector(&mut wire, at, &availability, fs);
     if at != end {

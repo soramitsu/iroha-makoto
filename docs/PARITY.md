@@ -83,6 +83,8 @@ The next elected leader proposed an application carrying that height-two certifi
 
 The same store then processed the next three elected proposals. The whole Kura blocks matched at H4 (15,073 bytes), H5 (14,675 bytes) and H6 (13,882 bytes). The H4 comparison exposed a Makoto restart bug. Inserting the H3 intents in wire order or sorted order gave the same membership root but different immutable arena bytes. Recovery now verifies the entrypoint Merkle root in wire order, then uses the same sorted order as live admission to rebuild the local membership records. The comparison removes an intermediate certified block, mutates retained membership fields and retries every successful publication. The fresh Rust membership reference reads all six certified Kura blocks. [Continuous execution comparison](../tools/check_successor_execution.py)
 
+Rust and Makoto produced byte-identical Sumeragi network frames for six votes and both corresponding certificates. The normal validator commands counted network votes, durably installed a network PrepareQC, and published the original Kura bytes using a network CommitQC. The comparison verifies message kind, truncated framing, duplicate voters and phase separation. [Consensus network frame comparison](../tools/round_wire/check.py)
+
 ## Performance
 
 The target is a Makoto node that is faster than the Rust node on the same hardware. The method is in [AGENTS.md](../AGENTS.md#performance). All rows were measured on an Apple M4 Max with 16 cores. The host was heavily shared on 5 December 2026, so the load average is given, CPU medians are primary and elapsed times are not comparable between rows.

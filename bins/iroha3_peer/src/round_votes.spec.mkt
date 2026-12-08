@@ -2,3 +2,7 @@
 /// individually authenticated original votes, counting each seat at most once.
 pub fn form(following: bool) -> u8
     uses io;
+
+/// Package an emitted local vote or quorum certificate for the Sumeragi transport.
+pub fn packet() -> u8
+    uses io;

@@ -101,3 +101,11 @@ pub fn following_proposal(
 /// which immutable predecessor files to open; verify the signed proposal under
 /// the independently derived committee before using its contents.
 pub fn proposal_height(data: &[u8], used: usize) -> Option<u64>;
+
+/// Decode the original typed vote or its complete compact Sumeragi WireMessage.
+/// Committee, phase, signature and local execution checks belong to vote intake.
+pub fn vote(data: &[u8], used: usize) -> Option<qc_wire::SignedVote>;
+/// Decode the original typed QC or the canonical network certificate variant.
+pub fn certificate(data: &[u8], used: usize) -> Option<qc_wire::Certificate>;
+/// Encode a typed vote or QC as a compact Sumeragi network message for transmission.
+pub fn control(data: &[u8], used: usize, out: &mut [u8]) -> Option<usize>;

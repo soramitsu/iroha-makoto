@@ -148,6 +148,81 @@ fn message(data: &[u8], used: usize, expected: u64) -> Option<Span> {
     Some(contents)
 }
 
+pub fn vote(data: &[u8], used: usize) -> Option<qc_wire::SignedVote> {
+    match message(&data, used, 1) {
+        Some(body) => qc_wire::decode_vote(&data, body.start, body.end),
+        None => qc_wire::decode_vote_frame(&data, used),
+    }
+}
+
+pub fn certificate(data: &[u8], used: usize) -> Option<qc_wire::Certificate> {
+    match message(&data, used, 2) {
+        Some(body) => qc_wire::decode(&data, body.start, body.end),
+        None => qc_wire::decode_frame(&data, used),
+    }
+}
+
+// A compact enum contains the canonical bare vote or QC in its single field.
+// Re-encode the typed value before handing its canonical body to the envelope.
+pub fn control(data: &[u8], used: usize, out: &mut [u8]) -> Option<usize> {
+    let mut canonical = [0u8; 512];
+    let mut tag = 1u64;
+    let encoded = match qc_wire::decode_vote_frame(&data, used) {
+        Some(v) => {
+            let n = qc_wire::encode_vote_frame(&v, &mut canonical);
+            n
+        }
+        None => {
+            let qc = match qc_wire::decode_frame(&data, used) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            tag = 2;
+            let n = qc_wire::encode_frame(&qc, &mut canonical);
+            n
+        }
+    };
+    let size = match encoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if size <= 40 || size > canonical.len() {
+        return None;
+    }
+    let written = payload::write_word(&mut out, 40, 4, tag);
+    let start = match written {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let n = size - 40;
+    let prefix = payload::write_length(&mut out, start, Layout::Compact, n as u64);
+    let at = match prefix {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if at > out.len() || n > out.len() - at {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[at + i] = canonical[40 + i];
+        i += 1;
+    }
+    let id = schema();
+    let sealed = frame::seal_frame(&mut out, &id, Layout::Compact, 8, at + n);
+    sealed
+}
+
 pub fn response(data: &[u8], used: usize, instance: &[u8; 32]) -> Option<Span> {
     let contents = match message(&data, used, 7) {
         Some(v) => v,
