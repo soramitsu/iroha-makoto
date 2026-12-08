@@ -262,13 +262,10 @@ fn sign(
     uses io
 {
     // Establish the installed scalar's identity before using the consensus domain.
-    let empty = b"";
-    let pop_domain = b"BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
-    let mut possession = [0u8; 96];
-    let proved = os_bls_sign(&sk, &key, 48, &pop_domain, &empty, &mut possession);
-    if proved != 96 || !bls_min_pk::verify(&key, &key, &possession, &pop_domain, &empty) {
+    if !owns_key(&sk, &key) {
         return None;
     }
+    let empty = b"";
     let digest = qc_wire::vote_digest(&desired);
     let dst = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
     let mut sig = [0u8; 96];
@@ -362,17 +359,7 @@ fn locked(
             return None;
         }
     };
-    let mut observed = [0u8; 128];
-    let id_name = b"store_id";
-    let file = open_child(&directory, used, &id_name, 0);
-    let read_id = read_durable(file, &mut observed);
-    let id_size = match read_id {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    if !matches_id(&observed, id_size, &store_id) {
+    if !installed_id(&directory, used, &store_id) {
         return None;
     }
     let mut bytes = [0u8; 4096];
@@ -392,9 +379,7 @@ fn locked(
     let block = instruction_world::verified_block(&owner);
     let execution = instruction_world::verified_result(&owner);
     let body = instruction_world::verified_body(&owner);
-    let body_name = b"proposal.body";
-    let original = open_child(&directory, used, &body_name, 0);
-    if !body_matches(original, &body) || os_sync(handle) != 0 {
+    if !retained_body(&directory, used, &body) || os_sync(handle) != 0 {
         return None;
     }
     let mut desired = Certificate {
@@ -433,7 +418,8 @@ fn locked(
                 || anchored.subject.context.epoch != ctx.epoch
                 || anchored.subject.context.epoch_context != ctx.epoch_context {
                 let historical = custody_history::authenticate(
-                    &owner,
+                    ctx,
+                    &anchored,
                     &key,
                     &bytes,
                     n,
@@ -768,4 +754,514 @@ pub fn commit(
     store_id: &[u8; 16],
 ) -> Option<SignedVote> {
     dispatch(&owner, &roster, seat, &directory, used, &store_id, false, Some(certificate))
+}
+
+fn owns_key(secret: &[u8; 32], key: &[u8; 48]) -> bool
+    uses io
+{
+    let empty = b"";
+    let domain = b"BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
+    let mut possession = [0u8; 96];
+    let n = os_bls_sign(&secret, &key, 48, &domain, &empty, &mut possession);
+    n == 96 && bls_min_pk::verify(&key, &key, &possession, &domain, &empty)
+}
+
+fn installed_id(directory: &[u8], used: usize, expected: &[u8; 16]) -> bool
+    uses io
+{
+    let mut bytes = [0u8; 128];
+    let name = b"store_id";
+    let size = read_durable(open_child(&directory, used, &name, 0), &mut bytes);
+    match size {
+        Some(n) => matches_id(&bytes, n, &expected),
+        None => false,
+    }
+}
+
+fn object_path(
+    directory: &[u8],
+    used: usize,
+    digest: &[u8; 32],
+    suffix: &[u8; 5],
+    path: &mut [u8; 1024],
+) -> usize {
+    let mut encoded = [0u8; 64];
+    let ok = hex::encode(&digest, &mut encoded, LetterCase::Lower);
+    if !ok {
+        return 0;
+    }
+    let mut name = [0u8; 69];
+    let mut i: usize = 0;
+    while i < 69
+        decreases 69 - i
+    {
+        name[i] = if i < 64 { encoded[i] } else { suffix[i - 64] };
+        i += 1;
+    }
+    child_path(&directory, used, &name, &mut path)
+}
+
+fn retained_body(directory: &[u8], used: usize, digest: &[u8; 32]) -> bool
+    uses io
+{
+    let mut path = [0u8; 1024];
+    let suffix = b".body";
+    let size = object_path(&directory, used, &digest, &suffix, &mut path);
+    if size == 0 {
+        return false;
+    }
+    let file = os_open(&path, size, 0);
+    if file == -2 {
+        let name = b"proposal.body";
+        return body_matches(open_child(&directory, used, &name, 0), &digest);
+    }
+    body_matches(file, &digest)
+}
+
+fn install_body(draft: &author_round::Draft, directory: &[u8], used: usize, handle: i64) -> bool
+    uses io
+{
+    let digest = author_round::body_sha256(&draft);
+    let mut path = [0u8; 1024];
+    let suffix = b".body";
+    let n = object_path(&directory, used, &digest, &suffix, &mut path);
+    if n == 0 {
+        return false;
+    }
+    let existing = os_open(&path, n, 0);
+    if existing != -2 {
+        return body_matches(existing, &digest) && os_sync(handle) == 0;
+    }
+    let mut bytes = [0u8; 4096];
+    let copied = author_round::copy_body(&draft, &mut bytes);
+    let size = match copied {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if size == 0 || size > bytes.len() {
+        return false;
+    }
+    let mut temp = [0u8; 1024];
+    let temp_name = b".makoto-author-body-stage";
+    let m = child_path(&directory, used, &temp_name, &mut temp);
+    if m == 0 {
+        return false;
+    }
+    let unlinked = os_unlink(&temp, m);
+    if (unlinked != 0 && unlinked != -2) || !write_stage(&temp, m, &bytes, size) {
+        return false;
+    }
+    if !body_matches(os_open(&temp, m, 0), &digest) {
+        return false;
+    }
+    let linked = os_link(&temp, m, &path, n);
+    let durable = linked == 0 && os_sync(handle) == 0;
+    let removed = os_unlink(&temp, m);
+    durable && removed == 0
+}
+
+fn first_author_state(
+    draft: &author_round::Draft,
+    roster: &qc_wire::AdmittedRoster,
+    seat: u32,
+    key: &[u8; 48],
+    bytes: &[u8],
+    n: usize,
+) -> Option<PrepareRecord>
+    uses io
+{
+    let ctx = author_round::context(&draft);
+    let parent = author_round::parent_commit(&draft);
+    let prior = match qc_wire::record_height(&bytes, n) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if prior == 0 || prior > ctx.height || (parent != None) != (ctx.height >= 3) {
+        return None;
+    }
+    let block = author_round::block_hash(&draft);
+    if prior == ctx.height {
+        let mut parent_roster = roster;
+        match parent {
+            Some(cut) => {
+                if cut.subject.context.epoch != ctx.epoch
+                    || cut.subject.context.epoch_context != ctx.epoch_context {
+                    parent_roster = match custody_history::authenticate(
+                        ctx,
+                        &cut,
+                        &key,
+                        &bytes,
+                        n,
+                        prior,
+                    ) {
+                        Some(v) => v,
+                        None => {
+                            return None;
+                        }
+                    };
+                }
+            }
+            None => {}
+        };
+        return qc_wire::read_proposal_record(
+            &bytes,
+            n,
+            ctx,
+            &roster,
+            seat,
+            &block,
+            parent,
+            &parent_roster,
+        );
+    }
+    let allowed = match parent {
+        None => qc_wire::installed_genesis(&bytes, n, ctx, &roster, seat),
+        Some(cut) => {
+            if ctx.height == 3
+                && cut.subject.context.epoch == ctx.epoch
+                && cut.subject.context.epoch_context == ctx.epoch_context {
+                match author_round::parent_leader(&draft) {
+                    Some(leader) => can_advance(&bytes, n, &roster, seat, &cut, leader),
+                    None => false,
+                }
+            } else {
+                custody_history::authenticate(ctx, &cut, &key, &bytes, n, prior) != None
+            }
+        }
+    };
+    if allowed {
+        Some(PrepareRecord { state: Preparation::Fresh, signature: [0u8; 96] })
+    } else {
+        None
+    }
+}
+
+fn raw_signature(key: &[u8; 48], secret: &[u8; 32], digest: &[u8; 32]) -> Option<[u8; 96]>
+    uses io
+{
+    let domain = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
+    let empty = b"";
+    let mut sig = [0u8; 96];
+    let n = os_bls_sign(&secret, &digest, 32, &domain, &empty, &mut sig);
+    if n == 96 && bls_min_pk::verify_aggregate(&key, 48, &digest, &sig) { Some(sig) } else { None }
+}
+
+fn author_shares(
+    draft: &author_round::Draft,
+    state: &PrepareRecord,
+    key: &[u8; 48],
+    secret: &[u8; 32],
+    shares: &mut [u8],
+    rows: usize,
+) -> Option<[u8; 96]>
+    uses io
+{
+    if !owns_key(&secret, &key) {
+        return None;
+    }
+    let mut position: usize = 0;
+    while position <= rows
+        invariant rows <= 1024 && shares.len() >= (rows + 1) * 96
+        decreases rows + 1 - position
+    {
+        let digest = match author_round::manifest_digest(&draft, position) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let share = match raw_signature(&key, &secret, &digest) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let mut j: usize = 0;
+        while j < 96
+            decreases 96 - j
+        {
+            shares[position * 96 + j] = share[j];
+            j += 1;
+        }
+        position += 1;
+    }
+    if state.state == Preparation::Signed {
+        return Some(state.signature);
+    }
+    let block = author_round::block_hash(&draft);
+    let digest = match qc_wire::opening_digest(
+        author_round::context(&draft),
+        &block,
+        author_round::parent_commit(&draft),
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let observed = os_unix_time_ms();
+    if observed < 0 || !author_round::fresh_at_signing(&draft, observed as u64) {
+        return None;
+    }
+    raw_signature(&key, &secret, &digest)
+}
+
+fn verify_rows(draft: &author_round::Draft, key: &[u8; 48], shares: &[u8], rows: usize) -> bool {
+    if rows == 0 || rows > 1024 || shares.len() < (rows + 1) * 96 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i <= rows
+        decreases rows + 1 - i
+    {
+        let digest = match author_round::manifest_digest(&draft, i) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let mut sig = [0u8; 96];
+        let mut j: usize = 0;
+        while j < 96
+            decreases 96 - j
+        {
+            sig[j] = shares[i * 96 + j];
+            j += 1;
+        }
+        if !bls_min_pk::verify_aggregate(&key, 48, &digest, &sig) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn install_rows(
+    directory: &[u8],
+    used: usize,
+    handle: i64,
+    path: &[u8],
+    n: usize,
+    rows: &[u8],
+    count: usize,
+) -> bool
+    uses io
+{
+    let mut staging = [0u8; 1024];
+    let stage_name = b".makoto-author-rows-stage";
+    let m = child_path(&directory, used, &stage_name, &mut staging);
+    if m == 0 {
+        return false;
+    }
+    let removed = os_unlink(&staging, m);
+    if (removed != 0 && removed != -2) || !write_stage(&staging, m, &rows, count) {
+        return false;
+    }
+    let link = os_link(&staging, m, &path, n);
+    let installed = link == 0 && os_sync(handle) == 0;
+    let cleanup = os_unlink(&staging, m);
+    installed && cleanup == 0
+}
+
+fn author_locked(
+    draft: &author_round::Draft,
+    directory: &[u8],
+    used: usize,
+    handle: i64,
+    store_id: &[u8; 16],
+    seat: u32,
+    shares: &mut [u8],
+    rows: usize,
+) -> Option<[u8; 96]>
+    uses io
+{
+    if rows == 0
+        || rows > 1024
+        || shares.len() < (rows + 1) * 96
+        || !installed_id(&directory, used, &store_id) {
+        return None;
+    }
+    let roster = author_round::roster(&draft);
+    let key = match qc_wire::roster_key(&roster, seat) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let ctx = author_round::context(&draft);
+    let path = match record_path(&directory, used, &ctx.instance, &key) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut bytes = [0u8; 4096];
+    let loaded = read_record(&path, &mut bytes);
+    let n = match loaded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let state = match first_author_state(&draft, &roster, seat, &key, &bytes, n) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let block = author_round::block_hash(&draft);
+    let parent = author_round::parent_commit(&draft);
+    if !install_body(&draft, &directory, used, handle) {
+        return None;
+    }
+    if state.state == Preparation::Fresh {
+        let encoded = qc_wire::proposal_record(ctx, &key, &block, parent, None, &mut bytes);
+        let len = match encoded {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if !install_record(&path, &bytes, len) {
+            return None;
+        }
+    }
+    // The complete authenticated availability shares survive removal of the online key.
+    // An interrupted unsigned slot still requires first proposal admission.
+    let row_suffix = b".rows";
+    let mut rows_path = [0u8; 1024];
+    let row_path_size = object_path(&directory, used, &block, &row_suffix, &mut rows_path);
+    if row_path_size == 0 {
+        return None;
+    }
+    let existing_rows = os_open(&rows_path, row_path_size, 0);
+    let retained = existing_rows != -2;
+    let count = (rows + 1) * 96;
+    if retained {
+        let length = read_durable(existing_rows, &mut shares);
+        if length != Some(count)
+            || !verify_rows(&draft, &key, &shares, rows)
+            || os_sync(handle) != 0 {
+            return None;
+        }
+        if state.state == Preparation::Signed {
+            return Some(state.signature);
+        }
+    }
+    let name = b"validator.key";
+    let fd = open_child(&directory, used, &name, 4);
+    let mut secret = [0u8; 32];
+    let received = read_durable(fd, &mut secret);
+    let output = if received == Some(32) {
+        author_shares(&draft, &state, &key, &secret, &mut shares, rows)
+    } else {
+        None
+    };
+    let wiped = os_wipe(&mut secret);
+    if wiped != 0 {
+        return None;
+    }
+    let share = match output {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !retained
+        && !install_rows(&directory, used, handle, &rows_path, row_path_size, &shares, count) {
+        return None;
+    }
+    if state.state != Preparation::Signed {
+        let encoded = qc_wire::proposal_record(ctx, &key, &block, parent, Some(share), &mut bytes);
+        let len = match encoded {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if !install_record(&path, &bytes, len) {
+            return None;
+        }
+    }
+    Some(share)
+}
+
+pub fn author(
+    draft: &author_round::Draft,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+    seat: u32,
+    signatures: &mut [u8],
+) -> Option<[u8; 96]> {
+    let output = author_with_scratch(
+        &draft,
+        &directory,
+        used,
+        &store_id,
+        seat,
+        &mut signatures,
+        &mut scratch_bytes(98400),
+    );
+    output
+}
+
+fn author_with_scratch(
+    draft: &author_round::Draft,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+    seat: u32,
+    signatures: &mut [u8],
+    temporary: &mut [u8],
+) -> Option<[u8; 96]>
+    uses io
+{
+    let rows = author_round::availability_rows(&draft);
+    if used == 0
+        || used > directory.len()
+        || rows == 0
+        || rows > 1024
+        || signatures.len() < (rows + 1) * 96
+        || seat != author_round::leader(&draft) {
+        return None;
+    }
+    let handle = os_open(&directory, used, 2);
+    if handle < 0 {
+        return None;
+    }
+    let lock_name = b"signer.lock";
+    let guard = open_child(&directory, used, &lock_name, 3);
+    if guard < 0 {
+        let closed = os_close(handle);
+        return None;
+    }
+    let outcome = author_locked(
+        &draft,
+        &directory,
+        used,
+        handle,
+        &store_id,
+        seat,
+        &mut temporary,
+        rows,
+    );
+    let closed_guard = os_close(guard);
+    let closed_dir = os_close(handle);
+    if outcome == None || closed_guard != 0 || closed_dir != 0 {
+        return None;
+    }
+    let mut i: usize = 0;
+    let count = (rows + 1) * 96;
+    while i < count
+        decreases count - i
+    {
+        signatures[i] = temporary[i];
+        i += 1;
+    }
+    outcome
 }

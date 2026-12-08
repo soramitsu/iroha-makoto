@@ -52,3 +52,19 @@ pub fn commit(
     store_id: &[u8; 16],
 ) -> Option<qc_wire::SignedVote>
     uses io;
+
+/// First fresh view-zero proposal from an elected key's explicitly installed store.
+/// The worker owns the original admitted bounded application bytes, complete available block,
+/// election and parent. Sync a digest-addressed original before atomically reserving the
+/// exact proposal. Check application time at its first signature. Commit its successful
+/// signature before returning the manifest and row signatures to the caller. Reopening
+/// a successful slot keeps every later valid Prepare and lock in the same record.
+pub fn author(
+    draft: &author_round::Draft,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+    seat: u32,
+    signatures: &mut [u8],
+) -> Option<[u8; 96]>
+    uses io;

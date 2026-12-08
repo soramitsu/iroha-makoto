@@ -102,3 +102,18 @@ python3 tools/commit_recovery/check_heights.py --peer "$PEER" --fixtures "$FIXTU
 ```
 
 The current execution worker admits continuous ordinary view-zero history within its authenticated genesis epoch. Certificate admission accepts distinct current and prior committees once a worker can authenticate both sides of a change.
+
+## Authoring the first proposal at a height
+
+The elected local key can author a fresh view-zero proposal directly from its existing installation. At H2 the original is the empty H1 record. Later rounds reuse the same store and authenticate its latest participation against the retained chain. The operator supplies the ordinary application in `PROPOSAL_DIR/block.nrt`. The worker authenticates the parent, executes the original application, selects the leader, constructs the RS16 row commitments and retains the complete candidate under a process-local capability. At first signing it rechecks the candidate creation time against the local clock.
+
+```sh
+iroha3_peer author-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR PROPOSAL_DIR CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR
+python3 tools/commit_recovery/check_author.py --peer "$PEER" --fixtures "$FIXTURES" --custody "$STOCK_CUSTODY" --through 6
+python3 tools/commit_recovery/check_author_crashes.py --kamotsu "$KAMOTSU" --peer "$PEER" --fixtures "$FIXTURES" --custody "$STOCK_CUSTODY"
+lean tools/commit_recovery/Proposal.lean
+```
+
+The custody actor installs the original payload at `<SHA256(payload)>.body`, synchronizes it, then atomically reserves the exact block and parent certificate in the stock record. It signs the canonical manifest and rows, checks first-publication admission and signs the proposal. Before releasing the result it synchronizes the complete share table at `<block_hash>.rows` and the successful stock record. A process may stop at any of these boundaries. An unsigned reservation still needs fresh admission. A matching successful proposal may be recovered with the online key removed, including after the local Prepare and lock. Recovery verifies the stored manifest and row signatures over the same original payload and preserves every subsequent voting field.
+
+The stock `Core` comparison drives both first-publication decisions from its own local build request, application control, real RS16 authoring and original application owner. The genuine rejection retains the unsigned reservation. Its successful branch supplies the two durable record generations, every availability signature and the complete published ProposalMessage for each height. The local check starts all four installed stores at genesis without a supplied successful leader slot. It follows every new proposal through Prepare, Commit and Kura publication. `Proposal.lean` proves that release requires a successful physical generation and that retries preserve its original value, signature and availability evidence in the modeled slot.

@@ -1,3 +1,4 @@
+mod author_round;
 mod commit_custody;
 mod custody_history;
 mod evidence_io;

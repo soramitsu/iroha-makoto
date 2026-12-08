@@ -34,6 +34,24 @@ def build_driver(kamotsu, work, crash=False):
     signature = (PEER / "src/custody_history.spec.mkt").read_text()
     (source / "custody_history.spec.mkt").write_text(signature)
     (source / "custody_history.mkt").write_text(signature[:signature.rindex("uses io")].rstrip() + " { None }\n")
+    # Vote-only package: there is no application draft issuer. Keep the real
+    # custody implementation type-checked without providing a signing capability.
+    (source / "author_round.spec.mkt").write_text((
+        "#[derive(Copy)]\npub struct Draft { context:sumeragi::Context, roster:qc_wire::AdmittedRoster }\n"
+    ))
+    (source / "author_round.mkt").write_text("""
+pub fn context(d:&Draft)->sumeragi::Context {d.context}
+pub fn roster(d:&Draft)->qc_wire::AdmittedRoster {d.roster}
+pub fn leader(d:&Draft)->u32 {4294967295}
+pub fn parent_leader(d:&Draft)->Option<u32> {None}
+pub fn availability_rows(d:&Draft)->usize {0}
+pub fn parent_commit(d:&Draft)->Option<qc_wire::Certificate> {None}
+pub fn block_hash(d:&Draft)->[u8;32] {[0u8;32]}
+pub fn body_sha256(d:&Draft)->[u8;32] {[0u8;32]}
+pub fn fresh_at_signing(d:&Draft,ms:u64)->bool {false}
+pub fn manifest_digest(d:&Draft,index:usize)->Option<[u8;32]> {None}
+pub fn copy_body(d:&Draft,out:&mut[u8])->Option<usize> {None}
+""")
     if crash:
         crash_cuts.instrument(source / "commit_custody.mkt")
     manifest = ['[package]', 'name = "commit_recovery"', 'version = "0.1.0"', 'edition = "2027"',

@@ -55,14 +55,16 @@ fn matching_record(
 }
 
 pub fn authenticate(
-    owner: &instruction_world::VerifiedExecution,
+    ctx: sumeragi::Context,
+    expected: &qc_wire::Certificate,
     key: &[u8; 48],
     data: &[u8],
     used: usize,
     recorded: u64,
 ) -> Option<qc_wire::AdmittedRoster> {
     run(
-        &owner,
+        ctx,
+        &expected,
         &key,
         &data,
         used,
@@ -80,7 +82,8 @@ pub fn authenticate(
 }
 
 fn run(
-    owner: &instruction_world::VerifiedExecution,
+    ctx: sumeragi::Context,
+    expected: &qc_wire::Certificate,
     key: &[u8; 48],
     data: &[u8],
     used: usize,
@@ -97,13 +100,6 @@ fn run(
 ) -> Option<qc_wire::AdmittedRoster>
     uses io
 {
-    let ctx = instruction_world::verified_context(&owner);
-    let expected = match instruction_world::verified_parent_commit(&owner) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
     if ctx.height < 3 || recorded == 0 || recorded > ctx.height {
         return None;
     }

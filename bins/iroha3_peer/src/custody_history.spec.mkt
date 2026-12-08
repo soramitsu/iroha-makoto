@@ -3,7 +3,8 @@
 /// authorship or Commit participation requires a later physical generation. Return the
 /// admitted parent committee only after reaching the worker's exact retained CommitQC.
 pub fn authenticate(
-    owner: &instruction_world::VerifiedExecution,
+    ctx: sumeragi::Context,
+    expected: &qc_wire::Certificate,
     key: &[u8; 48],
     data: &[u8],
     used: usize,
