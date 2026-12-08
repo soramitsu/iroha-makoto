@@ -1,4 +1,4 @@
 /// Form a view-zero certificate for the independently executed proposal from
 /// individually authenticated original votes, counting each seat at most once.
-pub fn form() -> u8
+pub fn form(following: bool) -> u8
     uses io;

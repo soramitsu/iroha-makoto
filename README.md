@@ -4,7 +4,7 @@ An independent implementation of the Hyperledger Iroha 3 node, written in [Makot
 
 ## Current state
 
-The node is a **nonvoting observer**. It authenticates Rust validators, fetches certified blocks, verifies BLS certificates and signed RS16 availability, follows committee changes from a trusted checkpoint, and replays a subset of ledger execution against certified World roots. It does not yet execute blocks independently, vote, or serve Torii. Stock validators refuse its direct SoraNet admission until it implements the complete baseline IVM host `abi.v1`. The signed Torii subscription path works today.
+The network peer runs as a **nonvoting observer**. It authenticates Rust validators, follows certified blocks and committee changes, and verifies signed RS16 availability. The validator branch independently executes ordinary Global asset transactions, publishes a certified Kura block with its local State and uses that State for the next proposal. Its offline voting tests use installed validator keys and compare original vote frames and certificates with Rust. Full ledger and IVM coverage, proposal production, live consensus and Torii service remain open. Stock validators require the complete baseline IVM host `abi.v1` for direct SoraNet admission. The signed Torii subscription works today.
 
 [What is implemented, what is open and how it compares with Rust](docs/PARITY.md)
 
