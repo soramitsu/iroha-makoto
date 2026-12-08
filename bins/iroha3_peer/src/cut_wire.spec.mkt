@@ -45,3 +45,18 @@ pub fn certified(
 
 /// Bind the executed wire and its one applied external input to the certified result.
 pub fn applied(wire: &[u8], used: usize, cut: &Cut) -> Option<Applied>;
+
+/// Authenticate an original resultless block against a proposal's signed availability
+/// table, exact payload hash, length and every encoded RS16 row. The caller separately
+/// authenticates the scheduled author, header, committee and current block limit.
+pub fn available_proposal(
+    wire: &[u8],
+    used: usize,
+    core: &sync_wire::Header,
+    keys: &[u8],
+    key_bytes: usize,
+    layout: da_manifest::DaLayout,
+    evidence: &[u8],
+    table: payload::Span,
+    stripe: &mut [u8],
+) -> bool;

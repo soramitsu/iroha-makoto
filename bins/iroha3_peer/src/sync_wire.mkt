@@ -285,8 +285,133 @@ pub fn header(data: &[u8], span: Span, seats: usize) -> Option<Header> {
         availability_digest: availability,
         payload_len: size as u32,
         proposer: author as u32,
+        control_size: length as usize,
         block_hash: hash,
     })
+}
+
+// At the first Global height justify and parent_qc are both absent. The
+// attachment hash and the statement are consensus preimages, independent
+// of either the transport encoding or the eventual quorum certificate.
+fn opening_signature(core: &Header, key: &[u8; 48], signature: &[u8; 96]) -> bool {
+    let attachment = b"sumeragi/attach\0\0";
+    let attachments = iroha_hash::hash_prefix(&attachment, attachment.len());
+    let mut statement = [0u8; 165];
+    let tag = b"sumeragi/sig";
+    let mut i: usize = 0;
+    while i < tag.len()
+        decreases tag.len() - i
+    {
+        statement[i] = tag[i];
+        i += 1;
+    }
+    statement[12] = 1;
+    i = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        statement[13 + i] = core.context.instance[i];
+        statement[53 + i] = core.context.epoch_context[i];
+        statement[101 + i] = core.block_hash[i];
+        statement[133 + i] = attachments[i];
+        i += 1;
+    }
+    // Initial epoch and both views are zero, height two in network byte order.
+    statement[92] = 2;
+    let digest = sha2::digest(&statement);
+    bls_min_pk::verify_aggregate(&key, 48, &digest, &signature)
+}
+
+pub fn opening_proposal(
+    data: &[u8],
+    used: usize,
+    expected: Context,
+    parent: [u8; 32],
+    previous: [u8; 32],
+    seats: usize,
+    leader: u32,
+    leader_key: [u8; 48],
+    max_block_bytes: u32,
+) -> Option<OpeningProposal> {
+    if expected.height != 2
+        || expected.epoch != 0
+        || !sumeragi::global_size(seats)
+        || leader as usize >= seats {
+        return None;
+    }
+    let contents = match message(&data, used, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    // WireMessage::Proposal owns Box<ProposalMessage>. The box contributes
+    // its own compact length even though the enum already framed the variant.
+    let mut boxed = reader(contents);
+    let inner = field(&data, &mut boxed);
+    if !complete(&boxed) {
+        return None;
+    }
+    let mut envelope = reader(inner);
+    let signed = field(&data, &mut envelope);
+    let avail = field(&data, &mut envelope);
+    if !complete(&envelope) {
+        return None;
+    }
+    let mut r = reader(signed);
+    let instance = hash32(&data, &mut r);
+    let height = word(&data, &mut r, 8);
+    let view = word(&data, &mut r, 8);
+    let original = field(&data, &mut r);
+    let justify = word(&data, &mut r, 1);
+    let parent_qc = word(&data, &mut r, 1);
+    let signature_field = field(&data, &mut r);
+    if !complete(&r)
+        || instance != expected.instance
+        || height != 2
+        || view != 0
+        || justify != 0
+        || parent_qc != 0 {
+        return None;
+    }
+    let core = match header(&data, original, seats) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if core.context != expected
+        || core.origin_view != 0
+        || core.proposer != leader
+        || core.parent_hash != parent
+        || core.parent_result != previous
+        || core.control_size != 0
+        || core.payload_len > max_block_bytes {
+        return None;
+    }
+    let mut sig = reader(signature_field);
+    let bytes = field(&data, &mut sig);
+    if !complete(&sig) || bytes.end - bytes.start != 96 {
+        return None;
+    }
+    let mut signature = [0u8; 96];
+    let mut i: usize = 0;
+    while i < signature.len()
+        decreases signature.len() - i
+    {
+        signature[i] = data[bytes.start + i];
+        i += 1;
+    }
+    let table = match payload::read_bytes(&data, avail.start, avail.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if table.end != avail.end || !opening_signature(&core, &leader_key, &signature) {
+        return None;
+    }
+    Some(OpeningProposal { core: core, signature: signature, table: table })
 }
 
 pub fn entry(data: &[u8], span: Span, seats: usize) -> Option<Entry> {

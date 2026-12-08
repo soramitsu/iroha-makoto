@@ -1,0 +1,75 @@
+pub fn open(
+    anchor: checkpoint::Root,
+    world_root: [u8; 32],
+    world: &[u8],
+    world_len: usize,
+    schedule: &[u8],
+    schedule_len: usize,
+    parameters: &[u8],
+    params_len: usize,
+    message: &[u8],
+    message_len: usize,
+    block: &[u8],
+    used: usize,
+    stripe: &mut [u8],
+) -> Option<Opening> {
+    if anchor.tip.height != 1 || anchor.tip.hash != anchor.network || anchor.chain_label.end == 0 {
+        return None;
+    }
+    let authority = match ordinary_topology::initial(
+        anchor.instance,
+        anchor.network,
+        anchor.tip.height,
+        anchor.iroha_block_hash,
+        asset_rows::baseline_schema(),
+        world_root,
+        &world,
+        world_len,
+        &schedule,
+        schedule_len,
+        &parameters,
+        params_len,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let key = match qc_wire::roster_key(&authority.admitted, authority.leader as u32) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let original = match sync_wire::opening_proposal(
+        &message,
+        message_len,
+        authority.context,
+        anchor.tip.hash,
+        anchor.tip.result_hash,
+        authority.seats,
+        authority.leader as u32,
+        key,
+        authority.max_block_bytes as u32,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let checked = cut_wire::available_proposal(
+        &block,
+        used,
+        &original.core,
+        &authority.keys,
+        authority.key_bytes,
+        authority.layout,
+        &message,
+        original.table,
+        &mut stripe,
+    );
+    if !checked {
+        return None;
+    }
+    Some(Opening { core: original.core, signature: original.signature, authority: authority })
+}

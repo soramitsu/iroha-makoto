@@ -211,6 +211,100 @@ fn rows_match(wire: &[u8], p: &Proposal, shape: &Shape, m: &Manifest, stripe: &m
     consumed == p.size
 }
 
+fn available(
+    wire: &[u8],
+    body: &Proposal,
+    core: &sync_wire::Header,
+    keys: &[u8],
+    key_bytes: usize,
+    layout: da_manifest::DaLayout,
+    evidence: &[u8],
+    table: Span,
+    stripe: &mut [u8],
+) -> bool {
+    let manifest = match da_manifest::verify(
+        core.context,
+        core.origin_view,
+        core.proposer as usize,
+        &core.block_hash,
+        &core.availability_digest,
+        core.payload_len as usize,
+        layout,
+        &keys,
+        key_bytes,
+        &evidence,
+        table.start,
+        table.end,
+    ) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let shape = match da_manifest::geometry(core.payload_len as usize, layout) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    rows_match(&wire, &body, &shape, &manifest, &mut stripe)
+}
+
+pub fn available_proposal(
+    wire: &[u8],
+    used: usize,
+    core: &sync_wire::Header,
+    keys: &[u8],
+    key_bytes: usize,
+    layout: da_manifest::DaLayout,
+    evidence: &[u8],
+    table: Span,
+    stripe: &mut [u8],
+) -> bool {
+    if used != core.payload_len as usize || table.start > table.end || table.end > evidence.len() {
+        return false;
+    }
+    let span = match compact_record::signed_block(&wire, used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut fields = reader(&wire, span);
+    let signatures = field(&wire, &mut fields);
+    let payload_field = field(&wire, &mut fields);
+    let kept = payload_field.end;
+    let execution = field(&wire, &mut fields);
+    let certificate = field(&wire, &mut fields);
+    if !done(&fields)
+        || compact_record::word(&wire, signatures, 8) != Some(0u64)
+        || compact_record::word(&wire, execution, 1) != Some(0u64)
+        || compact_record::word(&wire, certificate, 1) != Some(0u64) {
+        return false;
+    }
+    let body = match resultless(&wire, kept) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if body.size != used || proposal_hash(&wire, &body) != core.payload_hash {
+        return false;
+    }
+    let accepted = available(
+        &wire,
+        &body,
+        &core,
+        &keys,
+        key_bytes,
+        layout,
+        &evidence,
+        table,
+        &mut stripe,
+    );
+    accepted
+}
+
 // The caller authenticates the complete executed wire through the result commitment.
 fn parts(wire: &[u8], used: usize, network: [u8; 32], seats: usize) -> Option<Parts> {
     if used <= 41 || used > wire.len() {
@@ -403,35 +497,18 @@ pub fn certified(
         || !checkpoint::verify_commit(&authority, &qc, &p.core.block_hash, &qc.execution_result) {
         return None;
     }
-    // Signed payload availability (Rust verify_payload_availability): the proposer's signatures
-    // over the row table, then the stored payload against every signed row.
-    let manifest = match da_manifest::verify(
-        p.core.context,
-        p.core.origin_view,
-        p.core.proposer as usize,
-        &p.core.block_hash,
-        &p.core.availability_digest,
-        p.core.payload_len as usize,
-        authority.layout,
+    let accepted = available(
+        &wire,
+        &body,
+        &p.core,
         &authority.keys,
         authority.key_bytes,
+        authority.layout,
         &wire,
-        p.table.start,
-        p.table.end,
-    ) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let shape = match da_manifest::geometry(p.core.payload_len as usize, authority.layout) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let available = rows_match(&wire, &body, &shape, &manifest, &mut stripe);
-    if !available {
+        p.table,
+        &mut stripe,
+    );
+    if !accepted {
         return None;
     }
     Some(Cut {
