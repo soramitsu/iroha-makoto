@@ -13,7 +13,7 @@ use payload::Span;
 /// consensus families. SNS seed storage may be present. The initial Musubi
 /// checkpoint must name revision one, height one and the signed genesis header.
 /// The caller admits an ordinary retained epoch and an unsigned application
-/// proposal. Its Sumeragi vote authority comes from that retained epoch.
+/// proposal. Its Sumeragi vote authority and origin view come from that round.
 pub fn verify(
     proposal: &[u8],
     used: usize,
@@ -29,6 +29,7 @@ pub fn verify(
     keys_used: usize,
     parameters: &[u8],
     params_used: usize,
+    origin_view: u64,
 ) -> bool;
 
 /// An ordinary successor reuses the signed genesis policy while the entire
@@ -37,7 +38,7 @@ pub fn verify(
 /// authorizes through the largest u64 height, subject to the same window.
 /// The parent-header link and proposed inner CommitQC select the published cut.
 /// The caller supplies the certified parent, its complete post-World and the
-/// unchanged ordinary epoch roster admitted by round consensus.
+/// unchanged ordinary epoch roster and original proposal view admitted by round consensus.
 pub fn successor(
     proposal: &[u8],
     used: usize,
@@ -56,4 +57,5 @@ pub fn successor(
     parameters: &[u8],
     params_used: usize,
     roster: &qc_wire::AdmittedRoster,
+    origin_view: u64,
 ) -> bool;

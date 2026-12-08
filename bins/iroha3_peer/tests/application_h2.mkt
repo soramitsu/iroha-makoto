@@ -109,6 +109,18 @@ fn run(
     let ns = block_data(&mut pin);
     let mut instance = [0u8; 32];
     let ni = block_data(&mut instance);
+    let mut requested = [0u8; 8];
+    let v = block_data(&mut requested);
+    let origin_view = match compact_record::word(
+        &requested,
+        payload::Span { start: 0, end: v },
+        8,
+    ) {
+        Some(n) => n,
+        None => {
+            return false;
+        }
+    };
     if x != 32 || y != 32 || ns != 32 || ni != 32 {
         return false;
     }
@@ -137,6 +149,7 @@ fn run(
             &params,
             f,
             &keys_of_epoch,
+            origin_view,
         );
     }
     application_h2::verify(
@@ -154,6 +167,7 @@ fn run(
         e,
         &params,
         f,
+        origin_view,
     )
 }
 

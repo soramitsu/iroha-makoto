@@ -70,7 +70,7 @@ def compile_peer(kamotsu, tmp):
     return tmp / "target/debug/iroha3_peer"
 
 
-def prove_window(kamotsu, tmp):
+def prove_window(kamotsu, tmp, epoch=None):
     src = tmp / "src"
     src.mkdir(parents=True)
     for source in (PEER / "src").glob("application_window*.mkt"):
@@ -81,6 +81,25 @@ def prove_window(kamotsu, tmp):
     )
     subprocess.run([kamotsu, "--package", tmp, "prove"], check=True)
 
+    if epoch is None:
+        return
+    cases = json.loads((epoch / "epoch-window.json").read_text())
+    observed = [(r["height"], r["last"], r["ordinary"], r["pending"], r["boundary"]) for r in cases]
+    if observed != [(8, 10, True, False, False), (9, 10, False, True, False), (10, 10, False, False, True)]:
+        raise AssertionError(f"unexpected stock NPoS boundary outcomes: {observed}")
+    checks = []
+    for row in cases:
+        height, last = row["height"], row["last"]
+        expected = str(row["ordinary"]).lower()
+        checks.append(f"let covered{height} = application_window::covers({height},{last});")
+        checks.append(f"if covered{height} != {expected} {{ return 1; }}")
+    manifest = (tmp / "Kamotsu.toml").read_text().split("[library]")[0]
+    (tmp / "Kamotsu.toml").write_text(manifest)
+    (src / "main.mkt").write_text("mod application_window;\nfn main() -> u8 {\n" + "\n".join(checks) + "\n0\n}\n")
+    subprocess.run([kamotsu, "--package", tmp, "build"], check=True)
+    subprocess.run([tmp / "target/debug/application_window"], check=True)
+    print("Matched the Rust NPoS ordinary H8, pending H9 and committee transition H10.")
+
 
 def marked(data):
     raw = bytearray(hashlib.blake2b(data, digest_size=32).digest())
@@ -88,7 +107,7 @@ def marked(data):
     return bytes(raw)
 
 
-def check(executable, fixtures):
+def check(executable, fixtures, changed_view=None):
     def read(name):
         return (fixtures / name).read_bytes()
 
@@ -97,7 +116,7 @@ def check(executable, fixtures):
     amx = read("genesis-amx.bare")
     reference = [read("block.nrt"), read("genesis.wire"), read("opening.nrt"), amx,
                  read("contract-keys.bare"), read("parameters.bare"), root, marked(amx), b"", hashlib.sha256(read("genesis.wire")).digest(),
-                 read("fresh-proposal/signing-preimage.bin")[13:45]]
+                 read("fresh-proposal/signing-preimage.bin")[13:45], bytes(8)]
     fixed = profile(read("default-world.nrt"))
     if fixed != profile(reference[2]):
         raise ValueError("native ordinary genesis differs from the stock empty maintenance profile")
@@ -115,6 +134,7 @@ def check(executable, fixtures):
         count += 1
 
     attempt("stock H2", True)
+    attempt("wrong authenticated origin", False, i11=struct.pack("<Q", 1))
     attempt("actual leader's H2", True, i0=read("fresh-proposal/payload.nrt"))
     for name, error in (("wrong-da-policy", "DaProofPolicyMismatch"),
                         ("wrong-confidential-features", "ConfidentialFeatureDigestMismatch")):
@@ -167,6 +187,21 @@ def check(executable, fixtures):
             attempt("other H2 service certificate", False, i0=read("height-3/block.nrt"), **values)
             attempt("other H2 retained certificate", False, i0=original,
                     **{**values, "i8": read("height-3/parent.wire")})
+    if changed_view is not None:
+        for height in (2, 3, 4):
+            directory = changed_view if height == 2 else changed_view / f"fresh-height-{height}"
+            manifest = json.loads((directory / "manifest.json").read_bytes())
+            round_original = json.loads((directory / "fresh-proposal/manifest.json").read_bytes())
+            view = round_original["view"]
+            assert view == int(height == 2)
+            local = {
+                "i0": (directory / "block.nrt").read_bytes(),
+                "i2": (directory / "opening.nrt").read_bytes(),
+                "i6": bytes.fromhex(manifest["opening_root"]),
+                "i8": b"" if height == 2 else (directory / "parent.wire").read_bytes(),
+            }
+            attempt(f"H{height} after timeout", True, i11=struct.pack("<Q", view), **local)
+            attempt(f"H{height} origin mismatch", False, i11=struct.pack("<Q", view + 1), **local)
     print(f"Matched {count} ordinary application admission cases at heights 2–6.")
 
 
@@ -174,11 +209,13 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--fixtures", required=True, type=Path, help="output of makoto_certified_world_execution")
     p.add_argument("--kamotsu", default=ROOT / ".toolchain/target-observer/release/kamotsu", type=Path)
+    p.add_argument("--epoch-window", type=Path, help="output of the stock example with --epoch-window")
+    p.add_argument("--view-change", type=Path, help="output of the stock example with --view-change")
     args = p.parse_args()
     with tempfile.TemporaryDirectory(prefix="makoto-h2-application-") as temp:
         work = Path(temp).resolve()
-        prove_window(args.kamotsu.resolve(), work / "window")
-        check(compile_peer(args.kamotsu.resolve(), work), args.fixtures.resolve())
+        prove_window(args.kamotsu.resolve(), work / "window", args.epoch_window)
+        check(compile_peer(args.kamotsu.resolve(), work), args.fixtures.resolve(), args.view_change)
 
 
 if __name__ == "__main__":

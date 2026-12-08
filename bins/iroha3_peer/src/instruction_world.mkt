@@ -495,8 +495,7 @@ fn execute(
             match round {
                 Some(anchor) => {
                     consensus_parent = Some(anchor.tip);
-                    if identity.view != 0
-                        || anchor.network != network
+                    if anchor.network != network
                         || ledger.parent_hash != anchor.tip.hash
                         || ledger.parent_result != anchor.tip.result_hash {
                         return 19;
@@ -755,6 +754,7 @@ fn execute(
                             &parameters,
                             parameters_size,
                             &v.authority.admitted,
+                            v.core.origin_view,
                         )
                     }
                     None => application_h2::verify(
@@ -772,6 +772,7 @@ fn execute(
                         keys_size,
                         &parameters,
                         parameters_size,
+                        v.core.origin_view,
                     ),
                 };
                 if !admitted {
