@@ -162,7 +162,12 @@ pub fn authenticate(
                     != Some(original.supply) {
                 return None;
             }
-            let inserted = asset_totals::set(&mut other, id, original.supply);
+            let inserted = asset_totals::seed(
+                &mut other,
+                id,
+                original.supply,
+                transfer_effects::budget(&selected, false),
+            );
             if !inserted {
                 return None;
             }
@@ -229,10 +234,26 @@ fn write_definition(
     if fee_supply::opening(&original, used, id) != Some(initial) || !rebuilt || checked != row {
         return None;
     }
-    if total == initial {
+    let budget = transfer_effects::budget(&next, fees);
+    if total == initial && budget == transfer_effects::budget(&parent, fees) {
         return Some(at);
     }
-    let updated = fee_supply::claim_total(&mut after, at, &original, used, id, total);
+    let mut successor = [0u8; 16384];
+    let encoded_result = fee_supply::materialize_issuance(
+        &original,
+        used,
+        id,
+        total,
+        budget,
+        &mut successor,
+    );
+    let size = match encoded_result {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let updated = fee_supply::claim_total(&mut after, at, &successor, size, id, total);
     if at >= before.len() / 96 || !updated {
         return None;
     }

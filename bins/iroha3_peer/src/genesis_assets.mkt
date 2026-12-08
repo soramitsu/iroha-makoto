@@ -400,11 +400,41 @@ pub fn definition(
         if !fields.ok {
             return None;
         }
-        // Ordinary construction handles infinite mintability. A one-shot issuance closes the definition.
-        if i == 5 && compact_record::word(&data, f, 4) != Some(0u64) {
-            return None;
+        if i == 5 {
+            let budget = match mint_budget::read(&data, f) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let mut issued = 0u64;
+            let mut j: usize = 0;
+            while j < inventory.issued
+                decreases inventory.issued - j
+            {
+                if inventory.currencies[j] == index {
+                    issued += 1;
+                }
+                j += 1;
+            }
+            let after = match mint_budget::consume(budget, issued) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let mut encoded = [0u8; 10];
+            let encoded_result = mint_budget::write(after, &mut encoded);
+            let n = match encoded_result {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            at = genesis_program::put_field(&encoded, Span { start: 0, end: n }, &mut out, at);
+        } else {
+            at = genesis_program::put_field(&data, f, &mut out, at);
         }
-        at = genesis_program::put_field(&data, f, &mut out, at);
         i += 1;
     }
     if !done(&fields) {

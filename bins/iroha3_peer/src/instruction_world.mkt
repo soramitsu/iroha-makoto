@@ -388,6 +388,7 @@ fn membership_parent(
 
 #[derive(Copy)]
 struct Previous {
+    roster: qc_wire::AdmittedRoster,
     identity: block_header::Identity,
     wire_len: usize,
     state_inputs: execution_state::Inputs,
@@ -500,6 +501,7 @@ fn execute(
         match committed {
             Some(v) => {
                 prior_cut = Some(Previous {
+                    roster: v.authority.admitted,
                     identity: v.identity,
                     wire_len: v.wire_len,
                     state_inputs: v.state_inputs,
@@ -581,6 +583,7 @@ fn execute(
         height = previous.opening.core.context.height;
         following = Some(previous);
         prior_cut = Some(Previous {
+            roster: previous.parent_roster,
             identity: previous.identity,
             wire_len: previous.wire_len,
             state_inputs: previous.state_inputs,
@@ -1241,9 +1244,10 @@ fn execute(
                             keys_size,
                             &parameters,
                             parameters_size,
-                            &authority.admitted,
+                            &prior.roster,
                             origin_view,
                             ledger.definition != ledger.fees.asset,
+                            Some(authority),
                         )
                     }
                     None => application_h2::verify(

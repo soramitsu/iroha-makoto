@@ -1,0 +1,125 @@
+use transaction_history::Status;
+
+fn fill(buf: &mut [u8], n: usize) -> bool
+    uses io
+{
+    if n > buf.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        match read_byte() {
+            Some(b) => {
+                buf[i] = b;
+            }
+            None => {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+fn word() -> Option<u64>
+    uses io
+{
+    let mut n = 0u64;
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        match read_byte() {
+            Some(b) => {
+                n |= (b as u64) << ((i * 8) as u32);
+            }
+            None => {
+                return None;
+            }
+        }
+        i += 1;
+    }
+    Some(n)
+}
+
+fn output(data: &[u8], used: usize) -> bool
+    uses io
+{
+    let mut at: usize = 0;
+    while at < used
+        decreases used - at
+    {
+        print_uint(data[at] as u64);
+        println();
+        at += 1;
+    }
+    true
+}
+fn capture(arena: &mut [u8], wire: &mut [u8], hashes: &mut [u8]) -> u8
+    uses io
+{
+    let mut tip = transaction_history::empty();
+    let mut h = 0u64;
+    let end = match word() {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    if end == 0 || end > 1024 {
+        return 1;
+    }
+    while h < end
+        decreases end - h
+    {
+        let mut id = [0u8; 32];
+        let identity = fill(&mut id, 32);
+        let size = match word() {
+            Some(v) => v as usize,
+            None => {
+                return 1;
+            }
+        };
+        let read = fill(&mut wire, size);
+        if !identity || !read {
+            return 2;
+        }
+        h += 1;
+        let inventory = if h == 1 {
+            transaction_history::genesis_hashes(&wire, size, id, &mut hashes)
+        } else {
+            transaction_history::external_hashes(&wire, size, h, id, &mut hashes)
+        };
+        let n = match inventory {
+            Some(v) => v,
+            None => {
+                return 3;
+            }
+        };
+        if h > 1 {
+            let sorted = proposal_admission::order_unique(&mut hashes, n);
+            if !sorted {
+                return 4;
+            }
+        }
+        let staged = transaction_history::append(&tip, &mut arena, &hashes, n, h);
+        if staged.status != Status::Ready {
+            return 5;
+        }
+        tip = staged.tip;
+    }
+    let root = transaction_history::commitment(&tip);
+    let cursor = transaction_history::save(&tip);
+    let extent = transaction_history::retained(&tip);
+    if !output(&root, 32) || !output(&cursor, 88) || !output(&arena, extent) {
+        return 6;
+    }
+    0
+}
+fn main() -> u8
+    uses io
+{
+    capture(&mut scratch_bytes(16777216), &mut scratch_bytes(16777216), &mut scratch_bytes(131072))
+}
