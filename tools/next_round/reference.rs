@@ -1,4 +1,4 @@
-//! Native single-process comparison for a fresh proposal after the fixture's real H2 commit.
+//! Native single-process comparison for a fresh proposal after a genuine previous commit in an uninterrupted fresh chain.
 use iroha_allocation::{AllocationBudget, ChargedBuffer};
 use iroha_core::sumeragi::{
     crypto::{BlsCrypto, KeyPairSigner},
@@ -16,7 +16,7 @@ use std::{env, fs, path::PathBuf};
 
 fn main() {
     let arguments: Vec<_> = env::args_os().skip(1).map(PathBuf::from).collect();
-    let [fixture, h3, custody, out] = arguments.as_slice() else {
+    let [fixture, successor, custody, out] = arguments.as_slice() else {
         panic!("fixture successor custody output");
     };
     fs::create_dir_all(out).unwrap();
@@ -32,10 +32,12 @@ fn main() {
         qc.block_hash.0.as_slice(),
         fs::read(custody.join("block-hash")).unwrap()
     );
-    let schedule: ConsensusSchedule =
-        norito::codec::decode_adaptive(&fs::read(h3.join("consensus-schedule.bare")).unwrap())
-            .unwrap();
-    let slot = schedule.ready(3).unwrap();
+    let schedule: ConsensusSchedule = norito::codec::decode_adaptive(
+        &fs::read(successor.join("consensus-schedule.bare")).unwrap(),
+    )
+    .unwrap();
+    let height = qc.height.checked_add(1).unwrap();
+    let slot = schedule.ready(height).unwrap();
     let cfg = slot.height_config().unwrap();
     let crypto = BlsCrypto::new();
     for member in &slot.epoch.committee {
@@ -60,8 +62,8 @@ fn main() {
             &[],
         )
     };
-    let prior = topology(2);
-    let leader = topology(3).leader(0);
+    let prior = topology(qc.height);
+    let leader = topology(height).leader(0);
     let keys = fixture_keys();
     let signer = |seat: u32| {
         KeyPairSigner::new(
@@ -84,7 +86,7 @@ fn main() {
                     kind: VoteKind::Commit,
                     instance: qc.instance,
                     epoch: qc.epoch,
-                    height: 2,
+                    height: qc.height,
                     view: 0,
                     block_hash: qc.block_hash,
                     result,
@@ -104,14 +106,15 @@ fn main() {
         verifier.verify_qc(&alternate).unwrap();
         alternate
     };
-    let mut header: BlockHeader =
-        norito::decode_canonical(&fs::read(fixture.join("height-3/core-header.nrt")).unwrap())
-            .unwrap();
+    let mut header: BlockHeader = norito::decode_canonical(
+        &fs::read(fixture.join(format!("height-{height}/core-header.nrt"))).unwrap(),
+    )
+    .unwrap();
     header.proposer = leader;
     header.parent_hash = qc.block_hash;
     header.parent_result = qc.result;
     header.availability_digest = Hash32::ZERO;
-    let block = fs::read(h3.join("block.nrt")).unwrap();
+    let block = fs::read(successor.join("block.nrt")).unwrap();
     // The application effects contain their own parent CommitQC. The historical
     // example has the same H2 Iroha hash and R, but a different consensus block.
     let source = decode_framed_signed_block(&block).unwrap();
@@ -148,7 +151,10 @@ fn main() {
     };
     let body = author(header, &block);
     let parent_payload = fs::read(fixture.join("block.nrt")).unwrap();
-    let parent_identity = decode_framed_signed_block(&parent_payload).unwrap().hash();
+    let parent_identity =
+        decode_framed_signed_block(&fs::read(successor.join("parent.wire")).unwrap())
+            .unwrap()
+            .hash();
     fs::write(
         out.join("core-header.nrt"),
         norito::encode_canonical(body.header()).unwrap(),
@@ -161,7 +167,7 @@ fn main() {
     .unwrap();
     let proposal = Proposal {
         instance: qc.instance,
-        height: 3,
+        height,
         view: 0,
         header: body.header().clone(),
         justify: None,
@@ -231,7 +237,7 @@ fn main() {
         }
         let att = p.parent_qc.as_ref().is_some_and(|a| {
             a.kind == VoteKind::Commit
-                && a.height == 2
+                && a.height == qc.height
                 && a.block_hash == qc.block_hash
                 && a.result == qc.result
                 && verifier.verify_qc(a).is_ok()
@@ -278,7 +284,7 @@ fn main() {
     fs::write(
         out.join("round.txt"),
         format!(
-            "height 3 view 0 leader {leader} stage {}\n",
+            "height {height} view 0 leader {leader} stage {}\n",
             initial_stage(&prior, Some(&qc))
         ),
     )

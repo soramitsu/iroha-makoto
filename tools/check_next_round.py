@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Check fresh H3 proposals against a local H2 execution and an independently certified H2 archive."""
+"""Compare fresh successors against stock Rust and the peer's full retained commit chain."""
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -8,13 +9,13 @@ import subprocess
 import sys
 import tempfile
 
-from check_certified_world import bank_fields
+from check_certified_world import MEMBERSHIP, bank_fields
 from check_initial_round import bootstrap
-from check_instruction_world import ROOT, changed_hash
-from tamper_replay import compact, reframe
+from check_instruction_world import ROOT, changed_hash, run as execute
+from tamper_replay import Block, compact, reframe
 
 
-def check(peer, fixtures, custody, archive, originals, work):
+def check(peer, fixtures, custody, archive, originals, work, fourth=None):
     inputs = work / "genesis-input"
     checkpoint = work / "checkpoint.json"
     case, _ = bootstrap(fixtures, inputs, checkpoint)
@@ -37,18 +38,16 @@ def check(peer, fixtures, custody, archive, originals, work):
     state = committed / f"{digest}.state"
     published = committed / "2.wire"
     assert published.read_bytes() == archive.read_bytes()
-    expected_hash = (originals / "block-hash").read_bytes()
-    round_info = (originals / "round.txt").read_text().strip()
-
-    def present(next_input, root=case["opening_root"], expected=False):
+    def present(next_input, root=case["opening_root"], expected=False, height=None):
         result = subprocess.run(
-            [peer, "open-next-round", inputs, checkpoint, root, committed, next_input],
+            [peer, "open-next-round", inputs, checkpoint, root, committed, next_input, *([] if height is None else [str(height)])],
             env={**os.environ, "PATH": ""}, capture_output=True, text=True, timeout=120,
         )
         assert result.returncode == (0 if expected else 19), (next_input, result.returncode, result.stdout, result.stderr)
         if expected:
             descriptor, block = result.stdout.strip().splitlines()
-            assert descriptor == round_info
+            assert descriptor == (next_input.parent / "round.txt").read_text().strip()
+            expected_hash = (next_input.parent / "block-hash").read_bytes()
             assert block.split()[0] == "block" and bytes(map(int, block.split()[1:])) == expected_hash
         else:
             assert not result.stdout
@@ -76,6 +75,50 @@ def check(peer, fixtures, custody, archive, originals, work):
     state.write_bytes(raw)
     present(valid, expected=True)
     print(f"{len(rows)} stock H3 envelopes, 8 archive/genesis/state controls and a final read-only retry matched.")
+    if fourth is None:
+        return
+    third_application, fourth_application, fourth_originals = fourth
+    third_case = json.loads((third_application / "manifest.json").read_text())
+    intermediate = work / "local-height-three"
+    intermediate.mkdir()
+    execution = execute(peer, third_application, third_case, intermediate, mode="execute-block",
+                        parent_state=state, membership=MEMBERSHIP[2])
+    assert execution.returncode == 0, (execution.returncode, execution.stderr, execution.stdout)
+    generated = intermediate / "ordinary-state.nrt"
+    body = bank_fields(generated)
+    third_wire = fourth_application / "parent.wire"
+    assert body[9] == (third_application / "closing.nrt").read_bytes()
+    assert body[12] == (third_application / "executed.wire").read_bytes()
+    assert body[16] == Block(third_wire.read_bytes()).preimage
+    third_store = committed / f"{third_case['result']}.state"
+    generated.rename(third_store)
+    third_marker = committed / "3.wire"
+    shutil.copyfile(third_wire, third_marker)
+    final = fourth_originals / "valid"
+    stock = fourth_application / "fresh-proposal/message.nrt"
+    assert stock.read_bytes() == (final / "proposal-message.nrt").read_bytes()
+    for line in (fourth_originals / "expected.tsv").read_text().splitlines():
+        name, verdict = line.split("\t")
+        present(fourth_originals / name, expected=verdict == "1")
+    present(final, expected=True, height=4)
+    present(final, height=3)
+    present(final, height=5)
+    for required in (published, state, third_marker, third_store):
+        hidden = required.with_suffix(".pending")
+        required.rename(hidden)
+        try:
+            present(final)
+        finally:
+            hidden.rename(required)
+    # H3 alone cannot authorize a rewritten or omitted H2 state.
+    second = bank_fields(state)
+    second[16] = bytes([second[16][0] ^ 1]) + second[16][1:]
+    state.write_bytes(reframe(raw[:40], compact(*second)))
+    present(final)
+    state.write_bytes(raw)
+    present(final, expected=True)
+    print("13 stock H4 envelopes, seven height/archive controls and the recovered replay matched.")
+
 
 
 def main():
@@ -88,7 +131,11 @@ def main():
     parser.add_argument("--archive", type=Path, required=True, help="stock published certified.wire for that H2 custody")
     parser.add_argument("--core", type=Path, required=True, help="stock iroha_core rlib built with iroha-core-tests")
     parser.add_argument("--iroha", type=Path, required=True)
+    parser.add_argument("--fourth", type=Path, help="stock H4 worker output on the genuine H3 parent")
+    parser.add_argument("--third-custody", type=Path, help="stock H3 vote custody on that parent")
     args = parser.parse_args()
+    if bool(args.fourth) != bool(args.third_custody):
+        parser.error("--fourth and --third-custody are required together")
     sys.path.insert(0, str(ROOT / "libraries/iroha_data_model/conformance/proposal_admission"))
     from compare import compile_reference
     with tempfile.TemporaryDirectory(prefix="next-round-") as folder:
@@ -98,8 +145,14 @@ def main():
                           ROOT / "tools/next_round/reference.rs", ("iroha_allocation", "iroha_sumeragi"))
         originals = work / "originals"
         subprocess.run([reference, args.fixtures.resolve(), args.successor.resolve(), args.custody.resolve(), originals], check=True)
+        fourth = None
+        if args.fourth:
+            fourth_originals = work / "fourth-originals"
+            subprocess.run([reference, args.fixtures.resolve(), args.fourth.resolve(),
+                            args.third_custody.resolve(), fourth_originals], check=True)
+            fourth = (args.successor.resolve(), args.fourth.resolve(), fourth_originals)
         check(args.peer.resolve(), args.fixtures.resolve(), args.custody.resolve(),
-              args.archive.resolve(), originals, work)
+              args.archive.resolve(), originals, work, fourth)
 
 
 if __name__ == "__main__":

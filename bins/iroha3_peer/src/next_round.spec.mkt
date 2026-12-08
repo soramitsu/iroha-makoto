@@ -25,9 +25,9 @@ pub fn open(
     stripe: &mut [u8],
 ) -> Option<round_proposal::Opening>;
 
-/// Ranges and identities of the authenticated local H2 and of the fresh H3 original.
+/// Ranges and identities of the authenticated committed parent and fresh successor.
 /// State inputs refer to the caller's state buffer. The proposal's original header and
-/// table refer to the message buffer. The app buffer contains the incoming H3 proposal.
+/// table refer to the message buffer. The app buffer contains the incoming proposal.
 #[derive(Copy)]
 pub struct Loaded {
     /// Genesis identities are copied. Its JSON spans refer to the supplied checkpoint file.
@@ -51,8 +51,8 @@ pub struct Loaded {
     pub opening: round_proposal::Opening,
 }
 
-/// Reopen the committed cut and its R-named local State, authenticate both
-/// parent links, and read a verified fresh proposal. Scratch contents on failure
+/// Discover the offered height from its canonical proposal frame, verify the continuous
+/// committed history and its R-named local States, then verify the offered signature. Scratch contents on failure
 /// do not convey an authenticated state. Directory arguments use the same
 /// positions as open-next-round.
 pub fn load(
@@ -69,8 +69,28 @@ pub fn load(
 ) -> Option<Loaded>
     uses io;
 
+/// Reconstruct the voting authority at target from all retained commits H2..target-1.
+/// Each original must have the scheduled view-zero author, no skipped leaders and
+/// an ordinary same-epoch result, so any genesis-configured demotion window is empty.
+/// Every next state is read by its authenticated result digest. Refuse missing heights.
+pub fn load_at(
+    target: u64,
+    genesis: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    message: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Loaded>
+    uses io;
+
 /// Read a trusted genesis checkpoint and independent genesis World root,
-/// authenticate the H2 archive and its R-named local execution state, then
-/// open the next round from proposal-message.nrt and block.nrt in NEXT_INPUT.
+/// authenticate every parent archive and its local State, then open the proposal
+/// from proposal-message.nrt and block.nrt in NEXT_INPUT. An optional final
+/// decimal HEIGHT pins the target independently of the proposal.
 pub fn command() -> u8
     uses io;

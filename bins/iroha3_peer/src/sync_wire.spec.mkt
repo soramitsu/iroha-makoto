@@ -81,8 +81,8 @@ pub fn opening_proposal(
     max_block_bytes: u32,
 ) -> Option<OpeningProposal>;
 
-/// Open a canonical H3 proposal in epoch zero, view zero. Verify its actual parent
-/// attachment under the independently established H2 roster and its elected leader
+/// Open a canonical post-H2 proposal in epoch zero, view zero. Verify its actual parent
+/// attachment under the independently established parent roster and its elected leader
 /// signature over the full fresh statement. The caller verifies all availability rows.
 pub fn following_proposal(
     data: &[u8],
@@ -96,3 +96,8 @@ pub fn following_proposal(
     max_block_bytes: u32,
     prior: qc_wire::AdmittedRoster,
 ) -> Option<OpeningProposal>;
+
+/// Read the offered height from a canonically framed proposal. It only identifies
+/// which immutable predecessor files to open; verify the signed proposal under
+/// the independently derived committee before using its contents.
+pub fn proposal_height(data: &[u8], used: usize) -> Option<u64>;

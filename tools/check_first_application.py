@@ -128,7 +128,7 @@ def check(executable, fixtures):
         if has_parameters:
             changes["i5"] = read(base + "/parameters.bare")
         attempt(name, expected, **changes)
-    for case_name in ("height-3", "height-4", "fresh-height-3"):
+    for case_name in ("height-3", "height-4", "fresh-height-3", "fresh-height-4"):
         directory = fixtures / case_name
         original = (directory / "block.nrt").read_bytes()
         trusted = json.loads((directory / "manifest.json").read_bytes())
@@ -140,7 +140,7 @@ def check(executable, fixtures):
         attempt(f"{case_name} original", True, i0=original, **values)
         attempt(f"{case_name} wrong parent", False, i0=original, **{**values, "i8": reference[1]})
         for name, expected in (
-            ("other-parent-quorum", True), ("wrong-parent-result", False),
+            ("other-parent-quorum", True), ("wrong-parent-result", False), ("wrong-parent-block", False),
             ("small-parent-quorum", False), ("missing-parent-service", False),
             ("wrong-da-policy", False), ("wrong-confidential-features", False),
         ):

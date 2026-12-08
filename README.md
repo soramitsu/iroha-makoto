@@ -27,18 +27,19 @@ Use arm64 macOS with Rust, Python 3.11 or newer, OpenSSL 3.5 or newer and Git. F
 python3 libraries/checkout.py
 ```
 
-Build the pinned compiler from a Makoto checkout next to this repository. The node currently uses the `codex/iroha3-observer-toolchain` revision. [Why it is not the newest compiler](docs/PARITY.md#toolchain)
+Build the validator compiler from the private Makoto clone under `.toolchain/`. The signed `codex/atomic-custody-exchange` candidate is based on `node/observer-toolchain`. Its atomic file exchange and Unix clock calls are required by installed signing custody. The coordinator holds the unpublished candidate revisions. [Toolchain notes](docs/PARITY.md#toolchain)
 
 ```sh
 git clone ../makoto .toolchain/makoto
 ```
 
 ```sh
-mkdir -p .toolchain/observer-src && git -C .toolchain/makoto archive 2c550b87c9ae0bc527ab4a4d9906accc339ff3358a435b2e45f13162bdbbda75 | tar -x -C .toolchain/observer-src
+mkdir -p .toolchain/validator-src-6249257
+git -C .toolchain/makoto archive 62492572ed51c3a6f106dfb1d9246bf42a28584a8f5ba576196fc14a66c47a7e | tar -x -C .toolchain/validator-src-6249257
 ```
 
 ```sh
-(cd .toolchain/observer-src && RUSTC_WRAPPER= CARGO_TARGET_DIR="$PWD/../target-observer" cargo build --locked --offline --release -p kamotsu)
+(cd .toolchain/validator-src-6249257 && RUSTC_WRAPPER= CARGO_TARGET_DIR="$PWD/../target-observer" cargo build --locked --offline --release -p kamotsu -p makotoc)
 ```
 
 Stage the blst C library as described in section 6.4 of `kotowari/01-language.md` in the Makoto checkout and set `MAKOTO_BLST_PREFIX` to its directory. Then build and test the peer.
@@ -54,7 +55,9 @@ Stage the blst C library as described in section 6.4 of `kotowari/01-language.md
 Before committing, run the complete check. It verifies every library pin, stages the pinned library sources under `target/check` so that local changes in `libraries/` cannot affect the result, then format-checks and builds both packages and runs the peer suite. Set `KAMOTSU` to try another compiler.
 
 ```sh
-tools/check.sh
+tools/check.sh --revision blst=375527d --revision iroha_core=8c8ed67 \
+    --revision iroha_crypto=77c213a --revision iroha_data_model=98b993d \
+    --revision iroha_sumeragi=425f80c --revision ivm=7a3c78b
 ```
 
 `tools/bench_replay.py` compares certified block replay with the Rust node, and `tools/profile_sample.py` summarises a macOS `sample` profile of a Makoto build by source function. [Performance](docs/PARITY.md#performance)

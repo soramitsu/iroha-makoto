@@ -186,7 +186,9 @@ The runtime checks are not a measurable cost: the same checked C with every faul
 
 ## Toolchain
 
-The node builds with the compiler revision `codex/iroha3-observer-toolchain` (`2c550b8`), at `.toolchain/target-observer`. `tools/check.sh` builds and tests it from the pinned library sources. The newest compiler (`node/toolchain`, `db7bf12`, at `.toolchain/target`) verifies the whole linked program in every `check`, `build`, `run` and `test`, and refuses both packages. Measured on 4–5 December 2026 from the same pinned sources:
+The validator candidate builds with signed compiler revision `6249257`, installed under `.toolchain/target-observer`. It extends the observer compiler `2c550b8` with an atomic exchange of two installed files and a bounded Unix millisecond clock. The former preserves the existing safety record at every crash cut and the latter enforces the authenticated clock-drift bound before a fresh vote. The build instructions list the signed library revisions used by the validator candidate. [Build instructions](../README.md#build)
+
+The following comparison used the observer compiler and pinned library sources. The newest compiler (`node/toolchain`, `db7bf12`, at `.toolchain/target`) verifies the whole linked program in every `check`, `build`, `run` and `test`, and refuses both packages. Measured on 4–5 December 2026 from the same pinned sources:
 
 | Package | Result with the newest compiler | Needed |
 | --- | --- | --- |
