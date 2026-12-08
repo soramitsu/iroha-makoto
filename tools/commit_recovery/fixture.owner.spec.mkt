@@ -24,3 +24,9 @@ pub fn local_proposal(owner: &VerifiedExecution, seat: u32) -> Option<[u8;96]>;
 pub fn verified_parent_commit(owner: &VerifiedExecution) -> Option<qc_wire::Certificate>;
 
 pub fn verified_parent_leader(owner: &VerifiedExecution) -> Option<u32>;
+
+pub fn verified_view(owner:&VerifiedExecution)->u64;
+pub fn verified_prepare_seat(owner:&VerifiedExecution,view:u64,seat:u32)->bool;
+pub fn permits_prepare_view(owner:&VerifiedExecution,view:u64,seat:u32)->bool uses io;
+pub fn proposal_at(owner:&VerifiedExecution,view:u64,seat:u32)->Option<[u8;96]>;
+pub fn copy_fresh_timeout(owner:&VerifiedExecution,out:&mut[u8])->Option<usize>;

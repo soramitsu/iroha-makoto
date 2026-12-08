@@ -1,0 +1,401 @@
+//! Drive each original H1 installation through a normal stock timeout and fresh H2/view1.
+use super::*;
+use iroha_sumeragi::{
+    crypto::form_tc,
+    message::{TimeoutCert, TimeoutVote},
+    safety::RecordState,
+};
+
+#[derive(Debug)]
+struct Execution {
+    header: iroha_sumeragi::message::BlockHeader,
+    block: Hash32,
+    result: Hash32,
+}
+impl PrepareAdmission for Execution {
+    fn result(&self) -> Hash32 {
+        self.result
+    }
+    fn check(&self, q: &PrepareSigningRequest) -> Result<(), SigningError> {
+        if q.instance() == self.header.instance
+            && q.epoch() == self.header.epoch
+            && q.height() == self.header.height
+            && q.view() == 1
+            && q.block_hash() == self.block
+            && q.result() == self.result
+            && !q.certified()
+        {
+            Ok(())
+        } else {
+            Err(SigningError::Refused)
+        }
+    }
+}
+
+pub(super) fn generate(capture: &Path, output: &Path, result_file: &Path) {
+    fs::create_dir(output).unwrap();
+    let source = capture.join("fresh-proposal");
+    let budget = AllocationBudget::new(1 << 28);
+    let mut packet = {
+        let b = fs::read(source.join("message.nrt")).unwrap();
+        WireMessage::decode(&b, b.len()).unwrap()
+    };
+    packet.admit_owned_bytes(&budget).unwrap();
+    let WireMessage::Proposal(proposal) = packet else {
+        panic!("fresh view-one")
+    };
+    let h = &proposal.proposal.header;
+    assert_eq!((h.height, h.origin_view, proposal.proposal.view), (2, 1, 1));
+    let tc: TimeoutCert = proposal
+        .proposal
+        .justify
+        .clone()
+        .expect("authenticated original timeout");
+    assert_eq!(
+        norito::encode_canonical(&tc).unwrap(),
+        fs::read(source.join("timeout.nrt")).unwrap()
+    );
+    fs::write(
+        output.join("timeout-cert.wire"),
+        WireMessage::Tc(Box::new(tc.clone())).encode().unwrap(),
+    )
+    .unwrap();
+    assert!(tc.entries.iter().all(|e| e.hq.is_none()) && tc.high_pqc.is_none());
+    let schedule: ConsensusSchedule =
+        norito::codec::decode_adaptive(&fs::read(capture.join("consensus-schedule.bare")).unwrap())
+            .unwrap();
+    let params: Parameters =
+        norito::codec::decode_adaptive(&fs::read(capture.join("parameters.bare")).unwrap())
+            .unwrap();
+    let slot = schedule.ready(2).unwrap();
+    let cfg = slot.height_config().unwrap();
+    let make_crypto = || {
+        let c = BlsCrypto::new();
+        for m in &slot.epoch.committee {
+            c.admit(m.validator.public_key(), &m.proof_of_possession)
+                .unwrap();
+        }
+        c
+    };
+    let crypto = make_crypto();
+    let verifier = Verifier::new(&crypto, &h.instance, &h.epoch, &cfg.committee);
+    verifier.verify_tc(&tc).unwrap();
+    verifier
+        .verify_proposal_signature(h.proposer, &proposal.proposal)
+        .unwrap();
+    let keys = fixture_keys();
+    let ctx = h.epoch;
+    let block = h.hash(&crypto);
+    let result = Hash32(
+        fs::read(result_file)
+            .expect("independent worker R")
+            .try_into()
+            .unwrap(),
+    );
+    let mut bytes =
+        PayloadBytes::from_untrusted(fs::read(source.join("payload.nrt")).unwrap()).unwrap();
+    bytes.admit(&budget).unwrap();
+    let author = KeyPairSigner::new(&keys[h.proposer as usize]).unwrap();
+    let body = PayloadAuthoring::new(h.clone(), bytes)
+        .complete(h.instance, &cfg, &budget, &crypto, &author)
+        .unwrap_or_else(|(_, e)| panic!("view1 RS16 {e:?}"))
+        .body;
+    assert_eq!(body.availability(), &proposal.availability);
+    let window = params.sumeragi().demotion_window.get();
+    let initial = |seat: usize| {
+        let key = cfg.committee.get(seat as u32).unwrap();
+        let base = output.join(format!("seat-{seat}"));
+        fs::create_dir(&base).unwrap();
+        let dir = base.join("records");
+        let store = FileRecordStore::open(&dir, base.join("installation.log")).unwrap();
+        register_generated_key(&store, key).unwrap();
+        install(
+            &store,
+            &crypto,
+            &h.instance,
+            ctx,
+            &[(key.clone(), false)],
+            1,
+            None,
+        )
+        .unwrap();
+        let state = store.load(&h.instance, key).unwrap();
+        let RecordState::Present(initial) = &state else {
+            panic!("installed")
+        };
+        fs::write(base.join("initial.record"), initial).unwrap();
+        fs::write(
+            base.join("id"),
+            store.store_id().unwrap().unwrap().to_le_bytes(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("validator.key"),
+            keys[seat].private_key().to_bytes().1,
+        )
+        .unwrap();
+        fs::set_permissions(dir.join("validator.key"), fs::Permissions::from_mode(0o600)).unwrap();
+        Init {
+            instance: h.instance,
+            genesis_height: 1,
+            nonce: 5,
+            demotion_window: window,
+            records: vec![(key.clone(), state, false)],
+            tip: CommittedTip {
+                height: 1,
+                block_hash: h.parent_hash,
+                result: h.parent_result,
+                header: None,
+                commit_qc: None,
+            },
+            configs: vec![
+                (2, ConfigSlot::Ready(cfg.clone())),
+                (
+                    3,
+                    ConfigSlot::Ready(schedule.ready(3).unwrap().height_config().unwrap()),
+                ),
+            ],
+            recent_headers: vec![],
+        }
+    };
+    let inits = (0..keys.len()).map(initial).collect::<Vec<_>>();
+    let start = |seat: usize, init: Init| {
+        let signer = Arc::new(ObservedSigner {
+            signer: KeyPairSigner::new(&keys[seat]).unwrap(),
+            log: Mutex::new(vec![]),
+        });
+        let (core, actions) = Core::new(
+            LocalParams::default(),
+            init,
+            vec![signer.clone()],
+            Box::new(make_crypto()),
+            budget.clone(),
+            100,
+        )
+        .unwrap();
+        (core, actions, signer)
+    };
+    let mut timeouts = Vec::new();
+    for (seat, init) in inits.iter().enumerate() {
+        let (mut core, _, _) = start(seat, init.clone());
+        let base = output.join(format!("seat-{seat}"));
+        let mut found = None;
+        for _ in 0..512 {
+            for a in core.handle(core.next_wakeup(), Event::Tick) {
+                match a {
+                    Action::PersistSafety(r) if r.timeout.as_ref().is_some_and(|t| t.view == 0) => {
+                        assert!(
+                            r.lock.is_none()
+                                && r.proposal.is_none()
+                                && r.prepare.is_none()
+                                && r.high_tc.is_none()
+                        );
+                        fs::write(base.join("timeout.record"), r.encode(&crypto).unwrap()).unwrap();
+                    }
+                    Action::Broadcast {
+                        msg: WireMessage::Timeout(t),
+                        ..
+                    } if t.signer == seat as u32 && t.view == 0 => {
+                        verifier.verify_timeout_signature(&t).unwrap();
+                        assert!(base.join("timeout.record").is_file());
+                        fs::write(
+                            base.join("timeout.nrt"),
+                            norito::encode_canonical(&*t).unwrap(),
+                        )
+                        .unwrap();
+                        fs::write(
+                            base.join("timeout.wire"),
+                            WireMessage::Timeout(t.clone()).encode().unwrap(),
+                        )
+                        .unwrap();
+                        found = Some(*t);
+                    }
+                    _ => (),
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        timeouts.push(found.expect("local deadline emitted an ordinary timeout"));
+    }
+    let selected = tc
+        .entries
+        .iter()
+        .map(|e| &timeouts[e.signer as usize])
+        .collect::<Vec<_>>();
+    assert_eq!(form_tc(&crypto, keys.len(), &selected).unwrap(), tc);
+    let mut replicas = Vec::new();
+    let mut prepares = Vec::new();
+    for (seat, init) in inits.iter().enumerate() {
+        let base = output.join(format!("seat-{seat}"));
+        let (mut relay, _, _) = start(seat, init.clone());
+        let others = timeouts
+            .iter()
+            .filter(|t| t.signer != seat as u32)
+            .take(2)
+            .collect::<Vec<_>>();
+        for (i, t) in others.iter().enumerate() {
+            let mut fed = |timeout: &TimeoutVote| {
+                relay.handle(
+                    101 + i as u64,
+                    Event::Message {
+                        from: cfg.committee.get(timeout.signer).unwrap().clone(),
+                        msg: WireMessage::Timeout(Box::new(timeout.clone())),
+                    },
+                )
+            };
+            let actions = fed(t);
+            let persisted = actions.iter().find_map(|a| match a {
+                Action::PersistSafety(r) if r.timeout.is_some() => Some(r.encode(&crypto).unwrap()),
+                _ => None,
+            });
+            let sent = actions.iter().find_map(|a| match a {
+                Action::Broadcast {
+                    msg: WireMessage::Timeout(v),
+                    ..
+                } if v.signer == seat as u32 => Some(&**v),
+                _ => None,
+            });
+            if i == 0 {
+                assert!(sent.is_none() && persisted.is_none());
+                assert!(!fed(t).iter().any(|a| matches!(a, Action::PersistSafety(_))));
+            } else {
+                assert_eq!(
+                    persisted.unwrap(),
+                    fs::read(base.join("timeout.record")).unwrap()
+                );
+                assert_eq!(sent, Some(&timeouts[seat]));
+            }
+        }
+        // Restart from this exact durable timed-out generation, then receive the stock fresh TC and proposal.
+        let mut init = init.clone();
+        init.records[0].1 = RecordState::Present(fs::read(base.join("timeout.record")).unwrap());
+        // For the view1 author the actual signed record is required after its own proposal was sent.
+        if seat == h.proposer as usize {
+            leader::generate(
+                &init,
+                &proposal,
+                body.payload().as_slice(),
+                &make_crypto,
+                &author,
+                output,
+            );
+            init.records[0].1 =
+                RecordState::Present(fs::read(output.join("author/signed.record")).unwrap());
+        }
+        let (mut core, _, signer) = start(seat, init.clone());
+        let tc_action = Event::Message {
+            from: cfg.committee.get(others[0].signer).unwrap().clone(),
+            msg: WireMessage::Tc(Box::new(tc.clone())),
+        };
+        let actions = core.handle(104, tc_action);
+        assert!(
+            !actions
+                .iter()
+                .any(|a| matches!(a, Action::PersistSafety(_)))
+        );
+        let incoming = Event::Message {
+            from: author.public_key().clone(),
+            msg: WireMessage::Proposal(proposal.clone()),
+        };
+        let actions = core.handle(105, incoming).into_iter().chain(core.handle(
+            106,
+            Event::BodyAvailable {
+                block: body.clone(),
+            },
+        ));
+        let req = actions
+            .filter_map(|a| match a {
+                Action::Execute { req, .. } => Some(req),
+                _ => None,
+            })
+            .next()
+            .expect("stock executed authentic view1");
+        let owner = Shared::new(
+            Execution {
+                header: h.clone(),
+                block,
+                result,
+            },
+            (),
+        );
+        let batch = core.handle(
+            107,
+            Event::Executed {
+                req,
+                block_hash: block,
+                outcome: ExecOutcome::Valid {
+                    result,
+                    admission: ExecutionAdmission::from_owner(
+                        owner.project::<dyn PrepareAdmission>(|v| v),
+                    ),
+                },
+            },
+        );
+        let desired = Vote {
+            instance: h.instance,
+            epoch: ctx,
+            kind: VoteKind::Prepare,
+            height: 2,
+            view: 1,
+            block_hash: block,
+            result,
+            signer: seat as u32,
+            sig: Signature([0; 96]),
+        };
+        if let Some(v) = emit(&base, &crypto, &signer, &verifier, &batch, desired) {
+            prepares.push(v);
+        }
+        replicas.push((core, signer));
+    }
+    let qc = form_qc(&crypto, keys.len(), &prepares.iter().collect::<Vec<_>>()).unwrap();
+    verifier.verify_qc(&qc).unwrap();
+    fs::write(
+        output.join("prepare-qc.nrt"),
+        norito::encode_canonical(&qc).unwrap(),
+    )
+    .unwrap();
+    let mut commits = Vec::new();
+    for (seat, (mut core, signer)) in replicas.into_iter().enumerate() {
+        let batch = core.handle(
+            108,
+            Event::Message {
+                from: author.public_key().clone(),
+                msg: WireMessage::Qc(qc.clone()),
+            },
+        );
+        let expected = Vote {
+            instance: h.instance,
+            epoch: ctx,
+            kind: VoteKind::Commit,
+            height: 2,
+            view: 1,
+            block_hash: block,
+            result,
+            signer: seat as u32,
+            sig: Signature([0; 96]),
+        };
+        if let Some(v) = emit(
+            &output.join(format!("seat-{seat}")),
+            &crypto,
+            &signer,
+            &verifier,
+            &batch,
+            expected,
+        ) {
+            commits.push(v);
+        }
+    }
+    let commit = form_qc(&crypto, keys.len(), &commits.iter().collect::<Vec<_>>()).unwrap();
+    fs::write(
+        output.join("commit-qc.nrt"),
+        norito::encode_canonical(&commit).unwrap(),
+    )
+    .unwrap();
+    println!(
+        "4 real timeouts, 4 threshold joins and {} active prepares/{} commits in view 1",
+        prepares.len(),
+        commits.len()
+    );
+}

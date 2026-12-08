@@ -64,7 +64,11 @@ pub(super) fn generate(
         .encode()
         .unwrap();
     let block = h.hash(&crypto);
-    let attachments = preimage::att_digest(&crypto, None, expected.proposal.parent_qc.as_ref());
+    let attachments = preimage::att_digest(
+        &crypto,
+        expected.proposal.justify.as_ref(),
+        expected.proposal.parent_qc.as_ref(),
+    );
     for admit in [false, true] {
         let dir = output.join(if admit { "author" } else { "author-refused" });
         fs::create_dir(&dir).unwrap();
@@ -98,12 +102,23 @@ pub(super) fn generate(
         )
         .unwrap();
         let mut now = 100;
+        if let Some(tc) = &expected.proposal.justify {
+            now = 101;
+            batch = core.handle(
+                now,
+                Event::Message {
+                    from: signer.public_key().clone(),
+                    msg: WireMessage::Tc(Box::new(tc.clone())),
+                },
+            );
+        }
+        signer.log.lock().unwrap().clear();
         let mut req = None;
         for _ in 0..100 {
             req = batch.iter().find_map(|action| match action {
                 Action::BuildPayload {
                     req, height, view, ..
-                } if (*height, *view) == (h.height, 0) => Some(*req),
+                } if (*height, *view) == (h.height, h.origin_view) => Some(*req),
                 _ => None,
             });
             if req.is_some() {
@@ -138,7 +153,13 @@ pub(super) fn generate(
                 witness.parent_hash,
                 witness.parent_result
             ),
-            (h.height, 0, h.epoch, h.parent_hash, h.parent_result)
+            (
+                h.height,
+                h.origin_view,
+                h.epoch,
+                h.parent_hash,
+                h.parent_result
+            )
         );
         let job = core
             .handle(
@@ -190,7 +211,7 @@ pub(super) fn generate(
                             selected.block_hash,
                             selected.justify.as_ref()
                         ),
-                        (0, block, None)
+                        (h.origin_view, block, expected.proposal.justify.as_ref())
                     );
                     assert_eq!(record.parent_commit_qc, expected.proposal.parent_qc);
                     let original = record.encode(&crypto).unwrap();

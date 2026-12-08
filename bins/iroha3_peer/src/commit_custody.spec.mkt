@@ -19,6 +19,9 @@ pub fn resume(
 ) -> Option<qc_wire::SignedVote>
     uses io;
 
+/// At H2 a fresh first fallback view must carry its verified opening timeout
+/// certificate. Preserve the local timeout and any previously recorded elected
+/// proposal when reserving, signing and locking the locally executed subject.
 /// Sign the first Prepare for a previously installed active key at an ordinary fresh view zero.
 /// At H2 a follower may advance the exact untouched H1 installation. At subsequent heights the worker must own the
 /// local committed tip. Preserve all local authorship and every participation proven
@@ -67,4 +70,16 @@ pub fn author(
     seat: u32,
     signatures: &mut [u8],
 ) -> Option<[u8; 96]>
+    uses io;
+
+/// Join a fresh opening timeout upon f+1 authenticated reports from other seats,
+/// while below quorum. Sync the canonical stock timeout slot before using the key.
+pub fn join_timeout(
+    opening: &timeout_authority::Opening,
+    pool: &qc_wire::TimeoutPool,
+    seat: u32,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+) -> Option<qc_wire::TimeoutShare>
     uses io;

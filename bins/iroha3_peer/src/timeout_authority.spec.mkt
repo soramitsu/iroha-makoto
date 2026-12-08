@@ -1,0 +1,13 @@
+/// First ordinary height derived from the independently identified genesis World.
+#[derive(Copy)]
+pub struct Opening {
+    context: sumeragi::Context,
+    roster: qc_wire::AdmittedRoster,
+}
+pub fn opening() -> Option<Opening>
+    uses io;
+pub fn context(owner: &Opening) -> sumeragi::Context;
+pub fn roster(owner: &Opening) -> qc_wire::AdmittedRoster;
+/// The operator's committed archive still has no H2 publication.
+pub fn active(owner: &Opening) -> bool
+    uses io;

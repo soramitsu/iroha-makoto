@@ -1,0 +1,59 @@
+pub fn opening() -> Option<Opening> {
+    let root = match evidence_io::hash_arg(4) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let start = next_round::begin_history(
+        root,
+        &mut scratch_bytes(33554432),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+    );
+    let history = match start {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let first = next_round::history_authority(&history);
+    let out = Opening { context: first.context, roster: first.admitted };
+    if active(&out) { Some(out) } else { None }
+}
+pub fn context(owner: &Opening) -> sumeragi::Context {
+    owner.context
+}
+pub fn roster(owner: &Opening) -> qc_wire::AdmittedRoster {
+    owner.roster
+}
+pub fn active(owner: &Opening) -> bool {
+    if owner.context.height != 2 {
+        return false;
+    }
+    let mut path = [0u8; 1024];
+    let root = os_arg(5, &mut path);
+    if root <= 0 {
+        return false;
+    }
+    let dir = os_open(&path, root as usize, 2);
+    if dir < 0 {
+        return false;
+    }
+    let marker = b".wire";
+    let length = evidence_io::named_input(5, 2, &marker, &mut path);
+    let n = match length {
+        Some(v) => v,
+        None => {
+            let closed = os_close(dir);
+            return false;
+        }
+    };
+    let file = os_open(&path, n, 0);
+    let closed = os_close(dir);
+    if file >= 0 {
+        let done = os_close(file);
+        return false;
+    }
+    file == -2 && closed == 0
+}

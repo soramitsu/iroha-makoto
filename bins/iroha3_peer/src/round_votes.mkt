@@ -110,7 +110,7 @@ pub fn packet() -> u8 {
     if output <= 0 || extra != -2 {
         return 64;
     }
-    let mut record = [0u8; 512];
+    let mut record = [0u8; 1096];
     let read = evidence_io::file_arg(2, 0, &mut record);
     let used = match read {
         Some(v) => v,
@@ -118,8 +118,11 @@ pub fn packet() -> u8 {
             return 12;
         }
     };
-    let mut out = [0u8; 512];
-    let packet = sync_wire::control(&record, used, &mut out);
+    let mut out = [0u8; 1096];
+    let mut packet = sync_wire::control(&record, used, &mut out);
+    if packet == None {
+        packet = qc_wire::fresh_timeout_packet(&record, used, &mut out);
+    }
     let n = match packet {
         Some(v) => v,
         None => {
