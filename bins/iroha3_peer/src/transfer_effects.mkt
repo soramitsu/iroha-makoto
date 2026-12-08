@@ -972,6 +972,7 @@ fn apply(
     let mut groups = transfer_transcripts::empty();
     let mut no_failure = [0u32; 0];
     let applied = apply_block(
+        None,
         &mut ledger,
         &data,
         used,
@@ -990,6 +991,7 @@ fn apply(
 }
 
 pub fn apply_selected(
+    installation: Option<initial_beacon::Effect>,
     ledger: &mut Ledger,
     proposal: &[u8],
     used: usize,
@@ -1006,6 +1008,7 @@ pub fn apply_selected(
     let mut staged: Ledger = ledger;
     staged.capture_permissions = false;
     let projected = apply_block(
+        installation,
         &mut staged,
         &proposal,
         used,
@@ -1034,6 +1037,7 @@ fn amount_at(h: &Holdings, index: usize) -> Quantity {
 }
 
 fn apply_block(
+    installation: Option<initial_beacon::Effect>,
     ledger: &mut Ledger,
     data: &[u8],
     used: usize,
@@ -1122,19 +1126,45 @@ fn apply_block(
         }
         ledger.fee_holdings = fee_holdings;
         ledger.fee_supply = fee_total;
-        let outcome = transaction(
-            &data,
-            &mut batch,
-            &mut ledger,
-            &mut staged,
-            &mut total,
-            selected_signers,
-            &mut registrations,
-            &mut invocation,
-            &mut created,
-            &mut groups,
-            &mut transcript_slots,
-        );
+        let outcome = match installation {
+            Some(effect) => {
+                if !selected_signers || count.value != 1 || batch.count != 1 {
+                    return None;
+                }
+                let next = transfer_input::next_box(&data, &mut batch);
+                let item = match next {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                if !initial_beacon::matches(&data, item, &effect) {
+                    return None;
+                }
+                Some(LocalOutcome {
+                    rejected_instruction: 0,
+                    code: 1,
+                    kind: 9,
+                    gas: beacon_dkg::gas(),
+                })
+            }
+            None => {
+                let applied = transaction(
+                    &data,
+                    &mut batch,
+                    &mut ledger,
+                    &mut staged,
+                    &mut total,
+                    selected_signers,
+                    &mut registrations,
+                    &mut invocation,
+                    &mut created,
+                    &mut groups,
+                    &mut transcript_slots,
+                );
+                applied
+            }
+        };
         let execution = match outcome {
             Some(v) => v,
             None => {
@@ -1154,6 +1184,10 @@ fn apply_block(
                 return None;
             }
         };
+        // This first installation profile has no charged or rolled-back lifecycle effects.
+        if installation != None && fee != quantity::zero() {
+            return None;
+        }
         let mut funds = if shared { staged } else { ledger.fee_holdings };
         if fee != quantity::zero() {
             if batch.fee_asset != ledger.fees.asset || !quantity::at_most(fee, batch.fee_limit) {

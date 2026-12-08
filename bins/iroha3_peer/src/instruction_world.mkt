@@ -303,6 +303,7 @@ fn materialize(
     ledger_count: usize,
     scheduled: bool,
     beacon: bool,
+    installing: bool,
     names: &mut [u8],
     scratch: &mut [u8],
     output: &mut [u8],
@@ -328,6 +329,13 @@ fn materialize(
         let pulse_path = b"world.global_beacon_pulses";
         let original = world_snapshot::field_name(&mut names, count + 1, &pulse_path);
         if !latest || !original {
+            return None;
+        }
+        count += 2;
+    }
+    if installing {
+        let ok = initial_beacon::names(&mut names, count);
+        if !ok {
             return None;
         }
         count += 2;
@@ -1126,7 +1134,45 @@ fn execute(
     let mut outcomes = [0u8; 4096];
     let mut kinds = [0u8; 4096];
     let mut groups = transfer_transcripts::empty();
+    // Only a retained, authenticated application round can install the first key.
+    // The same opaque effect binds the handler and both World rows to the signed bytes.
+    let mut installation: Option<initial_beacon::Effect> = None;
+    if phase == Phase::Block && resuming {
+        match initial_beacon::requested(&proposal, used, network) {
+            Some(item) => {
+                let context = match held {
+                    Some(v) => v.authority.context,
+                    None => match draft {
+                        Some(v) => v.authority.context,
+                        None => {
+                            return 19;
+                        }
+                    },
+                };
+                if context.height != height || prior_cut == None {
+                    return 19;
+                }
+                let n = original(Part::Schedule, cached, &bank, &mut next_schedule);
+                installation = initial_beacon::admit(
+                    &world,
+                    world_size,
+                    expected_world,
+                    &next_schedule,
+                    n,
+                    network,
+                    context,
+                    &proposal,
+                    item,
+                );
+                if installation == None {
+                    return 19;
+                }
+            }
+            None => {}
+        }
+    }
     let derivation = ledger_writes::derive(
+        installation,
         &opening,
         &proposal,
         used,
@@ -1503,6 +1549,16 @@ fn execute(
             }
             writes += 2;
         }
+        match installation {
+            Some(effect) => {
+                let ok = initial_beacon::claims(&effect, &mut before, &mut after, writes);
+                if !ok {
+                    return 19;
+                }
+                writes += 2;
+            }
+            None => {}
+        }
     }
     let mut root = [0u8; 32];
     let mut result_hash = [0u8; 32];
@@ -1522,6 +1578,7 @@ fn execute(
             executed.writes,
             scheduled,
             epoch_pulse_world::present(&pulse),
+            installation != None,
             &mut scratch_bytes(99781),
             &mut bank,
             &mut successor,

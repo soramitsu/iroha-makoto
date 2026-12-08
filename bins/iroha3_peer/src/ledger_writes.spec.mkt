@@ -43,6 +43,7 @@ pub fn authenticate(
 /// instructions produce at most one final write per position. Definition originals must match
 /// the authenticated predecessor, including all fields outside the locally computed total.
 pub fn derive(
+    installation: Option<initial_beacon::Effect>,
     opening: &Opening,
     proposal: &[u8],
     used: usize,

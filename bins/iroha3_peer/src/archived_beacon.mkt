@@ -1,0 +1,99 @@
+use payload::Span;
+
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+
+fn one(data: &[u8], span: Span) -> Option<Span> {
+    let mut r = reader(&data, span);
+    let n = compact_record::count(&data, &mut r);
+    let value = field(&data, &mut r);
+    if n == 1 && done(&r) { Some(value) } else { None }
+}
+
+fn nth(data: &[u8], span: Span, index: usize) -> Option<Span> {
+    let mut r = reader(&data, span);
+    let mut i: usize = 0;
+    while i < index
+        decreases index - i
+    {
+        let skip = field(&data, &mut r);
+        if !r.ok {
+            return None;
+        }
+        i += 1;
+    }
+    let part = field(&data, &mut r);
+    if r.ok { Some(part) } else { None }
+}
+
+fn instruction(data: &[u8], used: usize) -> Option<Span> {
+    let block = match compact_record::signed_block(&data, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let body = match nth(&data, block, 1) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let entries = match nth(&data, body, 1) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let entry = match one(&data, entries) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let signed = match transfer_input::envelope(&data, entry) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let tx = match nth(&data, signed, 1) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let exec = match nth(&data, tx, 3) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let list = match compact_record::variant(&data, exec, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    one(&data, list)
+}
+pub fn candidate(
+    application: &[u8],
+    used: usize,
+    height: u64,
+    out: &mut [u8],
+    identity: &mut [u8; 32],
+) -> usize {
+    if height == u64::MAX {
+        return 0;
+    }
+    let item = match instruction(&application, used) {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    let n = beacon_dkg::recover(&application, item, height, &mut out, &mut identity);
+    n
+}

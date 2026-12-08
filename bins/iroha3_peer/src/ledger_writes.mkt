@@ -298,6 +298,7 @@ fn asset_writes(
 }
 
 pub fn derive(
+    installation: Option<initial_beacon::Effect>,
     opening: &Opening,
     proposal: &[u8],
     used: usize,
@@ -322,6 +323,7 @@ pub fn derive(
     let mut rejected = [0u32; 4096];
     let mut candidate = capture;
     let execution = transfer_effects::apply_selected(
+        installation,
         &mut next,
         &proposal,
         used,
