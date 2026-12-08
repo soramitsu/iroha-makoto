@@ -217,7 +217,42 @@ pub fn load_supplied(
     target_cut
 }
 
+// Either supply both original witnesses, or recover both from the retained chain.
+// The pulse and election verifiers authenticate the selected bytes at the parent root.
+fn session_original(
+    active: &mut [u8; 32],
+    session: &mut [u8],
+    recovered: &[u8],
+    used: usize,
+    identity: [u8; 32],
+) -> usize
+    uses io
+{
+    let active_file = b"active-session.bin";
+    let record_file = b"beacon-session.bare";
+    let pointer = evidence_io::read_named(6, 0, &active_file, &mut active);
+    let original = evidence_io::read_named(6, 0, &record_file, &mut session);
+    if pointer == None && original == None {
+        active = identity;
+        let copied = execution_state::copy(
+            &recovered,
+            payload::Span { start: 0, end: used },
+            &mut session,
+        );
+        return copied;
+    }
+    if pointer != Some(32usize) {
+        return 0;
+    }
+    match original {
+        Some(n) => n,
+        None => 0,
+    }
+}
 fn freeze_election(
+    recovered: &[u8],
+    retained: usize,
+    identity: [u8; 32],
     world: &[u8],
     schedule: &[u8],
     parameters: &[u8],
@@ -233,9 +268,8 @@ fn freeze_election(
 {
     let mut active = [0u8; 32];
     let mut currency = [0u8; 65535];
-    let active_file = b"active-session.bin";
-    let recorded = input(6, &active_file, &mut active);
-    if recorded != 32 {
+    let ss = session_original(&mut active, &mut session, &recovered, retained, identity);
+    if ss == 0 {
         return None;
     }
     let currency_file = b"xor-definition.bare";
@@ -244,8 +278,6 @@ fn freeze_election(
     let ks = input(6, &key_file, &mut keys);
     let pulse_file = b"election-pulses.bare";
     let ps = input(6, &pulse_file, &mut pulses);
-    let session_file = b"beacon-session.bare";
-    let ss = input(6, &session_file, &mut session);
     retained_election::freeze(
         &world,
         step.world_len,
@@ -287,6 +319,9 @@ fn walk_to(
 ) -> Option<Loaded>
     uses io
 {
+    let mut recovered = [0u8; 65535];
+    let mut retained: usize = 0;
+    let mut identity = [0u8; 32];
     let mut height = history.current.context.height;
     while height < target
         decreases target - height
@@ -315,6 +350,16 @@ fn walk_to(
                 return None;
             }
         };
+        if retained == 0 {
+            let original = step.state_inputs.executed;
+            retained = archived_beacon::candidate(
+                &app,
+                original.end - original.start,
+                height,
+                &mut recovered,
+                &mut identity,
+            );
+        }
         if step.tip.height + 1 == target {
             let block_len = service_body::read(&message, message_len, 6, &mut app);
             if message_len == 0 || block_len == 0 {
@@ -346,13 +391,16 @@ fn walk_to(
                     }
                 };
                 let mut active = [0u8; 32];
-                let active_file = b"active-session.bin";
-                let pointer = input(6, &active_file, &mut active);
-                if pointer != 32 {
+                let session = session_original(
+                    &mut active,
+                    &mut sidecar,
+                    &recovered,
+                    retained,
+                    identity,
+                );
+                if session == 0 {
                     return None;
                 }
-                let record_file = b"beacon-session.bare";
-                let session = input(6, &record_file, &mut sidecar);
                 let mut previous = [0u8; 84];
                 let cursor_file = b"opening-beacon-latest.bare";
                 let cursor = input(6, &cursor_file, &mut previous);
@@ -389,6 +437,9 @@ fn walk_to(
             let mut frozen = retained_election::absent();
             if step.authority.pulse_required {
                 let cut = freeze_election(
+                    &recovered,
+                    retained,
+                    identity,
                     &world,
                     &schedule,
                     &parameters,

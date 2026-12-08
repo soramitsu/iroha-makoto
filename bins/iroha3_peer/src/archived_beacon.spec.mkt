@@ -1,0 +1,11 @@
+/// Recover the first installed Global public record from a certified application
+/// without re-executing historical signatures. Return a candidate only. Consumers
+/// authenticate the exact active pointer and record against the current parent
+/// World before using either. This parser cannot issue an installation permit.
+pub fn candidate(
+    application: &[u8],
+    used: usize,
+    height: u64,
+    out: &mut [u8],
+    identity: &mut [u8; 32],
+) -> usize;

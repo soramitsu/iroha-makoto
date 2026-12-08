@@ -66,6 +66,7 @@ mod round_service;
 mod round_stream;
 mod round_store;
 mod next_round;
+mod archived_beacon;
 mod round_seal;
 mod round_time;
 mod execution_journal;
