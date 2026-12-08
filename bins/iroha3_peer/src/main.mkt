@@ -38,7 +38,7 @@ mod genesis_route;
 mod application_h2;
 mod account_changes;
 mod account_authority;
-mod account_originals;
+mod ledger_originals;
 mod application_window;
 mod ordinary_witness;
 mod round_proposal;

@@ -6,8 +6,8 @@ use compact_record::done;
 
 pub fn empty() -> Overlay {
     Overlay {
-        before_values: account_originals::empty(),
-        values: account_originals::empty(),
+        before_values: ledger_originals::empty(),
+        values: ledger_originals::empty(),
         removed: ordinary_events::no_removals(),
         checked: [false; 128],
         permissions: [false; 128],
@@ -162,7 +162,7 @@ pub fn prepare(
     root: [u8; 32],
     parameters: &[u8],
     params: usize,
-    book: &account_originals::Book,
+    book: &ledger_originals::Book,
     chain: u32,
     keys: &[u8],
     accounts: usize,
@@ -466,7 +466,7 @@ pub fn set_value(
     }
     let mut out = [0u8; 16384];
     let mut length: Option<usize> = None;
-    match account_originals::get(&staged.values, change.target, 0) {
+    match ledger_originals::get(&staged.values, change.target, 0) {
         Some(span) => {
             if change.remove {
                 let read = account_details::prior_value(
@@ -528,7 +528,7 @@ pub fn set_value(
             return None;
         }
     };
-    let stored = account_originals::set(
+    let stored = ledger_originals::set(
         &mut staged.values,
         change.target,
         0,
@@ -630,7 +630,7 @@ pub fn supply_allowed(
         definition: leg.asset.definition,
         chain: staged.chain,
     };
-    match account_originals::get(&staged.values, signer, 1) {
+    match ledger_originals::get(&staged.values, signer, 1) {
         Some(s) => Some(supply_permission::contains(&staged.values.wire, s, target)),
         None => Some(false),
     }
@@ -663,7 +663,7 @@ pub fn change_permission(
     }
     let mut output = [0u8; 16384];
     let mut mutation: Option<grant_history::Mutation> = None;
-    match account_originals::get(&staged.values, change.target, 1) {
+    match ledger_originals::get(&staged.values, change.target, 1) {
         Some(v) => {
             mutation = grant_history::update_permissions(
                 &staged.values.wire,
@@ -698,9 +698,9 @@ pub fn change_permission(
         Status::Applied => {
             let mut kept = false;
             if done.size == 8 {
-                kept = account_originals::remove(&mut staged.values, change.target, 1);
+                kept = ledger_originals::remove(&mut staged.values, change.target, 1);
             } else {
-                kept = account_originals::set(
+                kept = ledger_originals::set(
                     &mut staged.values,
                     change.target,
                     1,

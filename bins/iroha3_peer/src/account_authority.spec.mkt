@@ -1,7 +1,7 @@
 /// Prefetch candidate permission originals from a genuine genesis. Each admitted use
 /// must authenticate the entire direct set against the current World.
 pub fn bootstrap(
-    book: &mut account_originals::Book,
+    book: &mut ledger_originals::Book,
     keys: &[u8],
     count: usize,
     genesis: &[u8],
@@ -14,16 +14,16 @@ pub fn matches(
     world: &[u8],
     size: usize,
     root: [u8; 32],
-    book: &account_originals::Book,
+    book: &ledger_originals::Book,
     signer: [u8; 32],
 ) -> bool;
 pub fn allows(
-    book: &account_originals::Book,
+    book: &ledger_originals::Book,
     signer: [u8; 32],
     target: [u8; 32],
     chain: u32,
 ) -> bool;
-pub fn row(book: &account_originals::Book, key: [u8; 32], claims: &mut [u8], at: usize) -> bool;
+pub fn row(book: &ledger_originals::Book, key: [u8; 32], claims: &mut [u8], at: usize) -> bool;
 
 pub fn index(keys: &[u8], count: usize, key: [u8; 32]) -> Option<usize>;
 pub fn owns_asset(
@@ -34,7 +34,7 @@ pub fn owns_asset(
 
 /// Authenticate the exact direct-permission row, including absence for an empty set.
 pub fn permission_row(
-    book: &account_originals::Book,
+    book: &ledger_originals::Book,
     key: [u8; 32],
     claims: &mut [u8],
     at: usize,

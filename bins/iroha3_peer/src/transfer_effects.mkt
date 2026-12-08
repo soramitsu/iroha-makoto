@@ -7,7 +7,7 @@ use asset_amount_isi::Kind;
 fn empty() -> Ledger {
     let zero = quantity::zero();
     Ledger {
-        originals: account_originals::empty(),
+        originals: ledger_originals::empty(),
         parent_height: 0,
         parent_hash: [0u8; 32],
         parent_result: [0u8; 32],
@@ -1827,7 +1827,7 @@ pub fn encode_holdings(ledger: &Ledger, output: &mut [u8]) -> Option<usize> {
         };
         i += 1;
     }
-    let end = account_originals::save(&ledger.originals, &mut output, at);
+    let end = ledger_originals::save(&ledger.originals, &mut output, at);
     end
 }
 
@@ -1925,7 +1925,7 @@ pub fn decode_holdings(input: &[u8], used: usize, height: u64) -> Option<Ledger>
         };
         i += 1;
     }
-    ledger.originals = match account_originals::restore(&input, Span { start: at, end: used }) {
+    ledger.originals = match ledger_originals::restore(&input, Span { start: at, end: used }) {
         Some(v) => v,
         None => {
             return None;
@@ -2033,4 +2033,265 @@ pub fn cold(
     }
     rebuilt.accounts = n;
     Some(rebuilt)
+}
+
+fn currency_key(id: [u8; 16]) -> [u8; 32] {
+    let mut key = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        key[i] = id[i];
+        i += 1;
+    }
+    key
+}
+
+fn save_currency(
+    ledger: &mut Ledger,
+    id: [u8; 16],
+    incarnation: [u8; 32],
+    definition: &[u8],
+    used: usize,
+    amounts: &Holdings,
+) -> bool {
+    if used == 0 || used > definition.len() || used > 16384 - 34 {
+        return false;
+    }
+    let mut record = [0u8; 16384];
+    let length = payload::write_word(&mut record, 0, 2, used as u64);
+    if length != Some(2usize) {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        record[2 + i] = incarnation[i];
+        i += 1;
+    }
+    i = 0;
+    while i < used
+        decreases used - i
+    {
+        record[34 + i] = definition[i];
+        i += 1;
+    }
+    let mut at = 34 + used;
+    i = 0;
+    while i < ledger.accounts
+        decreases ledger.accounts - i
+    {
+        let wrote = put_amount(balance(&amounts, i), &mut record, at);
+        at = match wrote {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        i += 1;
+    }
+    let published = ledger_originals::set(
+        &mut ledger.originals,
+        currency_key(id),
+        2,
+        &record,
+        Span { start: 0, end: at },
+    );
+    published
+}
+
+pub fn retain_genesis_currencies(
+    ledger: &mut Ledger,
+    genesis: &[u8],
+    inventory: &genesis_assets::Inventory,
+    active: usize,
+    fee: usize,
+    network: [u8; 32],
+) -> bool {
+    let mut asset: usize = 0;
+    let mut definition = [0u8; 16384];
+    while asset < inventory.definitions
+        decreases inventory.definitions - asset
+    {
+        if asset != active && asset != fee {
+            let id = match genesis_assets::asset(&inventory, asset) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            let inc = match genesis_assets::incarnation(&genesis, &inventory, asset, network) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            let encoded = genesis_assets::definition(&genesis, &inventory, asset, &mut definition);
+            let n = match encoded {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            let mut amounts = Holdings {
+                present: [false; 128],
+                magnitudes: [0u8; 8192],
+                scales: [0u32; 128],
+            };
+            let mut i: usize = 0;
+            while i < ledger.accounts
+                decreases ledger.accounts - i
+            {
+                let index = match account_authority::index(
+                    &inventory.keys,
+                    inventory.accounts,
+                    key_at(&ledger, i),
+                ) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                let q = match genesis_assets::balance(&genesis, &inventory, asset, index) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                store(&mut amounts, i, q != quantity::zero(), q);
+                i += 1;
+            }
+            let kept = save_currency(&mut ledger, id, inc, &definition, n, &amounts);
+            if !kept {
+                return false;
+            }
+        }
+        asset += 1;
+    }
+    true
+}
+
+pub fn select_currency(
+    ledger: &mut Ledger,
+    requested: [u8; 16],
+    definition: &mut [u8],
+    used: usize,
+    fees: &[u8],
+    fee_size: usize,
+    incarnation: [u8; 32],
+    fee_inc: [u8; 32],
+    selected_inc: &mut [u8; 32],
+) -> Option<usize> {
+    if ledger.accounts == 0 || ledger.accounts > 128 || requested == ledger.definition {
+        return None;
+    }
+    let mut next: Ledger = ledger;
+    let mut incoming = [0u8; 16384];
+    let mut new_inc = fee_inc;
+    let mut n = fee_size;
+    if requested == ledger.fees.asset {
+        n = ledger_originals::copy(&fees, Span { start: 0, end: fee_size }, &mut incoming);
+        if n == 0 || n != fee_size {
+            return None;
+        }
+        next.holdings = ledger.fee_holdings;
+    } else {
+        let key = currency_key(requested);
+        let record = match ledger_originals::get(&ledger.originals, key, 2) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if record.end - record.start < 34 {
+            return None;
+        }
+        n = ledger.originals.wire[record.start] as usize
+            + 256 * ledger.originals.wire[record.start + 1] as usize;
+        if n == 0 || n > incoming.len() || n > record.end - record.start - 34 {
+            return None;
+        }
+        let mut i: usize = 0;
+        while i < 32
+            decreases 32 - i
+        {
+            new_inc[i] = ledger.originals.wire[record.start + 2 + i];
+            i += 1;
+        }
+        let start = record.start + 34;
+        let copied = ledger_originals::copy(
+            &ledger.originals.wire,
+            Span { start: start, end: start + n },
+            &mut incoming,
+        );
+        if copied != n {
+            return None;
+        }
+        let mut at = start + n;
+        next.holdings = Holdings {
+            present: [false; 128],
+            magnitudes: [0u8; 8192],
+            scales: [0u32; 128],
+        };
+        i = 0;
+        while i < next.accounts
+            decreases next.accounts - i
+        {
+            let decoded = read_amount(
+                &ledger.originals.wire,
+                record.end,
+                at,
+                &mut next.holdings,
+                i,
+            );
+            at = match decoded {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            i += 1;
+        }
+        if at != record.end {
+            return None;
+        }
+        let removed = ledger_originals::remove(&mut next.originals, key, 2);
+        if !removed {
+            return None;
+        }
+    }
+    if ledger.definition != ledger.fees.asset {
+        let kept = save_currency(
+            &mut next,
+            ledger.definition,
+            incarnation,
+            &definition,
+            used,
+            &ledger.holdings,
+        );
+        if !kept {
+            return None;
+        }
+    }
+    let fields = match asset_rows::definition_fields(&incoming, n, requested) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    next.definition = requested;
+    next.max_scale = fields.scale;
+    let bound = bind_definition(&mut next, &incoming, n);
+    let fee_bound = bind_fee_definition(&mut next, &fees, fee_size);
+    if !bound || !fee_bound || n > definition.len() {
+        return None;
+    }
+    let copied = ledger_originals::copy(&incoming, Span { start: 0, end: n }, &mut definition);
+    if copied != n {
+        return None;
+    }
+    ledger = next;
+    selected_inc = new_inc;
+    Some(n)
 }

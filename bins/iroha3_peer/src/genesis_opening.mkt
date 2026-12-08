@@ -177,12 +177,23 @@ pub fn derive(
         requested,
         chain,
     );
-    let ledger = match admission {
+    let mut ledger = match admission {
         Some(v) => v,
         None => {
             return None;
         }
     };
+    let retained = transfer_effects::retain_genesis_currencies(
+        &mut ledger,
+        &genesis,
+        &inventory,
+        selected,
+        fee,
+        network,
+    );
+    if !retained {
+        return None;
+    }
     let definitions = b"definition.bare";
     let fees = b"fee-definition.bare";
     let policy_file = b"parameters.bare";

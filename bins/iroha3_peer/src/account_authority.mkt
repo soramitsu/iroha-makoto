@@ -2,7 +2,7 @@ use asset_amount_isi::Kind;
 use payload::Span;
 
 pub fn bootstrap(
-    book: &mut account_originals::Book,
+    book: &mut ledger_originals::Book,
     keys: &[u8],
     count: usize,
     genesis: &[u8],
@@ -54,7 +54,7 @@ pub fn bootstrap(
                             &output,
                             n,
                         ) {
-                        let kept = account_originals::set(
+                        let kept = ledger_originals::set(
                             &mut book,
                             key,
                             1,
@@ -76,12 +76,12 @@ pub fn matches(
     world: &[u8],
     size: usize,
     root: [u8; 32],
-    book: &account_originals::Book,
+    book: &ledger_originals::Book,
     signer: [u8; 32],
 ) -> bool {
     let mut set = [0u8; 16384];
     let mut n: usize = 8;
-    match account_originals::get(&book, signer, 1) {
+    match ledger_originals::get(&book, signer, 1) {
         Some(s) => {
             n = s.end - s.start;
             if n > set.len() {
@@ -100,7 +100,7 @@ pub fn matches(
     supply_authority::permissions_original(&world, size, root, signer, &set, n)
 }
 pub fn allows(
-    book: &account_originals::Book,
+    book: &ledger_originals::Book,
     signer: [u8; 32],
     target: [u8; 32],
     chain: u32,
@@ -108,13 +108,13 @@ pub fn allows(
     if signer == target {
         return true;
     }
-    match account_originals::get(&book, signer, 1) {
+    match ledger_originals::get(&book, signer, 1) {
         Some(s) => account_details::permission(&book.wire, s, target, chain),
         None => false,
     }
 }
-pub fn row(book: &account_originals::Book, key: [u8; 32], claims: &mut [u8], at: usize) -> bool {
-    match account_originals::get(&book, key, 0) {
+pub fn row(book: &ledger_originals::Book, key: [u8; 32], claims: &mut [u8], at: usize) -> bool {
+    match ledger_originals::get(&book, key, 0) {
         Some(s) => {
             let placed = account_details::claim(&mut claims, at, key, &book.wire, s);
             placed
@@ -160,12 +160,12 @@ pub fn owns_asset(
 }
 
 pub fn permission_row(
-    book: &account_originals::Book,
+    book: &ledger_originals::Book,
     key: [u8; 32],
     claims: &mut [u8],
     at: usize,
 ) -> bool {
-    match account_originals::get(&book, key, 1) {
+    match ledger_originals::get(&book, key, 1) {
         Some(s) => {
             let ok = supply_authority::permission_row(&mut claims, at, key, &book.wire, s);
             ok

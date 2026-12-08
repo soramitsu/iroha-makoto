@@ -9,7 +9,7 @@ pub struct Holdings {
 
 #[derive(Copy)]
 pub struct Ledger {
-    pub originals: account_originals::Book,
+    pub originals: ledger_originals::Book,
     pub parent_height: u64,
     pub parent_hash: [u8; 32],
     pub parent_result: [u8; 32],
@@ -134,3 +134,27 @@ pub fn cold(
     requested: Option<Ledger>,
     chain: u32,
 ) -> Option<Ledger>;
+
+/// Keep the typed genesis originals for Global currencies outside the first block's working set.
+pub fn retain_genesis_currencies(
+    ledger: &mut Ledger,
+    genesis: &[u8],
+    inventory: &genesis_assets::Inventory,
+    active: usize,
+    fee: usize,
+    network: [u8; 32],
+) -> bool;
+
+/// Save the previous business currency and open the requested one with its complete local holdings.
+/// The caller authenticates both the outgoing and incoming originals against the same certified World.
+pub fn select_currency(
+    ledger: &mut Ledger,
+    requested: [u8; 16],
+    definition: &mut [u8],
+    used: usize,
+    fees: &[u8],
+    fee_size: usize,
+    incarnation: [u8; 32],
+    fee_inc: [u8; 32],
+    selected_inc: &mut [u8; 32],
+) -> Option<usize>;

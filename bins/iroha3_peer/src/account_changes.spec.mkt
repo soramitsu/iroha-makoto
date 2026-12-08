@@ -1,8 +1,8 @@
 /// Original and transaction-local account membership for all registration targets.
 #[derive(Copy)]
 pub struct Overlay {
-    pub before_values: account_originals::Book,
-    pub values: account_originals::Book,
+    pub before_values: ledger_originals::Book,
+    pub values: ledger_originals::Book,
     pub removed: ordinary_events::Removed,
     count: usize,
     checked: [bool; 128],
@@ -27,7 +27,7 @@ pub fn prepare(
     root: [u8; 32],
     parameters: &[u8],
     params: usize,
-    book: &account_originals::Book,
+    book: &ledger_originals::Book,
     chain: u32,
     keys: &[u8],
     accounts: usize,

@@ -83,17 +83,8 @@ pub fn open(
 }
 
 pub fn copy(data: &[u8], s: Span, out: &mut [u8]) -> usize {
-    if s.start > s.end || s.end > data.len() || s.end - s.start > out.len() {
-        return 0;
-    }
-    let mut i: usize = 0;
-    while i < s.end - s.start
-        decreases s.end - s.start - i
-    {
-        out[i] = data[s.start + i];
-        i += 1;
-    }
-    s.end - s.start
+    let n = ledger_originals::copy(&data, s, &mut out);
+    n
 }
 
 fn append(out: &mut [u8], at: usize, data: &[u8], n: usize) -> usize {

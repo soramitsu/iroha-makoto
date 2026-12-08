@@ -51,7 +51,7 @@ pub fn remove(book: &mut Book, key: [u8; 32], kind: u8) -> bool {
     true
 }
 pub fn set(book: &mut Book, key: [u8; 32], kind: u8, source: &[u8], original: Span) -> bool {
-    if kind > 1
+    if kind > 2
         || original.start >= original.end
         || original.end > source.len()
         || original.end - original.start > 16384
@@ -156,4 +156,18 @@ pub fn save(book: &Book, out: &mut [u8], at: usize) -> Option<usize> {
         i += 1;
     }
     Some(at + book.size)
+}
+
+pub fn copy(data: &[u8], s: Span, out: &mut [u8]) -> usize {
+    if s.start > s.end || s.end > data.len() || s.end - s.start > out.len() {
+        return 0;
+    }
+    let mut i: usize = 0;
+    while i < s.end - s.start
+        decreases s.end - s.start - i
+    {
+        out[i] = data[s.start + i];
+        i += 1;
+    }
+    s.end - s.start
 }

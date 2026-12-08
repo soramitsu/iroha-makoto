@@ -14,28 +14,28 @@ from check_instruction_world import require_refusal
 from tamper_replay import Block, compact, reframe
 
 
-def check(peer, fixtures, work, supply, shared=False, grants=False, batches=False, mixed=False,
-          permissions=False, former_permissions=None, delegation=False, ordered=False):
-    names = (("mint-receiver", "burn-payer", "close-payer", "reopen-payer", "reject-burn")
-             if supply else ("transfer", "reject-and-transfer", "fee-only"))
-    if shared:
-        names = ("mint-receiver", "burn-payer", "rollback-burn", "mint-payer", "settle-payer")
-    if grants:
-        names = ("mint-receiver", "mint-payer", "burn-receiver", "burn-payer")
-    if batches:
-        names = ("mint-burn-recreate", "rollback-after-credit", "two-originals")
-    if mixed:
-        names = ("ordered-transfers", "rollback-transfers", "two-transfer-sets")
-    if permissions:
-        names = ("grant", "duplicate", "revoke", "missing", "rollback-grant", "foreign-grant", "foreign-revoke")
-    if delegation:
-        names = ("grant-and-use", "revoke-and-deny", "reciprocal-grants", "partial-revoke")
-    if ordered:
-        names = ("mixed-grant-use", "mixed-revoke-rollback", "mixed-transfer-rollback")
-    account_only = permissions or delegation
+PROFILES = {
+    "transfer": ("transfer", "reject-and-transfer", "fee-only"),
+    "supply": ("mint-receiver", "burn-payer", "close-payer", "reopen-payer", "reject-burn"),
+    "shared": ("mint-receiver", "burn-payer", "rollback-burn", "mint-payer", "settle-payer"),
+    "grants": ("mint-receiver", "mint-payer", "burn-receiver", "burn-payer"),
+    "batches": ("mint-burn-recreate", "rollback-after-credit", "two-originals"),
+    "mixed": ("ordered-transfers", "rollback-transfers", "two-transfer-sets"),
+    "permissions": ("grant", "duplicate", "revoke", "missing", "rollback-grant", "foreign-grant", "foreign-revoke"),
+    "delegation": ("grant-and-use", "revoke-and-deny", "reciprocal-grants", "partial-revoke"),
+    "ordered": ("mixed-grant-use", "mixed-revoke-rollback", "mixed-transfer-rollback"),
+    "rotation": ("fee-transfer", "secondary-transfer", "return-to-fees", "third-transfer",
+                 "resume-secondary", "resume-third"),
+}
+
+
+def check(peer, fixtures, work, profile, former_permissions=None):
+    names = PROFILES[profile]
+    account_only = profile in ("permissions", "delegation")
+    cold = account_only or profile in ("ordered", "rotation")
     genesis, checkpoint = work / "genesis", work / "checkpoint.json"
     first, _ = bootstrap(fixtures / names[0], genesis, checkpoint)
-    if account_only or ordered:
+    if cold:
         for name in DERIVED:
             (genesis / name).unlink(missing_ok=True)
     archive = work / "committed"
@@ -46,6 +46,7 @@ def check(peer, fixtures, work, supply, shared=False, grants=False, batches=Fals
         return subprocess.run([peer, *args], env={**os.environ, "PATH": ""}, cwd=work,
                               timeout=300, capture_output=True, text=True)
 
+    previous_result = None
     for height, name in enumerate(names, 2):
         case = fixtures / name
         expected = json.loads((case / "manifest.json").read_bytes())
@@ -57,7 +58,7 @@ def check(peer, fixtures, work, supply, shared=False, grants=False, batches=Fals
         shutil.copyfile(case / "fresh-proposal/payload.nrt", app / "block.nrt")
         shutil.copyfile(case / "fresh-proposal/message.nrt", app / "proposal-message.nrt")
 
-        if height == 2 and not shared and not account_only and not ordered:
+        if height == 2 and not cold and profile != "shared":
             for fee, business in (("fee-definition.bare", "definition.bare"),
                                   ("fee-asset-incarnation.bare", "asset-incarnation.bare")):
                 fee_file = genesis / fee
@@ -73,7 +74,7 @@ def check(peer, fixtures, work, supply, shared=False, grants=False, batches=Fals
             shutil.copytree(archive, corrupted)
             parent = next(corrupted.glob("*.state"))
             parts = list(bank_fields(parent))
-            if shared or account_only:
+            if account_only or profile in ("shared", "rotation"):
                 assert parts[14] == parts[15]
                 parts[15] = bytes([parts[15][0] ^ 1]) + parts[15][1:]
             else:
@@ -82,17 +83,41 @@ def check(peer, fixtures, work, supply, shared=False, grants=False, batches=Fals
             parent.write_bytes(reframe(parent.read_bytes(), compact(*parts)))
             require_refusal(run("draft-round", *anchor, corrupted, app, draft), "substituted retained fee incarnation")
             assert not list(draft.iterdir())
-            if grants or account_only or ordered:
+            if account_only or profile in ("grants", "ordered"):
                 original = next(archive.glob("*.state"))
                 parts = list(bank_fields(original))
                 book = bytearray(parts[3])
-                marker = (b"CanModifyAccountMetadata" if account_only or ordered else
+                marker = (b"CanModifyAccountMetadata" if profile != "grants" else
                           b"CanMintAsset" if b"CanMintAsset" in book else b"CanReadCertifiedOriginals")
                 at = book.index(marker)
                 book[at] ^= 1
                 parts[3] = bytes(book)
                 parent.write_bytes(reframe(original.read_bytes(), compact(*parts)))
                 require_refusal(run("draft-round", *anchor, corrupted, app, draft), "altered direct grant")
+                assert not list(draft.iterdir())
+
+        if profile == "rotation" and height in (3, 5, 6, 7):
+            # A fresh process must authenticate even an inactive currency retained several blocks ago.
+            altered = work / f"currency-substitution-{height}"
+            shutil.copytree(archive, altered)
+            original = archive / (previous_result + ".state")
+            fields = list(bank_fields(original))
+            record = fields[3]
+            currency = bytes.fromhex(json.loads((case / "opening.json").read_text())["definition"])
+            prefix = bytes([2]) + currency + bytes(16)
+            assert record.count(prefix) == 1
+            entry = record.index(prefix)
+            payload = entry + 35
+            n = int.from_bytes(record[entry + 33:payload], "little")
+            definition_size = int.from_bytes(record[payload:payload + 2], "little")
+            assert 34 + definition_size < n
+            for label, offset in (("incarnation", payload + 2), ("definition", payload + 34),
+                                  ("holding", payload + n - 1)):
+                changed = bytearray(record)
+                changed[offset] ^= 1
+                fields[3] = bytes(changed)
+                (altered / original.name).write_bytes(reframe(original.read_bytes(), compact(*fields)))
+                require_refusal(run("draft-round", *anchor, altered, app, draft), f"altered currency {label}")
                 assert not list(draft.iterdir())
 
         qualified = run("draft-round", *anchor, archive, app, draft)
@@ -118,11 +143,12 @@ def check(peer, fixtures, work, supply, shared=False, grants=False, batches=Fals
         finalized = run(*commit)
         assert finalized.returncode == 0, (height, finalized.returncode, finalized.stderr)
         assert (archive / f"{height}.wire").read_bytes() == wire
-        state = bank_fields(archive / (expected["result"] + ".state"))
+        previous_result = expected["result"]
+        state = bank_fields(archive / (previous_result + ".state"))
         assert state[9] == (case / "closing.nrt").read_bytes()
         business_inc = "fee-asset-incarnation.bare" if account_only else "asset-incarnation.bare"
         assert b"\x20" + state[14] == (case / business_inc).read_bytes()
-        fee_inc = "asset-incarnation.bare" if shared else "fee-asset-incarnation.bare"
+        fee_inc = "fee-asset-incarnation.bare" if (case / "fee-asset-incarnation.bare").is_file() else "asset-incarnation.bare"
         assert b"\x20" + state[15] == (case / fee_inc).read_bytes()
         print(f"H{height} {name}: complete World, R {expected['result']} and {len(wire)} Kura bytes agree.", flush=True)
 
@@ -132,17 +158,18 @@ if __name__ == "__main__":
     parser.add_argument("--peer", type=Path, required=True)
     parser.add_argument("--fixtures", type=Path, required=True)
     parser.add_argument("--supply", action="store_true", help="Compare ordinary mint and burn blocks")
-    parser.add_argument("--shared", action="store_true", help="Use the fee currency for mint and burn")
-    parser.add_argument("--grants", action="store_true", help="Compare direct supply authorization")
-    parser.add_argument("--batches", action="store_true", help="Compare ordered supply batches and rollback")
-    parser.add_argument("--mixed", action="store_true", help="Compare interleaved transfer, mint and burn")
-    parser.add_argument("--permissions", action="store_true", help="Compare sparse direct permission changes")
+    parser.add_argument("--shared", dest="profile", action="store_const", const="shared", help="Use the fee currency for mint and burn")
+    parser.add_argument("--grants", dest="profile", action="store_const", const="grants", help="Compare direct supply authorization")
+    parser.add_argument("--batches", dest="profile", action="store_const", const="batches", help="Compare ordered supply batches and rollback")
+    parser.add_argument("--mixed", dest="profile", action="store_const", const="mixed", help="Compare interleaved transfer, mint and burn")
+    parser.add_argument("--permissions", dest="profile", action="store_const", const="permissions", help="Compare sparse direct permission changes")
     parser.add_argument("--former-permissions", type=Path, help="Compare certificates from before the Rust sparse-row fix")
-    parser.add_argument("--delegation", action="store_true", help="Compare permission use by two independently signing accounts")
-    parser.add_argument("--ordered", action="store_true", help="Compare transfers, permissions, metadata and logs in a single transaction")
+    parser.add_argument("--delegation", dest="profile", action="store_const", const="delegation", help="Compare permission use by two independently signing accounts")
+    parser.add_argument("--ordered", dest="profile", action="store_const", const="ordered", help="Compare transfers, permissions, metadata and logs in a single transaction")
+    parser.add_argument("--rotation", dest="profile", action="store_const", const="rotation", help="Compare alternating transfer currencies across committed blocks")
     args = parser.parse_args()
-    if args.former_permissions and not args.permissions:
+    profile = args.profile or ("supply" if args.supply else "transfer")
+    if args.former_permissions and profile != "permissions":
         parser.error("--former-permissions requires --permissions")
     with tempfile.TemporaryDirectory(prefix="separate-assets-") as tmp:
-        check(args.peer.resolve(), args.fixtures.resolve(), Path(tmp), args.supply, args.shared, args.grants,
-              args.batches, args.mixed, args.permissions, args.former_permissions, args.delegation, args.ordered)
+        check(args.peer.resolve(), args.fixtures.resolve(), Path(tmp), profile, args.former_permissions)

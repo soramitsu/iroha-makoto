@@ -783,6 +783,67 @@ fn execute(
             );
         }
     }
+    let mut reselected: Option<[u8; 32]> = None;
+    if phase == Phase::Block && resuming {
+        let requested = match genesis_assets::selected(
+            &proposal,
+            used,
+            network,
+            ledger.definition,
+        ) {
+            Some(v) => v,
+            None => {
+                return 18;
+            }
+        };
+        if requested != ledger.definition {
+            let prior = incarnation(cached, &bank, false);
+            let current = match prior {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            let prior_fee = incarnation(cached, &bank, true);
+            let fee_hash = match prior_fee {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            if !transfer_effects::balances_proven(&ledger, &world, world_size, expected_world)
+                || !fastpq_source::verify_assets(
+                    &world,
+                    world_size,
+                    expected_world,
+                    ledger.definition,
+                    current,
+                    ledger.fees.asset,
+                    fee_hash,
+                ) {
+                return 19;
+            }
+            let mut chosen = [0u8; 32];
+            let reopened = transfer_effects::select_currency(
+                &mut ledger,
+                requested,
+                &mut definition,
+                definition_size,
+                &fee_definition,
+                fee_size,
+                current,
+                fee_hash,
+                &mut chosen,
+            );
+            definition_size = match reopened {
+                Some(n) => n,
+                None => {
+                    return 19;
+                }
+            };
+            reselected = Some(chosen);
+        }
+    }
     let opening = match ledger_writes::authenticate(
         &ledger,
         &world,
@@ -887,7 +948,8 @@ fn execute(
                 found
             }
         };
-        asset_inc = match selected {
+        let active = if reselected != None { reselected } else { selected };
+        asset_inc = match active {
             Some(v) => v,
             None => {
                 return 19;
