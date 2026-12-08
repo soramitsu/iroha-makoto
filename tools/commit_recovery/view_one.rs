@@ -101,6 +101,63 @@ pub(super) fn generate(capture: &Path, output: &Path, result_file: &Path) {
         .unwrap_or_else(|(_, e)| panic!("view1 RS16 {e:?}"))
         .body;
     assert_eq!(body.availability(), &proposal.availability);
+    // A second authenticated original moves its application time beneath
+    // the deterministic parent/input floor. The deterministic floor must win even under a clock rewind.
+    let ir =
+        iroha_data_model::block::decode_framed_signed_block(body.payload().as_slice()).unwrap();
+    let mut header = ir.header();
+    let drift = params.sumeragi().max_clock_drift_ms();
+    let valid_time = header.creation_time_ms;
+    header.creation_time_ms = valid_time.checked_sub(1).unwrap();
+    let mut builder = iroha_data_model::block::builder::BlockBuilder::new(header);
+    for tx in ir.external_transactions() {
+        builder.push_transaction(tx.clone());
+    }
+    builder.set_da_commitments(ir.da_commitments().cloned());
+    builder.set_da_proof_policies(ir.da_proof_policies().cloned());
+    builder.set_da_pin_intents(ir.da_pin_intents().cloned());
+    builder.set_npos_consensus_effects(ir.npos_consensus_effects().cloned());
+    builder.set_global_beacon_pulse(ir.global_beacon_pulse().copied());
+    builder.set_execution_context(ir.execution_context().cloned());
+    let earlier = builder.build(iroha_data_model::block::BlockSignatures::default());
+    let mut bytes = Vec::new();
+    earlier.write_resultless_proposal_wire(&mut bytes).unwrap();
+    let mut native = h.clone();
+    native.payload_hash = iroha_sumeragi::preimage::payload_hash(&crypto, &bytes);
+    native.payload_len = u32::try_from(bytes.len()).unwrap();
+    let mut original = PayloadBytes::from_untrusted(bytes).unwrap();
+    original.admit(&budget).unwrap();
+    let earlier = PayloadAuthoring::new(native, original)
+        .complete(h.instance, &cfg, &budget, &crypto, &author)
+        .unwrap_or_else(|(_, e)| panic!("time-floor RS16 {e:?}"))
+        .body;
+    let mut message = proposal.proposal.clone();
+    message.header = earlier.header().clone();
+    message.sig = author.sign(&message.signing_preimage(&crypto)).unwrap();
+    verifier
+        .verify_proposal_signature(h.proposer, &message)
+        .unwrap();
+    let output_message = iroha_sumeragi::message::ProposalMessage {
+        proposal: message,
+        availability: earlier.availability().clone(),
+    };
+    fs::write(
+        output.join("time-floor-message.nrt"),
+        WireMessage::Proposal(Box::new(output_message))
+            .encode()
+            .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        output.join("time-floor-block.nrt"),
+        earlier.payload().as_slice(),
+    )
+    .unwrap();
+    fs::write(
+        output.join("clock-boundary.txt"),
+        format!("{} {}\n", valid_time, drift),
+    )
+    .unwrap();
     let window = params.sumeragi().demotion_window.get();
     let initial = |seat: usize| {
         let key = cfg.committee.get(seat as u32).unwrap();

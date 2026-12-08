@@ -3,28 +3,10 @@ pub fn local() -> Option<Local> {
 }
 
 pub fn local_at(index: usize) -> Option<Local> {
-    if index > 7 {
-        return None;
+    match installed_key::read(index) {
+        Some(v) => Some(Local { directory: v.directory, used: v.used, id: v.id, seat: v.seat }),
+        None => None,
     }
-    let mut path = [0u8; 1024];
-    let n = os_arg(index, &mut path);
-    let mut text = [0u8; 2];
-    let size = os_arg(index + 2, &mut text);
-    if n <= 0 || size <= 0 {
-        return None;
-    }
-    let seat = match operator_json::decimal(&text, payload::Span { start: 0, end: size as usize }) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let mut id = [0u8; 16];
-    let read = evidence_io::file_arg(index + 1, 0, &mut id);
-    if seat >= 31 || read != Some(16) {
-        return None;
-    }
-    Some(Local { directory: path, used: n as usize, id: id, seat: seat as u32 })
 }
 
 pub fn publish(vote: &qc_wire::SignedVote, name: &[u8], directory_arg: usize) -> bool {
@@ -54,7 +36,7 @@ pub fn resume() -> u8 {
         }
     };
     let mut checked: Option<instruction_world::VerifiedRound> = None;
-    let status = instruction_world::verify_round(&mut checked);
+    let status = instruction_world::verify_installed(&mut checked, false);
     if status != 0 {
         return status;
     }

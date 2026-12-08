@@ -1,0 +1,10 @@
+/// Independent one-key installation identity and the designated seat.
+#[derive(Copy)]
+pub struct Store {
+    pub directory: [u8; 1024],
+    pub used: usize,
+    pub id: [u8; 16],
+    pub seat: u32,
+}
+pub fn read(index: usize) -> Option<Store>
+    uses io;

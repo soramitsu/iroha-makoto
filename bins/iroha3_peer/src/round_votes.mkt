@@ -27,13 +27,7 @@ pub fn form(following: bool) -> u8 {
         return 64;
     }
     let mut owner: Option<instruction_world::VerifiedRound> = None;
-    let status = if following {
-        let verified = instruction_world::verify_next_round(&mut owner);
-        verified
-    } else {
-        let verified = instruction_world::verify_round(&mut owner);
-        verified
-    };
+    let status = instruction_world::verify_voters(&mut owner, following, kind);
     if status != 0 {
         return status;
     }

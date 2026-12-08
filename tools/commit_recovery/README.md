@@ -133,3 +133,18 @@ lean tools/commit_recovery/FirstTimeout.lean
 ```
 
 The stock run emits local pacemaker timeouts from all four installations and independently repeats the f+1 peer-triggered transition. The Makoto check exercises peer-triggered joining, retries after key unavailability, exact boxed messages, quorum construction, WAL restoration, member selection and final Kura publication. The Lean model checks the release threshold, persistent timeout and vote/lock prerequisites.
+
+### Full-State execution clock
+
+Fresh ordinary rounds check CT1 before applying the proposal. The signed input floor and committed parent cadence take precedence. A validator whose wall clock is behind the governed allowance returns local retry status 75. The same proposal executes at equality. A first Prepare samples the clock again at its signing boundary. A previously signed local Prepare, a matching quorum of votes, or a certified Commit can supply the specific result for a replay. The independent reconstruction must produce that result before reporting or signing.
+
+The following commands reproduce the stock State worker and physical Makoto comparisons. `$STOCK` is the fallback custody output from the current Rust generator. The comparison builds a temporary peer with separate injected execution and signing clocks. The installed peer uses its local clock.
+
+```sh
+cargo test --offline --locked -p iroha_core --lib --features dev-tools,iroha-core-tests -- sumeragi::executor::clock_tests::prepare_withheld_while_block_time_ahead --exact
+cargo test --offline --locked -p iroha_core --lib --features dev-tools,iroha-core-tests -- sumeragi::executor::clock_tests::certified_execution_skips_clock_guards --exact
+cargo test --offline --locked -p iroha_core --lib --features dev-tools,iroha-core-tests -- sumeragi::executor::prepare_admission_tests::ct1_native_first_prepare_rechecks_original_clock_after_execution --exact
+cargo test --offline --locked -p iroha_core --lib --features dev-tools,iroha-core-tests -- sumeragi::executor::clock_tests::deterministic_time_floor_rejects_before_local_clock_refusal --exact
+python3 tools/commit_recovery/check_execution_clock.py --kamotsu "$KAMOTSU" --capture "$FALLBACK" --stock "$STOCK"
+lean tools/commit_recovery/ExecutionClock.lean
+```
