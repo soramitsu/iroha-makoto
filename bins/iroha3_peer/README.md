@@ -47,7 +47,7 @@ Build on arm64 macOS from this repository's root. Fetch the pinned libraries int
 .toolchain/target-observer/release/kamotsu --package bins/iroha3_peer test --native
 ```
 
-The first command writes the checked executable to `bins/iroha3_peer/target/debug/iroha3_peer`. A checked build keeps a runtime safety check at each fault site and has no Ofuda; it is not a release. The second runs the 650 tests and examples in the interpreter and compares each with the native build.
+The first command writes the checked executable to `bins/iroha3_peer/target/debug/iroha3_peer`. A checked build keeps a runtime safety check at each fault site and has no Ofuda; it is not a release. The second runs the peer's tests and examples in the interpreter and compares each with the native build.
 
 `tools/check.sh` verifies every library pin, stages the pinned sources under `target/check`, then format-checks and builds both node packages and runs this suite. Library checkouts with local changes do not affect it. Run it before each commit. The node does not yet build with the newest compiler. [Toolchain](../../docs/PARITY.md#toolchain)
 
