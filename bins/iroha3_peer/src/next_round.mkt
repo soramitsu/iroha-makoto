@@ -391,11 +391,32 @@ pub fn begin_history(
             return None;
         }
     };
-    Some(History { genesis: root, parent: root, current: initial })
+    Some(History { genesis: root, parent: root, current: initial, last: [0u64; 31], delayed: 0 })
 }
 
 pub fn history_authority(history: &History) -> ordinary_topology::Initial {
     history.current
+}
+
+fn same(a: &[u8], left: payload::Span, b: &[u8], right: payload::Span) -> bool {
+    if left.start > left.end
+        || left.end > a.len()
+        || right.start > right.end
+        || right.end > b.len()
+        || left.end - left.start != right.end - right.start {
+        return false;
+    }
+    let n = left.end - left.start;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        if a[left.start + i] != b[right.start + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 pub fn advance(
@@ -422,13 +443,42 @@ pub fn advance(
             return None;
         }
     };
-    let certified = cut_wire::certified_fresh(&wire, wire_len, &parent, &current, &mut stripe);
-    let cut = match certified {
+    let certified = cut_wire::historical(&wire, wire_len, &parent, &current, &mut stripe);
+    let archive = match certified {
         Some(v) => v,
         None => {
             return None;
         }
     };
+    let cut = archive.cut;
+    if cut.core.origin_view != 0 {
+        let suffix = b".proposal.nrt";
+        let source = evidence_io::read_named(directory, height, &suffix, &mut archived_proposal);
+        let length = match source {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let original = match sync_wire::historical_proposal(
+            &archived_proposal,
+            length,
+            &current,
+            parent.tip.hash,
+            parent.tip.result_hash,
+            cut.core.origin_view,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if original.core.block_hash != cut.tip.hash
+            || !same(&wire, cut.core_original, &archived_proposal, original.original)
+            || !same(&wire, cut.table, &archived_proposal, original.table) {
+            return None;
+        }
+    }
     let post = match certified_outputs::world_root(&wire, wire_len, height, &cut.tip.result_hash) {
         Some(v) => v,
         None => {
@@ -469,8 +519,24 @@ pub fn advance(
     let world_len = execution_state::copy(&state, fields.world, &mut world);
     let schedule_len = execution_state::copy(&state, fields.schedule, &mut schedule);
     let params_len = execution_state::copy(&state, fields.parameters, &mut parameters);
-    let next = match ordinary_topology::after_fresh(
+    if height < 2 || height == u64::MAX {
+        return None;
+    }
+    let last = round_parent::remember(history.last, height - 1, history.delayed);
+    let demoted = match round_parent::demotions(
+        &last,
+        current.seats,
+        height + 1,
+        current.demotion_window,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let next = match ordinary_topology::after_retained(
         &current,
+        demoted,
         cut.tip.hash,
         cut.tip.result_hash,
         &cut.certificate,
@@ -493,11 +559,13 @@ pub fn advance(
     history.parent.tip = cut.tip;
     history.parent.iroha_block_hash = cut.original.hash;
     history.current = next;
+    history.last = last;
+    history.delayed = archive.roles.skipped;
     Some(Committed {
         authority: current,
         tip: cut.tip,
         certificate: cut.certificate,
-        leader: current.leader as u32,
+        leader: cut.core.proposer,
         identity: cut.original,
         next: next,
         post_world: post,

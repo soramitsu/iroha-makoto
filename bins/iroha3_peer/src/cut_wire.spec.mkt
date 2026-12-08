@@ -21,6 +21,9 @@ pub struct Applied {
 /// to this result with certified_outputs before any transaction or World is consumed.
 #[derive(Copy)]
 pub struct Cut {
+    pub core: sync_wire::Header,
+    pub core_original: payload::Span,
+    pub table: payload::Span,
     pub tip: Tip,
     pub certificate: qc_wire::Certificate,
     pub original: block_header::Identity,
@@ -83,3 +86,19 @@ pub fn available_proposal(
     table: payload::Span,
     stripe: &mut [u8],
 ) -> bool;
+
+#[derive(Copy)]
+pub struct Historical {
+    pub cut: Cut,
+    pub roles: round_parent::Roles,
+}
+/// Verify the quorum, DA and actual original proposer and skipped leaders under
+/// the history-derived topology. For a nonzero origin the caller must separately
+/// authenticate its retained original proposal/timeout before recording any skips.
+pub fn historical(
+    wire: &[u8],
+    used: usize,
+    parent: &checkpoint::Root,
+    authority: &ordinary_topology::Initial,
+    stripe: &mut [u8],
+) -> Option<Historical>;

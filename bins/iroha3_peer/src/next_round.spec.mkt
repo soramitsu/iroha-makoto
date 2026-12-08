@@ -70,8 +70,8 @@ pub fn load(
     uses io;
 
 /// Reconstruct the voting authority at target from all retained commits H2..target-1.
-/// Each original must have the scheduled view-zero author, no skipped leaders and
-/// an ordinary same-epoch result, so any genesis-configured demotion window is empty.
+/// For each nonzero origin, require its matching <height>.proposal.nrt and verify
+/// the signed original with its timeout. Rank only previously verified skipped leaders.
 /// Every next state is read by its authenticated result digest. Refuse missing heights.
 pub fn load_at(
     target: u64,
@@ -101,6 +101,8 @@ pub struct History {
     genesis: checkpoint::Root,
     parent: checkpoint::Root,
     current: ordinary_topology::Initial,
+    last: [u64; 31],
+    delayed: u32,
 }
 
 /// One independently verified committed subject and its original voting authority.

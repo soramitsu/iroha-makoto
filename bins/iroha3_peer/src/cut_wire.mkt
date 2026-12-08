@@ -10,6 +10,7 @@ use da_manifest::Manifest;
 struct Parts {
     original: block_header::Identity,
     core: sync_wire::Header,
+    core_original: Span,
     qc: Span,
     preimage: Span,
     transactions: Span,
@@ -409,6 +410,7 @@ fn parts(wire: &[u8], used: usize, network: [u8; 32], seats: usize) -> Option<Pa
     Some(Parts {
         original: iroha,
         core: core,
+        core_original: contents,
         qc: qc,
         preimage: x,
         transactions: transactions,
@@ -493,6 +495,57 @@ pub fn certified_fresh(
         initial.max_block_bytes,
         &mut stripe,
     )
+}
+
+pub fn historical(
+    wire: &[u8],
+    used: usize,
+    parent: &checkpoint::Root,
+    authority: &ordinary_topology::Initial,
+    stripe: &mut [u8],
+) -> Option<Historical> {
+    let checked = certified_under(
+        &wire,
+        used,
+        &parent,
+        authority.context,
+        authority.seats,
+        &authority.admitted,
+        &authority.keys,
+        authority.key_bytes,
+        authority.layout,
+        None,
+        0,
+        &mut stripe,
+    );
+    let cut = match checked {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if cut.original.view != cut.core.origin_view
+        || cut.core.control_size != 0
+        || cut.core.payload_len as usize > authority.max_block_bytes {
+        return None;
+    }
+    let role = match round_parent::roles(
+        &authority.permutation,
+        authority.seats,
+        authority.context.height,
+        cut.core.origin_view,
+        authority.demoted,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if cut.core.proposer != role.leader
+        || !sync_wire::skips_match(&wire, cut.core_original, &role, &authority.admitted) {
+        return None;
+    }
+    Some(Historical { cut: cut, roles: role })
 }
 
 fn certified_under(
@@ -602,6 +655,9 @@ fn certified_under(
         return None;
     }
     Some(Cut {
+        core: p.core,
+        core_original: p.core_original,
+        table: p.table,
         certificate: qc,
         tip: Tip { height: height, hash: p.core.block_hash, result_hash: qc.execution_result },
         original: p.original,

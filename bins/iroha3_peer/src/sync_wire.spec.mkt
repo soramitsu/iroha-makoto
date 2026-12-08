@@ -109,3 +109,22 @@ pub fn vote(data: &[u8], used: usize) -> Option<qc_wire::SignedVote>;
 pub fn certificate(data: &[u8], used: usize) -> Option<qc_wire::Certificate>;
 /// Encode a typed vote or QC as a compact Sumeragi network message for transmission.
 pub fn control(data: &[u8], used: usize, out: &mut [u8]) -> Option<usize>;
+
+/// Authenticate the exact nonzero fresh origin stored beside a committed marker.
+/// A timeout without a carried PrepareQC and the matching parent certificate
+/// (absent only at H2) are part of the elected author's signed preimage.
+pub fn historical_proposal(
+    data: &[u8],
+    used: usize,
+    authority: &ordinary_topology::Initial,
+    parent: [u8; 32],
+    previous: [u8; 32],
+    origin: u64,
+) -> Option<OpeningProposal>;
+/// The canonical skipped keys must equal L(h,0)..L(h,min(origin,a)-1) in order.
+pub fn skips_match(
+    data: &[u8],
+    original: Span,
+    roles: &round_parent::Roles,
+    roster: &qc_wire::AdmittedRoster,
+) -> bool;
