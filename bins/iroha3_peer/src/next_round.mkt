@@ -414,6 +414,7 @@ fn walk_to(
                 parent: step.tip,
                 certificate: step.certificate,
                 parent_leader: step.leader,
+                parent_roster: step.authority.admitted,
                 identity: step.identity,
                 post_world: step.post_world,
                 state_inputs: step.state_inputs,
