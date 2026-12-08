@@ -1060,7 +1060,13 @@ fn retained_body(directory: &[u8], used: usize, digest: &[u8; 32]) -> bool
     body_matches(file, &digest)
 }
 
-fn install_body(draft: &author_round::Draft, directory: &[u8], used: usize, handle: i64) -> bool
+fn install_body(
+    draft: &author_round::Draft,
+    original: &[u8],
+    directory: &[u8],
+    used: usize,
+    handle: i64,
+) -> bool
     uses io
 {
     let digest = author_round::body_sha256(&draft);
@@ -1074,15 +1080,14 @@ fn install_body(draft: &author_round::Draft, directory: &[u8], used: usize, hand
     if existing != -2 {
         return body_matches(existing, &digest) && os_sync(handle) == 0;
     }
-    let mut bytes = [0u8; 4096];
-    let copied = author_round::copy_body(&draft, &mut bytes);
+    let copied = author_round::body_size(&draft, &original);
     let size = match copied {
         Some(v) => v,
         None => {
             return false;
         }
     };
-    if size == 0 || size > bytes.len() {
+    if size == 0 || size > original.len() {
         return false;
     }
     let mut temp = [0u8; 1024];
@@ -1092,7 +1097,7 @@ fn install_body(draft: &author_round::Draft, directory: &[u8], used: usize, hand
         return false;
     }
     let unlinked = os_unlink(&temp, m);
-    if (unlinked != 0 && unlinked != -2) || !write_stage(&temp, m, &bytes, size) {
+    if (unlinked != 0 && unlinked != -2) || !write_stage(&temp, m, &original, size) {
         return false;
     }
     if !body_matches(os_open(&temp, m, 0), &digest) {
@@ -1311,6 +1316,7 @@ fn install_rows(
 
 fn author_locked(
     draft: &author_round::Draft,
+    original: &[u8],
     directory: &[u8],
     used: usize,
     handle: i64,
@@ -1357,7 +1363,7 @@ fn author_locked(
     };
     let block = author_round::block_hash(&draft);
     let parent = author_round::parent_commit(&draft);
-    if !install_body(&draft, &directory, used, handle) {
+    if !install_body(&draft, &original, &directory, used, handle) {
         return None;
     }
     if state.state == Preparation::Fresh {
@@ -1434,6 +1440,7 @@ fn author_locked(
 
 pub fn author(
     draft: &author_round::Draft,
+    original: &[u8],
     directory: &[u8],
     used: usize,
     store_id: &[u8; 16],
@@ -1442,6 +1449,7 @@ pub fn author(
 ) -> Option<[u8; 96]> {
     let output = author_with_scratch(
         &draft,
+        &original,
         &directory,
         used,
         &store_id,
@@ -1454,6 +1462,7 @@ pub fn author(
 
 fn author_with_scratch(
     draft: &author_round::Draft,
+    original: &[u8],
     directory: &[u8],
     used: usize,
     store_id: &[u8; 16],
@@ -1484,6 +1493,7 @@ fn author_with_scratch(
     }
     let outcome = author_locked(
         &draft,
+        &original,
         &directory,
         used,
         handle,

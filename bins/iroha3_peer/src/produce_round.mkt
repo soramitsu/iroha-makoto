@@ -1,4 +1,11 @@
 pub fn command() -> u8 {
+    let status = produce(&mut scratch_bytes(16777216));
+    status
+}
+
+fn produce(body: &mut [u8]) -> u8
+    uses io
+{
     let mut arg = [0u8; 1024];
     let dest = os_arg(10, &mut arg);
     let extra = os_arg(11, &mut arg);
@@ -12,7 +19,7 @@ pub fn command() -> u8 {
         }
     };
     let mut draft: Option<author_round::Draft> = None;
-    let status = author_round::load(&mut draft);
+    let status = author_round::load(&mut draft, &mut body);
     if status != 0 {
         return status;
     }
@@ -24,6 +31,7 @@ pub fn command() -> u8 {
     };
     let code = publish_signed(
         &owner,
+        &body,
         &local,
         &mut scratch_bytes(98400),
         &mut scratch_bytes(139264),
@@ -33,6 +41,7 @@ pub fn command() -> u8 {
 
 fn publish_signed(
     owner: &author_round::Draft,
+    body: &[u8],
     local: &round_signer::Local,
     shares: &mut [u8],
     message: &mut [u8],
@@ -45,6 +54,7 @@ fn publish_signed(
     }
     let proposal_share = commit_custody::author(
         &owner,
+        &body,
         &local.directory,
         local.used,
         &local.id,
@@ -72,8 +82,7 @@ fn publish_signed(
     };
     let block = b"block.nrt";
     let name = b"proposal-message.nrt";
-    let mut body = [0u8; 4096];
-    let copied = author_round::copy_body(&owner, &mut body);
+    let copied = author_round::body_size(&owner, &body);
     let len = match copied {
         Some(v) => v,
         None => {

@@ -70,6 +70,7 @@ pub fn load(
     wire: &mut [u8],
     state: &mut [u8],
     preimage: &mut [u8],
+    bytes: &mut [u8],
     app: &mut [u8],
     message: &mut [u8],
     stripe: &mut [u8],
@@ -83,7 +84,6 @@ pub fn load(
         }
     };
     let initial = next_round::history_checkpoint(&history);
-    let mut bytes = [0u8; 4096];
     let mut used: usize = 0;
     let mut known: Option<block_header::Identity> = None;
     let height: u64 = if assemble {
@@ -162,6 +162,10 @@ pub fn load(
             retained,
             &authority,
             clock as u64,
+            &mut app,
+            &mut stripe,
+            &mut preimage,
+            &mut scratch_bytes(1048576),
             &mut message,
             &mut bytes,
         );
@@ -222,7 +226,6 @@ pub fn load(
         header_size: size,
         content: content,
         content_size: payload.content_size,
-        bytes: bytes,
         used: used,
         application: application,
     })
@@ -233,27 +236,33 @@ fn assemble_inputs(
     prior: Option<next_round::Committed>,
     authority: &ordinary_topology::Initial,
     observed: u64,
+    input: &mut [u8],
+    envelopes: &mut [u8],
+    frame: &mut [u8],
+    context: &mut [u8],
     genesis: &mut [u8],
     out: &mut [u8],
 ) -> Option<usize>
     uses io
 {
     let mut chosen = application_queue::empty();
-    let mut frame = [0u8; 4096];
     let mut path = [0u8; 1024];
     let mut arg: usize = 8;
     let mut requested = os_arg(arg, &mut path);
-    while arg < 136 && requested != -2
-        decreases 136 - arg
+    while arg < 4104 && requested != -2
+        decreases 4104 - arg
     {
-        let read = evidence_io::file_arg(arg, 0, &mut frame);
+        let read = evidence_io::file_arg(arg, 0, &mut input);
         let n = match read {
             Some(v) => v,
             None => {
                 return None;
             }
         };
-        let ok = application_queue::insert(&mut chosen, &frame, n, network);
+        if n > authority.max_block_bytes {
+            return None;
+        }
+        let ok = application_queue::insert(&mut chosen, &mut envelopes, &input, n, network);
         if !ok {
             return None;
         }
@@ -301,7 +310,6 @@ fn assemble_inputs(
     }
     // Installing block.nrt preserves the first timestamp across an interruption
     // before result.bin is published. A retry must reproduce that entire source.
-    let mut retained = [0u8; 4096];
     let block = b"block.nrt";
     let destination = evidence_io::named_input(7, 0, &block, &mut path);
     let fd = match destination {
@@ -313,7 +321,7 @@ fn assemble_inputs(
     let mut retained_len: usize = 0;
     let mut original_time = observed;
     if fd >= 0 {
-        let loaded = evidence_io::read_file(fd, &mut retained);
+        let loaded = evidence_io::read_file(fd, &mut input);
         let closed = os_close(fd);
         if closed != 0 {
             return None;
@@ -324,7 +332,7 @@ fn assemble_inputs(
                 return None;
             }
         };
-        let original = match round_block::header(&retained, retained_len, network) {
+        let original = match round_block::header(&input, retained_len, network) {
             Some(v) => v,
             None => {
                 return None;
@@ -339,6 +347,9 @@ fn assemble_inputs(
     }
     let n = application_queue::build(
         &chosen,
+        &envelopes,
+        &mut context,
+        &mut frame,
         &genesis,
         size,
         identity,
@@ -355,7 +366,7 @@ fn assemble_inputs(
     };
     let bytes = payload::Span { start: 0, end: used };
     if retained_len != 0
-        && (retained_len != used || !round_block::same_bytes(&out, bytes, &retained, bytes)) {
+        && (retained_len != used || !round_block::same_bytes(&out, bytes, &input, bytes)) {
         return None;
     }
     Some(used)

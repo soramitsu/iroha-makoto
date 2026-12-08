@@ -58,7 +58,7 @@ pub fn block_hash(d:&Draft)->[u8;32] {[0u8;32]}
 pub fn body_sha256(d:&Draft)->[u8;32] {[0u8;32]}
 pub fn fresh_at_signing(d:&Draft,ms:u64)->bool {false}
 pub fn manifest_digest(d:&Draft,index:usize)->Option<[u8;32]> {None}
-pub fn copy_body(d:&Draft,out:&mut[u8])->Option<usize> {None}
+pub fn body_size(d:&Draft,out:&[u8])->Option<usize> {None}
 """)
     if crash:
         crash_cuts.instrument(source / "commit_custody.mkt")

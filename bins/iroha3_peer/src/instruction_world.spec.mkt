@@ -107,8 +107,15 @@ pub struct VerifiedCandidate {
     pub sha: [u8; 32],
     execution_result: [u8; 32],
 }
-pub fn verify_author(assemble: bool, draft: &mut Option<VerifiedCandidate>) -> u8
+pub fn verify_author(
+    assemble: bool,
+    draft: &mut Option<VerifiedCandidate>,
+    original_body: &mut [u8],
+) -> u8
     uses io;
+
+/// Check the supplied original against the exact length and SHA-256 of the executed body.
+pub fn candidate_body(draft: &VerifiedCandidate, bytes: &[u8]) -> Option<usize>;
 
 /// Result commitment computed by the same full worker that admits this source.
 pub fn candidate_result(candidate: &VerifiedCandidate) -> [u8; 32];

@@ -11,7 +11,6 @@ pub struct Candidate {
     pub header_size: usize,
     pub content: [u8; 32772],
     pub content_size: usize,
-    pub bytes: [u8; 4096],
     pub used: usize,
     pub application: block_header::Identity,
 }
@@ -29,6 +28,7 @@ pub fn load(
     wire: &mut [u8],
     state: &mut [u8],
     preimage: &mut [u8],
+    bytes: &mut [u8],
     app: &mut [u8],
     message: &mut [u8],
     stripe: &mut [u8],
