@@ -1,0 +1,18 @@
+/// Read the immutable execution State selected by the R in an authenticated
+/// committed block. Reopen its World and membership against their commitments.
+pub fn read_state(dir_arg: usize, execution: [u8; 32], out: &mut [u8]) -> Option<usize>
+    uses io;
+
+/// Persist the local execution State under its consensus result, then atomically
+/// publish the complete stock block as <height>.wire. The wire is the commit
+/// marker. A retry of the same pair succeeds after checking every retained byte.
+pub fn publish(
+    dir_arg: usize,
+    height: u64,
+    execution: [u8; 32],
+    state: &[u8],
+    state_len: usize,
+    wire: &[u8],
+    wire_len: usize,
+) -> bool
+    uses io;

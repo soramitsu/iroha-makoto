@@ -147,3 +147,40 @@ pub fn primary(data: &[u8], used: usize, expected: [u8; 32]) -> Option<[u8; 32]>
     }
     Some(result_hash)
 }
+
+pub fn static_lane(data: &[u8], used: usize, expected: [u8; 32]) -> Option<Span> {
+    if primary(&data, used, expected) == None {
+        return None;
+    }
+    let domain = b"sumeragi:nexus-amx-context\0v1";
+    let lanes = b"nexus.lane_catalog.lanes";
+    let autoscale = b"nexus.autoscale.enabled";
+    let mut r = compact_record::reader(&data, Span { start: domain.len(), end: used });
+    let mut lane = Span { start: 0, end: 0 };
+    let mut fixed = false;
+    while r.ok && r.at < r.end
+        decreases r.end - r.at
+    {
+        let tag = part(&data, &mut r, 4);
+        let bytes = part(&data, &mut r, 8);
+        if equal(&data, tag, &lanes) {
+            if lane.start != 0 {
+                return None;
+            }
+            let mut list = compact_record::reader(&data, bytes);
+            let n = compact_record::count(&data, &mut list);
+            let item = compact_record::field(&data, &mut list);
+            if n != 1 || !compact_record::done(&list) {
+                return None;
+            }
+            lane = item;
+        }
+        if equal(&data, tag, &autoscale) {
+            if fixed || compact_record::word(&data, bytes, 1) != Some(0u64) {
+                return None;
+            }
+            fixed = true;
+        }
+    }
+    if fixed && lane.start != 0 && compact_record::done(&r) { Some(lane) } else { None }
+}

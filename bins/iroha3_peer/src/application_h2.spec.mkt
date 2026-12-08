@@ -1,0 +1,32 @@
+use payload::Span;
+
+/// First ordinary proposal under an authenticated genesis. The caller supplies
+/// the independently admitted signed genesis, its signed AMX digest, and its
+/// verified Global World root. Round admission separately verifies signatures,
+/// clock, roster, transaction admission, ordinary ledger scope and the result.
+/// This profile requires static primary-lane DA and the release confidential
+/// configuration. A single ordinary transaction fits a 4096-byte proposal,
+/// uses Ed25519 admitted by committed Parameters, and opens the sole, transparent
+/// asset definition for the business instruction and fees. Output and FASTPQ
+/// capacities have their release bootstrap values. The stock initial World
+/// determines every maintenance and registry row outside initialized ledger and
+/// consensus families. SNS seed storage may be present. The initial Musubi
+/// checkpoint must name revision one, height one and the signed genesis header.
+/// The caller admits an ordinary retained epoch and an unsigned application
+/// proposal. Its Sumeragi vote authority comes from that retained epoch.
+pub fn verify(
+    proposal: &[u8],
+    used: usize,
+    genesis: &[u8],
+    genesis_used: usize,
+    world: &[u8],
+    world_size: usize,
+    parent_root: [u8; 32],
+    amx: &[u8],
+    amx_used: usize,
+    amx_hash: [u8; 32],
+    contract_keys: &[u8],
+    keys_used: usize,
+    parameters: &[u8],
+    params_used: usize,
+) -> bool;

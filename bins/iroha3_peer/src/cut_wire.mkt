@@ -439,13 +439,69 @@ pub fn certified(
     authority: &checkpoint::Anchor,
     stripe: &mut [u8],
 ) -> Option<Cut> {
+    certified_under(
+        &wire,
+        used,
+        &parent,
+        authority.context,
+        authority.seats,
+        &authority.admitted,
+        &authority.keys,
+        authority.key_bytes,
+        authority.layout,
+        None,
+        0,
+        &mut stripe,
+    )
+}
+
+pub fn certified_initial(
+    wire: &[u8],
+    used: usize,
+    parent: &checkpoint::Root,
+    initial: &ordinary_topology::Initial,
+    stripe: &mut [u8],
+) -> Option<Cut> {
+    if parent.tip.height != 1 || initial.context.height != 2 {
+        return None;
+    }
+    certified_under(
+        &wire,
+        used,
+        &parent,
+        initial.context,
+        initial.seats,
+        &initial.admitted,
+        &initial.keys,
+        initial.key_bytes,
+        initial.layout,
+        Some(initial.leader as u32),
+        initial.max_block_bytes,
+        &mut stripe,
+    )
+}
+
+fn certified_under(
+    wire: &[u8],
+    used: usize,
+    parent: &checkpoint::Root,
+    context: sumeragi::Context,
+    seats: usize,
+    admitted: &qc_wire::AdmittedRoster,
+    keys: &[u8],
+    key_bytes: usize,
+    layout: da_manifest::DaLayout,
+    opening: Option<u32>,
+    max_block_bytes: usize,
+    stripe: &mut [u8],
+) -> Option<Cut> {
     if parent.tip.height == u64::MAX
         || parent.network == [0u8; 32]
         || parent.iroha_block_hash == [0u8; 32] {
         return None;
     }
     let height = parent.tip.height + 1;
-    let p = match parts(&wire, used, parent.network, authority.seats) {
+    let p = match parts(&wire, used, parent.network, seats) {
         Some(v) => v,
         None => {
             return None;
@@ -453,11 +509,22 @@ pub fn certified(
     };
     if p.original.height != height
         || p.original.parent != parent.iroha_block_hash
-        || p.core.context != authority.context
+        || p.core.context != context
         || p.core.context.height != height
         || p.core.parent_hash != parent.tip.hash
         || p.core.parent_result != parent.tip.result_hash {
         return None;
+    }
+    match opening {
+        Some(leader) => {
+            if p.core.origin_view != 0
+                || p.core.proposer != leader
+                || p.core.control_size != 0
+                || p.core.payload_len as usize > max_block_bytes {
+                return None;
+            }
+        },
+        None => {}
     }
     // The consensus header binds the length and hash of the resultless proposal.
     let body = match resultless(&wire, p.kept) {
@@ -494,16 +561,25 @@ pub fn certified(
         }
     };
     if qc.subject.view < p.core.origin_view
-        || !checkpoint::verify_commit(&authority, &qc, &p.core.block_hash, &qc.execution_result) {
+        || !sumeragi::global_size(seats)
+        || key_bytes != 4 + 50 * seats
+        || !qc_wire::roster_matches(&admitted, context, &keys, key_bytes)
+        || !qc_wire::verify_commit_admitted(
+            &qc,
+            context,
+            &admitted,
+            &p.core.block_hash,
+            &qc.execution_result,
+        ) {
         return None;
     }
     let accepted = available(
         &wire,
         &body,
         &p.core,
-        &authority.keys,
-        authority.key_bytes,
-        authority.layout,
+        &keys,
+        key_bytes,
+        layout,
         &wire,
         p.table,
         &mut stripe,
@@ -512,6 +588,7 @@ pub fn certified(
         return None;
     }
     Some(Cut {
+        certificate: qc,
         tip: Tip { height: height, hash: p.core.block_hash, result_hash: qc.execution_result },
         original: p.original,
         transactions: p.transactions,

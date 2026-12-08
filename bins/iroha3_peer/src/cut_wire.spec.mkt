@@ -22,6 +22,7 @@ pub struct Applied {
 #[derive(Copy)]
 pub struct Cut {
     pub tip: Tip,
+    pub certificate: qc_wire::Certificate,
     pub original: block_header::Identity,
     pub transactions: payload::Span,
     pub preimage: payload::Span,
@@ -40,6 +41,17 @@ pub fn certified(
     used: usize,
     parent: &checkpoint::Root,
     authority: &checkpoint::Anchor,
+    stripe: &mut [u8],
+) -> Option<Cut>;
+
+/// Verify a published H2 using the genesis World's authenticated epoch, elected
+/// fresh proposer and scheduled payload limit. The caller must bind the executed
+/// wire to R before consuming its local state.
+pub fn certified_initial(
+    wire: &[u8],
+    used: usize,
+    parent: &checkpoint::Root,
+    initial: &ordinary_topology::Initial,
     stripe: &mut [u8],
 ) -> Option<Cut>;
 

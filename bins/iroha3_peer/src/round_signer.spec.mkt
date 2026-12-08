@@ -1,0 +1,20 @@
+/// One explicitly installed local validator. The trusted installation id is an
+/// independent 16-byte input and the private key stays in the custody directory.
+#[derive(Copy)]
+pub struct Local {
+    pub directory: [u8; 1024],
+    pub used: usize,
+    pub id: [u8; 16],
+    pub seat: u32,
+}
+
+pub fn local() -> Option<Local>
+    uses io;
+
+pub fn publish(vote: &qc_wire::SignedVote, name: &[u8], directory_arg: usize) -> bool
+    uses io;
+
+/// Re-execute the original authenticated proposal and recover an already
+/// durable matching lock. Publish the complete stock Commit vote frame.
+pub fn resume() -> u8
+    uses io;

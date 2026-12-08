@@ -1,0 +1,82 @@
+pub fn local() -> Option<Local> {
+    let mut path = [0u8; 1024];
+    let n = os_arg(5, &mut path);
+    let mut text = [0u8; 2];
+    let size = os_arg(7, &mut text);
+    if n <= 0 || size <= 0 {
+        return None;
+    }
+    let seat = match operator_json::decimal(&text, payload::Span { start: 0, end: size as usize }) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut id = [0u8; 16];
+    let read = evidence_io::file_arg(6, 0, &mut id);
+    if seat >= 31 || read != Some(16) {
+        return None;
+    }
+    Some(Local { directory: path, used: n as usize, id: id, seat: seat as u32 })
+}
+
+pub fn publish(vote: &qc_wire::SignedVote, name: &[u8], directory_arg: usize) -> bool {
+    let mut bytes = [0u8; 512];
+    let encoded = qc_wire::encode_vote_frame(&vote, &mut bytes);
+    let size = match encoded {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let ok = evidence_io::publish_named(directory_arg, &name, &bytes, size);
+    ok
+}
+
+pub fn resume() -> u8 {
+    let mut path = [0u8; 1024];
+    let out = os_arg(8, &mut path);
+    let extra = os_arg(9, &mut path);
+    if out <= 0 || extra != -2 {
+        return 64;
+    }
+    let key = match local() {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let mut checked: Option<instruction_world::VerifiedRound> = None;
+    let status = instruction_world::verify_round(&mut checked);
+    if status != 0 {
+        return status;
+    }
+    let round = match checked {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    // This recovery codec requires an absent local proposal. The elected
+    // leader must preserve its successful proposal entry across restart.
+    if instruction_world::local_proposal(&round.execution, key.seat) != None {
+        return 19;
+    }
+    let recovered = commit_custody::resume(
+        &round.execution,
+        &round.roster,
+        key.seat,
+        &key.directory,
+        key.used,
+        &key.id,
+    );
+    let vote = match recovered {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let name = b"commit.nrt";
+    let saved = publish(&vote, &name, 8);
+    if saved { 0 } else { 12 }
+}

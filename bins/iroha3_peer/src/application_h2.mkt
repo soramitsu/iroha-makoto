@@ -1,0 +1,638 @@
+use payload::Layout;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::word;
+use compact_record::done;
+
+fn at(data: &[u8], record: Span, index: usize) -> Span {
+    let mut r = reader(&data, record);
+    let mut i: usize = 0;
+    while i < index && r.ok
+        decreases index - i
+    {
+        let skipped = field(&data, &mut r);
+        i += 1;
+    }
+    let result_field = field(&data, &mut r);
+    result_field
+}
+
+fn some(data: &[u8], s: Span) -> Span {
+    match payload::read_option(&data, s.start, s.end, Layout::Compact) {
+        Some(opt) => {
+            if opt.tag == 1 && opt.end == s.end {
+                return Span { start: opt.start, end: opt.end };
+            }
+        }
+        None => {}
+    }
+    Span { start: 0, end: 0 }
+}
+
+fn prefix(data: &[u8], s: Span, marker: &[u8]) -> bool {
+    if s.end > data.len() || s.start > s.end || marker.len() > s.end - s.start {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < marker.len()
+        decreases marker.len() - i
+    {
+        if data[s.start + i] != marker[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn same(a: &[u8], x: Span, b: &[u8], y: Span) -> bool {
+    if x.end > a.len()
+        || y.end > b.len()
+        || x.start >= x.end
+        || y.start >= y.end
+        || x.end - x.start != y.end - y.start {
+        return false;
+    }
+    let mut i = x.start;
+    while i < x.end
+        decreases x.end - i
+    {
+        if a[i] != b[y.start + (i - x.start)] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn committed(data: &[u8], h: Span, input: &[u8], original: Span) -> bool {
+    let hash = some(&data, h);
+    if hash.end - hash.start != 32 || original.start >= original.end {
+        return false;
+    }
+    match iroha_hash::hash_range(&input, original.start, original.end - original.start) {
+        Some(v) => prefix(&data, hash, &v),
+        None => false,
+    }
+}
+
+fn configuration(data: &[u8], features: Span) -> bool {
+    let conf = some(&data, features);
+    let mut r = reader(&data, conf);
+    let vk = field(&data, &mut r);
+    let poseidon = field(&data, &mut r);
+    let pedersen = field(&data, &mut r);
+    let rules = field(&data, &mut r);
+    let policy = field(&data, &mut r);
+    let expected_rules = release_confidential::rules_version() as u64;
+    let raw = some(&data, policy);
+    let mut digest = [0u8; 32];
+    let decoded = payload::read_array(&data, raw.start, raw.end, Layout::Compact, &mut digest);
+    done(&r)
+        && word(&data, vk, 1) == Some(0u64)
+        && word(&data, poseidon, 1) == Some(0u64)
+        && word(&data, pedersen, 1) == Some(0u64)
+        && word(&data, some(&data, rules), 4) == Some(expected_rules)
+        && decoded == Some(raw.end)
+        && digest == release_confidential::genesis()
+}
+
+fn lane_policy(data: &[u8], bundle: Span, amx: &[u8], lane: Span) -> bool {
+    let mut r = reader(&data, bundle);
+    let version = field(&data, &mut r);
+    let hash = field(&data, &mut r);
+    let rows = field(&data, &mut r);
+    let mut list = reader(&data, rows);
+    let n = compact_record::count(&data, &mut list);
+    let entry = field(&data, &mut list);
+    let mut e = reader(&data, entry);
+    let lane_id = field(&data, &mut e);
+    let ds = field(&data, &mut e);
+    let alias = field(&data, &mut e);
+    let scheme = field(&data, &mut e);
+    done(&r)
+        && done(&list)
+        && done(&e)
+        && n == 1
+        && word(&data, version, 2) == Some(1u64)
+        && hash.end - hash.start == 32
+        && word(&amx, at(&amx, lane, 0), 2) == Some(1u64)
+        && word(&amx, at(&amx, lane, 15), 8) == Some(0u64)
+        && same(&data, lane_id, &amx, at(&amx, lane, 1))
+        && same(&data, ds, &amx, at(&amx, lane, 4))
+        && same(&data, alias, &amx, at(&amx, lane, 2))
+        && same(&data, scheme, &amx, at(&amx, lane, 10))
+}
+
+fn parent_hash(genesis: &[u8], header: Span, data: &[u8], prev: Span) -> bool {
+    let mut bytes = [0u8; 512];
+    if header.start > header.end
+        || header.end > genesis.len()
+        || header.end - header.start > bytes.len() {
+        return false;
+    }
+    let n = header.end - header.start;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        bytes[i] = genesis[header.start + i];
+        i += 1;
+    }
+    let identity = match block_header::decode(&bytes, n) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let raw = some(&data, prev);
+    identity.height == 1 && raw.end - raw.start == 32 && prefix(&data, raw, &identity.hash)
+}
+
+fn headers(
+    data: &[u8],
+    used: usize,
+    genesis: &[u8],
+    genesis_used: usize,
+    amx: &[u8],
+    lane: Span,
+) -> bool {
+    if transfer_input::ordinary_fields(&data, used) == None {
+        return false;
+    }
+    let block = match compact_record::signed_block(&data, used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let g = match compact_record::signed_block(&genesis, genesis_used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let p = at(&data, block, 1);
+    let h = at(&data, p, 0);
+    let gp = at(&genesis, g, 1);
+    let gh = at(&genesis, gp, 0);
+    let policies = some(&data, at(&data, p, 3));
+    let genesis_policies = some(&genesis, at(&genesis, gp, 3));
+    let conf = at(&data, h, 9);
+    word(&data, at(&data, h, 0), 8) == Some(2u64)
+        && word(&genesis, at(&genesis, gh, 0), 8) == Some(1u64)
+        && word(&data, at(&data, h, 8), 8) == Some(0u64)
+        && parent_hash(&genesis, gh, &data, at(&data, h, 1))
+        && committed(&data, at(&data, h, 3), &data, policies)
+        && committed(&genesis, at(&genesis, gh, 3), &genesis, genesis_policies)
+        && same(&data, policies, &genesis, genesis_policies)
+        && lane_policy(&data, policies, &amx, lane)
+        && configuration(&data, conf)
+        && same(&data, conf, &genesis, at(&genesis, gh, 9))
+        && word(&data, at(&data, h, 4), 1) == Some(0u64)
+        && word(&data, at(&data, h, 5), 1) == Some(0u64)
+        && word(&data, at(&data, h, 6), 1) == Some(0u64)
+        && word(&data, at(&data, p, 5), 1) == Some(0u64)
+        && committed(&data, at(&data, h, 10), &data, some(&data, at(&data, p, 7)))
+        && word(&data, at(&data, h, 11), 1) == Some(0u64)
+        && word(&data, at(&data, p, 6), 1) == Some(0u64)
+}
+
+fn named(data: &[u8], s: Span, name: &[u8]) -> bool {
+    s.start <= s.end && s.end - s.start == name.len() && prefix(&data, s, &name)
+}
+
+// These families carry initialized ledger assets, authority, configuration,
+// routing and consensus originals. The execution and admission paths open
+// their relevant values independently under the same authenticated root.
+fn variable(data: &[u8], s: Span) -> bool {
+    let n0 = b"world.account_permissions";
+    let n1 = b"world.accounts";
+    let n2 = b"world.asset_definitions";
+    let n3 = b"world.assets";
+    let n4 = b"world.axt_asset_incarnations";
+    let n5 = b"world.consensus_keys";
+    let n6 = b"world.consensus_keys_by_pk";
+    let n7 = b"world.consensus_schedule";
+    let n8 = b"world.domains";
+    let n9 = b"world.musubi_resolver_index_checkpoints";
+    let n10 = b"world.parameters";
+    let n11 = b"world.peers";
+    let n12 = b"world.smart_contract_state";
+    let n13 = b"world.tx_sequences";
+    named(&data, s, &n0)
+        || named(&data, s, &n1)
+        || named(&data, s, &n2)
+        || named(&data, s, &n3)
+        || named(&data, s, &n4)
+        || named(&data, s, &n5)
+        || named(&data, s, &n6)
+        || named(&data, s, &n7)
+        || named(&data, s, &n8)
+        || named(&data, s, &n9)
+        || named(&data, s, &n10)
+        || named(&data, s, &n11)
+        || named(&data, s, &n12)
+        || named(&data, s, &n13)
+}
+
+fn resolver(world: &[u8], row: Span, network: [u8; 32]) -> bool {
+    // The initial nonzero index revision is one. Publication installs it at
+    // genesis and later blocks retain it until an actual Musubi revision.
+    let revision = [8u8, 1, 0, 0, 0, 0, 0, 0, 0];
+    let mut checkpoint = [0u8; 51];
+    checkpoint[0] = 8;
+    checkpoint[1] = 1;
+    checkpoint[9] = 32;
+    checkpoint[42] = 8;
+    checkpoint[43] = 1;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        checkpoint[10 + i] = network[i];
+        i += 1;
+    }
+    let key = match world_snapshot::value_hash(&revision, 0, revision.len()) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let val = match world_snapshot::value_hash(&checkpoint, 0, checkpoint.len()) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let k = some(&world, at(&world, row, 2));
+    let v = at(&world, row, 3);
+    k.end - k.start == 32
+        && v.end - v.start == 32
+        && prefix(&world, k, &key)
+        && prefix(&world, v, &val)
+}
+
+fn static_world(
+    world: &[u8],
+    used: usize,
+    network: [u8; 32],
+    parameters: &[u8],
+    params_used: usize,
+) -> bool {
+    let mut snapshot = reader(&world, Span { start: 40, end: used });
+    let schema = field(&world, &mut snapshot);
+    let entries = field(&world, &mut snapshot);
+    let mut list = reader(&world, entries);
+    let n = compact_record::count(&world, &mut list);
+    if !done(&snapshot) || !list.ok {
+        return false;
+    }
+    let domain = b"iroha:ordinary-first-height:static-world:v1\0";
+    let mut stream = blake2::start();
+    let initialized = blake2::update(&mut stream, &domain, 0, domain.len());
+    let definitions = b"world.asset_definitions";
+    let musubi = b"world.musubi_resolver_index_checkpoints";
+    let parameter = b"world.parameters";
+    let expected_parameters = match world_snapshot::value_hash(&parameters, 0, params_used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut selected: usize = 0;
+    let mut checkpoints: usize = 0;
+    let mut parameter_matches = false;
+    let mut i: usize = 0;
+    while i < n && list.ok
+        decreases n - i
+    {
+        let row = field(&world, &mut list);
+        let wrapped = at(&world, row, 0);
+        let id = match payload::read_string(&world, wrapped.start, wrapped.end, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if id.end != wrapped.end {
+            return false;
+        }
+        if named(&world, id, &definitions) {
+            selected += 1;
+        }
+        if named(&world, id, &musubi) {
+            if !resolver(&world, row, network) {
+                return false;
+            }
+            checkpoints += 1;
+        }
+        if named(&world, id, &parameter) {
+            let value = at(&world, row, 3);
+            parameter_matches = value.end - value.start == 32
+                && prefix(&world, value, &expected_parameters);
+        }
+        if !variable(&world, id) {
+            let mut length = (row.end - row.start) as u64;
+            let mut size = [0u8; 8];
+            let mut k: usize = 0;
+            while k < size.len()
+                decreases size.len() - k
+            {
+                size[k] = length as u8;
+                length >>= 8;
+                k += 1;
+            }
+            let wrote_size = blake2::update(&mut stream, &size, 0, size.len());
+            let wrote_row = blake2::update(&mut stream, &world, row.start, row.end);
+            if !wrote_size || !wrote_row {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    let release: [u8; 32] = [
+        16,
+        58,
+        252,
+        22,
+        125,
+        195,
+        150,
+        52,
+        143,
+        119,
+        213,
+        214,
+        25,
+        32,
+        219,
+        236,
+        214,
+        124,
+        155,
+        198,
+        238,
+        139,
+        106,
+        137,
+        1,
+        130,
+        199,
+        86,
+        179,
+        143,
+        171,
+        135,
+    ];
+    selected == 1
+        && checkpoints == 1
+        && parameter_matches
+        && initialized
+        && done(&list)
+        && blake2::finish(&stream) == release
+}
+
+fn seed_keys(data: &[u8], used: usize) -> bool {
+    let mut r = reader(&data, Span { start: 0, end: used });
+    let n = compact_record::count(&data, &mut r);
+    let policies = b"sns/policies/";
+    let records = b"sns/records/";
+    let mut i: usize = 0;
+    while i < n && r.ok
+        decreases n - i
+    {
+        let key = field(&data, &mut r);
+        let s = match payload::read_string(&data, key.start, key.end, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if s.end != key.end || (!prefix(&data, s, &policies) && !prefix(&data, s, &records)) {
+            return false;
+        }
+        i += 1;
+    }
+    done(&r)
+}
+
+pub fn verify(
+    proposal: &[u8],
+    used: usize,
+    genesis: &[u8],
+    genesis_used: usize,
+    world: &[u8],
+    world_size: usize,
+    parent_root: [u8; 32],
+    amx: &[u8],
+    amx_used: usize,
+    amx_hash: [u8; 32],
+    contract_keys: &[u8],
+    keys_used: usize,
+    parameters: &[u8],
+    params_used: usize,
+) -> bool {
+    let lane = match genesis_route::static_lane(&amx, amx_used, amx_hash) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let body = match compact_record::signed_block(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let p = at(&proposal, body, 1);
+    let header = at(&proposal, p, 0);
+    let parent = some(&proposal, at(&proposal, header, 1));
+    if parent.end - parent.start != 32 {
+        return false;
+    }
+    let mut network = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        network[i] = proposal[parent.start + i];
+        i += 1;
+    }
+    let mut txs = reader(&proposal, at(&proposal, p, 1));
+    let count = compact_record::count(&proposal, &mut txs);
+    count == 1
+        && used <= 4096
+        && policy(&parameters, params_used)
+        && headers(&proposal, used, &genesis, genesis_used, &amx, lane)
+        && seed_keys(&contract_keys, keys_used)
+        && supply_custody::keys_proven(&world, world_size, parent_root, &contract_keys, keys_used)
+        && static_world(&world, world_size, network, &parameters, params_used)
+}
+
+fn text_value(data: &[u8], wrapped: Span) -> Span {
+    let mut r = reader(&data, wrapped);
+    let inner = field(&data, &mut r);
+    if done(&r) {
+        match payload::read_string(&data, inner.start, inner.end, Layout::Compact) {
+            Some(s) => {
+                if s.end == inner.end {
+                    return s;
+                }
+            }
+            None => {}
+        }
+    }
+    Span { start: 0, end: 0 }
+}
+
+// Canonical Rust algorithm order is the wire-tag order, with Ed25519 first.
+fn permits_ed25519(data: &[u8], s: Span) -> bool {
+    let head = b"{\"allowed_algorithms\":[\"ed25519\"";
+    if !prefix(&data, s, &head) {
+        return false;
+    }
+    let registry = b"secp256k1\0bls_normal\0bls_small\0ml-dsa\0gost3410-2012-256-paramset-a\0gost3410-2012-256-paramset-b\0gost3410-2012-256-paramset-c\0gost3410-2012-512-paramset-a\0gost3410-2012-512-paramset-b\0sm2\0ml-dsa-87\0aigis-sig2-sm3\0";
+    let mut next: usize = 0;
+    let mut cursor = s.start + head.len();
+    while cursor < s.end && data[cursor] == 44
+        decreases s.end - cursor
+    {
+        cursor += 1;
+        if cursor >= s.end || data[cursor] != 34 {
+            return false;
+        }
+        cursor += 1;
+        let start = cursor;
+        while cursor < s.end && data[cursor] != 34
+            decreases s.end - cursor
+        {
+            cursor += 1;
+        }
+        if cursor >= s.end {
+            return false;
+        }
+        let mut found = false;
+        while !found && next < registry.len()
+            decreases registry.len() - next
+        {
+            let begin = next;
+            while next < registry.len() && registry[next] != 0
+                decreases registry.len() - next
+            {
+                next += 1;
+            }
+            found = same(
+                &data,
+                Span { start: start, end: cursor },
+                &registry,
+                Span { start: begin, end: next },
+            );
+            if next >= registry.len() {
+                return false;
+            }
+            next += 1;
+        }
+        if !found {
+            return false;
+        }
+        cursor += 1;
+    }
+    s.end - cursor == 2 && data[cursor] == 93 && data[cursor + 1] == 125
+}
+
+fn policy(data: &[u8], used: usize) -> bool {
+    let all = Span { start: 0, end: used };
+    let block = at(&data, all, 1);
+    let output = at(&data, block, 2);
+    let fastpq = at(&data, block, 3);
+    // Exact agreed bootstrap FASTPQ accounting. One bounded Network input
+    // with one supported journal can produce at most one source entry.
+    let fastpq_bootstrap: [u8; 32] = [
+        196,
+        94,
+        127,
+        112,
+        178,
+        255,
+        93,
+        31,
+        111,
+        240,
+        152,
+        117,
+        122,
+        175,
+        23,
+        21,
+        63,
+        154,
+        217,
+        85,
+        51,
+        198,
+        115,
+        89,
+        12,
+        61,
+        70,
+        228,
+        21,
+        160,
+        227,
+        165,
+    ];
+    if iroha_hash::hash_range(&data, fastpq.start, fastpq.end - fastpq.start)
+        != Some(fastpq_bootstrap)
+        || word(&data, at(&data, output, 0), 4) != Some(65536u64)
+        || word(&data, at(&data, output, 1), 8) != Some(1048576u64)
+        || word(&data, at(&data, output, 2), 8) != Some(67108864u64)
+        || word(&data, at(&data, output, 3), 8) != Some(268435456u64)
+        || word(&data, at(&data, output, 4), 4) != Some(256u64)
+        || word(&data, at(&data, output, 5), 4) != Some(4096u64)
+        || word(&data, at(&data, output, 6), 4) != Some(512u64) {
+        return false;
+    }
+    let mut map = reader(&data, at(&data, all, 5));
+    let n = compact_record::count(&data, &mut map);
+    let crypto = b"crypto_admission_policy_v1";
+    let root = b"confidential_registry_root";
+    let root_value = b"{\"vk_set_hash\":null}";
+    let handshake = b"consensus_handshake_meta";
+    let staking = b"public_lane_staking_v1";
+    let fees = b"root_fees_v1";
+    let mut found = false;
+    let mut i: usize = 0;
+    while i < n && map.ok
+        decreases n - i
+    {
+        let k = field(&data, &mut map);
+        let v = field(&data, &mut map);
+        let id = text_value(&data, k);
+        let mut row = reader(&data, v);
+        let vk = field(&data, &mut row);
+        let json = field(&data, &mut row);
+        let j = text_value(&data, json);
+        if !done(&row) || !same(&data, k, &data, vk) || j.start == j.end {
+            return false;
+        }
+        if named(&data, id, &crypto) {
+            // Authenticated Parameters belongs to the canonically decoded
+            // State. Ed25519 is tag zero and therefore first if admitted.
+            if found || !permits_ed25519(&data, j) {
+                return false;
+            }
+            found = true;
+        } else if named(&data, id, &root) {
+            if !named(&data, j, &root_value) {
+                return false;
+            }
+        } else if !named(&data, id, &handshake)
+            && !named(&data, id, &fees)
+            && !named(&data, id, &staking) {
+            return false;
+        }
+        i += 1;
+    }
+    done(&map) && found
+}

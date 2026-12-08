@@ -30,7 +30,7 @@ pub fn open(
 ) -> Option<Inputs>;
 pub fn same_hash(data: &[u8], s: Span, hash: [u8; 32]) -> bool;
 pub fn copy(data: &[u8], s: Span, out: &mut [u8]) -> usize;
-pub fn publish(
+pub fn encode(
     height: u64,
     network: [u8; 32],
     root: [u8; 32],
@@ -60,5 +60,4 @@ pub fn publish(
     preimage_size: usize,
     output: &mut [u8],
     scratch: &mut [u8],
-) -> bool
-    uses io;
+) -> Option<usize>;

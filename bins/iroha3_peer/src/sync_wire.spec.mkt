@@ -63,6 +63,7 @@ pub fn domain_hash(domain: &[u8], data: &[u8], span: Span) -> Option<[u8; 32]>;
 /// expected leader. Its original availability table still needs full verification.
 #[derive(Copy)]
 pub struct OpeningProposal {
+    pub original: Span,
     pub core: Header,
     pub signature: [u8; 96],
     pub table: Span,
@@ -78,4 +79,20 @@ pub fn opening_proposal(
     leader: u32,
     leader_key: [u8; 48],
     max_block_bytes: u32,
+) -> Option<OpeningProposal>;
+
+/// Open a canonical H3 proposal in epoch zero, view zero. Verify its actual parent
+/// attachment under the independently established H2 roster and its elected leader
+/// signature over the full fresh statement. The caller verifies all availability rows.
+pub fn following_proposal(
+    data: &[u8],
+    used: usize,
+    expected: Context,
+    parent: [u8; 32],
+    previous: [u8; 32],
+    seats: usize,
+    leader: u32,
+    leader_key: [u8; 48],
+    max_block_bytes: u32,
+    prior: qc_wire::AdmittedRoster,
 ) -> Option<OpeningProposal>;

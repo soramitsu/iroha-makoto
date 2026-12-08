@@ -142,7 +142,7 @@ fn definition_field(
     end
 }
 
-pub fn publish(
+pub fn encode(
     height: u64,
     network: [u8; 32],
     root: [u8; 32],
@@ -172,11 +172,11 @@ pub fn publish(
     preimage_size: usize,
     output: &mut [u8],
     scratch: &mut [u8],
-) -> bool {
+) -> Option<usize> {
     let mut h = [0u8; 8];
     let n = payload::write_word(&mut h, 0, 8, height);
     if n != Some(8usize) {
-        return false;
+        return None;
     }
     let mut at = append(&mut output, 40, &network, 32);
     at = append(&mut output, at, &h, 8);
@@ -185,7 +185,7 @@ pub fn publish(
     let amounts = match encoded {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
     at = append(&mut output, at, &scratch, amounts);
@@ -203,14 +203,12 @@ pub fn publish(
     at = append(&mut output, at, &fee_inc, 32);
     at = append(&mut output, at, &preimage, preimage_size);
     if at == 0 {
-        return false;
+        return None;
     }
     let hash = schema();
     let sealed = frame::seal_frame(&mut output, &hash, Layout::Compact, 8, at);
     if sealed != Some(at) {
-        return false;
+        return None;
     }
-    let name = b"ordinary-state.nrt";
-    let saved = evidence_io::publish_named(7, &name, &output, at);
-    saved
+    Some(at)
 }
