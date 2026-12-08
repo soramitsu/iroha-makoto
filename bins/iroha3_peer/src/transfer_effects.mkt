@@ -446,7 +446,6 @@ fn change_supply(
 #[derive(Copy)]
 struct LocalOutcome {
     rejected_instruction: u32,
-    destination_created: bool,
     code: u8,
     kind: u8,
     gas: u64,
@@ -468,6 +467,7 @@ fn apply_asset(
     leg: asset_amount_isi::Instruction,
     signer_key: [u8; 32],
     registry: &account_changes::Overlay,
+    invocation: &mut Option<execution_journal::Invocation>,
     ledger: &mut Ledger,
     staged: &mut Holdings,
     total: &mut Quantity,
@@ -529,6 +529,8 @@ fn apply_asset(
             if leg.kind == Kind::Mint && balance(&staged, from) == None {
                 created = true;
             }
+            let balance_before = amount_at(&staged, from);
+            let supply_before = total;
             let changed = change_supply(&ledger, leg, from, &mut staged, &mut total);
             outcome = match changed {
                 Some(v) => v,
@@ -536,6 +538,25 @@ fn apply_asset(
                     return None;
                 }
             };
+            if outcome == 1 {
+                match invocation {
+                    Some(original) => {
+                        let mut next = original;
+                        let facts = fastpq_source::SupplyFacts {
+                            balance_before: balance_before,
+                            balance_after: amount_at(&staged, from),
+                            supply_before: supply_before,
+                            supply_after: total,
+                        };
+                        let captured = execution_journal::change(&mut next, signer_key, leg, facts);
+                        if !captured {
+                            return None;
+                        }
+                        invocation = Some(next);
+                    }
+                    None => {}
+                }
+            }
         }
     } else {
         let to = match account(&ledger, leg.recipient) {
@@ -595,6 +616,8 @@ fn transaction(
     state: &mut Holdings,
     supply: &mut Quantity,
     registry: &mut account_changes::Overlay,
+    invocation: &mut Option<execution_journal::Invocation>,
+    creation_bits: &mut [u8],
 ) -> Option<LocalOutcome> {
     if batch.count == 0 {
         return None;
@@ -608,7 +631,6 @@ fn transaction(
     let mut registrations = registry;
     let mut rejected_instruction = 0u32;
     let mut has_log = false;
-    let mut created = false;
     while batch.remaining > 0
         decreases batch.remaining
     {
@@ -633,10 +655,12 @@ fn transaction(
                     Kind::Burn => 3u8,
                 };
                 let previous = outcome;
+                let mut created = false;
                 let applied = apply_asset(
                     leg,
                     batch.authority,
                     &registrations,
+                    &mut invocation,
                     &mut ledger,
                     &mut staged,
                     &mut total,
@@ -649,6 +673,15 @@ fn transaction(
                         return None;
                     }
                 };
+                if outcome == 1 && created && creation_bits.len() > 0 {
+                    let marked = ordinary_events::record_creation(
+                        &mut creation_bits,
+                        wrapped.start,
+                    );
+                    if !marked {
+                        return None;
+                    }
+                }
                 if previous == 1 && (outcome == 137 || outcome == 138) {
                     rejected_instruction = (batch.count - batch.remaining) as u32;
                 }
@@ -738,7 +771,6 @@ fn transaction(
         code: outcome,
         kind: kind,
         gas: gas,
-        destination_created: created,
     })
 }
 
@@ -819,13 +851,11 @@ fn amount_at(h: &Holdings, index: usize) -> Quantity {
 fn record_execution(
     capture: &mut execution_journal::Capture,
     data: &[u8],
-    envelope: Span,
+    invocation: execution_journal::Invocation,
     input: Batch,
     ledger: &Ledger,
     before: &Holdings,
     staged: &Holdings,
-    initial_total: Quantity,
-    ending_total: Quantity,
     code: u8,
     kind: u8,
     fee: Quantity,
@@ -833,28 +863,11 @@ fn record_execution(
     index: usize,
     slots: &mut [u8],
 ) -> bool {
-    let mut r = compact_record::reader(&data, envelope);
-    let signature = compact_record::field(&data, &mut r);
-    let body = compact_record::field(&data, &mut r);
-    if !r.ok {
-        return false;
-    }
-    let hash = match transaction::external_hash(&data, body) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
+    let hash = invocation.entry.input;
     let mut committed = facts;
     let mut business: Option<asset_amount_isi::Instruction> = None;
-    let mut supply = fastpq_source::SupplyFacts {
-        balance_before: quantity::zero(),
-        balance_after: quantity::zero(),
-        supply_before: initial_total,
-        supply_after: ending_total,
-    };
     let mut transcript = false;
-    if code == 1 && (kind == 1 || kind == 2 || kind == 3) {
+    if code == 1 && kind == 1 {
         if input.count != 1 {
             return false;
         }
@@ -872,36 +885,31 @@ fn record_execution(
                 return false;
             }
         };
-        if leg.kind == Kind::Transfer {
-            let to = match account(&ledger, leg.recipient) {
-                Some(v) => v,
-                None => {
-                    return false;
-                }
-            };
-            committed.source_before = amount_at(&before, from);
-            committed.source_after = amount_at(&staged, from);
-            committed.destination_before = amount_at(&before, to);
-            committed.destination_after = amount_at(&staged, to);
-            transcript = transfer_transcripts::record(
-                &mut slots,
-                index,
-                hash,
-                leg,
-                committed.source_before,
-                committed.source_after,
-                committed.destination_before,
-                committed.destination_after,
-            );
-            if !transcript {
+        let to = match account(&ledger, leg.recipient) {
+            Some(v) => v,
+            None => {
                 return false;
             }
-        } else {
-            supply.balance_before = amount_at(&before, from);
-            supply.balance_after = amount_at(&staged, from);
+        };
+        committed.source_before = amount_at(&before, from);
+        committed.source_after = amount_at(&staged, from);
+        committed.destination_before = amount_at(&before, to);
+        committed.destination_after = amount_at(&staged, to);
+        transcript = transfer_transcripts::record(
+            &mut slots,
+            index,
+            hash,
+            leg,
+            committed.source_before,
+            committed.source_after,
+            committed.destination_before,
+            committed.destination_after,
+        );
+        if !transcript {
+            return false;
         }
         business = Some(leg);
-    } else if code == 1 && kind != 5 && kind != 6 && kind != 7 {
+    } else if code == 1 && (kind < 2 || kind > 7) {
         return false;
     }
     if !transcript {
@@ -912,10 +920,10 @@ fn record_execution(
     }
     let ok = execution_journal::record(
         &mut capture,
-        hash,
+        invocation,
+        code == 1,
         input.authority,
         business,
-        supply,
         ledger.fees.asset,
         fee,
         committed,
@@ -950,7 +958,8 @@ fn apply_block(
         }
     };
     if (selected_signers
-        && (count.value > created.len() as u64 || count.value > rejected.len() as u64))
+        && (used / 8 + (if used % 8 == 0 { 0usize } else { 1usize }) > created.len()
+            || count.value > rejected.len() as u64))
         || count.value == 0
         || count.value > verdicts.len() as u64
         || count.value > kinds.len() as u64 {
@@ -996,6 +1005,16 @@ fn apply_block(
         let before = staged;
         let initial_total = total;
         let prior_registrations = registrations;
+        let mut invocation: Option<execution_journal::Invocation> = None;
+        match candidate {
+            Some(current) => {
+                invocation = execution_journal::open(current, &data, envelope);
+                if invocation == None {
+                    return None;
+                }
+            }
+            None => {}
+        }
         let outcome = transaction(
             &data,
             &mut batch,
@@ -1003,6 +1022,8 @@ fn apply_block(
             &mut staged,
             &mut total,
             &mut registrations,
+            &mut invocation,
+            &mut created,
         );
         let execution = match outcome {
             Some(v) => v,
@@ -1112,16 +1133,20 @@ fn apply_block(
                     supply_before: before_burn,
                     supply_after: fee_total,
                 };
+                let original = match invocation {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
                 let captured = record_execution(
                     &mut next,
                     &data,
-                    envelope,
+                    original,
                     input,
                     &ledger,
                     &before,
                     &staged,
-                    initial_total,
-                    total,
                     code,
                     execution.kind,
                     fee,
@@ -1144,7 +1169,6 @@ fn apply_block(
         verdicts[i] = code;
         if selected_signers {
             rejected[i] = execution.rejected_instruction;
-            created[i] = if code == 1 && execution.destination_created { 1 } else { 0 };
         }
         at = entry.end;
         i += 1;

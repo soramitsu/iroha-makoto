@@ -41,50 +41,79 @@ pub fn start(
         census: fastpq_source::census(network, height, count as u32),
     })
 }
-pub fn record(
-    capture: &mut Capture,
-    input: [u8; 32],
-    payer: [u8; 32],
-    business: Option<asset_amount_isi::Instruction>,
-    supply: fastpq_source::SupplyFacts,
-    fee_asset: [u8; 16],
-    fee: quantity::Quantity,
-    facts: fastpq_source::Facts,
-) -> bool {
+pub fn open(capture: Capture, data: &[u8], envelope: payload::Span) -> Option<Invocation> {
+    let mut r = compact_record::reader(&data, envelope);
+    let signature = compact_record::field(&data, &mut r);
+    let body = compact_record::field(&data, &mut r);
+    if !r.ok {
+        return None;
+    }
+    let input = match transaction::external_hash(&data, body) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     let entry = fastpq_source::Entry {
         network: capture.network,
         height: capture.height,
         lane_incarnation: capture.lane,
         input: input,
     };
-    let mut journal = fastpq_source::begin(entry);
-    match business {
+    Some(Invocation {
+        entry: entry,
+        asset_inc: capture.asset_inc,
+        journal: fastpq_source::begin(entry),
+    })
+}
+pub fn change(
+    invocation: &mut Invocation,
+    signer: [u8; 32],
+    leg: asset_amount_isi::Instruction,
+    facts: fastpq_source::SupplyFacts,
+) -> bool {
+    if leg.kind == Kind::Transfer {
+        return false;
+    }
+    let incarnation = invocation.asset_inc;
+    let applied = fastpq_source::supply(
+        &mut invocation.journal,
+        leg.asset.definition,
+        incarnation,
+        signer,
+        leg.asset.holder,
+        leg.amount,
+        facts,
+        leg.kind == Kind::Mint,
+    );
+    applied
+}
+pub fn record(
+    capture: &mut Capture,
+    invocation: Invocation,
+    accepted: bool,
+    payer: [u8; 32],
+    transfer: Option<asset_amount_isi::Instruction>,
+    fee_asset: [u8; 16],
+    fee: quantity::Quantity,
+    facts: fastpq_source::Facts,
+) -> bool {
+    let entry = invocation.entry;
+    let mut journal = if accepted { invocation.journal } else { fastpq_source::begin(entry) };
+    match transfer {
         Some(leg) => {
-            let applied = if leg.kind == Kind::Transfer {
-                if leg.asset.holder != payer {
-                    return false;
-                }
-                fastpq_source::transfer(
-                    &mut journal,
-                    leg.asset.definition,
-                    capture.asset_inc,
-                    payer,
-                    leg.recipient,
-                    leg.amount,
-                    facts,
-                )
-            } else {
-                fastpq_source::supply(
-                    &mut journal,
-                    leg.asset.definition,
-                    capture.asset_inc,
-                    payer,
-                    leg.asset.holder,
-                    leg.amount,
-                    supply,
-                    leg.kind == Kind::Mint,
-                )
-            };
+            if !accepted || leg.kind != Kind::Transfer || leg.asset.holder != payer {
+                return false;
+            }
+            let applied = fastpq_source::transfer(
+                &mut journal,
+                leg.asset.definition,
+                capture.asset_inc,
+                payer,
+                leg.recipient,
+                leg.amount,
+                facts,
+            );
             if !applied {
                 return false;
             }

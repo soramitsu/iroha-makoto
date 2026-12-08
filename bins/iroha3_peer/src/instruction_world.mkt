@@ -370,6 +370,7 @@ fn execute(
     fee_definition: &mut [u8],
     parameters: &mut [u8],
     keys: &mut [u8],
+    creation_bits: &mut [u8],
 ) -> u8
     uses io
 {
@@ -830,7 +831,6 @@ fn execute(
     let mut after = [0u8; 24864];
     let mut outcomes = [0u8; 4096];
     let mut kinds = [0u8; 4096];
-    let mut created = [0u8; 4096];
     let derivation = ledger_writes::derive(
         &opening,
         &proposal,
@@ -844,7 +844,7 @@ fn execute(
         &mut after,
         &mut outcomes,
         &mut kinds,
-        &mut created,
+        &mut creation_bits,
         &mut capture,
         &mut successor,
         &mut ledger,
@@ -1059,7 +1059,8 @@ fn execute(
             fee_size,
             ledger.fees,
             &outcomes,
-            &created,
+            &creation_bits,
+            true,
             executed.transactions,
             previous_ms,
             identity.creation_time_ms,
@@ -1854,6 +1855,7 @@ fn dispatch(
         &mut scratch_bytes(1048576),
         &mut scratch_bytes(1048576),
         &mut scratch_bytes(1048576),
+        &mut scratch_bytes(2097152),
     );
     status
 }
