@@ -501,6 +501,7 @@ pub fn historical_proposal(
     data: &[u8],
     used: usize,
     authority: &ordinary_topology::Initial,
+    prior: Option<qc_wire::AdmittedRoster>,
     parent: [u8; 32],
     previous: [u8; 32],
     origin: u64,
@@ -508,7 +509,7 @@ pub fn historical_proposal(
     if origin == 0 {
         return None;
     }
-    match fresh_origin(&data, used, &authority, parent, previous, origin) {
+    match fresh_origin(&data, used, &authority, prior, parent, previous, origin) {
         Some(v) => Some(v.proposal),
         None => None,
     }
@@ -518,6 +519,7 @@ pub fn fresh_origin(
     data: &[u8],
     used: usize,
     authority: &ordinary_topology::Initial,
+    prior: Option<qc_wire::AdmittedRoster>,
     parent: [u8; 32],
     previous: [u8; 32],
     origin: u64,
@@ -542,11 +544,6 @@ pub fn fresh_origin(
         None => {
             return None;
         }
-    };
-    let prior: Option<qc_wire::AdmittedRoster> = if authority.context.height == 2 {
-        None
-    } else {
-        Some(authority.admitted)
     };
     let original_proposal = match authored(
         &data,
@@ -649,7 +646,9 @@ fn authored(
     keys: &[u8],
     key_bytes: usize,
 ) -> Option<OpeningProposal> {
-    if expected.epoch != 0 || !sumeragi::global_size(seats) || leader as usize >= seats {
+    if !sumeragi::global_size(seats)
+        || leader as usize >= seats
+        || (expected.height == 2) != (prior == None) {
         return None;
     }
     let envelope = match proposal_message(&data, used) {
@@ -740,9 +739,10 @@ fn authored(
                     return None;
                 }
             };
-            let mut context = expected;
-            context.height = expected.height - 1;
-            if !qc_wire::verify_commit_admitted(&qc, context, &roster, &parent, &previous) {
+            let context = qc.subject.context;
+            if context.instance != expected.instance
+                || context.height != expected.height - 1
+                || !qc_wire::verify_commit_admitted(&qc, context, &roster, &parent, &previous) {
                 return None;
             }
             Some(qc)
@@ -1717,4 +1717,28 @@ fn begin_response(w: &mut encoder::Writer, out: &mut [u8], instance: &[u8; 32]) 
     encoder::write_field(&mut w, &mut out, &instance);
     encoder::finish_field(&mut w, &mut out, id);
     arm
+}
+
+pub fn witness(data: &[u8], span: Span) -> Option<Span> {
+    if span.start > span.end || span.end > data.len() {
+        return None;
+    }
+    let mut r = reader(span);
+    let mut i: usize = 0;
+    while i < 11
+        decreases 11 - i
+    {
+        let original = field(&data, &mut r);
+        i += 1;
+    }
+    let body = field(&data, &mut r);
+    if !complete(&r) {
+        return None;
+    }
+    let mut c = reader(body);
+    let n = count(&data, &mut c);
+    if !c.ok || n > 2048 || n != (c.end - c.at) as u64 {
+        return None;
+    }
+    Some(Span { start: c.at, end: c.end })
 }

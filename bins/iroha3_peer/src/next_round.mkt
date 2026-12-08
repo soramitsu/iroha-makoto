@@ -44,6 +44,7 @@ pub fn open(
     };
     let opened = round_proposal::present(
         &authority,
+        Some(initial.admitted),
         committed,
         parent_iroha,
         network,
@@ -261,6 +262,7 @@ fn walk_to(
             }
             let checked_round = round_proposal::present(
                 &step.next,
+                Some(step.authority.admitted),
                 step.tip,
                 step.identity.hash,
                 history.genesis.network,
@@ -354,7 +356,15 @@ pub fn begin_history(
             return None;
         }
     };
-    Some(History { genesis: root, parent: root, current: initial, last: [0u64; 31], delayed: 0 })
+    Some(History {
+        world_root: genesis,
+        prior_roster: initial.admitted,
+        genesis: root,
+        parent: root,
+        current: initial,
+        last: [0u64; 31],
+        delayed: 0,
+    })
 }
 
 pub fn history_authority(history: &History) -> ordinary_topology::Initial {
@@ -427,6 +437,7 @@ pub fn advance(
             &archived_proposal,
             length,
             &current,
+            if height == 2 { None } else { Some(history.prior_roster) },
             parent.tip.hash,
             parent.tip.result_hash,
             cut.core.origin_view,
@@ -441,6 +452,15 @@ pub fn advance(
             || !same(&wire, cut.table, &archived_proposal, original.table) {
             return None;
         }
+    }
+    if !certified_outputs::world_extends(
+        &wire,
+        cut.preimage,
+        height,
+        cut.tip.result_hash,
+        history.world_root,
+    ) {
+        return None;
     }
     let post = match certified_outputs::world_root(&wire, wire_len, height, &cut.tip.result_hash) {
         Some(v) => v,
@@ -497,7 +517,8 @@ pub fn advance(
             return None;
         }
     };
-    let next = match ordinary_topology::after_retained(
+    let next = match ordinary_topology::after_epoch(
+        parent.iroha_block_hash,
         &current,
         demoted,
         cut.tip.hash,
@@ -519,6 +540,16 @@ pub fn advance(
             return None;
         }
     };
+    if next.context.epoch != current.context.epoch {
+        let a = payload::Span { start: 0, end: current.key_bytes };
+        let b = payload::Span { start: 0, end: next.key_bytes };
+        if !same(&current.keys, a, &next.keys, b)
+            && (last != [0u64; 31] || history.delayed != 0 || archive.roles.skipped != 0) {
+            return None;
+        }
+    }
+    history.world_root = post;
+    history.prior_roster = current.admitted;
     history.parent.tip = cut.tip;
     history.parent.iroha_block_hash = cut.original.hash;
     history.current = next;

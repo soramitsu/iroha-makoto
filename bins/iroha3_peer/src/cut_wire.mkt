@@ -613,8 +613,21 @@ pub fn historical(
             return None;
         }
     };
+    let witness = match sync_wire::witness(&wire, cut.core_original) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     if cut.original.view != cut.core.origin_view
-        || cut.core.control_size != 0
+        || !certified_outputs::control_matches(
+            &wire,
+            cut.preimage,
+            cut.tip.height,
+            cut.tip.result_hash,
+            &wire,
+            witness,
+        )
         || cut.core.payload_len as usize > authority.max_block_bytes {
         return None;
     }
