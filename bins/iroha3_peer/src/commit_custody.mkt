@@ -290,6 +290,50 @@ fn sign(
     if qc_wire::verify_vote_admitted(&vote, &roster) { Some(vote) } else { None }
 }
 
+// An H2 signer present in the committed quorum must still have the signed
+// Prepare and its durable lock. Its elected author must also have retained
+// the original proposal. The canonical record is validated under the H2 roster.
+fn can_advance(
+    bytes: &[u8],
+    n: usize,
+    roster: &qc_wire::AdmittedRoster,
+    seat: u32,
+    parent: &Certificate,
+    parent_leader: u32,
+) -> bool {
+    let previous = parent.subject.context;
+    let participating = sumeragi::signer_bit(&parent.bitmap, seat);
+    let authored = parent_leader == seat;
+    if !participating
+        && !authored
+        && qc_wire::installed_genesis(&bytes, n, previous, &roster, seat) {
+        return true;
+    }
+    let old_proposal = qc_wire::record_proposal_signature(&bytes, n);
+    if (old_proposal != None) != authored {
+        return false;
+    }
+    let old_lock = qc_wire::record_lock(&bytes, n);
+    if participating && old_lock == None {
+        return false;
+    }
+    let record = qc_wire::read_round_record(
+        &bytes,
+        n,
+        previous,
+        &roster,
+        seat,
+        &parent.block_hash,
+        &parent.execution_result,
+        old_proposal,
+        old_lock,
+    );
+    match record {
+        Some(v) => !participating || v.state == Preparation::Signed,
+        None => false,
+    }
+}
+
 fn locked(
     owner: &instruction_world::VerifiedExecution,
     roster: &qc_wire::AdmittedRoster,
@@ -305,7 +349,11 @@ fn locked(
 {
     let ctx = instruction_world::verified_context(&owner);
     let stage_zero = first_prepare || proposed_lock != None;
-    if ctx.height != 2 || (stage_zero && !instruction_world::initial_prepare_seat(&owner, seat)) {
+    let local_parent = instruction_world::verified_parent_commit(&owner);
+    if (ctx.height != 2 && ctx.height != 3)
+        || (ctx.height == 3 && !stage_zero)
+        || (local_parent != None) != (ctx.height == 3)
+        || (stage_zero && !instruction_world::initial_prepare_seat(&owner, seat)) {
         return None;
     }
     let key = match qc_wire::roster_key(&roster, seat) {
@@ -359,12 +407,37 @@ fn locked(
     };
     let mut state = PrepareRecord { state: Preparation::Reserved, signature: [0u8; 96] };
     let proposal = instruction_world::local_proposal(&owner, seat);
+    let mut target_parent = local_parent;
     if stage_zero {
-        let retained_lock = qc_wire::record_lock(&bytes, n);
+        let stored_parent = qc_wire::record_parent(&bytes, n);
+        if ctx.height == 3 {
+            match stored_parent {
+                Some(stored) => {
+                    let local = match local_parent {
+                        Some(v) => v,
+                        None => {
+                            return None;
+                        }
+                    };
+                    if stored.subject.context != local.subject.context
+                        || stored.block_hash != local.block_hash
+                        || stored.execution_result != local.execution_result {
+                        return None;
+                    }
+                    target_parent = Some(stored);
+                }
+                None => {}
+            };
+        }
+        let retained_lock = if ctx.height == 3 && stored_parent == None {
+            None
+        } else {
+            qc_wire::record_lock(&bytes, n)
+        };
         if first_prepare && retained_lock != None {
             return None;
         }
-        let record = match qc_wire::read_round_record(
+        let record = match qc_wire::read_anchored_record(
             &bytes,
             n,
             ctx,
@@ -374,14 +447,26 @@ fn locked(
             &execution,
             proposal,
             retained_lock,
+            target_parent,
         ) {
             Some(v) => v,
             None => {
-                // Only the exact untouched installation may cross the committed genesis cut.
-                // A key that authored the observed proposal must already retain its H2 record.
-                if !first_prepare
-                    || proposal != None
-                    || !qc_wire::installed_genesis(&bytes, n, ctx, &roster, seat) {
+                if !first_prepare || proposal != None {
+                    return None;
+                }
+                let can_start = match local_parent {
+                    None => qc_wire::installed_genesis(&bytes, n, ctx, &roster, seat),
+                    Some(parent) => {
+                        let leader = match instruction_world::verified_parent_leader(&owner) {
+                            Some(v) => v,
+                            None => {
+                                return None;
+                            }
+                        };
+                        can_advance(&bytes, n, &roster, seat, &parent, leader)
+                    }
+                };
+                if !can_start {
                     return None;
                 }
                 PrepareRecord { state: Preparation::Fresh, signature: [0u8; 96] }
@@ -401,7 +486,7 @@ fn locked(
                 return None;
             }
             if retained_lock == None {
-                let encoded = qc_wire::round_record(
+                let encoded = qc_wire::anchored_record(
                     ctx,
                     &key,
                     &block,
@@ -409,6 +494,7 @@ fn locked(
                     &record,
                     proposal,
                     Some(incoming),
+                    target_parent,
                     &mut bytes,
                 );
                 let size = match encoded {
@@ -432,7 +518,7 @@ fn locked(
             });
         }
         if first_prepare && record.state == Preparation::Fresh {
-            let encoded = qc_wire::round_record(
+            let encoded = qc_wire::anchored_record(
                 ctx,
                 &key,
                 &block,
@@ -440,6 +526,7 @@ fn locked(
                 &state,
                 proposal,
                 None,
+                target_parent,
                 &mut bytes,
             );
             let size = match encoded {
@@ -521,7 +608,7 @@ fn locked(
     if first_prepare {
         state.state = Preparation::Signed;
         state.signature = signed.signature;
-        let encoded = qc_wire::round_record(
+        let encoded = qc_wire::anchored_record(
             ctx,
             &key,
             &block,
@@ -529,6 +616,7 @@ fn locked(
             &state,
             proposal,
             None,
+            target_parent,
             &mut bytes,
         );
         let size = match encoded {

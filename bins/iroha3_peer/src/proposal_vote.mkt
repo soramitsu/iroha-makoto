@@ -1,20 +1,26 @@
-pub fn run(prepare: bool) -> u8 {
+pub fn run(prepare: bool, next: bool) -> u8 {
+    let first: usize = if next { 7 } else { 5 };
+    let destination = first + 3;
     let mut output_path = [0u8; 1024];
-    let output = os_arg(8, &mut output_path);
+    let output = os_arg(destination, &mut output_path);
     let mut extra = [0u8; 1];
-    let end: usize = if prepare { 9 } else { 10 };
+    let end: usize = if prepare { destination + 1 } else { destination + 2 };
     let surplus = os_arg(end, &mut extra);
     if output <= 0 || surplus != -2 {
         return 64;
     }
-    let key = match round_signer::local() {
+    let key = match round_signer::local_at(first) {
         Some(v) => v,
         None => {
             return 64;
         }
     };
     let mut checked: Option<instruction_world::VerifiedRound> = None;
-    let status = instruction_world::verify_round(&mut checked);
+    let status = if next {
+        instruction_world::verify_next_round(&mut checked)
+    } else {
+        instruction_world::verify_round(&mut checked)
+    };
     if status != 0 {
         return status;
     }
@@ -35,7 +41,7 @@ pub fn run(prepare: bool) -> u8 {
         )
     } else {
         let mut bytes = [0u8; 512];
-        let source = evidence_io::file_arg(9, 0, &mut bytes);
+        let source = evidence_io::file_arg(destination + 1, 0, &mut bytes);
         let n = match source {
             Some(v) => v,
             None => {
@@ -66,10 +72,10 @@ pub fn run(prepare: bool) -> u8 {
     };
     let saved = if prepare {
         let name = b"prepare.nrt";
-        round_signer::publish(&signed, &name, 8)
+        round_signer::publish(&signed, &name, destination)
     } else {
         let name = b"commit.nrt";
-        round_signer::publish(&signed, &name, 8)
+        round_signer::publish(&signed, &name, destination)
     };
     if saved { 0 } else { 12 }
 }

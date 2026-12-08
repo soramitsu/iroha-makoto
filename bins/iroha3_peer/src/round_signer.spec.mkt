@@ -18,3 +18,7 @@ pub fn publish(vote: &qc_wire::SignedVote, name: &[u8], directory_arg: usize) ->
 /// durable matching lock. Publish the complete stock Commit vote frame.
 pub fn resume() -> u8
     uses io;
+
+/// Read an installed one-key store, independently pinned id and local seat from consecutive arguments.
+pub fn local_at(index: usize) -> Option<Local>
+    uses io;

@@ -118,6 +118,19 @@ pub(super) fn generate(
         } else {
             fs::read(original.join("initial.record")).unwrap()
         };
+        if original.join("locked.record").is_file() {
+            // An earlier valid on-disk image predates the local H2/H3 Commit.
+            // Rust R3 classifies it against the tip by height. The Makoto custody
+            // policy also cross-checks a signing key's known quorum participation.
+            let old = fs::read(original.join("signed.record")).unwrap();
+            let decoded = SafetyRecord::decode(&crypto, &old).unwrap();
+            assert!(decoded.lock.is_none() && decoded.prepare_signature.is_some());
+            assert_eq!(
+                iroha_sumeragi::safety::RestartPlan::classify(Some(decoded), parent_qc.height),
+                iroha_sumeragi::safety::RestartPlan::Past
+            );
+            fs::write(base.join("r3-past.record"), old).unwrap();
+        }
         fs::write(base.join("prior.record"), &prior).unwrap();
         let starting = if seat == leader {
             // This elected author already sent the original proposal. Restore its

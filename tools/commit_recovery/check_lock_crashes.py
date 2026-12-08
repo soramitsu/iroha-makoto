@@ -14,16 +14,16 @@ from check_initial_round import bootstrap
 from crash_cuts import POINTS, instrument, kill_at
 
 
-def build(kamotsu, work, prepare=False):
+def build(kamotsu, work, prepare=False, next_round=False):
     package = work / "bins/iroha3_peer"
     shutil.copytree(ROOT / "bins/iroha3_peer", package, ignore=shutil.ignore_patterns("target"))
     (work / "libraries").symlink_to(ROOT / "libraries", target_is_directory=True)
-    instrument(package / "src/commit_custody.mkt", point_arg=9 if prepare else 10)
+    instrument(package / "src/commit_custody.mkt", point_arg=(9 if prepare else 10) + (2 if next_round else 0))
     command = package / "src/proposal_vote.mkt"
     source = command.read_text()
-    before = "let end: usize = if prepare { 9 } else { 10 };"
+    before = "let end: usize = if prepare { destination + 1 } else { destination + 2 };"
     assert source.count(before) == 1
-    command.write_text(source.replace(before, "let end: usize = if prepare { 11 } else { 12 };"))
+    command.write_text(source.replace(before, "let end: usize = if prepare { destination + 3 } else { destination + 4 };"))
     subprocess.run([kamotsu, "--package", package, "build"], check=True)
     return package / "target/debug/iroha3_peer"
 

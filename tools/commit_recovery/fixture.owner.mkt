@@ -57,3 +57,7 @@ pub fn permits_first_prepare(owner: &VerifiedExecution, seat: u32) -> bool {
 }
 
 pub fn local_proposal(owner: &VerifiedExecution, seat: u32) -> Option<[u8;96]> { None }
+
+pub fn verified_parent_commit(owner: &VerifiedExecution) -> Option<qc_wire::Certificate> { None }
+
+pub fn verified_parent_leader(owner: &VerifiedExecution) -> Option<u32> { None }
