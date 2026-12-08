@@ -1,0 +1,20 @@
+/// Recover a Global H2/view-zero Commit from a previously installed, exclusively
+/// operated one-key custody directory. The caller pins its active store id from
+/// the independent installation log and supplies the current authenticated roster.
+/// The worker owns the complete matched execution and original proposal body.
+///
+/// The files are the stock store_id frame and <instance>/<H(key)>.record
+/// (current stock SafetyRecordEnvelope plus checksum), proposal.body (the original available
+/// body) and validator.key (private, 32-byte little-endian BLS scalar).
+/// Each is a local installation input. Production callers must own the record
+/// store and ensure every writer participates in the same signer.lock.
+/// A successful call emits one reproducible verified Commit vote.
+pub fn resume(
+    owner: &instruction_world::VerifiedExecution,
+    roster: &qc_wire::AdmittedRoster,
+    seat: u32,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+) -> Option<qc_wire::SignedVote>
+    uses io;

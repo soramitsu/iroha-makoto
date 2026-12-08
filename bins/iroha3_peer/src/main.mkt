@@ -22,6 +22,7 @@ mod transfer_effects;
 mod transfer_transcripts;
 mod ledger_writes;
 mod instruction_world;
+mod commit_custody;
 mod execution_state;
 mod membership_bank;
 use instruction_world::Phase;

@@ -1,0 +1,42 @@
+// Only the conformance executable compiles this issuer. Its inputs name public
+// fixtures with constant identities, including the simulated worker mismatches.
+pub fn fixture(mode: u8) -> VerifiedExecution {
+    let original = b"public original ordinary-worker body for the recovery contract";
+    let mut owner = VerifiedExecution {
+        context: sumeragi::Context {
+            instance: [1u8; 32],
+            epoch: 5,
+            epoch_context: [2u8; 32],
+            height: 2,
+        },
+        block: [3u8; 32],
+        result_digest: [4u8; 32],
+        body: sha2::digest(&original),
+    };
+    if mode == 98 {
+        owner.block[1] ^= 1;
+    }
+    if mode == 114 {
+        owner.result_digest[1] ^= 1;
+    }
+    if mode == 111 {
+        owner.body[1] ^= 1;
+    }
+    if mode == 104 {
+        owner.context.height += 1;
+    }
+    owner
+}
+
+pub fn verified_context(owner: &VerifiedExecution) -> sumeragi::Context {
+    owner.context
+}
+pub fn verified_block(owner: &VerifiedExecution) -> [u8; 32] {
+    owner.block
+}
+pub fn verified_result(owner: &VerifiedExecution) -> [u8; 32] {
+    owner.result_digest
+}
+pub fn verified_body(owner: &VerifiedExecution) -> [u8; 32] {
+    owner.body
+}
