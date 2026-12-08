@@ -71,6 +71,10 @@ fn committed(opened: &round_proposal::Opening, index: usize) -> Option<[u8; 32]>
             return None;
         }
     };
+    certified_result(&opened, &qc)
+}
+
+pub fn certified_result(opened: &Opening, qc: &qc_wire::Certificate) -> Option<[u8; 32]> {
     let ctx = opened.core.context;
     if qc.subject.view != opened.core.origin_view
         || !qc_wire::verify_commit_admitted(

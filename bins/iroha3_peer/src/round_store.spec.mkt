@@ -19,3 +19,28 @@ pub fn publish(
     message_len: usize,
 ) -> bool
     uses io;
+
+/// Exclusive writer of one archive and its journal. Keep the writer until every scoped publication completes.
+#[derive(Copy)]
+pub struct Writer {
+    pub argument: usize,
+    pub directory: i64,
+    lock: i64,
+}
+pub fn open_writer(dir_arg: usize) -> Option<Writer>
+    uses io;
+pub fn close_writer(writer: &Writer) -> bool
+    uses io;
+/// Install the immutable state, any required signed proposal and finally the Kura wire under the held archive lock.
+pub fn publish_locked(
+    writer: &Writer,
+    height: u64,
+    execution: [u8; 32],
+    state: &[u8],
+    state_len: usize,
+    wire: &[u8],
+    wire_len: usize,
+    message: &[u8],
+    message_len: usize,
+) -> bool
+    uses io;

@@ -323,6 +323,12 @@ struct Previous {
     leader: u32,
 }
 
+#[derive(Copy)]
+struct SessionCommit {
+    certificate: qc_wire::Certificate,
+    writer: round_store::Writer,
+}
+
 enum Purpose {
     Assemble,
     Author,
@@ -345,6 +351,7 @@ fn execute(
     membership_pin: [u8; 32],
     round: Option<checkpoint::Root>,
     purpose: Purpose,
+    session_commit: Option<SessionCommit>,
     owner: &mut Option<VerifiedRound>,
     draft_output: &mut Option<VerifiedCandidate>,
     original_body: &mut [u8],
@@ -721,13 +728,22 @@ fn execute(
                 Purpose::Finalize => Evidence::Certified,
                 _ => Evidence::Fresh,
             };
-            let clock = execution_clock::admit(
-                &opened,
-                identity.creation_time_ms,
-                fresh_successor,
-                evidence,
-                &mut expected_result,
-            );
+            let clock = match session_commit {
+                Some(c) => {
+                    expected_result = execution_clock::certified_result(&opened, &c.certificate);
+                    if expected_result == None { 19u8 } else { 0u8 }
+                }
+                None => {
+                    let status = execution_clock::admit(
+                        &opened,
+                        identity.creation_time_ms,
+                        fresh_successor,
+                        evidence,
+                        &mut expected_result,
+                    );
+                    status
+                }
+            };
             if clock != 0 {
                 return clock;
             }
@@ -1288,7 +1304,17 @@ fn execute(
                 };
                 let mut cert = [0u8; 512];
                 let qc_arg = if fresh_successor { 7usize } else { 5usize };
-                let loaded = evidence_io::file_arg(qc_arg, 0, &mut cert);
+                let loaded = match session_commit {
+                    Some(c) => {
+                        let mut framed = [0u8; 512];
+                        let encoded = qc_wire::encode_frame(&c.certificate, &mut framed);
+                        match encoded {
+                            Some(n) => sync_wire::control(&framed, n, &mut cert),
+                            None => None,
+                        }
+                    },
+                    None => evidence_io::file_arg(qc_arg, 0, &mut cert),
+                };
                 let qc_size = match loaded {
                     Some(v) => v,
                     None => {
@@ -1314,18 +1340,36 @@ fn execute(
                         return 19;
                     }
                 };
-                let saved = round_store::publish(
-                    qc_arg + 1,
-                    height,
-                    result_hash,
-                    &bank,
-                    state_size,
-                    &successor,
-                    certified_size,
-                    &message,
-                    if opened.core.origin_view == 0 { 0usize } else { opened.message_len },
-                );
-                saved
+                match session_commit {
+                    Some(c) => {
+                        let saved = round_store::publish_locked(
+                            &c.writer,
+                            height,
+                            result_hash,
+                            &bank,
+                            state_size,
+                            &successor,
+                            certified_size,
+                            &message,
+                            if opened.core.origin_view == 0 { 0usize } else { opened.message_len },
+                        );
+                        saved
+                    },
+                    None => {
+                        let saved = round_store::publish(
+                            qc_arg + 1,
+                            height,
+                            result_hash,
+                            &bank,
+                            state_size,
+                            &successor,
+                            certified_size,
+                            &message,
+                            if opened.core.origin_view == 0 { 0usize } else { opened.message_len },
+                        );
+                        saved
+                    },
+                }
             } else {
                 let name = b"ordinary-state.nrt";
                 let saved = evidence_io::publish_named(7, &name, &bank, state_size);
@@ -1464,6 +1508,9 @@ fn execute(
         owner = Some(VerifiedRound { execution: execution, roster: authorized.authority.admitted });
         return 0;
     }
+    if session_commit != None {
+        return 0;
+    }
     let mut i: usize = 0;
     while i < executed.transactions
         decreases executed.transactions - i
@@ -1594,6 +1641,7 @@ pub fn run(height: u64, phase: Phase) -> u8 {
         pin,
         None,
         Purpose::Report,
+        None,
         &mut owner,
         &mut no_draft,
         &mut empty,
@@ -1671,7 +1719,7 @@ pub fn verify_author(
     draft = None;
     let mut no_vote: Option<VerifiedRound> = None;
     let purpose = if assemble { Purpose::Assemble } else { Purpose::Author };
-    open_worker(purpose, false, &mut no_vote, &mut draft, &mut original_body)
+    open_worker(purpose, None, false, &mut no_vote, &mut draft, &mut original_body)
 }
 
 fn open_round(purpose: Purpose, following: bool, owner: &mut Option<VerifiedRound>) -> u8
@@ -1679,11 +1727,31 @@ fn open_round(purpose: Purpose, following: bool, owner: &mut Option<VerifiedRoun
 {
     let mut no_draft: Option<VerifiedCandidate> = None;
     let mut empty = [0u8; 1];
-    open_worker(purpose, following, &mut owner, &mut no_draft, &mut empty)
+    open_worker(purpose, None, following, &mut owner, &mut no_draft, &mut empty)
+}
+
+pub fn publish_session(
+    following: bool,
+    cert: &qc_wire::Certificate,
+    writer: &round_store::Writer,
+) -> u8 {
+    let custody = SessionCommit { certificate: cert, writer: writer };
+    let mut no_round: Option<VerifiedRound> = None;
+    let mut no_draft: Option<VerifiedCandidate> = None;
+    let mut empty = [0u8; 1];
+    open_worker(
+        Purpose::Finalize,
+        Some(custody),
+        following,
+        &mut no_round,
+        &mut no_draft,
+        &mut empty,
+    )
 }
 
 fn open_worker(
     purpose: Purpose,
+    session_commit: Option<SessionCommit>,
     following: bool,
     owner: &mut Option<VerifiedRound>,
     draft: &mut Option<VerifiedCandidate>,
@@ -1725,6 +1793,7 @@ fn open_worker(
         [0u8; 32],
         Some(anchor),
         purpose,
+        session_commit,
         &mut owner,
         &mut draft,
         &mut original_body,
@@ -1742,6 +1811,7 @@ fn dispatch(
     pin: [u8; 32],
     round: Option<checkpoint::Root>,
     purpose: Purpose,
+    session_commit: Option<SessionCommit>,
     owner: &mut Option<VerifiedRound>,
     draft: &mut Option<VerifiedCandidate>,
     original_body: &mut [u8],
@@ -1759,6 +1829,7 @@ fn dispatch(
         pin,
         round,
         purpose,
+        session_commit,
         &mut owner,
         &mut draft,
         &mut original_body,
