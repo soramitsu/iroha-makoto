@@ -199,6 +199,24 @@ pub(super) fn generate(
             configs,
             recent_headers: history.to_vec(),
         };
+        if seat == leader {
+            let mut before_authoring = init.clone();
+            before_authoring.records[0].1 = iroha_sumeragi::safety::RecordState::Present(
+                fs::read(base.join("prior.record")).unwrap(),
+            );
+            leader::generate(
+                &before_authoring,
+                &proposal,
+                &payload,
+                &make_crypto,
+                &signer.signer,
+                output,
+            );
+            assert_eq!(
+                fs::read(output.join("author/signed.record")).unwrap(),
+                fs::read(base.join("initial.record")).unwrap()
+            );
+        }
         let (mut core, mut actions) = Core::new(
             LocalParams::default(),
             init,

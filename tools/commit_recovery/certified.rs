@@ -78,6 +78,8 @@ struct Replica {
     active: bool,
 }
 
+mod leader;
+
 #[path = "successor.rs"]
 mod successor;
 
@@ -278,11 +280,6 @@ fn main() {
             let keyfile = dir.join("validator.key");
             fs::write(&keyfile, pair.private_key().to_bytes().1).unwrap();
             fs::set_permissions(keyfile, fs::Permissions::from_mode(0o600)).unwrap();
-            if from_genesis && seat == leader {
-                // The signed inbound message already came from this key. A virgin H1
-                // leader file cannot stand in for the original authoring process.
-                continue;
-            }
             let init = Init {
                 instance,
                 records: vec![(key.clone(), store.load(&instance, key).unwrap(), false)],
@@ -302,6 +299,10 @@ fn main() {
                 ],
                 recent_headers: vec![],
             };
+            if from_genesis && seat == leader {
+                leader::generate(&init, &p, &payload, &make_crypto, &signer.signer, &out);
+                continue;
+            }
             let (mut core, mut actions) = Core::new(
                 LocalParams::default(),
                 init,
