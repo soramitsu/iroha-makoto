@@ -519,6 +519,9 @@ fn apply_asset(
             ledger.mint_targets[from] = true;
         }
         if outcome == 1 {
+            if leg.kind == Kind::Mint && balance(&staged, from) == None {
+                created = true;
+            }
             let changed = change_supply(&ledger, leg, from, &mut staged, &mut total);
             outcome = match changed {
                 Some(v) => v,
@@ -809,6 +812,8 @@ fn record_execution(
     ledger: &Ledger,
     before: &Holdings,
     staged: &Holdings,
+    initial_total: Quantity,
+    ending_total: Quantity,
     code: u8,
     kind: u8,
     fee: Quantity,
@@ -829,8 +834,15 @@ fn record_execution(
         }
     };
     let mut committed = facts;
-    let mut transfer: Option<asset_amount_isi::Instruction> = None;
-    if code == 1 && kind == 1 {
+    let mut business: Option<asset_amount_isi::Instruction> = None;
+    let mut supply = fastpq_source::SupplyFacts {
+        balance_before: quantity::zero(),
+        balance_after: quantity::zero(),
+        supply_before: initial_total,
+        supply_after: ending_total,
+    };
+    let mut transcript = false;
+    if code == 1 && (kind == 1 || kind == 2 || kind == 3) {
         if input.count != 1 {
             return false;
         }
@@ -842,43 +854,45 @@ fn record_execution(
                 return false;
             }
         };
-        if leg.kind != Kind::Transfer || leg.asset.holder != batch.authority {
-            return false;
-        }
         let from = match account(&ledger, leg.asset.holder) {
             Some(v) => v,
             None => {
                 return false;
             }
         };
-        let to = match account(&ledger, leg.recipient) {
-            Some(v) => v,
-            None => {
+        if leg.kind == Kind::Transfer {
+            let to = match account(&ledger, leg.recipient) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            committed.source_before = amount_at(&before, from);
+            committed.source_after = amount_at(&staged, from);
+            committed.destination_before = amount_at(&before, to);
+            committed.destination_after = amount_at(&staged, to);
+            transcript = transfer_transcripts::record(
+                &mut slots,
+                index,
+                hash,
+                leg,
+                committed.source_before,
+                committed.source_after,
+                committed.destination_before,
+                committed.destination_after,
+            );
+            if !transcript {
                 return false;
             }
-        };
-        committed.source_before = amount_at(&before, from);
-        committed.source_after = amount_at(&staged, from);
-        committed.destination_before = amount_at(&before, to);
-        committed.destination_after = amount_at(&staged, to);
-        let ok = transfer_transcripts::record(
-            &mut slots,
-            index,
-            hash,
-            leg,
-            committed.source_before,
-            committed.source_after,
-            committed.destination_before,
-            committed.destination_after,
-        );
-        if !ok {
-            return false;
+        } else {
+            supply.balance_before = amount_at(&before, from);
+            supply.balance_after = amount_at(&staged, from);
         }
-        transfer = Some(leg);
-    } else {
-        if code == 1 && kind != 5 && kind != 6 && kind != 7 {
-            return false;
-        }
+        business = Some(leg);
+    } else if code == 1 && kind != 5 && kind != 6 && kind != 7 {
+        return false;
+    }
+    if !transcript {
         let absent = transfer_transcripts::omit(&mut slots, index);
         if !absent {
             return false;
@@ -888,7 +902,8 @@ fn record_execution(
         &mut capture,
         hash,
         input.authority,
-        transfer,
+        business,
+        supply,
         ledger.fees.asset,
         fee,
         committed,
@@ -1093,6 +1108,8 @@ fn apply_block(
                     &ledger,
                     &before,
                     &staged,
+                    initial_total,
+                    total,
                     code,
                     execution.kind,
                     fee,

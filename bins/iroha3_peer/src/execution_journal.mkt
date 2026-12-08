@@ -45,7 +45,8 @@ pub fn record(
     capture: &mut Capture,
     input: [u8; 32],
     payer: [u8; 32],
-    transfer: Option<asset_amount_isi::Instruction>,
+    business: Option<asset_amount_isi::Instruction>,
+    supply: fastpq_source::SupplyFacts,
     fee_asset: [u8; 16],
     fee: quantity::Quantity,
     facts: fastpq_source::Facts,
@@ -57,20 +58,33 @@ pub fn record(
         input: input,
     };
     let mut journal = fastpq_source::begin(entry);
-    match transfer {
+    match business {
         Some(leg) => {
-            if leg.kind != Kind::Transfer || leg.asset.holder != payer {
-                return false;
-            }
-            let applied = fastpq_source::transfer(
-                &mut journal,
-                leg.asset.definition,
-                capture.asset_inc,
-                payer,
-                leg.recipient,
-                leg.amount,
-                facts,
-            );
+            let applied = if leg.kind == Kind::Transfer {
+                if leg.asset.holder != payer {
+                    return false;
+                }
+                fastpq_source::transfer(
+                    &mut journal,
+                    leg.asset.definition,
+                    capture.asset_inc,
+                    payer,
+                    leg.recipient,
+                    leg.amount,
+                    facts,
+                )
+            } else {
+                fastpq_source::supply(
+                    &mut journal,
+                    leg.asset.definition,
+                    capture.asset_inc,
+                    payer,
+                    leg.asset.holder,
+                    leg.amount,
+                    supply,
+                    leg.kind == Kind::Mint,
+                )
+            };
             if !applied {
                 return false;
             }
