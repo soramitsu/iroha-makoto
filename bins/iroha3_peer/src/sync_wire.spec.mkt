@@ -63,6 +63,7 @@ pub fn domain_hash(domain: &[u8], data: &[u8], span: Span) -> Option<[u8; 32]>;
 /// expected leader. Its original availability table still needs full verification.
 #[derive(Copy)]
 pub struct OpeningProposal {
+    pub timeout: Span,
     pub original: Span,
     pub core: Header,
     pub signature: [u8; 96],
@@ -128,3 +129,23 @@ pub fn skips_match(
     roles: &round_parent::Roles,
     roster: &qc_wire::AdmittedRoster,
 ) -> bool;
+
+/// Read the untrusted offered view to select the independently derived leader.
+/// The signed original, timeout and parent certificate must still authenticate.
+pub fn proposal_view(data: &[u8], used: usize) -> Option<u64>;
+#[derive(Copy)]
+pub struct Origin {
+    pub proposal: OpeningProposal,
+    pub leader: u32,
+    pub set_a: u32,
+}
+/// Authenticate the elected fresh original at its claimed view: view zero has no
+/// timeout, higher views require an exact previous-view TC without a carried lock.
+pub fn fresh_origin(
+    data: &[u8],
+    used: usize,
+    authority: &ordinary_topology::Initial,
+    parent: [u8; 32],
+    previous: [u8; 32],
+    origin: u64,
+) -> Option<Origin>;

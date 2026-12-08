@@ -46,7 +46,7 @@ pub fn form(following: bool) -> u8 {
     let subject = sumeragi::Qc {
         kind: kind,
         context: instruction_world::verified_context(&round.execution),
-        view: 0,
+        view: instruction_world::verified_view(&round.execution),
     };
     let block = instruction_world::verified_block(&round.execution);
     let execution = instruction_world::verified_result(&round.execution);

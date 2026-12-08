@@ -4,6 +4,7 @@ pub fn read_state(dir_arg: usize, execution: [u8; 32], out: &mut [u8]) -> Option
     uses io;
 
 /// Persist the local execution State under its consensus result, then atomically
+/// retain the authenticated original under <height>.proposal.nrt for nonzero views, then
 /// publish the complete stock block as <height>.wire. The wire is the commit
 /// marker. A retry of the same pair succeeds after checking every retained byte.
 pub fn publish(
@@ -14,5 +15,7 @@ pub fn publish(
     state_len: usize,
     wire: &[u8],
     wire_len: usize,
+    message: &[u8],
+    message_len: usize,
 ) -> bool
     uses io;

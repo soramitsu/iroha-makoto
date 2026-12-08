@@ -675,7 +675,7 @@ fn dispatch(
 ) -> Option<SignedVote>
     uses io
 {
-    if used == 0 || used > directory.len() {
+    if instruction_world::verified_view(&owner) != 0 || used == 0 || used > directory.len() {
         return None;
     }
     let handle = os_open(&directory, used, 2);

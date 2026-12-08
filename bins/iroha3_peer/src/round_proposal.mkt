@@ -35,29 +35,59 @@ pub fn open(
             return None;
         }
     };
-    let key = match qc_wire::roster_key(&authority.admitted, authority.leader as u32) {
+    let checked = present(
+        &authority,
+        anchor.tip,
+        anchor.iroha_block_hash,
+        anchor.network,
+        &message,
+        message_len,
+        &block,
+        used,
+        &mut stripe,
+    );
+    checked
+}
+
+pub fn present(
+    base: &ordinary_topology::Initial,
+    tip: checkpoint::Tip,
+    parent_iroha: [u8; 32],
+    network: [u8; 32],
+    message: &[u8],
+    message_len: usize,
+    block: &[u8],
+    used: usize,
+    stripe: &mut [u8],
+) -> Option<Opening> {
+    let view = match sync_wire::proposal_view(&message, message_len) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    let original = match sync_wire::opening_proposal(
+    let original = match sync_wire::fresh_origin(
         &message,
         message_len,
-        authority.context,
-        anchor.tip.hash,
-        anchor.tip.result_hash,
-        authority.seats,
-        authority.leader as u32,
-        key,
-        authority.max_block_bytes as u32,
+        &base,
+        tip.hash,
+        tip.result_hash,
+        view,
     ) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    let checked = cut_wire::available_proposal(
+    let elected = original;
+    let original = elected.proposal;
+    let mut authority = base;
+    authority.leader = elected.leader as usize;
+    authority.set_a = elected.set_a;
+    if base.stage == 0 {
+        authority.eligible_mask = elected.set_a;
+    }
+    let available = cut_wire::available_proposal(
         &block,
         used,
         &original.core,
@@ -68,10 +98,23 @@ pub fn open(
         original.table,
         &mut stripe,
     );
-    if !checked {
+    if !available {
+        return None;
+    }
+    let identity = match round_block::header(&block, used, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if identity.height != authority.context.height
+        || identity.parent != parent_iroha
+        || identity.view != view {
         return None;
     }
     Some(Opening {
+        message_len: message_len,
+        timeout: original.timeout,
         original: original.original,
         table: original.table,
         core: original.core,

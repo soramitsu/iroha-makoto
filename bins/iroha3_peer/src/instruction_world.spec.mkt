@@ -26,6 +26,9 @@ pub fn run_round() -> u8
 #[derive(Copy)]
 pub struct VerifiedExecution {
     context: sumeragi::Context,
+    view: u64,
+    timeout: [u8; 1024],
+    timeout_len: usize,
     block: [u8; 32],
     result_digest: [u8; 32],
     body: [u8; 32],
@@ -53,6 +56,8 @@ pub struct VerifiedRound {
 pub fn verify_round(owner: &mut Option<VerifiedRound>) -> u8
     uses io;
 
+/// Fresh proposal view certified by its original signature and required timeout.
+pub fn verified_view(owner: &VerifiedExecution) -> u64;
 pub fn verified_context(owner: &VerifiedExecution) -> sumeragi::Context;
 pub fn verified_block(owner: &VerifiedExecution) -> [u8; 32];
 pub fn verified_result(owner: &VerifiedExecution) -> [u8; 32];
@@ -62,7 +67,16 @@ pub fn verified_body(owner: &VerifiedExecution) -> [u8; 32];
 pub fn verified_parent_block(owner: &VerifiedExecution) -> [u8; 32];
 pub fn verified_parent_result(owner: &VerifiedExecution) -> [u8; 32];
 
-/// Eligibility in the authenticated initial voting stage.
+/// Retrieve authorship and voter eligibility at the exact entered view.
+/// Copy the canonical Compact TimeoutCert frame authenticated with this fresh original.
+/// Return None for view zero or an undersized destination.
+pub fn copy_fresh_timeout(owner: &VerifiedExecution, out: &mut [u8]) -> Option<usize>;
+pub fn permits_prepare_view(owner: &VerifiedExecution, view: u64, seat: u32) -> bool
+    uses io;
+pub fn proposal_at(owner: &VerifiedExecution, view: u64, seat: u32) -> Option<[u8; 96]>;
+pub fn verified_prepare_seat(owner: &VerifiedExecution, view: u64, seat: u32) -> bool;
+
+/// Eligibility and local authorship specifically in the opening view-zero custody path.
 pub fn local_proposal(owner: &VerifiedExecution, seat: u32) -> Option<[u8; 96]>;
 pub fn prepare_fresh_at(owner: &VerifiedExecution, observed_ms: u64) -> bool;
 pub fn initial_prepare_seat(owner: &VerifiedExecution, seat: u32) -> bool;

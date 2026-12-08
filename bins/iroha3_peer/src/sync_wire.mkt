@@ -453,6 +453,20 @@ pub fn proposal_height(data: &[u8], used: usize) -> Option<u64> {
     if r.ok { Some(height) } else { None }
 }
 
+pub fn proposal_view(data: &[u8], used: usize) -> Option<u64> {
+    let envelope = match proposal_message(&data, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(envelope.signed);
+    let instance = hash32(&data, &mut r);
+    let height = word(&data, &mut r, 8);
+    let view = word(&data, &mut r, 8);
+    if r.ok { Some(view) } else { None }
+}
+
 fn fresh(
     data: &[u8],
     used: usize,
@@ -491,7 +505,24 @@ pub fn historical_proposal(
     previous: [u8; 32],
     origin: u64,
 ) -> Option<OpeningProposal> {
-    if origin == 0 || authority.context.height < 2 {
+    if origin == 0 {
+        return None;
+    }
+    match fresh_origin(&data, used, &authority, parent, previous, origin) {
+        Some(v) => Some(v.proposal),
+        None => None,
+    }
+}
+
+pub fn fresh_origin(
+    data: &[u8],
+    used: usize,
+    authority: &ordinary_topology::Initial,
+    parent: [u8; 32],
+    previous: [u8; 32],
+    origin: u64,
+) -> Option<Origin> {
+    if authority.context.height < 2 {
         return None;
     }
     let roles = match round_parent::roles(
@@ -540,7 +571,7 @@ pub fn historical_proposal(
     if !skips_match(&data, original_proposal.original, &roles, &authority.admitted) {
         return None;
     }
-    Some(original_proposal)
+    Some(Origin { proposal: original_proposal, leader: roles.leader, set_a: roles.set_a })
 }
 
 pub fn skips_match(
@@ -638,6 +669,7 @@ fn authored(
         || view != origin {
         return None;
     }
+    let mut tc = Span { start: 0, end: 0 };
     let timeout: Option<[u8; 32]> = if origin == 0 {
         if compact_record::word(&data, justify, 1) != Some(0) {
             return None;
@@ -658,12 +690,13 @@ fn authored(
         if supplied.tag != 1 || supplied.end != justify.end {
             return None;
         }
+        tc = Span { start: supplied.start, end: supplied.end };
         let digest = match qc_wire::fresh_timeout_digest(
             &data,
             supplied.start,
             supplied.end,
             expected,
-            origin - 1,
+            round_parent::preceding_view(origin),
             &keys,
             key_bytes,
         ) {
@@ -761,7 +794,13 @@ fn authored(
         ) {
         return None;
     }
-    Some(OpeningProposal { core: core, signature: signature, original: original, table: table })
+    Some(OpeningProposal {
+        timeout: tc,
+        core: core,
+        signature: signature,
+        original: original,
+        table: table,
+    })
 }
 
 pub fn entry(data: &[u8], span: Span, seats: usize) -> Option<Entry> {
