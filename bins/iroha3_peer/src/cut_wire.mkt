@@ -619,7 +619,8 @@ pub fn historical(
             return None;
         }
     };
-    if cut.original.view != cut.core.origin_view
+    if (cut.core.control_size != 0) != authority.pulse_required
+        || cut.original.view != cut.core.origin_view
         || !certified_outputs::control_matches(
             &wire,
             cut.preimage,

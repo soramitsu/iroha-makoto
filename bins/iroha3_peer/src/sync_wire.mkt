@@ -491,6 +491,7 @@ fn fresh(
         leader_key,
         max_block_bytes,
         prior,
+        false,
         0,
         &empty,
         0,
@@ -556,6 +557,7 @@ pub fn fresh_origin(
         key,
         authority.max_block_bytes as u32,
         prior,
+        authority.pulse_required,
         origin,
         &authority.keys,
         authority.key_bytes,
@@ -642,6 +644,7 @@ fn authored(
     leader_key: [u8; 48],
     max_block_bytes: u32,
     prior: Option<qc_wire::AdmittedRoster>,
+    pulse_required: bool,
     origin: u64,
     keys: &[u8],
     key_bytes: usize,
@@ -765,7 +768,7 @@ fn authored(
         || core.proposer != leader
         || core.parent_hash != parent
         || core.parent_result != previous
-        || core.control_size != 0
+        || (core.control_size != 0) != pulse_required
         || core.payload_len > max_block_bytes {
         return None;
     }

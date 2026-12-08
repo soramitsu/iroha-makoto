@@ -68,8 +68,23 @@ def main():
             saved.write_bytes(reframe(header, body))
             records[height] = saved
 
+        candidates = {}
+        for h in (9, 19):
+            path = work / f"round-{h}"
+            path.mkdir()
+            current = source / f"height-{h}"
+            opening = source / f"height-{h}-opening"
+            for name in ("block.nrt", "proposal-message.nrt"):
+                shutil.copyfile(current / name, path / name)
+            for name in ("active-session.bin", "beacon-session.bare"):
+                shutil.copyfile(opening / name, path / name)
+            if (opening / "beacon-latest.bare").exists():
+                shutil.copyfile(opening / "beacon-latest.bare", path / "opening-beacon-latest.bare")
+            candidates[h] = path
+
         def run(height, ok):
-            cmd = [peer, "open-next-round", genesis, checkpoint, root.hex(), archive, source / f"height-{height}", str(height)]
+            path = candidates.get(height, source / f"height-{height}")
+            cmd = [peer, "open-next-round", genesis, checkpoint, root.hex(), archive, path, str(height)]
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
             lines = result.stdout.splitlines()
             if ok:
@@ -85,15 +100,22 @@ def main():
         for height in (3,8):
             run(height, True)
         if continuous:
-            for height in (10, 11, 18, 20, 21):
+            for height in (9, 10, 11, 18, 19, 20, 21):
                 run(height, True)
+            active = candidates[9] / "active-session.bin"
+            active.write_bytes(network)
+            run(9, False)
+            cursor = candidates[19] / "opening-beacon-latest.bare"
+            cursor.unlink()
+            run(19, False)
             original = records[10].read_bytes()
             records[10].write_bytes(records[9].read_bytes())
             run(11, False)
             records[10].write_bytes(original)
         else:
+            run(9, False)
             run(10, False)
-        print("Continuous opening through H21 and refusal of a stale boundary state." if continuous else
+        print("Continuous opening through H21, including both native pulses. A different active key, missing second cursor and stale boundary state were refused." if continuous else
               "Ordinary H3 and H8 opening verified. The externally seeded H9 World prevents opening H10.")
 
 
