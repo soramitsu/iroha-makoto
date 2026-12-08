@@ -50,6 +50,21 @@ For this unaliased, zero-argument execution, a transaction carrying review metad
 
 The companion `contract-authority CHECKPOINT EVIDENCE_DIR HEIGHT` command authenticates the same inputs and binds the Ed25519 caller from the original signed transaction. It checks that the handles retained in r5 and r6 are distinct and both contain the full canonical AccountId. Its receipt prints `Authority HEIGHT IVM_GAS` followed by the 32 public key bytes in decimal. The stock comparison guest also checks both handles against its typed account literal. Run the differential with `--authority` on the matching capture.
 
+`contract-state CHECKPOINT EVIDENCE_DIR HEIGHT` authenticates the same signed
+registration and predecessor World. It reexecutes a public Unit entry with one
+read-only scalar and requires successful STATE_HAS and STATE_LEN observations.
+The bound address determines the physical key. For a present row, supply
+`<parent>.state.bare`, the original compact byte vector including its eight-byte
+count. The peer checks its commitment and reports presence, payload length and
+the actual gas charge. For an absent row it ignores loose value files.
+
+The stock in-process example `makoto_certified_world_execution` with arguments
+`OUTPUT --contract-state` registers and deploys the code in a signed transaction,
+executes the two reads and certifies a later out-of-gas refusal at the second
+read. Run `python3 tools/check_contract_state.py PEER OUTPUT` to compare the
+receipt with the stock Worker and check altered or missing originals. This
+receipt authenticates a previous deployment through its certified World.
+
 `contract-chain-id CHECKPOINT EVIDENCE_DIR HEIGHT` supplies the chain label authenticated by the checkpoint to the deployed guest. It checks the original Blob returned by SYSVAR_CHAIN_ID and reports the gas used. The stock CoreHost charged 134 gas for the test contract. A missing or changed label is refused. Replay the corresponding four-validator capture with `--chain-id`.
 
 The `contract-boolean CHECKPOINT EVIDENCE_DIR HEIGHT` command checks a public Kotoage with one Boolean parameter and a Unit result. It binds the schema and parameter name to the authenticated predecessor's registered artifact. When the signed transaction contains review fields, the JSON object must name that parameter and its Boolean must match the original Norito argument record. The node executes that record through the metered argument table and compares the guest's retained r5 value before printing `Boolean HEIGHT IVM_GAS true|false`. The four-validator comparison guest returns Unit for true. It faults on false, and the capture also exercises mismatched and missing review payloads. Run `check_contract_context_replay.py --boolean` with this capture.

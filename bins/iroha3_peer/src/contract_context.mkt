@@ -526,6 +526,99 @@ fn reviewed_argument(
     Some(decoded[0])
 }
 
+#[derive(Copy)]
+struct Scalar {
+    present: bool,
+    length: usize,
+}
+fn attach_scalar(
+    host: &mut baseline_host::State,
+    call: Call,
+    parent: u64,
+    image: &[u8],
+    used: usize,
+    frame: &[u8],
+    len: usize,
+    provenance: ManifestSigner,
+    world: &[u8],
+    count: usize,
+    root: [u8; 32],
+    raw: &mut [u8],
+) -> Option<Scalar>
+    uses io
+{
+    let mut selected = Selected { after_interface: 0, cycles: 0 };
+    let binding = contract_binding::select(
+        &image,
+        used,
+        &frame,
+        len,
+        &provenance.key,
+        &provenance.signature,
+        &call.registered,
+        &call.selector,
+        call.name_len,
+        &mut selected,
+    );
+    if binding != Binding::Accepted {
+        return None;
+    }
+    let name = match contract_binding::scalar_name(&image, selected.after_interface) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let scope = iroha_hash::hash_bytes(&call.address_text);
+    let row = match contract_state_rows::read(
+        &world,
+        count,
+        root,
+        scope,
+        &image,
+        name.start,
+        name.end,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let present = contract_state_rows::content(&row) != [0u8; 32];
+    let mut length = 0usize;
+    if present {
+        let suffix = b".state.bare";
+        let size_input = evidence_io::read_named(3, parent, &suffix, &mut raw);
+        let size = match size_input {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let value = match contract_state_rows::open_value(&row, &raw, size) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        length = value.end - value.start;
+    }
+    let size = if present { Some(length) } else { None };
+    let bound = baseline_host::bind_scalar(
+        &mut host,
+        scope,
+        &image,
+        name.start,
+        name.end,
+        present,
+        size,
+    );
+    if !bound {
+        return None;
+    }
+    Some(Scalar { present: present, length: length })
+}
+
 fn execute(
     chain: &ChainLabel,
     receipt: ContractReceipt,
@@ -537,6 +630,10 @@ fn execute(
     frame: &[u8],
     len: usize,
     provenance: ManifestSigner,
+    world: &[u8],
+    count: usize,
+    root: [u8; 32],
+    raw: &mut [u8],
 ) -> bool
     uses io
 {
@@ -553,6 +650,29 @@ fn execute(
     let address_bound = baseline_host::set_contract_address(&mut host, &call.address_text);
     if !address_bound {
         return false;
+    }
+    let mut scalar = Scalar { present: false, length: 0 };
+    if receipt == ContractReceipt::State {
+        let read = attach_scalar(
+            &mut host,
+            call,
+            height - 1,
+            &image,
+            used,
+            &frame,
+            len,
+            provenance,
+            &world,
+            count,
+            root,
+            &mut raw,
+        );
+        scalar = match read {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
     }
     if chain.used != 0 {
         let bound = baseline_host::set_chain_id(&mut host, &chain.bytes, chain.used);
@@ -645,6 +765,23 @@ fn execute(
     );
     if invocation.stage != Stage::Returned || !vm.halted {
         return false;
+    }
+    if receipt == ContractReceipt::State {
+        if !baseline_host::observed_scalar(&host) {
+            return false;
+        }
+        print_str("State ");
+        print_uint(height);
+        print_str(" ");
+        print_uint(call.gas - vm.gas);
+        if scalar.present {
+            print_str(" present ");
+        } else {
+            print_str(" absent ");
+        }
+        print_uint(scalar.length as u64);
+        println();
+        return true;
     }
     if receipt == ContractReceipt::Identity {
         if vm.registers[5] == vm.registers[6]
@@ -832,7 +969,22 @@ fn registered(
     if !world_matches(call, &world, nw, root, key, code_pin, manifest_pin) {
         return false;
     }
-    execute(&chain, receipt, call, height, time, &image, ni, &frame, nf, signer)
+    execute(
+        &chain,
+        receipt,
+        call,
+        height,
+        time,
+        &image,
+        ni,
+        &frame,
+        nf,
+        signer,
+        &world,
+        nw,
+        root,
+        &mut raw,
+    )
 }
 
 pub fn run(receipt: ContractReceipt, wire: &mut [u8], world: &mut [u8], scratch: &mut [u8]) -> u8 {
