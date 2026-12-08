@@ -208,6 +208,31 @@ pub fn decode(
     instance: &[u8; 32],
     class_id: u8,
 ) -> Option<usize> {
+    unpack(&mut out, &data, used, &local, &remote, &instance, class_id, false)
+}
+
+pub fn captured(
+    out: &mut [u8],
+    data: &[u8],
+    used: usize,
+    local: &[u8; 48],
+    remote: &[u8; 48],
+    instance: &[u8; 32],
+    class_id: u8,
+) -> Option<usize> {
+    unpack(&mut out, &data, used, &local, &remote, &instance, class_id, true)
+}
+
+fn unpack(
+    out: &mut [u8],
+    data: &[u8],
+    used: usize,
+    local: &[u8; 48],
+    remote: &[u8; 48],
+    instance: &[u8; 32],
+    class_id: u8,
+    captured: bool,
+) -> Option<usize> {
     let id = schema();
     let head = match frame::open_frame(&data, used, &id, 8) {
         Some(v) => v,
@@ -234,7 +259,7 @@ pub fn decode(
         if !peer(&data, recipient, &local) {
             return None;
         }
-    } else if kind != 0 {
+    } else if kind != 0 || captured {
         return None;
     }
     if !done(&t) {
@@ -245,7 +270,9 @@ pub fn decode(
     if !signature.ok || sig_len != (signature.end - signature.at) as u64 {
         return None;
     }
-    if sig_len != 0 && sig_len != 96 {
+    let verified = sig_len == 96
+        && relay_origin::verify(&data, origin, target, application, &remote, signature.at);
+    if !relay_policy::admits(captured, sig_len, verified) {
         return None;
     }
     let mut a = reader(application);
@@ -337,7 +364,8 @@ pub fn decode(
     if checksum != h.checksum {
         return None;
     }
-    if sig_len != 0 || !same(&data, instance_field, &instance) || (item != 7 && item != 11) {
+    let selected = if captured { item <= 2 } else { item == 7 || item == 11 };
+    if !same(&data, instance_field, &instance) || !selected {
         return Some(0);
     }
     if n > out.len() {

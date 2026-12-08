@@ -1441,6 +1441,7 @@ fn execute(
             n
         };
         let execution = VerifiedExecution {
+            message_digest: raw_digest(&message, authorized.message_len),
             timeout: timeout,
             timeout_len: timeout_len,
             parent_leader: parent_leader,
@@ -1907,4 +1908,8 @@ pub fn candidate_body(draft: &VerifiedCandidate, bytes: &[u8]) -> Option<usize> 
 
 pub fn candidate_result(candidate: &VerifiedCandidate) -> [u8; 32] {
     candidate.execution_result
+}
+
+pub fn original_message(owner: &VerifiedExecution, data: &[u8], size: usize) -> bool {
+    size > 0 && size <= data.len() && raw_digest(&data, size) == owner.message_digest
 }
