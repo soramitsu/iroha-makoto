@@ -65,6 +65,10 @@ def verify_output(result, case, stage="instruction-world", events=False, members
     if transcripts is not None:
         size, digest = transcripts
         expected.append(" ".join(["transfer-transcripts", str(case["height"]), str(size), *map(str, digest)]))
+    if execution is not None:
+        size = execution["executed_wire_len"]
+        digest = bytes.fromhex(execution["executed_wire_hash"])
+        expected.append(" ".join(["executed-wire", str(case["height"]), str(size), *map(str, digest)]))
     if result.stdout.splitlines() != expected:
         raise AssertionError(f"{case['case']}: expected {expected!r}, got {result.stdout!r}")
 

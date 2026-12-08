@@ -1,7 +1,7 @@
 use payload::Layout;
 
 fn schema() -> [u8; 16] {
-    let nominal = b"makoto::iroha3_peer::OrdinaryExecutionStateV1";
+    let nominal = b"makoto::iroha3_peer::OrdinaryExecutionStateV2";
     sha256::schema_hash(&nominal)
 }
 
@@ -48,7 +48,9 @@ pub fn open(
     let world = compact_record::field(&data, &mut r);
     let cursor = compact_record::field(&data, &mut r);
     let nodes = compact_record::field(&data, &mut r);
+    let executed = compact_record::field(&data, &mut r);
     if !compact_record::done(&r)
+        || executed.start == executed.end
         || !matches(&data, chain, network)
         || !matches(&data, commitment, root)
         || compact_record::word(&data, h, 8) != Some(height) {
@@ -64,6 +66,7 @@ pub fn open(
         world: world,
         cursor: cursor,
         nodes: nodes,
+        executed: executed,
     })
 }
 
@@ -147,6 +150,8 @@ pub fn publish(
     cursor: [u8; 88],
     nodes: &[u8],
     extent: usize,
+    executed: &[u8],
+    executed_size: usize,
     output: &mut [u8],
     scratch: &mut [u8],
 ) -> bool {
@@ -174,6 +179,7 @@ pub fn publish(
     at = append(&mut output, at, &world, ws);
     at = append(&mut output, at, &cursor, cursor.len());
     at = append(&mut output, at, &nodes, extent);
+    at = append(&mut output, at, &executed, executed_size);
     if at == 0 {
         return false;
     }

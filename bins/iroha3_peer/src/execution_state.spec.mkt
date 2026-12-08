@@ -14,6 +14,7 @@ pub struct Inputs {
     pub world: Span,
     pub cursor: Span,
     pub nodes: Span,
+    pub executed: Span,
 }
 
 pub fn open(
@@ -44,6 +45,8 @@ pub fn publish(
     cursor: [u8; 88],
     nodes: &[u8],
     extent: usize,
+    executed: &[u8],
+    executed_size: usize,
     output: &mut [u8],
     scratch: &mut [u8],
 ) -> bool

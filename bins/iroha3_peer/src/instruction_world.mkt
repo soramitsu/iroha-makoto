@@ -159,6 +159,60 @@ fn parent_time(parent: &[u8], used: usize, height: u64, parent_hash: [u8; 32]) -
     }
 }
 
+// A result-bearing parent supplied after restart must match the locally retained
+// signatures, signed payload and complete result. Certificate publication
+// appends the last field only. A resultless carrier still authenticates the
+// same signed payload, and cannot authorize an archived result.
+fn same_archived_parent(local: &[u8], used: usize, parent: &[u8], size: usize) -> bool {
+    let local_frame = match compact_record::signed_block(&local, used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let parent_frame = match compact_record::signed_block(&parent, size) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut a = compact_record::reader(&local, local_frame);
+    let mut b = compact_record::reader(&parent, parent_frame);
+    let mut i: usize = 0;
+    while i < 3
+        decreases 3 - i
+    {
+        let x = compact_record::field(&local, &mut a);
+        let y = compact_record::field(&parent, &mut b);
+        if !a.ok || !b.ok || x.start == x.end || y.start == y.end {
+            return false;
+        }
+        if i == 2 && local[x.start] != 1 {
+            return false;
+        }
+        if i < 2 || compact_record::word(&parent, y, 1) != Some(0u64) {
+            if x.end - x.start != y.end - y.start {
+                return false;
+            }
+            let mut k: usize = 0;
+            while k < x.end - x.start
+                decreases x.end - x.start - k
+            {
+                if local[x.start + k] != parent[y.start + k] {
+                    return false;
+                }
+                k += 1;
+            }
+        }
+        i += 1;
+    }
+    let seal = compact_record::field(&local, &mut a);
+    let cert = compact_record::field(&parent, &mut b);
+    compact_record::done(&a)
+        && compact_record::done(&b)
+        && compact_record::word(&local, seal, 1) == Some(0u64)
+}
+
 fn print_digest(root: [u8; 32])
     uses io
 {
@@ -314,6 +368,7 @@ fn execute(
     bank: &mut [u8],
     successor: &mut [u8],
     next_schedule: &mut [u8],
+    executed_wire: &mut [u8],
     world: &mut [u8],
     parent_wire: &mut [u8],
     proposal: &mut [u8],
@@ -472,6 +527,8 @@ fn execute(
     let mut events = 0u64;
     let mut transcript_hash = [0u8; 32];
     let mut transcript_size: usize = 0;
+    let mut wire_size: usize = 0;
+    let mut wire_hash = [0u8; 32];
     let mut membership_root = [0u8; 32];
     let mut cursor = [0u8; 88];
     let mut extent: usize = 0;
@@ -488,6 +545,15 @@ fn execute(
                 return 19;
             }
         };
+        match cached {
+            Some(previous) => {
+                let archived = execution_state::copy(&bank, previous.executed, &mut executed_wire);
+                if !same_archived_parent(&executed_wire, archived, &parent_wire, size) {
+                    return 19;
+                }
+            }
+            None => {}
+        }
         let parent = membership_parent(
             cached,
             &bank,
@@ -571,6 +637,30 @@ fn execute(
             }
         };
         transcript_hash = iroha_hash::hash_prefix(&parent_wire, transcript_size);
+        let encoded = ordinary_executed_block::write(
+            &proposal,
+            used,
+            network,
+            height,
+            ledger.fees,
+            &outcomes,
+            executed.transactions,
+            &parent_wire,
+            transcript_size,
+            &world,
+            world_size,
+            asset_rows::baseline_schema(),
+            parent_root,
+            &mut successor,
+            &mut executed_wire,
+        );
+        wire_size = match encoded {
+            Some(n) => n,
+            None => {
+                return 18;
+            }
+        };
+        wire_hash = iroha_hash::hash_prefix(&executed_wire, wire_size);
     }
     let mut schedule_size: usize = 0;
     let mut writes = executed.writes;
@@ -638,6 +728,8 @@ fn execute(
                 cursor,
                 &arena,
                 extent,
+                &executed_wire,
+                wire_size,
                 &mut bank,
                 &mut proposal,
             );
@@ -712,6 +804,11 @@ fn execute(
         print_str(" ");
         print_uint(transcript_size as u64);
         print_digest(transcript_hash);
+        print_str("executed-wire ");
+        print_uint(height);
+        print_str(" ");
+        print_uint(wire_size as u64);
+        print_digest(wire_hash);
     }
     0
 }
@@ -771,6 +868,7 @@ pub fn run(height: u64, phase: Phase) -> u8 {
         &mut scratch_bytes(58720256),
         &mut scratch_bytes(33554432),
         &mut scratch_bytes(1048576),
+        &mut scratch_bytes(33554432),
         &mut scratch_bytes(33554432),
         &mut scratch_bytes(16777216),
         &mut scratch_bytes(16777216),

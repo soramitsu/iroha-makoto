@@ -24,7 +24,7 @@ def bank_fields(path):
     data = path.read_bytes()
     if len(data) < 40 or data[:4] != b"NRT0":
         raise AssertionError("invalid state frame")
-    return compact_fields(data, 40, len(data), 12)
+    return compact_fields(data, 40, len(data), 13)
 
 
 def transfer_map(directory):
@@ -83,6 +83,8 @@ def check(peer, fixtures, work):
         fields = bank_fields(saved)
         if fields[2].hex() != root or fields[8] != (directory / "closing-consensus-schedule.bare").read_bytes() or fields[9] != world:
             raise AssertionError("saved World or typed schedule differs from Rust")
+        if fields[12] != (directory / "executed.wire").read_bytes():
+            raise AssertionError(f"height {height}: complete locally executed wire differs from Rust")
         if height == 2:
             following = fixtures / "height-3"
             for index, filename in ((4, "definition.bare"), (5, "fee-definition.bare"),
@@ -90,6 +92,19 @@ def check(peer, fixtures, work):
                 if fields[index] != (following / filename).read_bytes():
                     raise AssertionError(f"independently retained {filename} differs from Rust")
         if parent_state:
+            # Change only the pre-certificate execution archive, preserving both CRCs.
+            prior_fields = bank_fields(parent_state)
+            stored = prior_fields[12]
+            encoded = compact_fields(stored, 41, len(stored), 4)
+            altered = bytearray(encoded[2])
+            altered[-1] ^= 1
+            encoded[2] = bytes(altered)
+            prior_fields[12] = stored[:1] + reframe(stored[1:], compact(*encoded))
+            altered_bank = work / "altered-executed-state.nrt"
+            altered_bank.write_bytes(reframe(parent_state.read_bytes(), compact(*prior_fields)))
+            changed = run(peer, block_input, case, block_store, mode="execute-block", parent_state=altered_bank,
+                          membership=MEMBERSHIP[height - 1])
+            require_refusal(changed, "changed prior executed result")
             wrong = run(peer, block_input, case, block_store, mode="execute-block", parent_state=parent_state,
                         membership="00" * 32)
             require_refusal(wrong, "incorrect parent membership commitment")
@@ -123,7 +138,7 @@ def check(peer, fixtures, work):
         tampered[-1] ^= 1
         schedule.write_bytes(tampered)
         require_refusal(run(peer, inputs, case, mode="execute-scheduled"), "altered original schedule")
-    print("World, events, transaction inputs, outputs and membership match Rust at both heights.")
+    print("World, events, transaction inputs, outputs, membership and the full executed wire match Rust at both heights.")
 
 
 if __name__ == "__main__":
