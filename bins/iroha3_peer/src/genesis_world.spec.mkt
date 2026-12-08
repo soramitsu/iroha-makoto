@@ -1,11 +1,9 @@
-/// Check every mapping in the initial account, asset definition, AXT registration and
-/// Global holdings tables, including their exact counts. The cold runtime catalog and other
-/// World families are authenticated separately.
-pub fn ledger(
+/// Insert every physical account, holding, definition and issuance incarnation into the new World.
+pub fn append(
     data: &[u8],
     inventory: &genesis_assets::Inventory,
     network: [u8; 32],
-    world: &[u8],
-    used: usize,
-    root: [u8; 32],
-) -> bool;
+    names: &mut [u8],
+    rows: &mut [u8],
+    start: usize,
+) -> Option<usize>;

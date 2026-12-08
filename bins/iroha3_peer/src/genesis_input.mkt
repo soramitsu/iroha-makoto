@@ -1,0 +1,41 @@
+use payload::Span;
+// Absence permits independent reconstruction. A present, unreadable original is a refusal.
+pub fn hint(name: &[u8], out: &mut [u8]) -> Option<usize> {
+    let mut path = [0u8; 1024];
+    let named = evidence_io::named_input(2, 0, &name, &mut path);
+    let length = match named {
+        Some(v) => v,
+        None => {
+            return Some(usize::MAX);
+        }
+    };
+    let fd = os_open(&path, length, 0);
+    if fd == -2 {
+        return None;
+    }
+    if fd < 0 {
+        return Some(usize::MAX);
+    }
+    let read = evidence_io::read_file(fd, &mut out);
+    let closed = os_close(fd);
+    if closed != 0 {
+        return Some(usize::MAX);
+    }
+    match read {
+        Some(v) => Some(v),
+        None => Some(usize::MAX),
+    }
+}
+pub fn supplied(name: &[u8], value: &[u8], used: usize, scratch: &mut [u8]) -> bool {
+    let file = hint(&name, &mut scratch);
+    match file {
+        Some(n) => n == used
+            && round_block::same_bytes(
+                &scratch,
+                Span { start: 0, end: n },
+                &value,
+                Span { start: 0, end: used },
+            ),
+        None => true,
+    }
+}

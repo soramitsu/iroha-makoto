@@ -1,0 +1,48 @@
+use payload::Span;
+
+/// Insert one complete typed World element into the unordered genesis census.
+pub fn row(
+    names: &mut [u8],
+    rows: &mut [u8],
+    at: usize,
+    name: &[u8],
+    key: Option<[u8; 32]>,
+    value: [u8; 32],
+) -> usize;
+/// Insert a complete canonical key/value pair. A cell has no key.
+pub fn typed(
+    names: &mut [u8],
+    rows: &mut [u8],
+    at: usize,
+    name: &[u8],
+    key_data: &[u8],
+    key: Option<Span>,
+    value_data: &[u8],
+    value: Span,
+) -> usize;
+pub fn hash(data: &[u8], at: usize) -> [u8; 32];
+#[derive(Copy)]
+pub struct Basis {
+    pub count: usize,
+    pub schedule: usize,
+}
+/// Derive all native singletons, the H1 resolver checkpoint, genesis domain and issuer sequence.
+pub fn base(
+    genesis: &[u8],
+    used: usize,
+    program: &genesis_program::Program,
+    parameters: &[u8],
+    size: usize,
+    names: &mut [u8],
+    rows: &mut [u8],
+    schedule_out: &mut [u8],
+) -> Option<Basis>;
+/// Bare three-slot H1 schedule, derived from its issuer-authenticated epoch and governed parameters.
+pub fn schedule(
+    genesis: &[u8],
+    used: usize,
+    program: &genesis_program::Program,
+    parameters: &[u8],
+    size: usize,
+    out: &mut [u8],
+) -> Option<usize>;

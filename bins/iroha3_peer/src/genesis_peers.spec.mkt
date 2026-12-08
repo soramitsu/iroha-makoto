@@ -1,0 +1,10 @@
+use payload::Span;
+/// Apply original Global voter registrations in their signed order to the peer
+/// vector, mandatory activation records and the public-key label index.
+pub fn append(
+    data: &[u8],
+    program: &genesis_program::Program,
+    names: &mut [u8],
+    rows: &mut [u8],
+    start: usize,
+) -> Option<usize>;

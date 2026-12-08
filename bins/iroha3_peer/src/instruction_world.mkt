@@ -597,8 +597,9 @@ fn execute(
             }
         }
     }
-    let world_size = original(Part::World, cached, &bank, &mut world);
+    let mut world_size = original(Part::World, cached, &bank, &mut world);
     let mut cold: Option<genesis_opening::Opening> = None;
+    let mut cold_schedule: usize = 0;
     if phase == Phase::Block && height == 2 && !resuming {
         match round {
             Some(anchor) => {
@@ -627,8 +628,8 @@ fn execute(
                     size,
                     network,
                     anchor.tip.result_hash,
-                    &world,
-                    world_size,
+                    &mut world,
+                    &mut next_schedule,
                     parent_root,
                     &proposal,
                     source_size,
@@ -638,7 +639,10 @@ fn execute(
                     &mut executed_wire,
                 );
                 match cold {
-                    Some(v) => {}
+                    Some(v) => {
+                        world_size = v.world;
+                        cold_schedule = v.schedule;
+                    }
                     None => {
                         return 19;
                     }
@@ -781,7 +785,17 @@ fn execute(
                                 || ledger.parent_result != anchor.tip.result_hash {
                                 return 19;
                             }
-                            let ss = original(Part::Schedule, cached, &bank, &mut next_schedule);
+                            let ss = if cold_schedule > 0 {
+                                cold_schedule
+                            } else {
+                                let read = original(
+                                    Part::Schedule,
+                                    cached,
+                                    &bank,
+                                    &mut next_schedule,
+                                );
+                                read
+                            };
                             let name = b"proposal-message.nrt";
                             let ms = if received_len > 0 {
                                 let copied = execution_state::copy(
@@ -1395,7 +1409,17 @@ fn execute(
     let mut writes = executed.writes;
     if scheduled {
         // The parent carrier is free once all local block outputs have been encoded.
-        schedule_size = original(Part::Schedule, cached, &bank, &mut parent_wire);
+        schedule_size = if cold_schedule > 0 {
+            let copied = execution_state::copy(
+                &next_schedule,
+                payload::Span { start: 0, end: cold_schedule },
+                &mut parent_wire,
+            );
+            copied
+        } else {
+            let read = original(Part::Schedule, cached, &bank, &mut parent_wire);
+            read
+        };
         if schedule_size == 0 {
             return 12;
         }
@@ -2108,7 +2132,7 @@ fn open_worker(
 ) -> u8
     uses io
 {
-    let world = match evidence_io::hash_arg(4) {
+    let world = match genesis_snapshot::root_arg(4) {
         Some(v) => v,
         None => {
             return 64;

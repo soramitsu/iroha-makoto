@@ -1,0 +1,44 @@
+#[derive(Copy)]
+pub struct Built {
+    pub world: usize,
+    pub schedule: usize,
+    pub parameters: usize,
+    pub root: [u8; 32],
+}
+/// Execute the admitted signed H1 and construct the entire native World, schedule and governed parameters.
+pub fn build(
+    genesis: &[u8],
+    used: usize,
+    network: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    params: &mut [u8],
+) -> Option<Built>
+    uses io;
+/// Finish the World from an already verified program and its derived ledger and parameter originals.
+pub fn assemble(
+    genesis: &[u8],
+    used: usize,
+    program: &genesis_program::Program,
+    inventory: &genesis_assets::Inventory,
+    network: [u8; 32],
+    parameters: &[u8],
+    size: usize,
+    world: &mut [u8],
+    schedule: &mut [u8],
+) -> Option<Built>
+    uses io;
+/// Read the deployed H1, deriving its own originals; compare any operator-supplied local copies.
+pub fn load(
+    network: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    params: &mut [u8],
+) -> Option<Built>
+    uses io;
+/// A hexadecimal pin remains usable. The literal "genesis" selects independent derivation from the trusted genesis checkpoint.
+pub fn root_arg(index: usize) -> Option<[u8; 32]>
+    uses io;
+/// Write the canonical independently constructed World to the operator's output directory.
+pub fn export_world(genesis: &mut [u8], world: &mut [u8]) -> u8
+    uses io;

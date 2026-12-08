@@ -1,0 +1,9 @@
+use payload::Span;
+/// Derive Global bootstrap policies plus the domain and universal dataspace records.
+pub fn append(
+    data: &[u8],
+    issuer: Span,
+    names: &mut [u8],
+    rows: &mut [u8],
+    at: usize,
+) -> Option<usize>;

@@ -1,5 +1,7 @@
 #[derive(Copy)]
 pub struct Opening {
+    pub world: usize,
+    pub schedule: usize,
     pub asset_inc: [u8; 32],
     pub fee_inc: [u8; 32],
     pub ledger: transfer_effects::Ledger,
@@ -14,8 +16,8 @@ pub fn derive(
     used: usize,
     network: [u8; 32],
     parent_result: [u8; 32],
-    world: &[u8],
-    world_size: usize,
+    world: &mut [u8],
+    schedule_out: &mut [u8],
     root: [u8; 32],
     proposal: &[u8],
     proposal_size: usize,
@@ -24,10 +26,6 @@ pub fn derive(
     parameters: &mut [u8],
     scratch: &mut [u8],
 ) -> Option<Opening>
-    uses io;
-
-/// Restore the complete governed Parameters from deployed H1 for reopening consensus history.
-pub fn parameters(network: [u8; 32], out: &mut [u8], original: &mut [u8]) -> usize
     uses io;
 
 /// Produce the complete ordinary smart-contract key list and compare any supplied original.

@@ -1,48 +1,6 @@
 use payload::Span;
-// Absence permits independent reconstruction. A present, unreadable original is a refusal.
-fn hint(name: &[u8], out: &mut [u8]) -> Option<usize>
-    uses io
-{
-    let mut path = [0u8; 1024];
-    let named = evidence_io::named_input(2, 0, &name, &mut path);
-    let length = match named {
-        Some(v) => v,
-        None => {
-            return Some(usize::MAX);
-        }
-    };
-    let fd = os_open(&path, length, 0);
-    if fd == -2 {
-        return None;
-    }
-    if fd < 0 {
-        return Some(usize::MAX);
-    }
-    let read = evidence_io::read_file(fd, &mut out);
-    let closed = os_close(fd);
-    if closed != 0 {
-        return Some(usize::MAX);
-    }
-    match read {
-        Some(v) => Some(v),
-        None => Some(usize::MAX),
-    }
-}
-fn supplied(name: &[u8], value: &[u8], used: usize, scratch: &mut [u8]) -> bool
-    uses io
-{
-    let file = hint(&name, &mut scratch);
-    match file {
-        Some(n) => n == used
-            && round_block::same_bytes(
-                &scratch,
-                Span { start: 0, end: n },
-                &value,
-                Span { start: 0, end: used },
-            ),
-        None => true,
-    }
-}
+use genesis_input::hint;
+use genesis_input::supplied;
 fn supplied_inc(name: &[u8], hash: [u8; 32], scratch: &mut [u8]) -> bool
     uses io
 {
@@ -63,8 +21,8 @@ pub fn derive(
     used: usize,
     network: [u8; 32],
     parent_result: [u8; 32],
-    world: &[u8],
-    world_size: usize,
+    world: &mut [u8],
+    schedule_out: &mut [u8],
     root: [u8; 32],
     proposal: &[u8],
     proposal_size: usize,
@@ -100,11 +58,31 @@ pub fn derive(
             return None;
         }
     };
-    let founded = genesis_runtime::verify(&world, world_size, root, &mut scratch);
-    if !founded {
+    let made = genesis_snapshot::assemble(
+        &genesis,
+        used,
+        &program,
+        &inventory,
+        network,
+        &parameters,
+        params,
+        &mut world,
+        &mut schedule_out,
+    );
+    let built = match made {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if built.root != root {
         return None;
     }
-    if !genesis_world::ledger(&genesis, &inventory, network, &world, world_size, root) {
+    let world_file = b"opening.nrt";
+    let schedule_file = b"consensus-schedule.bare";
+    let valid_world = supplied(&world_file, &world, built.world, &mut scratch);
+    let valid_schedule = supplied(&schedule_file, &schedule_out, built.schedule, &mut scratch);
+    if !valid_world || !valid_schedule {
         return None;
     }
     let name = b"opening.json";
@@ -245,6 +223,8 @@ pub fn derive(
         return None;
     }
     Some(Opening {
+        world: built.world,
+        schedule: built.schedule,
         ledger: ledger,
         definition: ds,
         fee: fs,
@@ -252,28 +232,6 @@ pub fn derive(
         asset_inc: asset_inc,
         fee_inc: fee_inc,
     })
-}
-
-pub fn parameters(network: [u8; 32], out: &mut [u8], original: &mut [u8]) -> usize {
-    let name = b"parent.wire";
-    let input = evidence_io::read_named(2, 0, &name, &mut original);
-    let n = match input {
-        Some(v) => v,
-        None => {
-            return 0;
-        }
-    };
-    let program = match genesis_program::open(&original, n, network) {
-        Some(v) => v,
-        None => {
-            return 0;
-        }
-    };
-    let wrote = genesis_parameters::derive(&original, n, &program, &mut out);
-    match wrote {
-        Some(v) => v,
-        None => 0,
-    }
 }
 
 pub fn keys(out: &mut [u8], scratch: &mut [u8]) -> Option<usize> {
