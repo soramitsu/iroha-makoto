@@ -1,0 +1,26 @@
+/// Prefetch candidate permission originals from a genuine genesis. Each admitted use
+/// must authenticate the entire direct set against the current World.
+pub fn bootstrap(
+    book: &mut account_originals::Book,
+    keys: &[u8],
+    count: usize,
+    genesis: &[u8],
+    used: usize,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+);
+pub fn matches(
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    book: &account_originals::Book,
+    signer: [u8; 32],
+) -> bool;
+pub fn allows(
+    book: &account_originals::Book,
+    signer: [u8; 32],
+    target: [u8; 32],
+    chain: u32,
+) -> bool;
+pub fn row(book: &account_originals::Book, key: [u8; 32], claims: &mut [u8], at: usize) -> bool;

@@ -150,6 +150,7 @@ fn run(
             f,
             &keys_of_epoch,
             origin_view,
+            false,
         );
     }
     application_h2::verify(
@@ -168,6 +169,7 @@ fn run(
         &params,
         f,
         origin_view,
+            false,
     )
 }
 

@@ -23,6 +23,9 @@ def bootstrap(fixtures, inputs, checkpoint):
                  "parent.wire"):
         src = fresh / "payload.nrt" if name == "block.nrt" else fixtures / name
         shutil.copyfile(src, inputs / name)
+    fee_incarnation = fixtures / "fee-asset-incarnation.bare"
+    if fee_incarnation.exists():
+        shutil.copyfile(fee_incarnation, inputs / fee_incarnation.name)
     shutil.copyfile(fresh / "message.nrt", inputs / "proposal-message.nrt")
     case = json.loads((fixtures / "manifest.json").read_bytes())
     opening = json.loads((fixtures / "opening.json").read_bytes())

@@ -1,0 +1,126 @@
+use payload::Span;
+
+pub fn bootstrap(
+    book: &mut account_originals::Book,
+    keys: &[u8],
+    count: usize,
+    genesis: &[u8],
+    used: usize,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+) {
+    let mut i: usize = 0;
+    let mut arena = [0u8; 16384];
+    let mut roles = [0u8; 16384];
+    let mut epochs = [0u8; 16384];
+    let mut output = [0u8; 16384];
+    if count > keys.len() / 32 {
+        return;
+    }
+    while i < count
+        decreases count - i
+    {
+        let mut key = [0u8; 32];
+        let mut j: usize = 0;
+        while j < 32
+            decreases 32 - j
+        {
+            key[j] = keys[i * 32 + j];
+            j += 1;
+        }
+        let mut token = grant_history::empty();
+        let parsed = grant_history::ingest(
+            &genesis,
+            used,
+            1,
+            Some(key),
+            &mut token,
+            &mut arena,
+            &mut roles,
+            &mut epochs,
+        );
+        if parsed {
+            let encoded = grant_history::finish(&token, &arena, &mut output);
+            match encoded {
+                Some(n) => {
+                    if n > 8
+                        && supply_authority::permissions_original(
+                            &world,
+                            size,
+                            root,
+                            key,
+                            &output,
+                            n,
+                        ) {
+                        let kept = account_originals::set(
+                            &mut book,
+                            key,
+                            1,
+                            &output,
+                            Span { start: 0, end: n },
+                        );
+                        if !kept {
+                            return;
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        i += 1;
+    }
+}
+pub fn matches(
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    book: &account_originals::Book,
+    signer: [u8; 32],
+) -> bool {
+    let mut set = [0u8; 16384];
+    let mut n: usize = 8;
+    match account_originals::get(&book, signer, 1) {
+        Some(s) => {
+            n = s.end - s.start;
+            if n > set.len() {
+                return false;
+            }
+            let mut i: usize = 0;
+            while i < n
+                decreases n - i
+            {
+                set[i] = book.wire[s.start + i];
+                i += 1;
+            }
+        }
+        None => {}
+    }
+    supply_authority::permissions_original(&world, size, root, signer, &set, n)
+}
+pub fn allows(
+    book: &account_originals::Book,
+    signer: [u8; 32],
+    target: [u8; 32],
+    chain: u32,
+) -> bool {
+    if signer == target {
+        return true;
+    }
+    match account_originals::get(&book, signer, 1) {
+        Some(s) => account_details::permission(&book.wire, s, target, chain),
+        None => false,
+    }
+}
+pub fn row(book: &account_originals::Book, key: [u8; 32], claims: &mut [u8], at: usize) -> bool {
+    match account_originals::get(&book, key, 0) {
+        Some(s) => {
+            let placed = account_details::claim(&mut claims, at, key, &book.wire, s);
+            placed
+        }
+        None => {
+            let placed = asset_rows::default_account(&mut claims, at, key);
+            placed
+        }
+    }
+}

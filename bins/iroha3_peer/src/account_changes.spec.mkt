@@ -1,7 +1,12 @@
 /// Original and transaction-local account membership for all registration targets.
 #[derive(Copy)]
 pub struct Overlay {
+    pub before_values: account_originals::Book,
+    pub values: account_originals::Book,
+    pub removed: ordinary_events::Removed,
     count: usize,
+    checked: [bool; 128],
+    chain: u32,
     keys: [u8; 4096],
     original: [bool; 128],
     current: [bool; 128],
@@ -20,6 +25,8 @@ pub fn prepare(
     root: [u8; 32],
     parameters: &[u8],
     params: usize,
+    book: &account_originals::Book,
+    chain: u32,
 ) -> Option<Overlay>;
 
 /// Apply the native Initial executor's authorization before the ledger existence check.
@@ -33,3 +40,10 @@ pub fn changes(
     after: &mut [u8],
     start: usize,
 ) -> Option<usize>;
+
+pub fn set_value(
+    staged: &mut Overlay,
+    data: &[u8],
+    change: account_metadata::Change,
+    signer: [u8; 32],
+) -> Option<u8>;

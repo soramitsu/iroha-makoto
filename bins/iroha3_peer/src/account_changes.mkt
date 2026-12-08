@@ -3,7 +3,17 @@ use compact_record::field;
 use compact_record::done;
 
 pub fn empty() -> Overlay {
-    Overlay { count: 0, keys: [0u8; 4096], original: [false; 128], current: [false; 128] }
+    Overlay {
+        before_values: account_originals::empty(),
+        values: account_originals::empty(),
+        removed: ordinary_events::no_removals(),
+        checked: [false; 128],
+        chain: 0,
+        count: 0,
+        keys: [0u8; 4096],
+        original: [false; 128],
+        current: [false; 128],
+    }
 }
 
 fn key_at(overlay: &Overlay, i: usize) -> [u8; 32] {
@@ -35,16 +45,24 @@ fn select(
     overlay: &mut Overlay,
     positions: &mut [u8],
     data: &[u8],
-    reg: account_registration::Registration,
+    key: [u8; 32],
+    id: payload::Span,
+    details: bool,
 ) -> bool {
-    if find(&overlay, reg.key) != None {
-        return true;
+    match find(&overlay, key) {
+        Some(i) => {
+            if details {
+                overlay.checked[i] = true;
+            }
+            return true;
+        }
+        None => {}
     }
     let i = overlay.count;
     if i >= 128 {
         return false;
     }
-    let hash = match world_snapshot::value_hash(&data, reg.id.start, reg.id.end) {
+    let hash = match world_snapshot::value_hash(&data, id.start, id.end) {
         Some(h) => h,
         None => {
             return false;
@@ -59,9 +77,10 @@ fn select(
     while j < 32
         decreases 32 - j
     {
-        overlay.keys[i * 32 + j] = reg.key[j];
+        overlay.keys[i * 32 + j] = key[j];
         j += 1;
     }
+    overlay.checked[i] = details;
     overlay.count += 1;
     true
 }
@@ -69,8 +88,7 @@ fn select(
 // The registered wire ID occurs literally inside every canonical RegisterBox.
 // Skip a second signature pass for proposals that cannot contain a matching box.
 // A match only requests prefetch. Execution still requires the exact typed box and root opening.
-fn contains_register(data: &[u8], used: usize) -> bool {
-    let name = b"iroha.register";
+fn contains(data: &[u8], used: usize, name: &[u8]) -> bool {
     if used > data.len() || used < name.len() {
         return false;
     }
@@ -102,12 +120,23 @@ pub fn prepare(
     root: [u8; 32],
     parameters: &[u8],
     params: usize,
+    book: &account_originals::Book,
+    chain: u32,
 ) -> Option<Overlay> {
     if used > proposal.len() {
         return None;
     }
-    if !contains_register(&proposal, used) {
-        return Some(empty());
+    let register = b"iroha.register";
+    let metadata = b"iroha.set_key_value";
+    let removal = b"iroha.remove_key_value";
+    let mut staged = empty();
+    staged.before_values = book;
+    staged.values = book;
+    staged.chain = chain;
+    if !contains(&proposal, used, &register)
+        && !contains(&proposal, used, &metadata)
+        && !contains(&proposal, used, &removal) {
+        return Some(staged);
     }
     let entries = match transfer_input::entries(&proposal, used) {
         Some(s) => s,
@@ -120,7 +149,7 @@ pub fn prepare(
     if !it.ok || n > 4096 {
         return None;
     }
-    let mut staged = empty();
+    let mut governed_context = false;
     let mut queries = [0u8; 12288];
     let mut i: usize = 0;
     while i < n && it.ok
@@ -151,12 +180,67 @@ pub fn prepare(
             };
             match account_registration::decode(&proposal, wrapped) {
                 Some(op) => {
-                    let ok = select(&mut staged, &mut queries, &proposal, op);
+                    let ok = select(&mut staged, &mut queries, &proposal, op.key, op.id, false);
                     if !ok {
                         return None;
                     }
                 }
-                None => {}
+                None => match account_metadata::decode(&proposal, wrapped) {
+                    Some(change) => {
+                        let placed = select(
+                            &mut staged,
+                            &mut queries,
+                            &proposal,
+                            change.target,
+                            change.id,
+                            true,
+                        );
+                        if !placed {
+                            return None;
+                        }
+                        if change.target != batch.authority {
+                            if !governed_context {
+                                let decoded = root_fee_policy::account_context(&parameters, params);
+                                let native = match decoded {
+                                    Some(v) => v as u32,
+                                    None => {
+                                        return None;
+                                    }
+                                };
+                                if chain < 65536 && chain != native {
+                                    return None;
+                                }
+                                staged.chain = native;
+                                governed_context = true;
+                            }
+                            let empty_roles = b"world.roles";
+                            let assigned = b"world.account_roles";
+                            let mut roles = [0u8; 192];
+                            let k = world_snapshot::table_count(&mut roles, 0, &empty_roles, 0);
+                            let a = world_snapshot::table_count(&mut roles, 1, &assigned, 0);
+                            if !k
+                                || !a
+                                || !world_snapshot::verify(
+                                    &world,
+                                    size,
+                                    asset_rows::baseline_schema(),
+                                    root,
+                                    &roles,
+                                    2,
+                                )
+                                || !account_authority::matches(
+                                    &world,
+                                    size,
+                                    root,
+                                    &book,
+                                    batch.authority,
+                                ) {
+                                return None;
+                            }
+                        }
+                    }
+                    None => {}
+                },
             }
         }
         i += 1;
@@ -198,6 +282,22 @@ pub fn prepare(
     {
         // Real marked World digests end with an odd byte. Absence is all zero.
         let present = values[k * 32 + 31] != 0;
+        if staged.checked[k] && present {
+            let mut exact = [0u8; 96];
+            let ok = account_authority::row(&book, key_at(&staged, k), &mut exact, 0);
+            if !ok {
+                return None;
+            }
+            let mut j: usize = 0;
+            while j < 32
+                decreases 32 - j
+            {
+                if exact[64 + j] != values[k * 32 + j] {
+                    return None;
+                }
+                j += 1;
+            }
+        }
         staged.original[k] = present;
         staged.current[k] = present;
         k += 1;
@@ -222,6 +322,104 @@ pub fn register(staged: &mut Overlay, op: account_registration::Registration) ->
     Some(1u8)
 }
 
+pub fn set_value(
+    staged: &mut Overlay,
+    data: &[u8],
+    change: account_metadata::Change,
+    signer: [u8; 32],
+) -> Option<u8> {
+    let i = match find(&staged, change.target) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !staged.checked[i] {
+        return None;
+    }
+    if !account_authority::allows(&staged.before_values, signer, change.target, staged.chain) {
+        return if change.remove { Some(135u8) } else { Some(133u8) };
+    }
+    if change.native {
+        return Some(134u8);
+    }
+    if !staged.current[i] {
+        return None;
+    }
+    let mut out = [0u8; 16384];
+    let mut length: Option<usize> = None;
+    match account_originals::get(&staged.values, change.target, 0) {
+        Some(span) => {
+            if change.remove {
+                let read = account_details::prior_value(
+                    &staged.values.wire,
+                    span,
+                    &data,
+                    change.name,
+                );
+                let original = match read {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                if original.start == original.end {
+                    return Some(136u8);
+                }
+                // Only the erased original is copied across the mutable ledger borrow.
+                let n = original.end - original.start;
+                let mut value = [0u8; 1040];
+                if n > value.len() {
+                    return None;
+                }
+                let mut j: usize = 0;
+                while j < n
+                    decreases n - j
+                {
+                    value[j] = staged.values.wire[original.start + j];
+                    j += 1;
+                }
+                let kept = ordinary_events::remember(
+                    &mut staged.removed,
+                    &value,
+                    payload::Span { start: 0, end: n },
+                );
+                if !kept {
+                    return None;
+                }
+            }
+            length = account_details::set(&staged.values.wire, span, &data, change, &mut out);
+        }
+        None => {
+            if change.remove {
+                return Some(136u8);
+            }
+            let initial = account_details::initial();
+            length = account_details::set(
+                &initial,
+                payload::Span { start: 0, end: initial.len() },
+                &data,
+                change,
+                &mut out,
+            );
+        }
+    }
+    let n = match length {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let stored = account_originals::set(
+        &mut staged.values,
+        change.target,
+        0,
+        &out,
+        payload::Span { start: 0, end: n },
+    );
+    if stored { Some(1u8) } else { None }
+}
+
 pub fn changes(
     staged: &Overlay,
     before: &mut [u8],
@@ -233,23 +431,40 @@ pub fn changes(
     while i < staged.count
         decreases staged.count - i
     {
-        if !staged.original[i] && staged.current[i] {
+        if staged.current[i] && (!staged.original[i] || staged.checked[i]) {
             if at >= before.len() / 96 || at >= after.len() / 96 {
                 return None;
             }
             let key = key_at(&staged, i);
-            let made = asset_rows::default_account(&mut after, at, key);
+            let made = account_authority::row(&staged.values, key, &mut after, at);
             if !made {
                 return None;
             }
-            let mut j: usize = 0;
-            while j < 96
-                decreases 96 - j
-            {
-                before[at * 96 + j] = if j < 64 { after[at * 96 + j] } else { 0u8 };
-                j += 1;
+            let mut changed = !staged.original[i];
+            if changed {
+                let mut j: usize = 0;
+                while j < 96
+                    decreases 96 - j
+                {
+                    before[at * 96 + j] = if j < 64 { after[at * 96 + j] } else { 0u8 };
+                    j += 1;
+                }
+            } else {
+                let placed = account_authority::row(&staged.before_values, key, &mut before, at);
+                if !placed {
+                    return None;
+                }
+                let mut j: usize = 64;
+                while j < 96
+                    decreases 96 - j
+                {
+                    changed = changed || before[at * 96 + j] != after[at * 96 + j];
+                    j += 1;
+                }
             }
-            at += 1;
+            if changed {
+                at += 1;
+            }
         }
         i += 1;
     }

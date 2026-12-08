@@ -1,0 +1,140 @@
+pub fn empty() -> Book {
+    Book { size: 0, wire: [0u8; 32768] }
+}
+fn position(book: &Book, key: [u8; 32], kind: u8) -> Option<Span> {
+    let mut at: usize = 0;
+    while at < book.size
+        decreases book.size - at
+    {
+        if book.size > book.wire.len() || book.size - at < 35 {
+            return None;
+        }
+        let n = book.wire[at + 33] as usize + 256 * (book.wire[at + 34] as usize);
+        if n == 0 || n > book.size - at - 35 {
+            return None;
+        }
+        let mut same = kind == book.wire[at];
+        let mut i: usize = 0;
+        while i < 32 && same
+            decreases 32 - i
+        {
+            same = key[i] == book.wire[at + 1 + i];
+            i += 1;
+        }
+        if same {
+            return Some(Span { start: at + 35, end: at + 35 + n });
+        }
+        at += 35 + n;
+    }
+    None
+}
+pub fn get(book: &Book, key: [u8; 32], kind: u8) -> Option<Span> {
+    position(&book, key, kind)
+}
+pub fn set(book: &mut Book, key: [u8; 32], kind: u8, source: &[u8], original: Span) -> bool {
+    if kind > 1
+        || original.start >= original.end
+        || original.end > source.len()
+        || original.end - original.start > 16384
+        || book.size > book.wire.len() {
+        return false;
+    }
+    let existing = position(&book, key, kind);
+    let mut start = book.size;
+    let mut end = book.size;
+    match existing {
+        Some(s) => {
+            start = s.start - 35;
+            end = s.end;
+        }
+        None => {}
+    }
+    let n = original.end - original.start;
+    if 35 + n > book.wire.len() - (book.size - (end - start)) {
+        return false;
+    }
+    let mut next = empty();
+    let mut i: usize = 0;
+    while i < start
+        decreases start - i
+    {
+        next.wire[i] = book.wire[i];
+        i += 1;
+    }
+    next.wire[start] = kind;
+    i = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        next.wire[start + 1 + i] = key[i];
+        i += 1;
+    }
+    next.wire[start + 33] = (n % 256) as u8;
+    next.wire[start + 34] = (n / 256) as u8;
+    i = 0;
+    while i < n
+        decreases n - i
+    {
+        next.wire[start + 35 + i] = source[original.start + i];
+        i += 1;
+    }
+    let mut out = start + 35 + n;
+    i = end;
+    while i < book.size
+        decreases book.size - i
+    {
+        next.wire[out] = book.wire[i];
+        out += 1;
+        i += 1;
+    }
+    next.size = out;
+    book = next;
+    true
+}
+pub fn restore(input: &[u8], span: Span) -> Option<Book> {
+    if span.start > span.end || span.end > input.len() || span.end - span.start > 32768 {
+        return None;
+    }
+    let mut book = empty();
+    let mut at = span.start;
+    while at < span.end
+        decreases span.end - at
+    {
+        if span.end - at < 35 {
+            return None;
+        }
+        let kind = input[at];
+        let mut key = [0u8; 32];
+        let mut i: usize = 0;
+        while i < 32
+            decreases 32 - i
+        {
+            key[i] = input[at + 1 + i];
+            i += 1;
+        }
+        let n = input[at + 33] as usize + 256 * (input[at + 34] as usize);
+        if n > span.end - at - 35 || position(&book, key, kind) != None {
+            return None;
+        }
+        let row = Span { start: at + 35, end: at + 35 + n };
+        let ok = set(&mut book, key, kind, &input, row);
+        if !ok {
+            return None;
+        }
+        at = row.end;
+    }
+    Some(book)
+}
+pub fn save(book: &Book, out: &mut [u8], at: usize) -> Option<usize> {
+    if at > out.len() || book.size > book.wire.len() || book.size > out.len() - at {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < book.size
+        decreases book.size - i
+    {
+        out[at + i] = book.wire[i];
+        i += 1;
+    }
+    Some(at + book.size)
+}

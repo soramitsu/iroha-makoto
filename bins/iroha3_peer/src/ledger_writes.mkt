@@ -45,7 +45,7 @@ fn ordinary_accounts(ledger: &Ledger, world: &[u8], used: usize, root: [u8; 32])
         let key = transfer_effects::key_at(&ledger, i);
         // A zero-balance deletion also removes the asset's metadata in Rust.
         // Prove absence before execution, including for rows deleted then recreated in a batch.
-        let ordinary = asset_rows::default_account(&mut claims, count, key);
+        let ordinary = account_authority::row(&ledger.originals, key, &mut claims, count);
         let selected = no_metadata(&mut claims, count + 1, ledger.definition, key);
         if !ordinary || !selected {
             return false;
@@ -105,6 +105,8 @@ pub fn authenticate(
         root,
         &parameters,
         params_size,
+        &state.originals,
+        state.chain_discriminant,
     ) {
         Some(v) => v,
         None => {
@@ -310,8 +312,14 @@ pub fn derive(
         }
     };
     capture = candidate;
+    next.originals = registry.values;
     closing = next;
-    Some(Projection { transactions: count, writes: writes, rejected_instruction: rejected })
+    Some(Projection {
+        transactions: count,
+        writes: writes,
+        rejected_instruction: rejected,
+        removed: registry.removed,
+    })
 }
 
 // Materialize only the named business table positions produced by this executor.

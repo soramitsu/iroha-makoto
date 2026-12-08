@@ -7,6 +7,7 @@ use asset_amount_isi::Kind;
 fn empty() -> Ledger {
     let zero = quantity::zero();
     Ledger {
+        originals: account_originals::empty(),
         parent_height: 0,
         parent_hash: [0u8; 32],
         parent_result: [0u8; 32],
@@ -659,14 +660,41 @@ fn transaction(
                             }
                         }
                     }
-                    None => {
-                        let id = b"\x09iroha.log";
-                        let name = b"iroha_data_model::isi::transparent::Log";
-                        if transfer_input::typed_box(&data, wrapped, &id, &name) == None {
-                            return None;
+                    None => match account_metadata::decode(&data, wrapped) {
+                        Some(change) => {
+                            tag = 7;
+                            let price = account_metadata::gas(change);
+                            if price == 0 || price > u64::MAX - gas {
+                                return None;
+                            }
+                            gas += price;
+                            if outcome == 1 {
+                                let applied = account_changes::set_value(
+                                    &mut registrations,
+                                    &data,
+                                    change,
+                                    batch.authority,
+                                );
+                                outcome = match applied {
+                                    Some(v) => v,
+                                    None => {
+                                        return None;
+                                    }
+                                };
+                                if outcome != 1 {
+                                    rejected_instruction = (batch.count - batch.remaining) as u32;
+                                }
+                            }
                         }
-                        has_log = true;
-                    }
+                        None => {
+                            let id = b"\x09iroha.log";
+                            let name = b"iroha_data_model::isi::transparent::Log";
+                            if transfer_input::typed_box(&data, wrapped, &id, &name) == None {
+                                return None;
+                            }
+                            has_log = true;
+                        }
+                    },
                 }
             }
         }
@@ -848,7 +876,7 @@ fn record_execution(
         }
         transfer = Some(leg);
     } else {
-        if code == 1 && kind != 5 && kind != 6 {
+        if code == 1 && kind != 5 && kind != 6 && kind != 7 {
             return false;
         }
         let absent = transfer_transcripts::omit(&mut slots, index);
@@ -1789,7 +1817,8 @@ pub fn encode_holdings(ledger: &Ledger, output: &mut [u8]) -> Option<usize> {
         };
         i += 1;
     }
-    Some(at)
+    let end = account_originals::save(&ledger.originals, &mut output, at);
+    end
 }
 
 fn read_amount(
@@ -1886,5 +1915,11 @@ pub fn decode_holdings(input: &[u8], used: usize, height: u64) -> Option<Ledger>
         };
         i += 1;
     }
-    if at == used { Some(ledger) } else { None }
+    ledger.originals = match account_originals::restore(&input, Span { start: at, end: used }) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(ledger)
 }
