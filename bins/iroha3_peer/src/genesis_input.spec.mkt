@@ -1,0 +1,6 @@
+/// Return None for an absent optional local original and usize::MAX for a failed read.
+pub fn hint(name: &[u8], out: &mut [u8]) -> Option<usize>
+    uses io;
+/// Compare a supplied original byte for byte and accept an absent optional copy.
+pub fn supplied(name: &[u8], value: &[u8], used: usize, scratch: &mut [u8]) -> bool
+    uses io;

@@ -103,7 +103,7 @@ fn run(
     if ctx.height < 3 || recorded == 0 || recorded > ctx.height {
         return None;
     }
-    let world_root = match evidence_io::hash_arg(4) {
+    let world_root = match genesis_snapshot::root_arg(4) {
         Some(v) => v,
         None => {
             return None;

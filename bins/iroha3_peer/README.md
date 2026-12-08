@@ -294,6 +294,14 @@ The [eight-process Rust comparison](../../../iroha/tests/interop/makoto/README.m
 
 The fixture tests in `../iroha/tests/interop/makoto/check_peer.py` also feed deterministic wire messages to the byte-stream verifier. The older `sync.py` and Rust transport example support those adapter-based comparisons.
 
+### Reconstructing the genesis World
+
+`genesis-world SIGNED_GENESIS DEPLOYED_HEADER_HASH OUTPUT_DIR` executes the ordinary Global genesis and publishes its canonical `opening.nrt`. The deployed header hash comes from the network's trusted genesis checkpoint. The command verifies the issuer, transaction signatures and BLS committee proofs and prints the 32 root bytes in decimal order.
+
+For ordinary validator commands, pass `genesis` as `GENESIS_WORLD_ROOT` to derive the initial World, schedule and parameters directly from `GENESIS_INPUT/parent.wire`. A hexadecimal root adds an independent equality check. When present, `opening.nrt`, `consensus-schedule.bare` and `parameters.bare` must agree byte for byte. Keep the genesis checkpoint and `genesis-amx.bare` for first-round authorization.
+
+The supported genesis uses one Ed25519 issuer, immediate BLS validator registrations, Global single-key accounts, transparent asset definitions, initial minting, ownership transfers and direct permission grants. Every issuer transaction in this projection carries a strictly increasing numeric `tx_sequence`. The reconstructed World includes the native runtime catalog, initial schedule, SNS policies and ownership records, permission and consensus indexes, and the resolver checkpoint.
+
 ### Building and authoring an ordinary proposal
 
 `build-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR HEIGHT OUTPUT_DIR SIGNED_TX...` reads the trusted parent, validates the original transaction signatures and builds the application with one observation of the local clock. It executes the candidate and saves `block.nrt` and the computed `result.bin`. A retry checks the retained body, transaction order and original timestamp against the same committed parent. The peer derives the paid transaction limit from the authenticated terminal and FASTPQ budgets. The bootstrap profile funds eleven inputs. The authenticated schedule sets the application byte limit. The checked peer supports applications up to 16 MiB and 4,096 inputs.

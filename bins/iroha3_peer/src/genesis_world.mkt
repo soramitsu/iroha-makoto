@@ -30,45 +30,44 @@ fn incarnation(claims: &mut [u8], slot: usize, id: [u8; 16], hash: [u8; 32]) -> 
     let written = world_snapshot::claim(&mut claims, slot, &name, digest, Some(value));
     written
 }
-pub fn ledger(
+fn publish(claim: &[u8; 96], names: &mut [u8], rows: &mut [u8], at: usize, field: &[u8]) -> usize {
+    let key = genesis_foundation::hash(&claim, 32);
+    let value = genesis_foundation::hash(&claim, 64);
+    let inserted = genesis_foundation::row(&mut names, &mut rows, at, &field, Some(key), value);
+    inserted
+}
+pub fn append(
     data: &[u8],
     inventory: &genesis_assets::Inventory,
     network: [u8; 32],
-    world: &[u8],
-    used: usize,
-    root: [u8; 32],
-) -> bool {
-    let mut rows = [0u8; 49152];
-    let mut claims: usize = 3;
+    names: &mut [u8],
+    rows: &mut [u8],
+    start: usize,
+) -> Option<usize> {
+    let mut claim = [0u8; 96];
+    let mut at = start;
+    let mut i: usize = 0;
     let accounts = b"world.accounts";
     let definitions = b"world.asset_definitions";
     let incarnations = b"world.axt_asset_incarnations";
-    let holdings = b"world.assets";
-    let a = world_snapshot::table_count(&mut rows, 0, &accounts, inventory.accounts as u32);
-    let d = world_snapshot::table_count(&mut rows, 1, &definitions, inventory.definitions as u32);
-    let k = world_snapshot::table_count(&mut rows, 2, &incarnations, inventory.definitions as u32);
-    if !a || !d || !k {
-        return false;
-    }
-    let mut i: usize = 0;
+    let assets = b"world.assets";
     while i < inventory.accounts
         decreases inventory.accounts - i
     {
         let key = match genesis_assets::account(&inventory, i) {
             Some(v) => v,
             None => {
-                return false;
+                return None;
             }
         };
-        let account = asset_rows::default_account(&mut rows, claims, key);
-        if !account {
-            return false;
+        let ok = asset_rows::default_account(&mut claim, 0, key);
+        if !ok {
+            return None;
         }
-        claims += 1;
+        at = publish(&claim, &mut names, &mut rows, at, &accounts);
         i += 1;
     }
-    let mut dual = [0u8; 8192];
-    let mut physical: u32 = 0;
+    let mut buf = [0u8; 8192];
     i = 0;
     while i < inventory.definitions
         decreases inventory.definitions - i
@@ -76,35 +75,38 @@ pub fn ledger(
         let id = match genesis_assets::asset(&inventory, i) {
             Some(v) => v,
             None => {
-                return false;
+                return None;
             }
         };
-        let written = genesis_assets::definition(&data, &inventory, i, &mut dual);
-        let n = match written {
+        let made = genesis_assets::definition(&data, &inventory, i, &mut buf);
+        let n = match made {
             Some(v) => v,
             None => {
-                return false;
+                return None;
             }
         };
-        let fields = match asset_rows::definition_fields(&dual, n, id) {
+        let fields = match asset_rows::definition_fields(&buf, n, id) {
             Some(v) => v,
             None => {
-                return false;
+                return None;
             }
         };
-        let hash = match genesis_assets::incarnation(&data, &inventory, i, network) {
+        let inc = match genesis_assets::incarnation(&data, &inventory, i, network) {
             Some(v) => v,
             None => {
-                return false;
+                return None;
             }
         };
-        let def = asset_rows::definition_claim(&mut rows, claims, id, fields.scale, &dual, n);
-        claims += 1;
-        let token = incarnation(&mut rows, claims, id, hash);
-        claims += 1;
-        if !def || !token {
-            return false;
+        let ok = asset_rows::definition_claim(&mut claim, 0, id, fields.scale, &buf, n);
+        if !ok {
+            return None;
         }
+        at = publish(&claim, &mut names, &mut rows, at, &definitions);
+        let token = incarnation(&mut claim, 0, id, inc);
+        if !token {
+            return None;
+        }
+        at = publish(&claim, &mut names, &mut rows, at, &incarnations);
         let mut j: usize = 0;
         while j < inventory.accounts
             decreases inventory.accounts - j
@@ -112,46 +114,25 @@ pub fn ledger(
             let amount = match genesis_assets::balance(&data, &inventory, i, j) {
                 Some(v) => v,
                 None => {
-                    return false;
+                    return None;
                 }
             };
             if amount != quantity::zero() {
                 let key = match genesis_assets::account(&inventory, j) {
                     Some(v) => v,
                     None => {
-                        return false;
+                        return None;
                     }
                 };
-                let row = asset_rows::balance_claim(&mut rows, claims, id, key, Some(amount));
-                if !row {
-                    return false;
+                let kept = asset_rows::balance_claim(&mut claim, 0, id, key, Some(amount));
+                if !kept {
+                    return None;
                 }
-                physical += 1;
-                claims += 1;
-            }
-            // The complete typed set bounds absence by its authenticated cardinality.
-            // Verify the page before reusing its storage for more positive holdings.
-            if claims >= 509 {
-                let verified = world_snapshot::verify(
-                    &world,
-                    used,
-                    asset_rows::baseline_schema(),
-                    root,
-                    &rows,
-                    claims,
-                );
-                if !verified {
-                    return false;
-                }
-                claims = 0;
+                at = publish(&claim, &mut names, &mut rows, at, &assets);
             }
             j += 1;
         }
         i += 1;
     }
-    let size = world_snapshot::table_count(&mut rows, claims, &holdings, physical);
-    if !size {
-        return false;
-    }
-    world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &rows, claims + 1)
+    if at == usize::MAX { None } else { Some(at) }
 }

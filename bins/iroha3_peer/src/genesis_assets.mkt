@@ -258,10 +258,8 @@ fn apply(data: &[u8], op: Span, issuer: Span, inventory: &mut Inventory) -> bool
     if transfer_input::typed_box(&data, op, &parameter, &parameter_type) != None {
         return true;
     }
-    let grant = b"\x0biroha.grant";
-    let grant_type = b"iroha_data_model::isi::GrantBox";
-    match transfer_input::typed_box(&data, op, &grant, &grant_type) {
-        Some(v) => variant(&data, v, 0) != None,
+    match grant_history::direct_instruction(&data, op) {
+        Some(g) => !g.remove && find_key(&inventory.keys, inventory.accounts, &g.target) != None,
         None => false,
     }
 }

@@ -1,5 +1,5 @@
 pub fn opening() -> Option<Opening> {
-    let root = match evidence_io::hash_arg(4) {
+    let root = match genesis_snapshot::root_arg(4) {
         Some(v) => v,
         None => {
             return None;

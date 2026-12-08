@@ -326,14 +326,33 @@ pub fn begin_history(
         || root.chain_label.end == 0 {
         return None;
     }
-    let w_name = b"opening.nrt";
-    let w = input(2, &w_name, &mut world);
-    let s_name = b"consensus-schedule.bare";
-    let s = input(2, &s_name, &mut schedule);
-    let p_name = b"parameters.bare";
-    let mut p = input(2, &p_name, &mut parameters);
-    if p == 0 {
-        p = genesis_opening::parameters(root.network, &mut parameters, &mut scratch_bytes(8388608));
+    // An explicit certified history checkpoint can include preloaded state. Its complete
+    // World, schedule and parameters are authenticated together by initial() below.
+    let world_file = b"opening.nrt";
+    let schedule_file = b"consensus-schedule.bare";
+    let params_file = b"parameters.bare";
+    let mut w = input(2, &world_file, &mut world);
+    let mut s = input(2, &schedule_file, &mut schedule);
+    let mut p = input(2, &params_file, &mut parameters);
+    if w == 0 || s == 0 || p == 0 {
+        let rebuilt = genesis_snapshot::load(
+            root.network,
+            &mut world,
+            &mut schedule,
+            &mut parameters,
+        );
+        let built = match rebuilt {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if built.root != genesis {
+            return None;
+        }
+        w = built.world;
+        s = built.schedule;
+        p = built.parameters;
     }
     let initial = match ordinary_topology::initial(
         root.instance,
@@ -562,7 +581,7 @@ pub fn command() -> u8 {
             }
         }
     };
-    let root = match evidence_io::hash_arg(4) {
+    let root = match genesis_snapshot::root_arg(4) {
         Some(v) => v,
         None => {
             return 64;

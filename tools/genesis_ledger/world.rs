@@ -16,6 +16,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         "runtime_definitions",
         "runtime_selection",
         "assets",
+        "parameters",
+        "peers",
+        "consensus_schedule",
+        "consensus_keys",
+        "consensus_keys_by_pk",
+        "account_permissions",
+        "domains",
+        "smart_contract_state",
+        "musubi_resolver_index_checkpoints",
+        "tx_sequences",
+        "sorafs_pricing",
     ] {
         let name = format!("world.{field}");
         let index = opening
