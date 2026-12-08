@@ -926,6 +926,56 @@ fn install_body(
     uses io
 {
     let digest = author_round::body_sha256(&draft);
+    let copied = author_round::body_size(&draft, &original);
+    let size = match copied {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    install_bytes(&digest, &original, size, &directory, used, handle)
+}
+
+pub fn retain_received(
+    owner: &instruction_world::VerifiedExecution,
+    original: &[u8],
+    size: usize,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+) -> bool {
+    if used == 0 || used > directory.len() || size == 0 || size > original.len() {
+        return false;
+    }
+    let handle = os_open(&directory, used, 2);
+    if handle < 0 {
+        return false;
+    }
+    let name = b"signer.lock";
+    let guard = open_child(&directory, used, &name, 3);
+    let kept = if guard >= 0 {
+        let digest = instruction_world::verified_body(&owner);
+        let valid = installed_id(&directory, used, &store_id);
+        let saved = valid && install_bytes(&digest, &original, size, &directory, used, handle);
+        let closed = os_close(guard);
+        saved && closed == 0
+    } else {
+        false
+    };
+    let closed = os_close(handle);
+    kept && closed == 0
+}
+
+fn install_bytes(
+    digest: &[u8; 32],
+    original: &[u8],
+    size: usize,
+    directory: &[u8],
+    used: usize,
+    handle: i64,
+) -> bool
+    uses io
+{
     let mut path = [0u8; 1024];
     let suffix = b".body";
     let n = object_path(&directory, used, &digest, &suffix, &mut path);
@@ -936,13 +986,6 @@ fn install_body(
     if existing != -2 {
         return body_matches(existing, &digest) && os_sync(handle) == 0;
     }
-    let copied = author_round::body_size(&draft, &original);
-    let size = match copied {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
     if size == 0 || size > original.len() {
         return false;
     }
