@@ -6,7 +6,7 @@ An independent implementation of the Hyperledger Iroha 3 node, written in [Makot
 
 The Makoto peer follows stock Rust validators as a **nonvoting observer**. The validator candidate can build ordinary Global applications from signed transactions, execute them against its own State, sign RS16 availability and Sumeragi votes, and publish the resulting certified Kura blocks. Four installed Makoto seats have completed five consecutive rounds. They can also elect a fallback leader after their idle deadline. A stock Rust observer exchanged proposals, votes and certified blocks with the Makoto candidate over authenticated SoraNet sessions across a restart.
 
-Cold startup derives the ordinary ledger and the 771 baseline runtime definitions from signed genesis and the release schema. The candidate still takes a trusted opening World. General instruction and IVM execution, continuous validator operation and Torii service remain in development. Stock validator admission requires the complete baseline IVM host `abi.v1`.
+Cold startup derives the complete height-one World from the signed genesis and release schema, including the 771 baseline runtime definitions. The validator can execute from that root and restart from its own certified State. General instruction and IVM execution, continuous validator operation and Torii service remain in development. Stock validator admission requires the complete baseline IVM host `abi.v1`.
 
 [What is implemented, what is open and how it compares with Rust](docs/PARITY.md)
 
@@ -57,10 +57,10 @@ Stage the blst C library as described in section 6.4 of `kotowari/01-language.md
 Before committing, run the complete check. It verifies every library pin, stages the pinned library sources under `target/check` so that local changes in `libraries/` cannot affect the result, then format-checks and builds both packages and runs the peer suite. Set `KAMOTSU` to try another compiler.
 
 ```sh
-tools/check.sh --revision blst=4a15c84 --revision iroha_core=d5743e8 \
-    --revision iroha_crypto=77c213a --revision iroha_data_model=c780840 \
-    --revision iroha_genesis=44a3a98 --revision iroha_p2p=42a8b8b \
-    --revision iroha_primitives=c0c6fb7 --revision iroha_sumeragi=14cd8d1 --revision ivm=48e1260
+tools/check.sh --revision blst=4a15c84 --revision iroha_core=5ea1a22 \
+    --revision iroha_crypto=77c213a --revision iroha_data_model=ec33322 \
+    --revision iroha_genesis=bb0503c --revision iroha_p2p=42a8b8b \
+    --revision iroha_executor_data_model=41a7b91 --revision iroha_primitives=f8c0fbe --revision iroha_sumeragi=14cd8d1 --revision ivm=3d2b57d
 ```
 
 `tools/bench_replay.py` compares certified block replay with the Rust node, and `tools/profile_sample.py` summarises a macOS `sample` profile of a Makoto build by source function. [Performance](docs/PARITY.md#performance)
