@@ -3,6 +3,8 @@
 pub struct Opening {
     context: sumeragi::Context,
     roster: qc_wire::AdmittedRoster,
+    payload_retry_ms: u64,
+    seats: usize,
 }
 pub fn opening() -> Option<Opening>
     uses io;
@@ -10,4 +12,8 @@ pub fn context(owner: &Opening) -> sumeragi::Context;
 pub fn roster(owner: &Opening) -> qc_wire::AdmittedRoster;
 /// The operator's committed archive still has no H2 publication.
 pub fn active(owner: &Opening) -> bool
+    uses io;
+/// Wait from this process's fresh opening using only its monotonic clock. A retained
+/// timeout is eligible at the stock first rebroadcast. Waiting does not own the signing lock.
+pub fn wait_idle(owner: &Opening, retained: bool) -> bool
     uses io;

@@ -85,3 +85,14 @@ pub fn join_timeout(
     store_id: &[u8; 16],
 ) -> Option<qc_wire::TimeoutShare>
     uses io;
+
+/// On an idle H2 opening wait for the local Core deadline. An exact restored timeout
+/// waits for its first rebroadcast. Recheck both the store and active cut before signing.
+pub fn await_timeout(
+    opening: &timeout_authority::Opening,
+    seat: u32,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+) -> Option<qc_wire::TimeoutShare>
+    uses io;

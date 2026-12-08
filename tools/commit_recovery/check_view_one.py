@@ -1,5 +1,6 @@
 """Compare the first fallback view from installed H1 custody with the in-process Rust Core."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import itertools
 import os
@@ -37,35 +38,51 @@ def check(peer, capture, stock, work):
 
     shares = [stock / f"seat-{seat}/timeout.nrt" for seat in range(4)]
     stores = []
-    native = []
+    native = [None] * 4
+    packets = [None] * 4
     for seat in range(4):
         expected = stock / f"seat-{seat}"
         store = work / f"seat-{seat}"
         shutil.copytree(expected / "records", store)
         record = next(store.glob("*/*.record"))
         record.write_bytes((expected / "initial.record").read_bytes())
-        local = [store, expected / "id", str(seat)]
-        stores.append((local, record))
-        others = [shares[i] for i in range(4) if i != seat]
+        stores.append(([store, expected / "id", str(seat)], record))
+
+    def observe(seat, output):
+        vote = output / "timeout.nrt"
+        assert vote.read_bytes() == shares[seat].read_bytes()
+        packet = run("round-packet", [vote]) / "round-message.nrt"
+        assert packet.read_bytes() == shares[seat].with_suffix(".wire").read_bytes()
+        assert stores[seat][1].read_bytes() == (stock / f"seat-{seat}/timeout.record").read_bytes()
+        native[seat], packets[seat] = vote, packet
+
+    # Two honest installations experience real monotonic idle deadlines. The other
+    # two can join using only those Makoto-produced reports, without a supplied peer vote.
+    seeds = (1, 3)
+    def deadline(seat):
+        return run("await-timeout", [*anchor, archive, *stores[seat][0]])
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for seat, output in zip(seeds, pool.map(deadline, seeds), strict=True):
+            observe(seat, output)
+    for seat in (0, 2, *seeds):
+        local, record = stores[seat]
+        expected = stock / f"seat-{seat}"
+        store = local[0]
         args = [*anchor, archive, *local]
+        others = [i for i in range(4) if i != seat and native[i] is not None]
         if seat == 0:
-            for refused in [[], others[:1], [others[0], others[0]], [shares[seat], others[0]], others]:
+            controls = [shares[i] for i in range(4) if i != seat]
+            for refused in [[], controls[:1], [controls[0], controls[0]], [shares[seat], controls[0]], controls]:
                 run("join-timeout", args, refused, False)
                 assert record.read_bytes() == (expected / "initial.record").read_bytes()
             (store / "validator.key").rename(store / "offline")
-            run("join-timeout", args, others[:2], False)
+            run("join-timeout", args, [native[i] for i in others[:2]], False)
             assert record.read_bytes() == (expected / "timeout.record").read_bytes()
             (store / "offline").rename(store / "validator.key")
-        # Use the original boxed Timeout from one remote peer and the typed vote from the other.
-        inbound = [others[0].with_suffix(".wire"), others[1]]
-        vote = run("join-timeout", args, inbound) / "timeout.nrt"
-        assert vote.read_bytes() == shares[seat].read_bytes()
-        assert record.read_bytes() == (expected / "timeout.record").read_bytes()
-        replay = run("join-timeout", args, list(reversed(others[:2]))) / "timeout.nrt"
-        assert replay.read_bytes() == vote.read_bytes()
-        packet = run("round-packet", [vote]) / "round-message.nrt"
-        assert packet.read_bytes() == shares[seat].with_suffix(".wire").read_bytes()
-        native.append(vote)
+        inbound = [packets[others[0]], native[others[1]]]
+        observe(seat, run("join-timeout", args, inbound))
+        replay = run("join-timeout", args, list(reversed(inbound))) / "timeout.nrt"
+        assert replay.read_bytes() == native[seat].read_bytes()
     formed = []
     stock_tc = (capture / "fresh-proposal/timeout.nrt").read_bytes()
     alternate = None
@@ -185,7 +202,7 @@ def check(peer, capture, stock, work):
                             capture_output=True, timeout=300)
     assert (archive / "2.wire").read_bytes() == (capture / "2.wire").read_bytes()
     run("join-timeout", [*anchor, archive, *stores[0][0]], native[1:3], False)
-    print(f"Four original timeout votes, exact TC, locally authored view-one proposal, six active votes, both QCs and H2 Kura matched. "
+    print(f"Two local deadlines and two peer joins produced four original timeout votes, exact TC, locally authored view-one proposal, six active votes, both QCs and H2 Kura matched. "
           f"{refusals} refused releases, durable offline-key cuts and restarted votes verified.")
 
 

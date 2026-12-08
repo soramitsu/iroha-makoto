@@ -1441,6 +1441,7 @@ fn timeout_locked(
     directory: &[u8],
     used: usize,
     store_id: &[u8; 16],
+    expected_timeout: Option<bool>,
 ) -> Option<qc_wire::TimeoutShare>
     uses io
 {
@@ -1467,7 +1468,16 @@ fn timeout_locked(
             return None;
         }
     };
-    if !qc_wire::is_first_timeout_record(&bytes, n, ctx, &roster, seat) {
+    let timed = qc_wire::is_first_timeout_record(&bytes, n, ctx, &roster, seat);
+    match expected_timeout {
+        Some(prior) => {
+            if prior != timed {
+                return None;
+            }
+        }
+        None => {}
+    };
+    if !timed {
         if !qc_wire::installed_genesis(&bytes, n, ctx, &roster, seat) {
             return None;
         }
@@ -1513,11 +1523,27 @@ pub fn join_timeout(
 ) -> Option<qc_wire::TimeoutShare> {
     let ctx = timeout_authority::context(&opening);
     let roster = timeout_authority::roster(&opening);
-    if used == 0
-        || used > directory.len()
-        || !qc_wire::joins_fresh_timeout(&pool, ctx, 0, &roster, seat) {
+    if !qc_wire::joins_fresh_timeout(&pool, ctx, 0, &roster, seat) {
         return None;
     }
+    guarded_timeout(&opening, seat, &directory, used, &store_id, None)
+}
+
+fn guarded_timeout(
+    opening: &timeout_authority::Opening,
+    seat: u32,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+    expected_timeout: Option<bool>,
+) -> Option<qc_wire::TimeoutShare>
+    uses io
+{
+    if used == 0 || used > directory.len() {
+        return None;
+    }
+    let ctx = timeout_authority::context(&opening);
+    let roster = timeout_authority::roster(&opening);
     let handle = os_open(&directory, used, 2);
     if handle < 0 {
         return None;
@@ -1527,7 +1553,16 @@ pub fn join_timeout(
     let share = if guard >= 0 {
         let ready = os_sync(handle);
         let vote = if ready == 0 {
-            timeout_locked(&opening, ctx, &roster, seat, &directory, used, &store_id)
+            timeout_locked(
+                &opening,
+                ctx,
+                &roster,
+                seat,
+                &directory,
+                used,
+                &store_id,
+                expected_timeout,
+            )
         } else {
             None
         };
@@ -1538,4 +1573,44 @@ pub fn join_timeout(
     };
     let closed = os_close(handle);
     if closed == 0 { share } else { None }
+}
+
+pub fn await_timeout(
+    opening: &timeout_authority::Opening,
+    seat: u32,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+) -> Option<qc_wire::TimeoutShare> {
+    if used == 0 || used > directory.len() || !installed_id(&directory, used, &store_id) {
+        return None;
+    }
+    let ctx = timeout_authority::context(&opening);
+    let roster = timeout_authority::roster(&opening);
+    let key = match qc_wire::roster_key(&roster, seat) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let path = match record_path(&directory, used, &ctx.instance, &key) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut bytes = [0u8; 4096];
+    let loaded = read_record(&path, &mut bytes);
+    let n = match loaded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let retained = qc_wire::is_first_timeout_record(&bytes, n, ctx, &roster, seat);
+    if (!retained && !qc_wire::installed_genesis(&bytes, n, ctx, &roster, seat))
+        || !timeout_authority::wait_idle(&opening, retained) {
+        return None;
+    }
+    guarded_timeout(&opening, seat, &directory, used, &store_id, Some(retained))
 }

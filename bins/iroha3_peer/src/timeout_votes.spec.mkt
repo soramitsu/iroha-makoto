@@ -2,3 +2,7 @@
 /// Join f+1 reports in an installed store or form the quorum TimeoutCert.
 pub fn command(join: bool) -> u8
     uses io;
+
+/// Originate an idle H2 timeout using the installed key and a process-local deadline.
+pub fn idle() -> u8
+    uses io;

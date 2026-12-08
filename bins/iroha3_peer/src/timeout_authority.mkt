@@ -18,7 +18,12 @@ pub fn opening() -> Option<Opening> {
         }
     };
     let first = next_round::history_authority(&history);
-    let out = Opening { context: first.context, roster: first.admitted };
+    let out = Opening {
+        context: first.context,
+        roster: first.admitted,
+        payload_retry_ms: first.payload_retry_ms,
+        seats: first.seats,
+    };
     if active(&out) { Some(out) } else { None }
 }
 pub fn context(owner: &Opening) -> sumeragi::Context {
@@ -56,4 +61,63 @@ pub fn active(owner: &Opening) -> bool {
         return false;
     }
     file == -2 && closed == 0
+}
+
+fn idle_delay(retry_ms: u64, seats: usize, retained: bool) -> u64 {
+    if retained {
+        return if seats < 10 { 500u64 } else { 1000u64 };
+    }
+    let base = if seats < 10 { 2000u64 } else { 3000u64 };
+    let local = 200 + base;
+    if retry_ms > u64::MAX - local { u64::MAX } else { retry_ms + local }
+}
+
+pub fn wait_idle(owner: &Opening, retained: bool) -> bool {
+    let start = os_steady_ms();
+    if start < 0 {
+        return false;
+    }
+    let delay = idle_delay(owner.payload_retry_ms, owner.seats, retained);
+    let mut remain = delay;
+    while remain > 0
+        decreases remain
+    {
+        if !active(&owner) {
+            return false;
+        }
+        let slice = if remain > 1000 { 1000u32 } else { remain as u32 };
+        if os_sleep_ms(slice) != 0 {
+            return false;
+        }
+        let now = os_steady_ms();
+        if now < start {
+            return false;
+        }
+        let elapsed = (now - start) as u64;
+        if elapsed >= delay {
+            return true;
+        }
+        let rest = delay - elapsed;
+        if rest >= remain {
+            return false;
+        }
+        remain = rest;
+    }
+    false
+}
+
+#[test]
+fn initial_idle_intervals() {
+    let delay = idle_delay(5000, 4, false);
+    assert delay == 7200;
+    let delay = idle_delay(5000, 10, false);
+    assert delay == 8200;
+    let delay = idle_delay(19001, 9, false);
+    assert delay == 21201;
+    let delay = idle_delay(u64::MAX, 4, false);
+    assert delay == u64::MAX;
+    let delay = idle_delay(5000, 4, true);
+    assert delay == 500;
+    let delay = idle_delay(5000, 10, true);
+    assert delay == 1000;
 }
