@@ -1,0 +1,4 @@
+/// Every ready height from the parent through the newly derived slot remains
+/// in the same genesis epoch. This equivalence uses mathematical addition.
+pub fn covers(height: u64, last: u64) -> bool
+    ensures result == (2 <= height && height as int + 2 <= last as int);
