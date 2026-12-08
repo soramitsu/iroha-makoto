@@ -27,6 +27,7 @@ use std::{
 
 #[derive(Debug)]
 struct Owner {
+    height: u64,
     block: Hash32,
     result: Hash32,
     instance: Hash32,
@@ -41,7 +42,7 @@ impl PrepareAdmission for Owner {
             && request.result() == self.result
             && request.instance() == self.instance
             && request.epoch() == self.epoch
-            && request.height() == 2
+            && request.height() == self.height
             && request.view() == 0
             && !request.certified()
         {
@@ -76,6 +77,9 @@ struct Replica {
     dir: PathBuf,
     active: bool,
 }
+
+#[path = "successor.rs"]
+mod successor;
 
 fn main() {
     let input = PathBuf::from(env::args().nth(1).expect("certified capture"));
@@ -346,6 +350,7 @@ fn main() {
                 });
             let admission = Shared::new(
                 Owner {
+                    height: 2,
                     block: bh,
                     result,
                     instance,
@@ -451,6 +456,17 @@ fn main() {
         norito::encode_canonical(&cqc).unwrap(),
     )
     .unwrap();
+    if let Some(source) = env::args().nth(3) {
+        let result = fs::read(env::args().nth(4).expect("H3 capture result")).unwrap();
+        successor::generate(
+            &input,
+            &PathBuf::from(source),
+            &out,
+            &cqc,
+            Hash32(result.try_into().unwrap()),
+            window,
+        );
+    }
     println!(
         "leader {leader}, eligible seats {:?}, block {bh:?}, result {result:?}",
         topology.round(0).set_a()
