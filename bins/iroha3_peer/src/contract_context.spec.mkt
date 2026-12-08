@@ -4,6 +4,8 @@ pub enum ContractReceipt {
     Clock,
     Authority,
     ChainId,
+    /// Require successful HAS and LEN on the same authenticated declared World row.
+    State,
 }
 
 /// Reexecute a registered public Unit contract against its certified predecessor World.
