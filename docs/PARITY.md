@@ -47,6 +47,12 @@ The comparison also led to two protocol specification corrections on Rust branch
 
 Rust's fixture generator requires both `test-fixtures` and `transparent_api`. The corrected Cargo manifest and invocation expose that requirement. The epoch checker now exercises executed wires and the acceptance of the incumbent quorum under a signed retention decision.
 
+### Independent instruction execution and World roots
+
+The validator-development branch uses the signed core candidate `d43e1cb`. The peer authenticates a complete predecessor World and computes asset and supply writes, including direct fees and transaction rollback. It can publish the complete canonical successor snapshot. Nine Rust instruction-handler cases agreed on transaction decisions, all 25 changed row pairs, full roots and snapshot bytes. The Rust harness uses metered signed proposals. Its instruction-phase root omits block scheduling. The reference examples are in Rust candidate `a34879124f`, based on `f852713cfd`. [End-to-end comparison](../tools/check_instruction_world.py)
+
+The core comparison applies 14 accepted and 18 rejected World updates against the stock Rust decoder, accumulator and canonical encoder. The proofs cover addition and removal of a contribution modulo 65536 and preservation of the caller’s published output on materialization refusal. [Core comparison and proof commands](../libraries/iroha_core/conformance/world_updates/README.md)
+
 ## Performance
 
 The target is a Makoto node that is faster than the Rust node on the same hardware. The method is in [AGENTS.md](../AGENTS.md#performance). All rows were measured on an Apple M4 Max with 16 cores. The host was heavily shared on 5 December 2026, so the load average is given, CPU medians are primary and elapsed times are not comparable between rows.

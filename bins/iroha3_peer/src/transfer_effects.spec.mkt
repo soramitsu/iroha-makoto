@@ -48,6 +48,22 @@ pub enum Original {
 pub fn key_at(ledger: &Ledger, index: usize) -> [u8; 32];
 /// Read one selected opening holding in account order. The caller checks the account index.
 pub fn selected_balance(ledger: &Ledger, index: usize) -> Option<Quantity>;
+/// Read the direct-fee holding at a selected account index.
+pub fn fee_balance(ledger: &Ledger, index: usize) -> Option<Quantity>;
+/// Read the current supply of the selected or fee definition.
+pub fn total(ledger: &Ledger, fees: bool) -> Quantity;
+/// Return the exact opening World row used to authenticate this definition.
+pub fn definition_row(ledger: &Ledger, fees: bool) -> [u8; 96];
+/// Apply ordinary authority-paid batches with every signer and affected account in the opening.
+/// Consume verdicts, kinds and the staged ledger only on success.
+pub fn apply_selected(
+    ledger: &mut Ledger,
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    verdicts: &mut [u8],
+    kinds: &mut [u8],
+) -> Option<usize>;
 /// Stage the complete fee holdings list in opening order. The World must authenticate every value.
 pub fn bind_fee_holdings(ledger: &mut Ledger, data: &[u8], used: usize) -> bool;
 /// Validate opening fee-asset identity and supply and stage its exact World row.

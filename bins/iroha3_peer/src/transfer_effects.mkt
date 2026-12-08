@@ -94,6 +94,21 @@ pub fn selected_balance(ledger: &Ledger, index: usize) -> Option<Quantity> {
     balance(&ledger.holdings, index)
 }
 
+pub fn fee_balance(ledger: &Ledger, index: usize) -> Option<Quantity> {
+    if index >= ledger.accounts {
+        return None;
+    }
+    balance(&ledger.fee_holdings, index)
+}
+
+pub fn total(ledger: &Ledger, fees: bool) -> Quantity {
+    if fees { ledger.fee_supply } else { ledger.selected_supply }
+}
+
+pub fn definition_row(ledger: &Ledger, fees: bool) -> [u8; 96] {
+    if fees { ledger.fee_definition_claim } else { ledger.definition_claim }
+}
+
 fn store(h: &mut Holdings, index: usize, present: bool, amount: Quantity) {
     h.present[index] = present;
     h.scales[index] = amount.scale;
@@ -650,6 +665,44 @@ fn apply(
     verdicts: &mut [u8],
     kinds: &mut [u8],
 ) -> Option<usize> {
+    let applied = apply_block(&mut ledger, &data, used, network, &mut verdicts, &mut kinds, false);
+    applied
+}
+
+pub fn apply_selected(
+    ledger: &mut Ledger,
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    verdicts: &mut [u8],
+    kinds: &mut [u8],
+) -> Option<usize> {
+    let mut staged: Ledger = ledger;
+    staged.capture_permissions = false;
+    let projected = apply_block(
+        &mut staged,
+        &proposal,
+        used,
+        network,
+        &mut verdicts,
+        &mut kinds,
+        true,
+    );
+    if projected != None {
+        ledger = staged;
+    }
+    projected
+}
+
+fn apply_block(
+    ledger: &mut Ledger,
+    data: &[u8],
+    used: usize,
+    network: [u8; 32],
+    verdicts: &mut [u8],
+    kinds: &mut [u8],
+    selected_signers: bool,
+) -> Option<usize> {
     let entries = match transfer_input::entries(&data, used) {
         Some(s) => s,
         None => {
@@ -696,6 +749,9 @@ fn apply(
             }
         };
         let shared = ledger.definition == ledger.fees.asset;
+        if selected_signers && account(&ledger, batch.authority) == None {
+            return None;
+        }
         let before = staged;
         let initial_total = total;
         let outcome = transaction(&data, &mut batch, &mut ledger, &mut staged, &mut total);

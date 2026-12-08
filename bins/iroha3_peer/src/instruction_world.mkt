@@ -1,0 +1,299 @@
+// All eight required originals have nonempty encodings, including empty vectors.
+fn input(name: &[u8], buffer: &mut [u8]) -> usize
+    uses io
+{
+    let read = evidence_io::read_named(2, 0, &name, &mut buffer);
+    match read {
+        Some(n) => n,
+        None => 0,
+    }
+}
+
+fn header(proposal: &[u8], size: usize, network: [u8; 32]) -> Option<block_header::Identity> {
+    let mut prefix = [0u8; 41];
+    if size < prefix.len() || size > proposal.len() {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < prefix.len()
+        decreases prefix.len() - i
+    {
+        prefix[i] = proposal[i];
+        i += 1;
+    }
+    let deployment = signed_payload::Deployment { genesis: false, network: network };
+    let mut decoder = match block_wire::begin(&prefix, deployment) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if block_wire::remaining(&decoder) != size - i {
+        return None;
+    }
+    while i < size
+        decreases size - i
+    {
+        let ok = block_wire::push(&mut decoder, proposal[i]);
+        if !ok {
+            return None;
+        }
+        i += 1;
+    }
+    block_wire::finish(&decoder)
+}
+
+fn publish(
+    world: &[u8],
+    used: usize,
+    parent: [u8; 32],
+    before: &[u8],
+    after: &[u8],
+    count: usize,
+    scratch: &mut [u8],
+    output: &mut [u8],
+    root: &mut [u8; 32],
+) -> u8
+    uses io
+{
+    // Two possible assets for each of 128 accounts, and both asset definitions.
+    let mut names = [0u8; 49794];
+    let named = ledger_writes::field_names(&before, count, &mut names);
+    if !named {
+        return 19;
+    }
+    let encoded = world_snapshot::materialize(
+        &world,
+        used,
+        asset_rows::baseline_schema(),
+        parent,
+        &before,
+        &after,
+        count,
+        &names,
+        &mut scratch,
+        &mut output,
+        &mut root,
+    );
+    let size = match encoded {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let name = b"instruction-world.nrt";
+    let written = evidence_io::publish_named(7, &name, &output, size);
+    if written { 0 } else { 12 }
+}
+
+fn execute(
+    height: u64,
+    network: [u8; 32],
+    parent_root: [u8; 32],
+    parent_hash: [u8; 32],
+    export: bool,
+    world: &mut [u8],
+    proposal: &mut [u8],
+    definition: &mut [u8],
+    fee_definition: &mut [u8],
+    parameters: &mut [u8],
+    keys: &mut [u8],
+) -> u8
+    uses io
+{
+    let opening_file = b"opening.json";
+    let size = input(&opening_file, &mut proposal);
+    if size == 0 {
+        return 12;
+    }
+    let mut ledger = match transfer_effects::opening(&proposal, size) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    if height < 2 || ledger.parent_height != height - 1 {
+        return 19;
+    }
+    let definition_file = b"definition.bare";
+    let definition_size = input(&definition_file, &mut definition);
+    let parameters_file = b"parameters.bare";
+    let parameters_size = input(&parameters_file, &mut parameters);
+    let fee_definition_file = b"fee-definition.bare";
+    let fee_size = input(&fee_definition_file, &mut fee_definition);
+    let holdings_file = b"fee-holdings.json";
+    let holdings = input(&holdings_file, &mut proposal);
+    if definition_size == 0 || parameters_size == 0 || fee_size == 0 || holdings == 0 {
+        return 12;
+    }
+    let asset_bound = transfer_effects::bind_definition(&mut ledger, &definition, definition_size);
+    let schedule_bound = transfer_effects::bind_parameters(
+        &mut ledger,
+        &parameters,
+        parameters_size,
+    );
+    let fee_bound = transfer_effects::bind_fee_definition(&mut ledger, &fee_definition, fee_size);
+    let holdings_bound = transfer_effects::bind_fee_holdings(&mut ledger, &proposal, holdings);
+    if !asset_bound || !schedule_bound || !fee_bound || !holdings_bound {
+        return 19;
+    }
+    let keys_file = b"contract-keys.bare";
+    let keys_size = input(&keys_file, &mut keys);
+    let world_file = b"opening.nrt";
+    let world_size = input(&world_file, &mut world);
+    if keys_size == 0 || world_size == 0 {
+        return 12;
+    }
+    let proposal_file = b"block.nrt";
+    let used = input(&proposal_file, &mut proposal);
+    if used == 0 {
+        return 12;
+    }
+    let identity = match header(&proposal, used, network) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    if identity.height != height || identity.parent != parent_hash {
+        return 19;
+    }
+    let opening = match ledger_writes::authenticate(
+        &ledger,
+        &world,
+        world_size,
+        parent_root,
+        &parameters,
+        parameters_size,
+        &keys,
+        keys_size,
+    ) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let mut before = [0u8; 24768];
+    let mut after = [0u8; 24768];
+    let mut outcomes = [0u8; 4096];
+    let mut kinds = [0u8; 4096];
+    let derivation = ledger_writes::derive(
+        &opening,
+        &proposal,
+        used,
+        network,
+        &definition,
+        definition_size,
+        &fee_definition,
+        fee_size,
+        &mut before,
+        &mut after,
+        &mut outcomes,
+        &mut kinds,
+    );
+    let executed = match derivation {
+        Some(v) => v,
+        None => {
+            return 18;
+        }
+    };
+    let mut root = [0u8; 32];
+    if export {
+        let status = publish(
+            &world,
+            world_size,
+            parent_root,
+            &before,
+            &after,
+            executed.writes,
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(33554432),
+            &mut root,
+        );
+        if status != 0 {
+            return status;
+        }
+    } else {
+        root = match world_snapshot::updated_root(
+            &world,
+            world_size,
+            asset_rows::baseline_schema(),
+            parent_root,
+            &before,
+            &after,
+            executed.writes,
+        ) {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+    }
+    let mut i: usize = 0;
+    while i < executed.transactions
+        decreases executed.transactions - i
+    {
+        print_str("outcome ");
+        print_uint(i as u64);
+        print_str(" ");
+        print_uint(outcomes[i] as u64);
+        println();
+        i += 1;
+    }
+    print_str("instruction-world ");
+    print_uint(height);
+    i = 0;
+    while i < root.len()
+        decreases root.len() - i
+    {
+        print_str(" ");
+        print_uint(root[i] as u64);
+        i += 1;
+    }
+    println();
+    0
+}
+
+pub fn run(height: u64) -> u8 {
+    let mut path = [0u8; 1024];
+    let path_size = os_arg(7, &mut path);
+    if path_size != -2 && path_size <= 0 {
+        return 64;
+    }
+    let extra = os_arg(8, &mut path);
+    if extra != -2 {
+        return 64;
+    }
+    let network = match evidence_io::hash_arg(3) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let parent_root = match evidence_io::hash_arg(4) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let parent_hash = match evidence_io::hash_arg(5) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let status = execute(
+        height,
+        network,
+        parent_root,
+        parent_hash,
+        path_size > 0,
+        &mut scratch_bytes(33554432),
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+    );
+    status
+}
