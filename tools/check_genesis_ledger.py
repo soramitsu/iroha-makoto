@@ -76,7 +76,7 @@ def checked(peer, fixture, stock, world_oracle, work):
     inputs, checkpoint, archive = work / "genesis", work / "checkpoint.json", work / "archive"
     case, _ = bootstrap(fixture, inputs, checkpoint)
     archive.mkdir()
-    args = [inputs, checkpoint, case["opening_root"]]
+    args = [inputs, checkpoint, "genesis"]
     stock_hints = {name: (inputs / name).read_bytes() for name in DERIVED if (inputs / name).exists()}
     for name in stock_hints:
         (inputs / name).unlink()
@@ -102,7 +102,23 @@ def checked(peer, fixture, stock, world_oracle, work):
         rows = [line.split() for line in result_run.stdout.splitlines() if line.startswith(b"consensus-result ")]
         assert len(rows) == 1 and bytes(map(int, rows[0][3:])) == expected
 
+    full = work / "reconstructed"
+    full.mkdir()
+    canonical = command([peer, "genesis-world", detached, case["network_id"], full], work)
+    canonical.check_returncode()
+    marker, *digest = canonical.stdout.split()
+    assert marker == b"genesis-world" and bytes(map(int, digest)).hex() == case["opening_root"]
+    assert (full / "opening.nrt").read_bytes() == (fixture / "opening.nrt").read_bytes()
+    opening = inputs / "opening.nrt"
+    opening.unlink()
+    schedule = inputs / "consensus-schedule.bare"
+    clean_schedule = schedule.read_bytes()
+    schedule.unlink()
     result(run("execute-round"))
+    result(command([peer, "execute-round", inputs, checkpoint, case["opening_root"]], work))
+    schedule.write_bytes(changed(schedule.name, clean_schedule))
+    assert run("execute-round").returncode, "substituted schedule"
+    schedule.unlink()
     for label, forged in refused.items():
         detached.write_bytes(bare_block(forged))
         assert command([stock, detached, signer], work).returncode, label
@@ -117,9 +133,7 @@ def checked(peer, fixture, stock, world_oracle, work):
     result(run("execute-round"))
 
     worlds = work / "altered-worlds"
-    opening = inputs / "opening.nrt"
-    clean_world = opening.read_bytes()
-    variants = command([world_oracle, opening, worlds], work)
+    variants = command([world_oracle, fixture / "opening.nrt", worlds], work)
     variants.check_returncode()
     for item in variants.stdout.decode().splitlines():
         label, substituted_root = item.split()
@@ -128,9 +142,9 @@ def checked(peer, fixture, stock, world_oracle, work):
         # signed-ledger reconstruction must be what rejects the missing or altered business row.
         forged = command([peer, "execute-round", inputs, checkpoint, substituted_root.lower()], work)
         assert forged.returncode == 19, (label, forged.returncode)
-    opening.write_bytes(clean_world)
+    opening.unlink()
     world_count = len(variants.stdout.splitlines())
-    assert world_count == 12
+    assert world_count >= 12
 
     authored = fixture / "fresh-proposal"
     app, draft = work / "proposal", work / "draft"

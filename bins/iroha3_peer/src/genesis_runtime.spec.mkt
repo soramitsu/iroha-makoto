@@ -1,3 +1,2 @@
-/// Build the entire V1 native runtime from its release declarations. Verify its
-/// selected code and every published descriptor against the original complete World.
-pub fn verify(world: &[u8], used: usize, root: [u8; 32], scratch: &mut [u8]) -> bool;
+/// Append all generated runtime definitions and the initial selected bundle to the genesis census.
+pub fn append(names: &mut [u8], rows: &mut [u8], at: usize, scratch: &mut [u8]) -> Option<usize>;
