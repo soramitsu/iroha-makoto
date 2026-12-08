@@ -12,7 +12,7 @@ from check import bootstrap
 
 def exchange(args, stock, votes, output, options, store, control=None):
     with subprocess.Popen([args.endpoint, args.stock / "genesis.wire", stock, votes, output, *([control] if control else [])],
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as endpoint:
+                          cwd=output.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as endpoint:
         try:
             ready = endpoint.stdout.readline()
             assert ready == "READY\n", ready
@@ -75,9 +75,11 @@ if __name__ == "__main__":
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--work", type=Path)
     args = parser.parse_args()
+    for name in ("peer", "stock", "votes", "endpoint"):
+        setattr(args, name, getattr(args, name).resolve())
     if args.work:
         args.work.mkdir(exist_ok=True)
-        compare(args, args.work)
+        compare(args, args.work.resolve())
     else:
         with tempfile.TemporaryDirectory(prefix="makoto-observer-") as tmp:
             compare(args, Path(tmp))
