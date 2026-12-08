@@ -79,7 +79,7 @@ pub fn open(
     if !available {
         return None;
     }
-    let identity = match instruction_world::header(&block, block_len, network) {
+    let identity = match round_block::header(&block, block_len, network) {
         Some(v) => v,
         None => {
             return None;
@@ -199,7 +199,7 @@ pub fn load(
         }
     };
     let executed_len = execution_state::copy(&state, fields.executed, &mut app);
-    if !instruction_world::same_archived_parent(
+    if !round_block::same_archived_parent(
         &app,
         executed_len,
         &wire,
@@ -250,6 +250,7 @@ pub fn load(
         genesis: root,
         parent: cut.tip,
         certificate: cut.certificate,
+        parent_leader: initial.leader as u32,
         identity: cut.original,
         post_world: post,
         state_inputs: fields,

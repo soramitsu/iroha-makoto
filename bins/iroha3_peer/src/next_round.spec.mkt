@@ -35,6 +35,8 @@ pub struct Loaded {
     pub parent: checkpoint::Tip,
     /// The exact locally verified CommitQC that established the successor voting stage.
     pub certificate: qc_wire::Certificate,
+    /// Elected seat whose fresh authenticated header is the committed parent.
+    pub parent_leader: u32,
     pub identity: block_header::Identity,
     pub post_world: [u8; 32],
     pub state_inputs: execution_state::Inputs,
