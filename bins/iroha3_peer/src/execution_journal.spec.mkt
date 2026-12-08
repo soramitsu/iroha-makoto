@@ -8,6 +8,7 @@ pub struct Capture {
     lane: [u8; 32],
     asset_inc: [u8; 32],
     fee_inc: [u8; 32],
+    permission_root: [u8; 32],
     wire_set: [u8; 32],
     census: fastpq_source::Census,
 }
@@ -20,6 +21,7 @@ pub fn start(
     lane: [u8; 32],
     asset_inc: [u8; 32],
     fee_inc: [u8; 32],
+    permission_root: [u8; 32],
 ) -> Option<Capture>;
 /// An original invocation retains its business effects until fee settlement either
 /// commits or rolls back the transaction.

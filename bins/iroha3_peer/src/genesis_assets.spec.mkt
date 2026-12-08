@@ -6,6 +6,7 @@ use genesis_program::Program;
 /// Account zero is the implicit genesis issuer. Subsequent keys preserve registration order.
 #[derive(Copy)]
 pub struct Inventory {
+    pub roles: ledger_originals::Book,
     pub accounts: usize,
     pub keys: [u8; 4096],
     pub definitions: usize,

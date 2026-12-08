@@ -7,6 +7,7 @@ pub struct Overlay {
     count: usize,
     checked: [bool; 128],
     permissions: [bool; 128],
+    memberships: bool,
     asset_signers: [bool; 128],
     pub chain: u32,
     keys: [u8; 4096],
@@ -54,7 +55,7 @@ pub fn set_value(
     signer: [u8; 32],
 ) -> Option<u8>;
 
-/// Return the ordinary asset decision only for the direct permission set opened for
+/// Return the ordinary asset decision using direct permissions and every role assigned to
 /// this signed authority in the prepared proposal. The initial executor admits
 /// definition-wide grants and exact account or asset grants.
 pub fn asset_allowed(
@@ -64,13 +65,14 @@ pub fn asset_allowed(
     leg: asset_amount_isi::Instruction,
 ) -> Option<bool>;
 
-/// Stage a direct account metadata or transfer grant or revocation. The governed scope, account
+/// Stage a role assignment or a direct account metadata or transfer grant or revocation. The governed scope, account
 /// membership and complete predecessor permission sets were opened during prepare. The scoped owner
-/// and a signer holding the identical delegable token can grant and revoke it.
+/// and a signer holding the identical delegable token directly or through a role can grant and revoke it.
+/// Repetition and absence are evaluated only against the recipient’s direct set.
 pub fn change_permission(
     staged: &mut Overlay,
     data: &[u8],
-    change: grant_history::Direct,
+    change: grant_history::AccountGrant,
     signer: [u8; 32],
     definition: [u8; 16],
     definition_owner: Option<[u8; 32]>,

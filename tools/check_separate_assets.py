@@ -1,5 +1,6 @@
 """Compare ordinary execution with independently registered business and fee currencies."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ from check_certified_world import bank_fields
 from check_genesis_ledger import DERIVED
 from check_initial_round import bootstrap
 from check_instruction_world import require_refusal
-from tamper_replay import Block, compact, reframe
+from tamper_replay import Block, compact, fields, reframe, varint
 
 
 PROFILES = {
@@ -25,6 +26,8 @@ PROFILES = {
     "delegation": ("grant-and-use", "revoke-and-deny", "reciprocal-grants", "partial-revoke"),
     "ordered": ("mixed-grant-use", "mixed-revoke-rollback", "mixed-transfer-rollback"),
     "identity_transfers": ("self-partial", "self-exact", "self-overdraw", "self-missing", "self-zero"),
+    "ledger_roles": ("role-scope", "role-overlap", "role-survives", "role-rollback",
+                     "role-withdraw", "role-refusals", "role-restore", "role-self-withdraw", "role-net-zero"),
     "mint_budget": ("remaining-budget", "budget-fee-rollback", "budget-rollback", "last-issuance", "closed-issuance"),
     "multi_currency": ("two-currency", "cross-currency-rollback", "three-currency", "three-currency-rollback",
                        "cross-currency-fee-rollback", "cross-currency-supply"),
@@ -36,10 +39,55 @@ PROFILES = {
 }
 
 
+def role_records(book):
+    # Skip the active definition, scale, and each key's two length-prefixed balances.
+    at = 18
+    for _ in range(book[17]):
+        at += 32
+        for _ in range(2):
+            at += 1 + book[at]
+    while at < len(book):
+        start = at
+        at += 35 + int.from_bytes(book[start + 33:start + 35], "little")
+        assert start + 35 < at <= len(book)
+        if book[start] == 3:
+            yield start, at
+
+
+def check_permission_root(book, case):
+    """Independently open the role projection in every stock FASTPQ statement."""
+    def marked(data):
+        digest = hashlib.blake2b(data, digest_size=32).digest()
+        return digest[:-1] + bytes([digest[-1] | 1])
+
+    tuples = []
+    for start, end in role_records(book):
+        n, pos = varint(book, start + 35)
+        assert pos + n <= end
+        role, permissions, epochs = fields(book, pos, pos + n, 3)
+        world_key = marked(b"iroha:world-net-delta:value:bare-v1\0" + role + len(role).to_bytes(8, "little"))
+        assert world_key == book[start + 1:start + 33] and world_key != marked(role)
+        count = int.from_bytes(permissions[:8], "little")
+        tokens = list(fields(permissions, 8, len(permissions), count))
+        # Both roles in this chain are registered at H1. Later membership
+        # edits cannot alter the epoch of a permission inside the role.
+        epoch = (1).to_bytes(8, "little")
+        assert epochs == permissions[:8] + b"".join(compact(token, epoch) for token in tokens)
+        tuples.extend(marked(role) + marked(token) + epoch for token in tokens)
+    assert len(tuples) == 3
+    root = marked(b"fastpq:v1:permission-table:blake2b-256" +
+                  len(tuples).to_bytes(8, "little") + b"".join(sorted(tuples)))
+    statements = list(case.glob("fastpq-statement-*.nrt"))
+    assert statements
+    for statement in statements:
+        frame = statement.read_bytes()
+        assert list(fields(frame, 40, len(frame), 12))[-2] == root
+
+
 def check(peer, fixtures, work, profile, former_permissions=None):
     names = PROFILES[profile]
     account_only = profile in ("permissions", "delegation")
-    cold = account_only or profile in ("ordered", "rotation", "transfer_delegation", "multi_currency", "identity_transfers", "mint_budget")
+    cold = account_only or profile in ("ordered", "rotation", "transfer_delegation", "multi_currency", "identity_transfers", "mint_budget", "ledger_roles")
     genesis, checkpoint = work / "genesis", work / "checkpoint.json"
     first, _ = bootstrap(fixtures / names[0], genesis, checkpoint)
     if cold:
@@ -52,6 +100,15 @@ def check(peer, fixtures, work, profile, former_permissions=None):
     def run(*args):
         return subprocess.run([peer, *args], env={**os.environ, "PATH": ""}, cwd=work,
                               timeout=300, capture_output=True, text=True)
+
+    if profile == "ledger_roles":
+        opening = work / "derived-genesis"
+        opening.mkdir()
+        case = fixtures / names[0]
+        built = run("genesis-world", case / "genesis.wire", first["network_id"], opening)
+        built.check_returncode()
+        assert bytes(map(int, built.stdout.split()[1:])).hex() == first["opening_root"]
+        assert (opening / "opening.nrt").read_bytes() == (case / "opening.nrt").read_bytes()
 
     previous_result = None
     for height, name in enumerate(names, 2):
@@ -90,6 +147,36 @@ def check(peer, fixtures, work, profile, former_permissions=None):
             parent.write_bytes(reframe(parent.read_bytes(), compact(*parts)))
             require_refusal(run("draft-round", *anchor, corrupted, app, draft), "substituted retained fee incarnation")
             assert not list(draft.iterdir())
+            if profile == "ledger_roles":
+                original = next(archive.glob("*.state"))
+                parts = list(bank_fields(original))
+                book = parts[3]
+                roles = {}
+                for start, end in role_records(book):
+                    role_name = "issuers" if b"issuers" in book[start + 35:end] else "operators"
+                    roles[role_name] = (start, end)
+                assert set(roles) == {"issuers", "operators"}
+                a, b = roles["issuers"]
+                c, d = roles["operators"]
+                assert d - c > 99 and book[d - 64:d - 32] < book[d - 32:d]
+                # Keep the outer archive valid. One duplicate cannot authenticate
+                # the missing membership, even though the supplied count is right.
+                def flip(i):
+                    return book[:i] + bytes([book[i] ^ 1]) + book[i + 1:]
+                for label, changed in (
+                    ("role key", flip(a + 1)),
+                    ("role permission", flip(book.index(b"CanMintAssetWithDefinition", a, b))),
+                    ("grant epoch", flip(b - 40)),
+                    ("member", flip(b - 1)),
+                    ("duplicate member", book[:d - 32] + book[d - 64:d - 32] + book[d:]),
+                    ("missing role", book[:a] + book[b:]),
+                    ("missing member", book[:c + 33] + (d - c - 67).to_bytes(2, "little")
+                     + book[c + 35:d - 32] + book[d:]),
+                ):
+                    parts[3] = changed
+                    parent.write_bytes(reframe(original.read_bytes(), compact(*parts)))
+                    require_refusal(run("draft-round", *anchor, corrupted, app, draft), label)
+                    assert not list(draft.iterdir())
             if account_only or profile in ("grants", "ordered"):
                 original = next(archive.glob("*.state"))
                 parts = list(bank_fields(original))
@@ -169,6 +256,8 @@ def check(peer, fixtures, work, profile, former_permissions=None):
         previous_result = expected["result"]
         state = bank_fields(archive / (previous_result + ".state"))
         assert state[9] == (case / "closing.nrt").read_bytes()
+        if profile == "ledger_roles":
+            check_permission_root(state[3], case)
         business_inc = "fee-asset-incarnation.bare" if account_only else "asset-incarnation.bare"
         assert b"\x20" + state[14] == (case / business_inc).read_bytes()
         fee_inc = "fee-asset-incarnation.bare" if (case / "fee-asset-incarnation.bare").is_file() else "asset-incarnation.bare"
@@ -190,6 +279,7 @@ if __name__ == "__main__":
     parser.add_argument("--delegation", dest="profile", action="store_const", const="delegation", help="Compare permission use by two independently signing accounts")
     parser.add_argument("--ordered", dest="profile", action="store_const", const="ordered", help="Compare transfers, permissions, metadata and logs in a single transaction")
     parser.add_argument("--identity-transfers", dest="profile", action="store_const", const="identity_transfers", help="Compare both transfer journal legs when they share one holding")
+    parser.add_argument("--ledger-roles", dest="profile", action="store_const", const="ledger_roles", help="Compare direct and inherited grants, scope and rollback")
     parser.add_argument("--mint-budget", dest="profile", action="store_const", const="mint_budget", help="Compare finite issuance and its rollback through exhaustion")
     parser.add_argument("--multi-currency", dest="profile", action="store_const", const="multi_currency", help="Compare signed batches spanning multiple Global asset definitions")
     parser.add_argument("--transfer-delegation", dest="profile", action="store_const", const="transfer_delegation", help="Compare owner and delegated source transfers across revocation")

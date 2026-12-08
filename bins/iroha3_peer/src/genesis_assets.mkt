@@ -111,6 +111,16 @@ fn registration(
         inventory.accounts += 1;
         return true;
     }
+    if tag == 5 {
+        let registered = ledger_roles::register(&mut inventory.roles, &data, registration);
+        let member = match registered {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        return find_key(&inventory.keys, inventory.accounts, &member) != None;
+    }
     if tag != 3 {
         return false;
     }
@@ -260,7 +270,13 @@ fn apply(data: &[u8], op: Span, issuer: Span, inventory: &mut Inventory) -> bool
     }
     match grant_history::direct_instruction(&data, op) {
         Some(g) => !g.remove && find_key(&inventory.keys, inventory.accounts, &g.target) != None,
-        None => false,
+        None => {
+            let member = ledger_roles::assign(&mut inventory.roles, &data, op);
+            match member {
+                Some(v) => find_key(&inventory.keys, inventory.accounts, &v) != None,
+                None => false,
+            }
+        }
     }
 }
 pub fn replay(data: &[u8], program: &Program) -> Option<Inventory> {
@@ -271,6 +287,7 @@ pub fn replay(data: &[u8], program: &Program) -> Option<Inventory> {
         }
     };
     let mut inventory = Inventory {
+        roles: ledger_originals::empty(),
         accounts: 1,
         keys: [0u8; 4096],
         definitions: 0,

@@ -355,6 +355,9 @@ fn variable(data: &[u8], s: Span, npos: bool) -> bool {
     let n11 = b"world.peers";
     let n12 = b"world.smart_contract_state";
     let n13 = b"world.tx_sequences";
+    // ledger_roles authenticates both entire tables before application admission.
+    let roles = b"world.roles";
+    let assignments = b"world.account_roles";
     named(&data, s, &n0)
         || named(&data, s, &n1)
         || named(&data, s, &n2)
@@ -369,6 +372,8 @@ fn variable(data: &[u8], s: Span, npos: bool) -> bool {
         || named(&data, s, &n11)
         || named(&data, s, &n12)
         || named(&data, s, &n13)
+        || named(&data, s, &roles)
+        || named(&data, s, &assignments)
 }
 
 fn resolver(world: &[u8], row: Span, network: [u8; 32]) -> bool {

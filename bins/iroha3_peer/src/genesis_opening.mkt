@@ -167,6 +167,7 @@ pub fn derive(
             return None;
         }
     };
+    ledger.originals = inventory.roles;
     let retained = transfer_effects::retain_genesis_currencies(
         &mut ledger,
         &genesis,

@@ -128,5 +128,6 @@ pub fn append(
         }
         a += 1;
     }
-    Some(pos)
+    let total = ledger_roles::append(&inventory.roles, &mut names, &mut rows, pos);
+    total
 }

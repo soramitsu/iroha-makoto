@@ -905,7 +905,7 @@ fn execute(
                 }
             };
             if !transfer_effects::balances_proven(&ledger, &world, world_size, expected_world)
-                || !fastpq_source::verify_assets(
+                || !fastpq_source::verify_incarnations(
                     &world,
                     world_size,
                     expected_world,
@@ -1085,7 +1085,7 @@ fn execute(
                 return 19;
             }
         };
-        if !fastpq_source::verify_assets(
+        if !fastpq_source::verify_incarnations(
             &world,
             world_size,
             expected_world,
@@ -1096,6 +1096,13 @@ fn execute(
         ) {
             return 19;
         }
+        let projected = ledger_roles::permission_root(&ledger.originals, &mut scratch_bytes(73728));
+        let permission_root = match projected {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
         capture = execution_journal::start(
             &proposal,
             used,
@@ -1105,6 +1112,7 @@ fn execute(
             lane,
             asset_inc,
             fee_inc,
+            permission_root,
         );
         match capture {
             Some(v) => {},

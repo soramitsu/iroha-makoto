@@ -12,6 +12,7 @@ mod genesis_foundation;
 mod genesis_snapshot;
 mod genesis_peers;
 mod genesis_grants;
+mod ledger_roles;
 mod genesis_sns;
 mod genesis_runtime;
 mod profile_command;

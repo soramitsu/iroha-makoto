@@ -857,7 +857,7 @@ fn transaction(
                                 }
                             }
                         }
-                        None => match grant_history::direct_instruction(&data, wrapped) {
+                        None => match grant_history::account_grant(&data, wrapped) {
                             Some(change) => {
                                 tag = 8;
                                 price = 96;
