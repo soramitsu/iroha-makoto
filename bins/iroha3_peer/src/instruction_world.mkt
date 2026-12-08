@@ -191,6 +191,8 @@ fn print_digest(root: [u8; 32])
 // materializer authenticates its exact old value together with the business rows.
 fn advance_schedule(
     height: u64,
+    active: Option<sumeragi::Context>,
+    pulse: &epoch_pulse_world::Control,
     network: [u8; 32],
     parameters: &[u8],
     params_size: usize,
@@ -200,7 +202,7 @@ fn advance_schedule(
     before: &mut [u8],
     after: &mut [u8],
     at: usize,
-) -> u8
+) -> Option<usize>
     uses io
 {
     let ok = retained_schedule::advance(
@@ -212,25 +214,75 @@ fn advance_schedule(
         params_size,
         &mut next,
     );
-    if !ok {
-        return 18;
-    }
+    let written = if epoch_pulse_world::present(&pulse) {
+        let authority = match active {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if authority.height != height || authority != epoch_pulse_world::context(&pulse) {
+            return None;
+        }
+        let rolled = epoch_window::pending(
+            &original,
+            size,
+            authority,
+            network,
+            &parameters,
+            params_size,
+            &mut next,
+        );
+        match rolled {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        }
+    } else if ok {
+        size
+    } else {
+        let authority = match active {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if authority.height != height {
+            return None;
+        }
+        let rolled = epoch_window::first_successor(
+            &original,
+            size,
+            authority,
+            network,
+            &parameters,
+            params_size,
+            &mut next,
+        );
+        match rolled {
+            Some(n) => n,
+            None => {
+                return None;
+            }
+        }
+    };
     let old_hash = match world_snapshot::value_hash(&original, 0, size) {
         Some(v) => v,
         None => {
-            return 19;
+            return None;
         }
     };
-    let new_hash = match world_snapshot::value_hash(&next, 0, size) {
+    let new_hash = match world_snapshot::value_hash(&next, 0, written) {
         Some(v) => v,
         None => {
-            return 19;
+            return None;
         }
     };
     let path = b"world.consensus_schedule";
     let prior = world_snapshot::cell(&mut before, at, &path, old_hash);
     let closing = world_snapshot::cell(&mut after, at, &path, new_hash);
-    if prior && closing { 0 } else { 19 }
+    if prior && closing { Some(written) } else { None }
 }
 
 fn materialize(
@@ -241,12 +293,13 @@ fn materialize(
     after: &[u8],
     ledger_count: usize,
     scheduled: bool,
+    beacon: bool,
     scratch: &mut [u8],
     output: &mut [u8],
     root: &mut [u8; 32],
 ) -> Option<usize> {
     // Two possible assets for each of 128 accounts, and both asset definitions.
-    let mut names = [0u8; 49987];
+    let mut names = [0u8; 50373];
     let named = ledger_writes::field_names(&before, ledger_count, &mut names);
     if !named {
         return None;
@@ -259,6 +312,16 @@ fn materialize(
             return None;
         }
         count += 1;
+    }
+    if beacon {
+        let latest_path = b"world.global_beacon_latest_pulse";
+        let latest = world_snapshot::field_name(&mut names, count, &latest_path);
+        let pulse_path = b"world.global_beacon_pulses";
+        let original = world_snapshot::field_name(&mut names, count + 1, &pulse_path);
+        if !latest || !original {
+            return None;
+        }
+        count += 2;
     }
     let encoded = world_snapshot::materialize(
         &world,
@@ -958,8 +1021,8 @@ fn execute(
             }
         }
     }
-    let mut before = [0u8; 24864];
-    let mut after = [0u8; 24864];
+    let mut before = [0u8; 25056];
+    let mut after = [0u8; 25056];
     let mut outcomes = [0u8; 4096];
     let mut kinds = [0u8; 4096];
     let mut groups = transfer_transcripts::empty();
@@ -1262,6 +1325,10 @@ fn execute(
         };
         wire_hash = iroha_hash::hash_prefix(&executed_wire, wire_size);
     }
+    let pulse = match following {
+        Some(v) => v.control,
+        None => epoch_pulse_world::absent(),
+    };
     let mut schedule_size: usize = 0;
     let mut writes = executed.writes;
     if scheduled {
@@ -1270,8 +1337,17 @@ fn execute(
         if schedule_size == 0 {
             return 12;
         }
+        let governed = match held {
+            Some(v) => Some(v.authority.context),
+            None => match draft {
+                Some(v) => Some(v.authority.context),
+                None => None,
+            },
+        };
         let status = advance_schedule(
             height,
+            governed,
+            &pulse,
             network,
             &parameters,
             parameters_size,
@@ -1282,10 +1358,34 @@ fn execute(
             &mut after,
             writes,
         );
-        if status != 0 {
-            return status;
-        }
+        schedule_size = match status {
+            Some(v) => v,
+            None => {
+                return 18;
+            }
+        };
         writes += 1;
+        if epoch_pulse_world::present(&pulse) {
+            let authority = match governed {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            let appended = epoch_pulse_world::claims(
+                &pulse,
+                authority,
+                network,
+                expected_world,
+                &mut before,
+                &mut after,
+                writes,
+            );
+            if !appended {
+                return 19;
+            }
+            writes += 2;
+        }
     }
     let mut root = [0u8; 32];
     let mut result_hash = [0u8; 32];
@@ -1304,6 +1404,7 @@ fn execute(
             &after,
             executed.writes,
             scheduled,
+            epoch_pulse_world::present(&pulse),
             &mut bank,
             &mut successor,
             &mut root,
@@ -1354,7 +1455,8 @@ fn execute(
                 }
             };
             witness_roots = cut.roots;
-            let written = ordinary_result_commitment::write(
+            let written = ordinary_result_commitment::write_control(
+                &pulse,
                 &proposal,
                 used,
                 network,

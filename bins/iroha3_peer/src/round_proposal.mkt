@@ -35,6 +35,9 @@ pub fn open(
             return None;
         }
     };
+    if authority.pulse_required {
+        return None;
+    }
     let checked = present(
         &authority,
         None,

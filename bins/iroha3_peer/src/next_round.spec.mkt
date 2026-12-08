@@ -30,6 +30,8 @@ pub fn open(
 /// table refer to the message buffer. The app buffer contains the incoming proposal.
 #[derive(Copy)]
 pub struct Loaded {
+    /// The original native pulse checked under the parent World at the scheduled height.
+    pub control: epoch_pulse_world::Control,
     /// Genesis identities are copied. Its JSON spans refer to the supplied checkpoint file.
     pub genesis: checkpoint::Root,
     pub parent: checkpoint::Tip,

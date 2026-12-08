@@ -42,6 +42,9 @@ pub fn open(
             return None;
         }
     };
+    if authority.pulse_required {
+        return None;
+    }
     let opened = round_proposal::present(
         &authority,
         Some(initial.admitted),
@@ -278,7 +281,56 @@ fn walk_to(
                     return None;
                 }
             };
+            let control = if opened.authority.pulse_required {
+                let witness = match sync_wire::witness(&message, opened.original) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                let mut active = [0u8; 32];
+                let active_file = b"active-session.bin";
+                let pointer = input(6, &active_file, &mut active);
+                if pointer != 32 {
+                    return None;
+                }
+                let record_file = b"beacon-session.bare";
+                let session = input(6, &record_file, &mut sidecar);
+                let mut previous = [0u8; 84];
+                let cursor_file = b"opening-beacon-latest.bare";
+                let cursor = input(6, &cursor_file, &mut previous);
+                let parent = beacon_pulse::Parent {
+                    core: step.tip.hash,
+                    result_hash: step.tip.result_hash,
+                    iroha: step.identity.hash,
+                };
+                match epoch_pulse_world::admit(
+                    &world,
+                    step.world_len,
+                    step.post_world,
+                    history.genesis.network,
+                    opened.core.context,
+                    &schedule,
+                    step.schedule_len,
+                    &parent,
+                    active,
+                    &sidecar,
+                    session,
+                    &previous,
+                    cursor,
+                    &message,
+                    witness,
+                ) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                }
+            } else {
+                epoch_pulse_world::absent()
+            };
             return Some(Loaded {
+                control: control,
                 genesis: history.genesis,
                 parent: step.tip,
                 certificate: step.certificate,
