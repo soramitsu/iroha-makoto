@@ -5,10 +5,18 @@ pub struct VerifiedExecution {
     block: [u8; 32],
     result_digest: [u8; 32],
     body: [u8; 32],
+    active: bool,
+    fresh: bool,
 }
 
-pub fn fixture(mode: u8) -> VerifiedExecution;
+pub fn fixture(mode: u8, block: &[u8; 32], active: bool) -> VerifiedExecution;
 pub fn verified_context(owner: &VerifiedExecution) -> sumeragi::Context;
 pub fn verified_block(owner: &VerifiedExecution) -> [u8; 32];
 pub fn verified_result(owner: &VerifiedExecution) -> [u8; 32];
 pub fn verified_body(owner: &VerifiedExecution) -> [u8; 32];
+
+pub fn initial_prepare_seat(owner: &VerifiedExecution, seat: u32) -> bool;
+pub fn permits_first_prepare(owner: &VerifiedExecution, seat: u32) -> bool
+    uses io;
+
+pub fn local_proposal(owner: &VerifiedExecution, seat: u32) -> Option<[u8;96]>;

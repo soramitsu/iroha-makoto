@@ -20,12 +20,20 @@ fn main() -> u8
     let w = evidence_io::file_arg(5, 0, &mut wanted);
     let mut args = [0u8; 2];
     let a = os_arg(6, &mut args);
-    if k != Some(204) || p != Some(384) || d != Some(16) || a != 2 || args[0] < 48 || args[0] > 50 {
+    if k != Some(204) || p != Some(384) || d != Some(16) || a != 2 || args[0] < 48 || args[0] > 51 {
         return 2;
     }
     let seat = (args[0] - 48) as u32;
     let mode = args[1];
-    let owner = instruction_world::fixture(mode);
+    let mut block = [3u8; 32];
+    let mut control = [0u8; 1];
+    let gate = os_arg(7, &mut control);
+    let first = gate == 1;
+    if first {
+        let input = evidence_io::file_arg(8, 0, &mut block);
+        if input != Some(32) { return 8; }
+    }
+    let owner = instruction_world::fixture(mode, &block, control[0] == 49);
     let ctx = instruction_world::verified_context(&owner);
     let roster = match qc_wire::prepare_roster(ctx, &keys, keys.len(), &pops, pops.len()) {
         Some(v) => v,
@@ -36,7 +44,11 @@ fn main() -> u8
     if mode == 105 {
         id[0] ^= 1;
     }
-    let vote = commit_custody::resume(&owner, &roster, seat, &dir, n as usize, &id);
+    let vote = if first {
+        commit_custody::prepare(&owner, &roster, seat, &dir, n as usize, &id)
+    } else {
+        commit_custody::resume(&owner, &roster, seat, &dir, n as usize, &id)
+    };
     if w == None {
         return if vote == None { 0 } else { 4 };
     }

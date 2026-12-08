@@ -1,13 +1,62 @@
-# Initial Commit recovery comparison
+# Initial Prepare and Commit custody
 
-Run from the Makoto node checkout with the approved compiler and the matching Rust workspace.
+Run from the node checkout with the candidate compiler, matching Rust workspace and built Rust core library. The first-Prepare writer uses the private compiler's atomic file exchange.
 
 ```sh
 python3 tools/commit_recovery/compare.py --kamotsu "$KAMOTSU" --iroha "$IROHA" --core "$IROHA_CORE_RLIB"
 ```
 
-Rust installs deterministic fixture keys in a new temporary FileRecordStore, writes the canonical safety envelope, and restarts the production Sumeragi Core over the on-disk record contents. Its selected seats emit original Commit messages. The Makoto helper reopens the stock store and compares those complete Norito vote frames, including repeat recovery. Controls cover a recorded timeout, a missing PrepareQC, an unsigned Prepare reservation, mismatched worker output, a busy signer lock, unavailable or incomplete files, and a different installed scalar.
+The fixture installs four deterministic public test keys in the stock Rust FileRecordStore and supplies an explicitly advanced height-two record on each active key. Rust's PayloadAuthoring worker signs the availability table for the original payload. Its Core consumes the signed proposal, available body and fixture execution completion. For all four seats the comparison checks the complete initial, reserved or signed envelopes and original Prepare vote. The stale execution owner exercises the refusal immediately before first signing. The stage-zero standby seat remains in its initial state.
 
-The harness compiles a fixture-only ordinary execution issuer for fixed public block, result and body identities. The production opaque type exposes only the worker's accessors. The recovery helper takes an active record store controlled by one validator process. The independent installation registry supplies its current 128-bit id in little-endian order. The configured private key is loaded from its local owner-private `validator.key` file. The test places the exact available body in `proposal.body`. Both are candidate driver paths. The current scope is Global height two, view zero, with previously durable body, successful Prepare and matching PrepareQC lock. A first Prepare, first lock installation, subsequent views and height advancement require additional validator transitions.
+Makoto opens the configured record directory and checks the active store id from the independent installation registry. Every writer must participate in its signer.lock. The candidate reads the original proposal.body and the owner-private validator.key. Both inputs belong to the fixture's configured custody directory. The first-Prepare adapter requires an existing canonical safety record in that store. It reserves the authenticated worker's block and result, checks the first-signing admission and captures the successful signature before returning a vote. Each update syncs its staged file, exchanges two existing directory entries, then syncs the record directory. The canonical filename determines the active generation after restart. An authenticated retained signature can be retransmitted during a local-clock refusal.
 
-The Lean theorem in `Stage.lean` proves that requiring the local seat in a verified PrepareQC satisfies Rust's recovery-stage condition for every set-A assignment and prior stage. Run `lean tools/commit_recovery/Stage.lean` with Lean 4.30.0 from the checkout root.
+The interruption check builds a temporary instrumented copy of the writer. That copy reports when it reaches one named file operation and waits. The harness kills its own child at that point and resumes with the ordinary binary. A separate stock FileRecordStore reader repeatedly opens and decodes the canonical record. The check covers empty, partially written and complete staged files, the atomic exchange, directory sync, cleanup, and the intervals before and after first signing. These are process-death tests on the host filesystem. Hardware power-loss behavior depends on the filesystem's durability guarantees.
+
+Commit recovery uses Core restart with the stock active record, a successful local Prepare and matching retained PrepareQC. Both routed Commit messages are compared again after reopening the store. Controls cover timeout, missing lock, unsigned reservation, mismatched worker output, busy store, missing or incomplete files, and an unrelated installed scalar.
+
+The test issuer is compiled only into the conformance driver. Production requires the opaque worker-owned execution and the node's independently populated proposal, membership and freshness gates. The first round below installs a Global height-two, view-zero lock. Later views and post-H2 custody require further transitions.
+
+Run both safety models with Lean 4.30.0.
+
+```sh
+lean tools/commit_recovery/FirstPrepare.lean
+lean tools/commit_recovery/Stage.lean
+```
+
+FirstPrepare.lean proves that a current-view reservation keeps its value and a released vote retains exactly its value and signature across subsequent crashes and restarts in the atomic-generation model. Stage.lean proves that a lock containing the local seat satisfies Rust's recovery-stage condition for every assignment and prior stage.
+
+## Certified first round
+
+Generate the durable Rust originals beside an existing fresh Global H2 capture, then run the native node. The generator reads the captured parent schedule and parameters, decodes the actual funded ProposalMessage, checks the exact availability/header against the original payload and feeds it through stock Core events. Its execution owner supplies the result previously produced by the independent certified worker.
+
+```sh
+python3 tools/commit_recovery/certified.py --iroha "$IROHA" --core "$IROHA_CORE_RLIB" --capture-dir "$FIXTURES" --output "$STOCK_CUSTODY"
+python3 tools/commit_recovery/check_certified.py --peer "$PEER" --fixtures "$FIXTURES" --custody "$STOCK_CUSTODY"
+python3 tools/commit_recovery/check_lock_crashes.py --kamotsu "$KAMOTSU" --peer "$PEER" --fixtures "$FIXTURES" --custody "$STOCK_CUSTODY"
+lean tools/commit_recovery/CommitLock.lean
+```
+
+The output directory must start empty. Each seat has a stock installed record directory, a separate 16-byte store id and the original phase outputs when eligible. The leader's initial record retains its already-signed proposal. On this capture the eligible seats are 2, 1 and 3. Seat 0 abstains. Store copies let the peer update its own safety files while preserving the comparison originals.
+
+For each eligible seat, use the original input directory, genesis checkpoint and trusted genesis World root with the active record directory and independently retained store id. Both local phases require the original verified execution. Prepare writes its own reservation and successful signature. Commit also requires the original authenticated PrepareQC and durably installs its lock before producing the vote. The leader preserves its original proposal signature across both phases. The output directory receives a canonical prepare.nrt or commit.nrt. Form-round collects authenticated individual shares and writes the matching canonical certificate.
+
+```sh
+iroha3_peer prepare-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR
+iroha3_peer form-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT prepare OUTPUT_DIR VOTE_FILE...
+iroha3_peer commit-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR PREPARE_QC
+iroha3_peer form-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT commit OUTPUT_DIR VOTE_FILE...
+```
+
+The first-Commit process-death comparison interrupts the checked writer around each actual file barrier and immediately before publication, then restarts the regular peer. CommitLock.lean proves the persistence of the original authenticated lock and agreement of every released Commit in this single-slot transition model. These first-round transitions cover the initial set-A stage of the supported H2 worker.
+
+## Starting a follower at genesis
+
+The same Rust generator emits `genesis-seat-*` directories whose active records come directly from the operator’s H1 `FileRecordStore::install`. Each store has its independently pinned store id, an owner-private little-endian validator scalar and the original available proposal body. With the trusted genesis checkpoint and World root, run the same `prepare-round` command against an active follower’s installed directory. The first persisted H2 record reserves the exact authenticated block and result. The stock Core keeps the height transition in memory until that reservation. The active followers in this capture are seats 1 and 3. Both later consume the same PrepareQC and produce identical Commit bytes to the explicitly advanced H2 stores.
+
+Seat 0 remains at H1 during the opening stage. The elected leader, seat 2, must retain the H2 record of its prior proposal signature before it can vote on its own proposal. A missing record, an occupied H1 slot, or a leader whose local record predates its published signature all leave custody untouched. Proposal authoring is a separate operation.
+
+```sh
+python3 tools/commit_recovery/check_genesis.py --kamotsu "$KAMOTSU" --peer "$PEER" --fixtures "$FIXTURES" --custody "$STOCK_CUSTODY"
+```
+
+The comparison checks all four store histories, including a missing signing key after follower reservation. It kills and restarts one follower at each of 14 first-signing barriers. FirstPrepare.lean also proves that advancing an authenticated fresh genesis installation to its first reservation emits no vote.
