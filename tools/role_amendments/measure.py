@@ -78,8 +78,11 @@ def cpu():
 def refuse_tampered(binary, work, publish, commits, archive, middle):
     """Within one process the peer extends the membership it rebuilt for the previous
     block. A restarted peer rebuilds it from the signed genesis and every archived block,
-    so it must refuse a changed or missing archived block and changed stored membership
-    nodes, and publish nothing. Return the exit codes."""
+    so it must refuse a changed archived block and changed stored membership nodes, and
+    publish nothing. An archived block that is missing is not refused: the peer resumes
+    at the first missing height, executes it again from the certified input and must
+    publish the same bytes without changing any retained file. Return the exit codes
+    and, for the missing block, the digests of the archive that run left."""
     case = commits[middle - 2].parent
     state = (json.loads((case / "manifest.json").read_text())["result"]) + ".state"
 
@@ -107,10 +110,18 @@ def refuse_tampered(binary, work, publish, commits, archive, middle):
         retained = {p.name: p.read_bytes() for p in altered.iterdir() if p.is_file()}
         args = [altered if a == archive else a for a in publish]
         run = subprocess.run([binary, *args], cwd=work, stdout=subprocess.DEVNULL)
-        if run.returncode == 0 or retained != {p.name: p.read_bytes() for p in altered.iterdir() if p.is_file()}:
-            raise ValueError(f"restart after H{middle} accepted {label}")
-        print(f"Restart after H{middle} refused {label} with exit {run.returncode}")
-        codes[label] = run.returncode
+        left = {p.name: p.read_bytes() for p in altered.iterdir() if p.is_file()}
+        if label.startswith("missing"):
+            if (run.returncode != 0 or (altered / "3.wire").read_bytes() != (archive / "3.wire").read_bytes()
+                    or any(left.get(name) != data for name, data in retained.items())):
+                raise ValueError(f"restart after H{middle} did not re-derive {label}")
+            print(f"Restart after H{middle} executed {label} again and kept every retained file")
+            codes["rederived"] = {name: hashlib.sha256(data).hexdigest() for name, data in sorted(left.items())}
+        else:
+            if run.returncode == 0 or retained != left:
+                raise ValueError(f"restart after H{middle} accepted {label}")
+            print(f"Restart after H{middle} refused {label} with exit {run.returncode}")
+            codes[label] = run.returncode
         shutil.rmtree(altered)
     return codes
 
@@ -119,8 +130,11 @@ def restart(binary, work, publish, commits, archive):
     archive.mkdir()
     middle = str(1 + len(commits) // 2)
     subprocess.run([binary, *publish[:-1], middle], cwd=work, check=True, stdout=subprocess.DEVNULL)
-    refuse_tampered(binary, work, publish, commits, archive, int(middle))
+    codes = refuse_tampered(binary, work, publish, commits, archive, int(middle))
     subprocess.run([binary, *publish], cwd=work, check=True, stdout=subprocess.DEVNULL)
+    final = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(archive.iterdir()) if p.is_file()}
+    if codes.pop("rederived") != final:
+        raise ValueError("the restart that executed a missing H3 again left a different archive")
     for height, wire in enumerate(commits, 2):
         case = wire.parent
         result = json.loads((case / "manifest.json").read_text())["result"]
