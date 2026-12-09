@@ -3,7 +3,7 @@ use baseline_host::State;
 use baseline_image::Segment;
 
 /// Retained record kind five is keyed by the physical StatePath World digest.
-/// Only a complete, authenticated Boolean record is retained for the next call.
+/// Only a complete, authenticated typed record is retained for the next call.
 #[derive(Copy)]
 pub struct Journal {
     pub gas: u64,
@@ -15,7 +15,10 @@ pub struct Journal {
     key: [u8; 32],
     prior: [u8; 32],
     present: bool,
-    value: [u8; 96],
+    value: [u8; 1032],
+    size: usize,
+    pub rows: [u8; 65535],
+    pub used: usize,
 }
 pub fn empty() -> Journal;
 
@@ -27,10 +30,26 @@ pub fn configure(journal: &mut Journal, parameters: &[u8], used: usize) -> bool;
 /// The ordinary Worker retains a 64-byte entry header, physical path and
 /// unframed KRV1 payload. A deletion retains the key and header with no value.
 /// Check the peak, including a provisional SET followed by DEL or rollback.
-pub fn fits(logical: usize, stores: bool, bytes: u64) -> bool
+pub fn fits(logical: usize, payload: usize, bytes: u64) -> bool
     ensures result
         == (logical as int <= 16316
-            && logical as int + 132 + (if stores { 88 } else { 0 }) <= bytes as int);
+            && payload as int <= 1024
+            && logical as int + 132 + payload as int <= bytes as int);
+
+/// Select the one authenticated embedded scalar tag. A different tag cannot
+/// share its nominal schema, even when both payloads are pointer-shaped.
+pub fn scalar_tag(image: &[u8], after: usize) -> Option<u8>;
+
+/// Project all live rows sharing the logical text prefix. Keep lexical neighbours
+/// because the ledger charges examined rows, including non-descendants.
+pub fn bind_range(
+    journal: &Journal,
+    host: &mut State,
+    scope: [u8; 32],
+    image: &[u8],
+    name: Span,
+    map: bool,
+) -> bool;
 
 /// Form the canonical physical path once. Use this same key for value
 /// authentication, retained originals and any successor World claim.
@@ -50,10 +69,23 @@ pub fn bind(
     used: usize,
     segment: Segment,
     writable: bool,
+    tag: u8,
     logical: Span,
 ) -> bool;
 
-/// Capture the retained Boolean after contract_run closes its protected frame.
+/// Store one canonical KRV1 payload as the exact World Vec<u8> original.
+/// Its eight-byte little-endian length is independent of the Compact path length.
+pub fn pack(record: &[u8], n: usize, out: &mut [u8; 1032]) -> Option<usize>
+    ensures match result {
+        Some(end) => n > 0
+            && n <= record.len()
+            && n <= 1024
+            && end as int == n as int + 8
+            && end <= 1032,
+        None => true,
+    };
+
+/// Capture the retained typed record after contract_run closes its protected frame.
 /// A failed call must expose the original value and no staged mutation.
 pub fn capture(journal: &mut Journal, host: &State) -> bool;
 

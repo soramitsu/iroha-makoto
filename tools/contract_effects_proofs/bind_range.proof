@@ -1,0 +1,171 @@
+-- @goal contract_effects::bind_range#s13.overflow.1 sha256:b2adc7585ddf6986f8b0e408f7fddb5c5d562b6735cfcc255127696ddad90ea5
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::bind_range#s27.overflow.1 sha256:47c7abeac2fa68ff82582cf2d7c126282fb97edd2875358e56a9d2b58a3e7abc
+intros
+expose_names
+have a : t7_2 = false := by
+  rcases h33 with e | e
+  · exact Bool.noConfusion (h43.symm.trans ((h41 e).trans (h34 e)))
+  · exact e
+have b : t3_2 = false := by
+  rcases h21 with e | e
+  · exact Bool.noConfusion (a.symm.trans ((h31 e).trans (h22 e)))
+  · exact e
+have c : t2_0 = false := by
+  rcases h11 with e | e
+  · exact Bool.noConfusion (b.symm.trans ((h19 e).trans (h12 e)))
+  · exact e
+rw [h10] at c
+simp at c
+omega
+
+-- @goal contract_effects::bind_range#s37.termination.1 sha256:be9f88e3e216824555fbf4afad4fcd45a8ed10e76108b66904b4934ec58558aa
+intros
+expose_names
+have d : t29_2 = false := by
+  rcases h103 with e | e
+  · exact Bool.noConfusion (h111.symm.trans ((h109 e).trans (h104 e)))
+  · exact e
+have f : t28_0 = false := by
+  rcases h93 with e | e
+  · exact Bool.noConfusion (d.symm.trans ((h101 e).trans (h94 e)))
+  · exact e
+have enough:=(((h110 d).trans (h108 d)).trans (h107 d)).symm.trans h111
+simp [h105 d] at enough
+rw [h75] at h76
+simp at h76
+omega
+
+-- @goal contract_effects::bind_range#s63.termination.1 sha256:5b96d00551e8f735ae1051b06f7e9f2d00b2a949d32aeccba72f92b99c8fb667
+intros
+expose_names
+have h128 : t37_2 = true := by
+  rcases h128 with e | e
+  · exact e
+  · exact Bool.noConfusion (h148.symm.trans ((h147 e).trans (h145 e)))
+have k : t36_0 = true := by
+  rcases h116 with e | e
+  · exact e
+  · exact Bool.noConfusion (h128.symm.trans ((h127 e).trans (h125 e)))
+rw [h115] at k
+simp at k
+omega
+
+-- @goal contract_effects::bind_range#s68.overflow.1 sha256:67c7296e1ce337d97574c170a8d06e412dbed96d09bdc05bcb0b287f42f21c96
+intros
+expose_names
+have d : t29_2 = false := by
+  rcases h103 with e | e
+  · exact Bool.noConfusion (h111.symm.trans ((h109 e).trans (h104 e)))
+  · exact e
+have f : t28_0 = false := by
+  rcases h93 with e | e
+  · exact Bool.noConfusion (d.symm.trans ((h101 e).trans (h94 e)))
+  · exact e
+rw [h92] at f
+simp at f
+omega
+
+-- @goal contract_effects::bind_range#s74.overflow.1 sha256:33515e27ce5841c230cb63935a3a8acd1706b978020ff0e9b9f94343d09175c3
+intros
+expose_names
+have d : t29_2 = false := by
+  rcases h103 with e | e
+  · exact Bool.noConfusion (h111.symm.trans ((h109 e).trans (h104 e)))
+  · exact e
+have f : t28_0 = false := by
+  rcases h93 with e | e
+  · exact Bool.noConfusion (d.symm.trans ((h101 e).trans (h94 e)))
+  · exact e
+have k : t36_0 = true := by
+  rcases h116 with e | e
+  · exact e
+  · exact Bool.noConfusion (h128.symm.trans ((h127 e).trans (h125 e)))
+have fits:=(((h126 k).trans (h124 k)).trans (h123 k)).symm.trans h128
+simp [h121 k,h117 k,h119 k] at fits
+have inside:=(((h102 f).trans (h100 f)).trans (h99 f)).symm.trans d
+simp [h95 f,h97 f] at inside
+omega
+
+-- @goal contract_effects::bind_range#s75.bounds.1 sha256:f991cae42ed1a0bc970ee1557d57f656334a765f08dbdfbcc5d3396397d849b9
+intros
+expose_names
+have a : t7_2 = false := by
+  rcases h33 with e | e
+  · exact Bool.noConfusion (h43.symm.trans ((h41 e).trans (h34 e)))
+  · exact e
+have b : t3_2 = false := by
+  rcases h21 with e | e
+  · exact Bool.noConfusion (a.symm.trans ((h31 e).trans (h22 e)))
+  · exact e
+have c : t2_0 = false := by
+  rcases h11 with e | e
+  · exact Bool.noConfusion (b.symm.trans ((h19 e).trans (h12 e)))
+  · exact e
+rw [h10] at c
+simp at c
+have d : t29_2 = false := by
+  rcases h103 with e | e
+  · exact Bool.noConfusion (h111.symm.trans ((h109 e).trans (h104 e)))
+  · exact e
+have f : t28_0 = false := by
+  rcases h93 with e | e
+  · exact Bool.noConfusion (d.symm.trans ((h101 e).trans (h94 e)))
+  · exact e
+have k : t36_0 = true := by
+  rcases h116 with e | e
+  · exact e
+  · exact Bool.noConfusion (h128.symm.trans ((h127 e).trans (h125 e)))
+have fits:=(((h126 k).trans (h124 k)).trans (h123 k)).symm.trans h128
+simp [h121 k,h117 k,h119 k] at fits
+have inside:=(((h102 f).trans (h100 f)).trans (h99 f)).symm.trans d
+simp [h95 f,h97 f] at inside
+have capacity:=(((h42 a).trans (h40 a)).trans (h39 a)).symm.trans h43
+simp [h35 a] at capacity
+have size:=h37 a
+omega
+
+-- @goal contract_effects::bind_range#s77.bounds.1 sha256:38ea7447f373f91a04cd5994481c09481a564b9f7a1b60826041ff0bd287a8cb
+intros
+expose_names
+have a : t7_2 = false := by
+  rcases h33 with e | e
+  · exact Bool.noConfusion (h43.symm.trans ((h41 e).trans (h34 e)))
+  · exact e
+have b : t3_2 = false := by
+  rcases h21 with e | e
+  · exact Bool.noConfusion (a.symm.trans ((h31 e).trans (h22 e)))
+  · exact e
+have c : t2_0 = false := by
+  rcases h11 with e | e
+  · exact Bool.noConfusion (b.symm.trans ((h19 e).trans (h12 e)))
+  · exact e
+rw [h10] at c
+simp at c
+have k : t36_0 = true := by
+  rcases h116 with e | e
+  · exact e
+  · exact Bool.noConfusion (h128.symm.trans ((h127 e).trans (h125 e)))
+rw [h115] at k
+simp at k
+have bounded:=(((h32 b).trans (h30 b)).trans (h29 b)).symm.trans a
+simp [h27 b,h23 b,h25 b] at bounded
+rw [h56, h54, h45.1]
+omega
+
+-- @goal contract_effects::bind_range#s83.overflow.1 sha256:f9a369dcbaf95a150c697a6315e8decd67b0e931b7a8b74564d1f87af27a259f
+intros
+expose_names
+have h128 : t37_2 = true := by
+  rcases h128 with e | e
+  · exact e
+  · exact Bool.noConfusion (h148.symm.trans ((h147 e).trans (h145 e)))
+have k : t36_0 = true := by
+  rcases h116 with e | e
+  · exact e
+  · exact Bool.noConfusion (h128.symm.trans ((h127 e).trans (h125 e)))
+rw [h115] at k
+simp at k
+omega

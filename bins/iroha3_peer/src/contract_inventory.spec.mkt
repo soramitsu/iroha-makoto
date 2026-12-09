@@ -1,0 +1,28 @@
+/// A cold snapshot carries each complete scoped original as
+/// H.state-<lowercase physical World key hash>.bare. Restart uses only
+/// the retained book. The ordinary ledger checks the full ordered key
+/// inventory against the parent before settlement or publication.
+pub fn hydrate(
+    scope: [u8; 32],
+    directory: usize,
+    parent: u64,
+    cold: bool,
+    keys: &[u8],
+    used: usize,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    journal: &mut contract_effects::Journal,
+    book: &mut ledger_originals::Book,
+) -> bool
+    uses io;
+
+/// Pack the original deployment rows from a cold snapshot. Execution opens
+/// these same bytes against the parent before the private book can commit.
+pub fn registration(
+    address: [u8; 32],
+    directory: usize,
+    parent: u64,
+    book: &mut ledger_originals::Book,
+) -> bool
+    uses io;

@@ -126,22 +126,47 @@ supplies the trusted parent header and World hashes. The peer reconstructs
 transaction membership along that header chain. Normal voting also checks the
 stored cursor, node arena and certified history.
 
-The ordinary execution profile admits a single signed, empty-metadata,
-zero-argument call to the registered Unit entry. For a declared Boolean scalar,
-the peer authenticates the prior KRV1 record and stages the final value or
-deletion until protected return and fee settlement. On restart it verifies
-the retained value and the full sorted physical key vector against the parent
-World. An out-of-gas or permission trap discards provisional writes, charges
-the measured gas and records the registered code hash and faulting byte offset.
+The ordinary execution profile admits one signed, zero-argument call per
+block to a registered Unit entry. The guest may use the baseline Int and
+Decimal operations and one declared durable scalar (Int, Decimal, Quantity,
+Bool, String, Bytes, Name or Unit). The peer stages its final value or deletion
+until protected return and fee settlement. A read-only Boolean-key map can
+hold the same value types. COUNT and SCAN use the scoped physical ordering,
+including lexical neighbours examined during traversal. A paid trap discards
+the staged mutation and commits the fault site, typed reason and fee.
+
+Cold execution needs each scoped row original as
+`<parent>.state-<lowercase physical key digest>.bare`, including the original
+eight-byte value length. The sorted physical key vector opens the complete
+table. A restarted worker verifies the retained originals against the parent
+World and requires every scoped value in its bank. Records fit a 1024-byte
+payload. The worker defers unsupported declarations, map writes, overlarge
+books and calls outside the admitted instruction and workspace bounds.
 
 A writable entry must fit the authenticated smart-contract output ceiling.
-The worker reserves space for the single scoped key and its entry overhead,
-including the full Boolean record whenever the entry can issue SET. A smaller
-ceiling defers execution locally. Generate the stock write, clear and reserved
-fixtures under one directory with the corresponding `--contract-state-write`,
-`--contract-state-clear` and `--contract-state-reserved` example options.
-Pass `--mutations DIRECTORY --kamotsu PATH` to the comparison to verify
-restart, fee-paying rollback, retained key edits and exact result commitments.
+The worker reserves one physical key and its entry overhead, plus the fixed
+Bool or Unit size or the full record workspace for variable-size SET. A
+smaller ceiling defers execution locally. Generate the stock write, clear and
+reserved fixtures under one directory with the corresponding
+`--contract-state-write`, `--contract-state-clear` and
+`--contract-state-reserved` example options. Pass
+`--mutations DIRECTORY --kamotsu PATH` to the comparison to verify restart,
+fee-paying rollback, inverse key edits and exact result commitments.
+
+For typed comparisons, generate each child of a separate directory with
+`makoto_certified_world_execution OUTPUT --contract-typed TYPE MODE [GAS ...]`.
+Use each lowercase scalar type with `write`, `remove` and `scan`. The last
+two start with extra rows in the trusted opening World. The comparison
+uses the supplied World root for those cuts and checks that genesis-only
+reconstruction refuses the extra rows. The stock worker signs and certifies
+the deployment and its successors. Use `arithmetic` for Int or Decimal to
+run the complete numeric family in one deployed call. Use `gas` or `scan-gas`
+with failing budgets, and `wrong`, `native`, `bad-limit`, `bad-cursor` or
+`wrong-scope` for typed refusals. For the three-page Bool guest, `bool scan-gas
+998 84070 85514 85515 86958` reaches successive funding checks and `bool scan
+86959` completes. Use `bool remove-gas 840 930 1020 1102` for rollback
+followed by a funded deletion. Pass `--typed DIRECTORY` to the comparison to
+replay these cuts with fresh processes, cold openings and altered retained data.
 
 `contract-chain-id CHECKPOINT EVIDENCE_DIR HEIGHT` supplies the chain label authenticated by the checkpoint to the deployed guest. It checks the original Blob returned by SYSVAR_CHAIN_ID and reports the gas used. The stock CoreHost charged 134 gas for the test contract. A missing or changed label is refused. Replay the corresponding four-validator capture with `--chain-id`.
 
