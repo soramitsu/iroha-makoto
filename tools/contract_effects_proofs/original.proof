@@ -1,4 +1,4 @@
--- @goal contract_effects::original#s14.overflow.1 sha256:8e71687922318549a83c9584049ed831fd1b191c37bdd5bfa5739d282b703a8f
+-- @goal contract_effects::original#s14.overflow.1 sha256:5f19847482d3bcdb99fcdbf24eace0dac68e2645a964528e90dfdaa34e67c26f
 intros
 expose_names
 have length_h1 := h1.1
@@ -6,7 +6,7 @@ have length_h2 := h2.1
 clear h1 h2 h3
 first | omega | (subst_vars; simp_all <;> omega) | grind
 
--- @goal contract_effects::original#s19.postcondition.1 sha256:2e2169a0e0ae3691763dde652fb987cc05d1c1370d9263cf5e814387762a5437
+-- @goal contract_effects::original#s19.postcondition.1 sha256:0e8cc753067181ac2f5e610aa5c816326eec23dfd6dd3af33b04ba041e5de0ca
 intros
 expose_names
 have length_h1 := h1.1
@@ -14,7 +14,7 @@ have length_h2 := h2.1
 clear h1 h2 h3
 first | omega | (subst_vars; simp_all <;> omega) | grind
 
--- @goal contract_effects::original#s22.overflow.1 sha256:a826e7c067bebdae32a65436d9ebea16ad7400149be4e6d636e2f206e826f217
+-- @goal contract_effects::original#s22.overflow.1 sha256:0af86c521b19f6a3a7b1be9d86455905fc47236781778b3ba768870efa81010c
 intros
 expose_names
 have length_h1 := h1.1
@@ -22,7 +22,7 @@ have length_h2 := h2.1
 clear h1 h2 h3
 first | omega | (subst_vars; simp_all <;> omega) | grind
 
--- @goal contract_effects::original#s23.overflow.1 sha256:c10faf2bd3b24f856187e2ed98eba64464ddcc06caa6972c1f6584361e4a3943
+-- @goal contract_effects::original#s23.overflow.1 sha256:c22e8a437d478acbc695972158f405210a17dcf6122a751c980f0d9bdde11a66
 intros
 expose_names
 have length_h1 := h1.1
@@ -30,7 +30,7 @@ have length_h2 := h2.1
 clear h1 h2 h3
 first | omega | (subst_vars; simp_all <;> omega) | grind
 
--- @goal contract_effects::original#s26.overflow.1 sha256:88faa5b8801101e2b59389f180baf6fe0258d4706e124ad76b584d1ac8ed7385
+-- @goal contract_effects::original#s26.overflow.1 sha256:b44ce3d0bdc22f33ed6e55a22e0a217b9621117b42d022770431ae2479112094
 intros
 expose_names
 have length_h1 := h1.1
@@ -38,7 +38,7 @@ have length_h2 := h2.1
 clear h1 h2 h3
 first | omega | (subst_vars; simp_all <;> omega) | grind
 
--- @goal contract_effects::original#s30.overflow.1 sha256:8e713027017c8b9e6280407c126c0fefd3cde07a29542530e2c4b184cf6b036f
+-- @goal contract_effects::original#s30.overflow.1 sha256:895957b1313e7ca1710e601c921f4c193eed00f66d518e38a8831f94a600b7c4
 intros
 expose_names
 have length_h1 := h1.1
@@ -46,7 +46,7 @@ have length_h2 := h2.1
 clear h1 h2 h3
 first | omega | (subst_vars; simp_all <;> omega) | grind
 
--- @goal contract_effects::original#s43.postcondition.1 sha256:a2f50a278d621088a5b9a6d945e1773a30d9697e981888a5babc00e989e5b306
+-- @goal contract_effects::original#s43.postcondition.1 sha256:8631edb44518fe0d0dd3a96163a1d99587daa5c713f5bb9785742c65c9407cc6
 intros
 expose_names
 have length_h1 := h1.1
@@ -54,7 +54,7 @@ have length_h2 := h2.1
 clear h1 h2 h3
 first | omega | (subst_vars; simp_all <;> omega) | grind
 
--- @goal contract_effects::original#s45.overflow.1 sha256:230804715c2f3d370acf6985c155c7984cb57e663955a61daad35fd3556b78d1
+-- @goal contract_effects::original#s45.overflow.1 sha256:d92daf9e959cc25105b5248ce7988c23ef1357d737084d352ddc42763c2efff5
 intros
 expose_names
 have length_h1 := h1.1
@@ -62,7 +62,7 @@ have length_h2 := h2.1
 clear h1 h2 h3
 first | omega | (subst_vars; simp_all <;> omega) | grind
 
--- @goal contract_effects::original#s56.postcondition.1 sha256:487863aeb719c9f40e49f43cb3f079b7f749e4f80f2f1687d9bb88ca0f58760b
+-- @goal contract_effects::original#s56.postcondition.1 sha256:2794ec87bf81da39011518dd6e7b6c76c332d82bfc91eed1f5ec5ab817198138
 intros
 expose_names
 have length_h1 := h1.1

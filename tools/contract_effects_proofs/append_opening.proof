@@ -1,58 +1,58 @@
--- @goal contract_effects::append_opening#s16.overflow.1 sha256:6b1738c5ce7f00268b89aca5950bad74fcff9423eeb2aee5122e0c555089c3c8
+-- @goal contract_effects::append_opening#s16.overflow.1 sha256:c586497a7ef79f0d0b152127358815231e75745c9cae5e693296c43eb0f08f17
 intros
 expose_names
 clear h1 h3 h6
 first | omega | (subst_vars; simp_all <;> omega) | grind
 
--- @goal contract_effects::append_opening#s24.overflow.1 sha256:ed1cfb2e8e2c4506d7f16900de0b3cd890fbfdeacd3a45cfb97dd7cba3c8cc06
+-- @goal contract_effects::append_opening#s24.overflow.1 sha256:ce494c3edec9178140a6a20aa3ad4ce4bb503d98ae3bb95db7b695f238a359c7
 intros
 expose_names
 clear h1 h3 h6
 first | omega | (subst_vars; simp_all <;> omega) | grind
 
--- @goal contract_effects::append_opening#s26.overflow.1 sha256:3b9987a6c236006a9be68fdfd020fdd8001d49cecb11900b12519999eedc44cd
+-- @goal contract_effects::append_opening#s26.overflow.1 sha256:d2fdde299096aa151939307275cb8f37789d4a9965242971926f936369e3bc88
 intros
 expose_names
 clear h1 h3 h6
 first | omega | (subst_vars; simp_all <;> omega) | grind
 
--- @goal contract_effects::append_opening#s33.overflow.1 sha256:70d95eb040df1d6a71b44c5610ab61853d54d530cfb7aaeccd66032884d62925
+-- @goal contract_effects::append_opening#s33.overflow.1 sha256:62f0d4f59fee68b6594e1fe21c8cafe2122d8a48b424fc1bc575369bd322ff84
 intros
 expose_names
 clear h1 h3 h6 h49
 first | omega | (subst_vars; simp_all <;> omega) | grind
 
--- @goal contract_effects::append_opening#s44.overflow.1 sha256:db97a2c20e72ebd43273acbd5b526fdf066069992f9ed28846f0cb15b9c5d80b
+-- @goal contract_effects::append_opening#s44.overflow.1 sha256:66f5ceb7fafab47439d0fc46125a90a6ca3474fa92cd7f2188984775d8c06d5f
 intros
 expose_names
 clear h1 h3 h6 h49 h62
 first | omega | (subst_vars; simp_all <;> omega) | grind
 
--- @goal contract_effects::append_opening#s50.bounds.1 sha256:0dd2481f3984eb24e0f38561857d8d6756800b781f5ef393dc9ec29b6a372ab8
+-- @goal contract_effects::append_opening#s50.bounds.1 sha256:f1a8f2ebed73624adecbb1d4ce32bf0da587bd9be5b34d0878aa1f8d2ebc903c
 intros
 expose_names
 clear h1 h3 h6 h49 h62
 first | omega | (subst_vars; simp_all <;> omega) | grind
 
--- @goal contract_effects::append_opening#s54.overflow.1 sha256:66a934a93420845d5c4b60e1489299776da56d73f64179269637866d5893e211
+-- @goal contract_effects::append_opening#s54.overflow.1 sha256:a7a0cbdeb8a2a60f670523b2d994b7ed1e352d73c72a24e8866e085d58406e6a
 intros
 expose_names
 clear h1 h3 h6 h49 h62 h90
 first | omega | (subst_vars; simp_all <;> omega) | grind
 
--- @goal contract_effects::append_opening#s55.overflow.1 sha256:6488608e7534cfbb88c8805f0b312bb48476ebacb9c0f67fb937e3ecb63834f9
+-- @goal contract_effects::append_opening#s55.overflow.1 sha256:60b6f15cd13a83a2c71a30fcbfb44780ac70bbc07b00aa184ec5707e925254a6
 intros
 expose_names
 clear h1 h3 h6 h49 h62 h90
 first | omega | (subst_vars; simp_all <;> omega) | grind
 
--- @goal contract_effects::append_opening#s57.overflow.1 sha256:4794de1ae19dd0381e4bb0a33d71b641feabda18d4bbf345e6b16d2a232212a8
+-- @goal contract_effects::append_opening#s57.overflow.1 sha256:04922a23e93e5e0e2898e1d19058d77fc30067ba1cc71c080ae7b2131dc420e4
 intros
 expose_names
 clear h1 h3 h6 h49 h62 h90
 first | omega | (subst_vars; simp_all <;> omega) | grind
 
--- @goal contract_effects::append_opening#s64.overflow.1 sha256:19b00275c3ec2bcc63a6ac747a7de0ab7f8e18bc2b91be29e5cbcb3743c70e4e
+-- @goal contract_effects::append_opening#s64.overflow.1 sha256:7accb93d8b7ee368aeba741557d42512a3e3c296744c18fc428e907fc7153001
 intros
 expose_names
 clear h1 h3 h6 h49 h62 h90 h102

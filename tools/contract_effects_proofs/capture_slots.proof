@@ -1,11 +1,11 @@
--- @goal contract_effects::capture_slots#s17.termination.1 sha256:d3288de778c02b8ab0b350ff77f05eb7a167df7b1414c65440315797c010fdee
+-- @goal contract_effects::capture_slots#s17.termination.1 sha256:939ac52e762d4d4c1174a769eb25622fdf826ceb4a62f876e872e1e93dfe35df
 intros
 expose_names
 have length_h31 := h31.1
 clear h1 h2 h26 h31 h33 h72 h75 h77 h79 h80 h90 h93 h110 h112 h113
 first | omega | (subst_vars; simp_all <;> omega) | grind
 
--- @goal contract_effects::capture_slots#s74.overflow.1 sha256:522ce2ab031b859d7a9d8e236ac34632b0730edc0e204adbcaa89e0e9ece7300
+-- @goal contract_effects::capture_slots#s74.overflow.1 sha256:8fa8902aed238c8df5cf732396070df1b9f96be6c3802dd4a9c5a36cfff23835
 intros
 expose_names
 have length_h31 := h31.1

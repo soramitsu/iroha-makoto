@@ -114,7 +114,10 @@ and discards registration writes and events. It declines unresolved permission
 scopes. Generate a second stock capture with `DENIED --contract-no-grant` and pass
 `--denied DENIED` to the comparison. The positive test also supports
 `--contract-pointer-state`. Replay the pure deployment obligations with
-`python3 tools/prove_contract_deployment.py --kamotsu PATH`.
+`python3 tools/prove_contract_deployment.py --kamotsu PATH`. That command
+elaborates every goal of the staged program first, about 19,700 goals.
+`--stage DIRECTORY` writes the same package for a prover that elaborates
+only the selected items' goals.
 
 The cold archive test runs `execute-block` on the signed call proposal. It supplies
 the code, manifest, signing frame, artifact key and subject binding under their

@@ -1,4 +1,4 @@
--- @goal contract_effects::advance_keys#s10.termination.1 sha256:3bcfcdda6554fefdd0d3111475033ea0564669182c4928b5dba1d987d9b70647
+-- @goal contract_effects::advance_keys#s10.termination.1 sha256:b32ab80d709dba7fef850719447399d1601742f83dbd944882c70d71f638d9e5
 intros
 expose_names
 have length_h6 := h6.1
@@ -9,7 +9,7 @@ have ch14 := of_decide_eq_false (h14.symm.trans h15)
 have ch26 := of_decide_eq_true (h26.symm.trans h27)
 first | omega | grind
 
--- @goal contract_effects::advance_keys#s52.overflow.1 sha256:244d50deea72ab4d2d38efddeb7663f2db806f01c1da4843a422c8ca80477529
+-- @goal contract_effects::advance_keys#s52.overflow.1 sha256:ad6c215a757386d327d1d1ffd93e2cedd176a9c8d52c56aa06a79ab8bfde9568
 intros
 expose_names
 have length_h6 := h6.1
