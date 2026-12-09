@@ -12,6 +12,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 from check import bootstrap, state_name
+from signing import provision, sign_round
 
 HERE = Path(__file__).resolve().parent
 
@@ -21,6 +22,9 @@ def produce(args, work, binary, builder=None):
     anchor, archive = bootstrap(args, work)
     owners = work / "owners"
     subprocess.run([binary, capture, owners], check=True)
+
+    if args.sign_pulses:
+        provision(capture, owners)
 
     def invoke(*argv, refuse=False):
         p = subprocess.run([args.peer, *argv], capture_output=True, timeout=300)
@@ -58,7 +62,11 @@ def produce(args, work, binary, builder=None):
             author("missing-pulse", True)
             shutil.copyfile(capture / f"height-{28-height}/pulse.nrt", pulse)
             author("other-pulse", True)
-            if args.form_pulse:
+            if args.sign_pulses:
+                pulse.unlink()
+                sign_round(args, work, owners, anchor, archive, height, source)
+                assert pulse.read_bytes() == (at / "pulse.nrt").read_bytes()
+            elif args.form_pulse:
                 pulse.unlink()
                 invoke("form-pulse", *anchor, archive, str(height), source,
                        at / "partial-4.nrt", at / "partial-1.nrt")
@@ -133,7 +141,10 @@ def main():
     parser.add_argument("--libraries", type=Path, default=HERE.parents[1] / "libraries")
     parser.add_argument("--kamotsu", type=Path, help="also reconstruct every payload from separate signed transactions")
     parser.add_argument("--package", type=Path, default=HERE.parents[1] / "bins/iroha3_peer")
-    parser.add_argument("--form-pulse", action="store_true",
+    pulse = parser.add_mutually_exclusive_group()
+    pulse.add_argument("--sign-pulses", type=Path, metavar="RUST_EXPORTER",
+                       help="sign every local partial, compare with Rust and form both pulses from Makoto shares")
+    pulse.add_argument("--form-pulse", action="store_true",
                         help="combine public shares from the capture before authoring both mandatory proposals")
     args = parser.parse_args()
     builder = args.libraries / "iroha_data_model/conformance/proposal_admission/compare.py"
@@ -148,6 +159,11 @@ def main():
             clock = runpy.run_path(str(HERE.parent / "application_queue/check.py"))["peer_at_fixture_clock"]
             builder = clock(work / "builder", args.kamotsu, args.package, args.libraries)
         produce(args, work, binary, builder)
+        if args.sign_pulses:
+            for corpus in ("signed", "alternate"):
+                print(f"Rust verifying {corpus} proofs", flush=True)
+                subprocess.run([args.sign_pulses, args.capture.resolve(), "--check-shares", work / corpus],
+                               check=True, timeout=300)
 
 
 if __name__ == "__main__":

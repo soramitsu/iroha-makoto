@@ -165,7 +165,7 @@ The command checks the retained relation offline. Ledger execution separately se
 
 ## Build
 
-Build on arm64 macOS from this repository's root. Fetch the pinned libraries into `libraries/` and build the validator compiler (`atomic-custody-exchange`, `6249257`) into `.toolchain/target-observer` as described in the [repository README](../../README.md#build). Install OpenSSL 3.5 or newer and stage the blst C library as described in section 6.4 of `kotowari/01-language.md` in the Makoto checkout. Set `MAKOTO_BLST_PREFIX` to the absolute staging directory containing `include/blst.h` and `lib/libblst.a`.
+Build on arm64 macOS from this repository's root. Fetch the pinned libraries into `libraries/` and build the validator compiler (`atomic-custody-exchange` with `os_bls_partial`) into `.toolchain/target-observer` as described in the [repository README](../../README.md#build). Install OpenSSL 3.5 or newer and stage the blst C library as described in section 6.4 of `kotowari/01-language.md` in the Makoto checkout. Set `MAKOTO_BLST_PREFIX` to the absolute staging directory containing `include/blst.h` and `lib/libblst.a`.
 
 ```sh
 .toolchain/target-observer/release/kamotsu --package bins/iroha3_peer build
@@ -408,6 +408,22 @@ For ordinary validator commands, pass `genesis` as `GENESIS_WORLD_ROOT` to deriv
 The supported genesis uses one Ed25519 issuer, immediate BLS validator registrations, Global single-key accounts, transparent asset definitions, initial minting, ownership transfers and direct permission grants. Every issuer transaction in this projection carries a strictly increasing numeric `tx_sequence`. The reconstructed World includes the native runtime catalog, initial schedule, SNS policies and ownership records, permission and consensus indexes, and the resolver checkpoint.
 
 ### Building and authoring an ordinary proposal
+
+`sign-pulse GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR HEIGHT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR` publishes `partial.nrt` for a mandatory Global pulse. Build with the checked Makoto host that supplies `os_bls_partial`. This path covers the retained four-seat, threshold-two session. The zero-based CLI seat selects a validator public key. The signer resolves that key in the authenticated DKG order and checks its indexed participant digest and opening. Rust binds the ordered roster hash, so an election that reorders the same validators cannot reuse the session. The peer restores the certified parent and its execution result, checks the active DKG session and latest cursor against its World, then derives both hash-to-curve statements locally.
+
+Provision the existing private one-key vote store under exclusive ownership. Its `beacon.share` holds the three 32-byte canonical big-endian share scalars in s, r, u order. Its initial `beacon.record` holds byte zero followed by SHA256 of the following concatenation, without lengths.
+
+- ASCII `iroha.makoto.global-share.owner.v2` followed by NUL
+- installed store ID (16 original bytes), instance (32), validator public key (48)
+- active session ID (32), transcript hash (32), one-based seat (one byte)
+
+Use owner-only regular files in the protected directory. Sync both files and the directory at provisioning. The journal must share the vote store's single-writer, durable, rollback-protected lifecycle. Restoring a fresh initial record over an existing one discards signing history. The command refuses a missing record. All local writers must honor `signer.lock`.
+
+The signed message binds the finalized parent’s Core hash, execution result and Iroha header. All proposal views over that cut share one pulse. Changing the parent changes the statement. Two other validators can complete the pulse while a local reservation is interrupted.
+
+Under `signer.lock` the peer checks the vote history and local validator. The host checks the opening and computes the entire proof with masks bound to the canonical statement and fresh salt. The peer verifies both public equations before installation. Stage 1 stores the owner digest, little-endian u64 height, SHA-256 of the 546-byte statement, 32-byte salt, 372 zero bytes and SHA-256 of those first 477 bytes including the stage byte. Stage 2 replaces the zeros with the verified frame and updates the checksum. Publication follows durable exchange. A retry completes an exact reservation deterministically or revalidates a completed frame with both private files offline. Either stage can advance to a newer authenticated pulse. The journal rejects regressions and changes of statement at the same height.
+
+The checked validator host sets both core dump limits to zero before user code. On macOS the host requests `F_FULLFSYNC`, falling back to `fsync` on unsupported filesystems. Installation syncs the affected directories and requests a final barrier on the installed file. Power-loss durability depends on filesystem and storage support for cache flushes. Linux requires durable file and directory `fsync`, a storage stack that honors flushes and a filesystem supporting atomic `renameat2(RENAME_EXCHANGE)`. A sync failure after exchange can leave the new cut installed. Recover by reopening the same store.
 
 `form-pulse GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR HEIGHT OUTPUT_DIR PARTIAL_FILE...` combines public beacon shares for a scheduled pulse under the retained four-seat Global session. Supply canonical framed `GlobalThresholdBeaconPartialSignatureV1` files in any order. The peer verifies every proof against the certified parent and counts each signer once. Two distinct signers suffice. After verifying the reconstructed group signature and the parent World claims, the peer publishes `pulse.nrt`. Use that directory as the target for `build-round`, or place the pulse beside the unsigned application for `author-round`. See the [stock comparisons](../../tools/epoch_execution/README.md).
 

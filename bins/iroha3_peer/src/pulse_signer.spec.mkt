@@ -1,0 +1,8 @@
+/// sign-pulse GENESIS_INPUT CHECKPOINT ROOT ARCHIVE HEIGHT CUSTODY STORE_ID SEAT OUTPUT.
+/// The seat argument is zero based like prepare-round. Resolve the DKG index by validator key.
+/// Require the original operator-installed journal, matching local validator and
+/// private opening. Reserve the exact statement and fresh public salt under
+/// signer.lock, then install the verified frame before publishing partial.nrt.
+/// Recovery of the current signed record requires only public state.
+pub fn command() -> u8
+    uses io;
