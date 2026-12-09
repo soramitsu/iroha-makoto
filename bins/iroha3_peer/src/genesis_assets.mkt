@@ -593,7 +593,7 @@ pub fn currencies(
             let requested = match asset_amount_isi::decode(&proposal, op) {
                 Some(v) => Some(v.asset.definition),
                 None => match grant_history::grant(&proposal, op) {
-                    Some(change) => if change.kind == GrantKind::Membership {
+                    Some(change) => if change.kind != GrantKind::Direct {
                         None
                     } else {
                         supply_permission::owner_definition(&proposal, change.token)

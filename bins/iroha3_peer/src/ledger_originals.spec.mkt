@@ -9,7 +9,10 @@ pub fn empty() -> Book;
 /// inactive Global currency (two), a Role and its ordered member keys (three),
 /// or a direct contract registration (four), keyed by the address World digest.
 pub fn get(book: &Book, key: [u8; 32], kind: u8) -> Option<Span>;
-/// Store a new typed original. Caller authenticates every opened value under the selected World.
+/// Store a new authenticated original. The payload limit is 16,384 bytes,
+/// including a role's compact length, bare Role and 32 bytes per member.
+/// All kinds share 32,768 bytes, including a 35-byte header per entry.
+/// A replacement that exceeds either inclusive bound leaves the book intact.
 pub fn set(book: &mut Book, key: [u8; 32], kind: u8, source: &[u8], original: Span) -> bool;
 pub fn restore(input: &[u8], span: Span) -> Option<Book>;
 pub fn save(book: &Book, out: &mut [u8], at: usize) -> Option<usize>;

@@ -1,0 +1,249 @@
+use evidence_io::file_arg;
+use grant_history::GrantKind;
+use payload::Span;
+
+// Test entry point compiled with the peer modules by check.py.
+fn checked_amendment(world: &mut [u8]) -> u8
+    uses io
+{
+    let mut data = [0u8; 65535];
+    let loaded = file_arg(2, 0, &mut data);
+    let n = match loaded {
+        Some(v) => v,
+        None => {
+            return 201;
+        }
+    };
+    let mut ledger = match transfer_effects::opening(&data, n) {
+        Some(v) => v,
+        None => {
+            return 202;
+        }
+    };
+    let loaded = file_arg(3, 0, &mut data);
+    let d = match loaded {
+        Some(v) => v,
+        None => {
+            return 203;
+        }
+    };
+    let defined = transfer_effects::bind_definition(&mut ledger, &data, d);
+    let loaded = file_arg(4, 0, &mut data);
+    let p = match loaded {
+        Some(v) => v,
+        None => {
+            return 204;
+        }
+    };
+    let bound = transfer_effects::bind_parameters(&mut ledger, &data, p);
+    let mut fee = [0u8; 16384];
+    let loaded = file_arg(5, 0, &mut fee);
+    let f = match loaded {
+        Some(v) => v,
+        None => {
+            return 205;
+        }
+    };
+    let fees = transfer_effects::bind_fee_definition(&mut ledger, &fee, f);
+    let loaded = file_arg(6, 0, &mut data);
+    let a = match loaded {
+        Some(v) => v,
+        None => {
+            return 206;
+        }
+    };
+    let funded = transfer_effects::bind_fee_holdings(&mut ledger, &data, a);
+    if !defined || !bound || !fees || !funded {
+        return 207;
+    }
+    let loaded = file_arg(7, 0, &mut data);
+    let size = match loaded {
+        Some(v) => v,
+        None => {
+            return 208;
+        }
+    };
+
+    let loaded = file_arg(8, 0, &mut world);
+    let used = match loaded {
+        Some(v) => v,
+        None => {
+            return 209;
+        }
+    };
+    let network = match evidence_io::hash_arg(9) {
+        Some(v) => v,
+        None => {
+            return 210;
+        }
+    };
+    let root = match evidence_io::hash_arg(10) {
+        Some(v) => v,
+        None => {
+            return 211;
+        }
+    };
+    let before = transfer_effects::selected_balance(&ledger, 0);
+    let outcomes = [1u8, 150u8];
+    let decision = transfer_effects::execute(
+        &mut ledger,
+        &data,
+        size,
+        network,
+        2,
+        &outcomes,
+        2,
+        &world,
+        used,
+        root,
+        &fee,
+        f,
+    );
+    if decision == 18 && transfer_effects::selected_balance(&ledger, 0) != before {
+        return 212;
+    }
+    decision
+}
+
+fn historical_role() -> u8
+    uses io
+{
+    let mut prior = [0u8; 16384];
+    let mut token = [0u8; 16384];
+    let mut expected = [0u8; 16384];
+    let mut root = [0u8; 32];
+    let loaded = file_arg(2, 0, &mut prior);
+    let n = match loaded {
+        Some(v) => v,
+        None => {
+            return 201;
+        }
+    };
+    let loaded = file_arg(3, 0, &mut token);
+    let t = match loaded {
+        Some(v) => v,
+        None => {
+            return 202;
+        }
+    };
+    let loaded = file_arg(4, 0, &mut expected);
+    let e = match loaded {
+        Some(v) => v,
+        None => {
+            return 203;
+        }
+    };
+    let r = file_arg(5, 0, &mut root);
+    if r != Some(32usize) {
+        return 204;
+    }
+    let key = match evidence_io::hash_arg(6) {
+        Some(v) => v,
+        None => {
+            return 205;
+        }
+    };
+    let mut book = ledger_originals::empty();
+    let stored = ledger_originals::set(&mut book, key, 3, &prior, Span { start: 0, end: n });
+    if !stored {
+        return 206;
+    }
+    let change = grant_history::Grant {
+        kind: GrantKind::Amendment,
+        target: key,
+        token: Span { start: 0, end: t },
+        id: Span { start: 0, end: 0 },
+        remove: false,
+    };
+    let applied = ledger_roles::amend(&mut book, &token, change, [1u8; 32], true, 8);
+    if applied != Some(1u8) {
+        return 207;
+    }
+    let actual = match ledger_originals::get(&book, key, 3) {
+        Some(v) => v,
+        None => {
+            return 208;
+        }
+    };
+    if actual.end - actual.start != e {
+        return 209;
+    }
+    let mut i: usize = 0;
+    while i < e
+        decreases e - i
+    {
+        if book.wire[actual.start + i] != expected[i] {
+            return 210;
+        }
+        i += 1;
+    }
+    let mut entries = [0u8; 36864];
+    let digest = ledger_roles::permission_root(&book, &mut entries);
+    if digest != Some(root) {
+        return 211;
+    }
+    0
+}
+
+fn projection_limit(entries: &mut [u8]) -> bool {
+    let exact = fastpq_source::permission_root(&entries, 73728);
+    exact != None && fastpq_source::permission_root(&entries, 73800) == None
+}
+
+fn main() -> u8
+    uses io
+{
+    let mut mode = [0u8; 1];
+    let length = os_arg(1, &mut mode);
+    if length != 1 {
+        return 200;
+    }
+    if mode[0] == 99 {
+        let bounded = projection_limit(&mut scratch_bytes(73800));
+        if !bounded {
+            return 213;
+        }
+        let status = checked_amendment(&mut scratch_bytes(1048576));
+        return status;
+    }
+    if mode[0] == 104 {
+        return historical_role();
+    }
+    let mut data = [0u8; 65535];
+    let loaded = file_arg(2, 0, &mut data);
+    let n = match loaded {
+        Some(v) => v,
+        None => {
+            return 201;
+        }
+    };
+    let chain = match root_fee_policy::account_context(&data, n) {
+        Some(v) => v,
+        None => {
+            return 202;
+        }
+    };
+    let loaded = file_arg(3, 0, &mut data);
+    let size = match loaded {
+        Some(v) => v,
+        None => {
+            return 203;
+        }
+    };
+    let mut normalized = [0u8; 16384];
+    let token = grant_history::amendment_token(
+        &data,
+        Span { start: 0, end: size },
+        false,
+        chain as u32,
+        &mut normalized,
+    );
+    let policy = match token {
+        Some(v) => grant_history::amendment_policy(&normalized, v),
+        None => 0,
+    };
+    match grant_history::amendment_gate(true, policy, false, false) {
+        Some(v) => v,
+        None => 0,
+    }
+}

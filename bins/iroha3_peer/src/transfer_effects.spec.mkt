@@ -68,6 +68,9 @@ pub fn definition_row(ledger: &Ledger, fees: bool) -> [u8; 96];
 /// Apply ordinary authority-paid batches with every signer and affected account in the opening.
 /// Consume verdicts, kinds and the staged ledger only on success.
 pub fn apply_selected(
+    world: &[u8],
+    world_size: usize,
+    world_root: [u8; 32],
     installation: Option<initial_beacon::Effect>,
     ledger: &mut Ledger,
     proposal: &[u8],

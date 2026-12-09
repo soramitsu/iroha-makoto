@@ -36,7 +36,8 @@ pub fn definition(
     out: &mut [u8],
 ) -> Option<usize>;
 
-/// Every distinct Global definition referenced by signed quantity instructions and wide grants.
+/// Collect quantities, direct grants and registration seeds. Role amendments
+/// consult definition ownership only after proving the current assignment.
 pub fn currencies(
     proposal: &[u8],
     used: usize,

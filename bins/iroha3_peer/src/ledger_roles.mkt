@@ -323,7 +323,7 @@ fn delegable(data: &[u8], role: Span, chain: u32) -> bool {
     }
     let mut p = reader(&data, set);
     let n = compact_record::count(&data, &mut p);
-    if !p.ok || n > 511 {
+    if !p.ok || n > p.end - p.at {
         return false;
     }
     let mut i: usize = 0;
@@ -411,6 +411,29 @@ pub fn change(
     if kept { Some(1u8) } else { None }
 }
 
+pub fn holds(book: &Book, target: [u8; 32], signer: [u8; 32]) -> bool {
+    let prior = match ledger_originals::get(&book, target, 3) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut r = reader(&book.wire, prior);
+    let role = field(&book.wire, &mut r);
+    if !r.ok || (r.end - r.at) % 32 != 0 {
+        return false;
+    }
+    let mut at = r.at;
+    while at < r.end
+        decreases r.end - at
+    {
+        if compare(&book.wire, at, signer) == 1 {
+            return true;
+        }
+        at += 32;
+    }
+    false
+}
 pub fn amend(
     book: &mut Book,
     data: &[u8],
@@ -425,23 +448,13 @@ pub fn amend(
     let prior = match ledger_originals::get(&book, op.target, 3) {
         Some(v) => v,
         None => {
-            return Some(grant_history::amendment_verdict(false, allowed, false, op.remove));
+            return None;
         }
     };
     let mut r = reader(&book.wire, prior);
     let role = field(&book.wire, &mut r);
     if !r.ok || (r.end - r.at) % 32 != 0 {
         return None;
-    }
-    let mut held = false;
-    let mut i = r.at;
-    while i < r.end
-        decreases r.end - i
-    {
-        if compare(&book.wire, i, signer) == 1 {
-            held = true;
-        }
-        i += 32;
     }
     let mut fields = reader(&book.wire, role);
     let id = field(&book.wire, &mut fields);
@@ -455,6 +468,7 @@ pub fn amend(
             return None;
         }
     };
+    let held = holds(&book, op.target, signer);
     let verdict = grant_history::amendment_verdict(held, allowed, present, op.remove);
     if verdict != 1 {
         return Some(verdict);
@@ -481,7 +495,7 @@ pub fn amend(
     if at > bytes.len() || r.end - r.at > bytes.len() - at {
         return None;
     }
-    i = r.at;
+    let mut i = r.at;
     while i < r.end
         decreases r.end - i
     {
