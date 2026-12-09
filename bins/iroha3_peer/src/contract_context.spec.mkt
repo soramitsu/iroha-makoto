@@ -98,8 +98,10 @@ pub fn measure(
 ///   entry, a zero max_cycles, a truncated or oversized image, a program
 ///   vector above 64, a manifest that does not match the image (41).
 /// - Rust deploys (1): forward and backward branches, call and return, a
-///   program vector of 64 or max_cycles of exactly 1,000,000, hints whose
-///   complete flag is absent (40); an entry name of 65 bytes (41). Calls of
+///   program vector of 64 (with any max_cycles), hints whose complete flag
+///   is absent (40); an entry name of 65 bytes (41). A max_cycles of exactly
+///   1,000,000 is not on this list: the peer admits and commits it as Rust
+///   does, and refuses 1,000,001 and above as Cycles. Calls of
 ///   entries with arguments are refused (40), and a call input that is
 ///   truncated or carries trailing bytes, which Rust rejects as NotPermitted,
 ///   is refused (41).
