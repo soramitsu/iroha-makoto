@@ -34,6 +34,19 @@ pub fn amend(
     allowed: bool,
     height: u64,
 ) -> Option<u8>;
+/// Initial creates a stamped role and its initial assignment together. Removing
+/// a role deletes all assignments. Both use staged direct and inherited manager
+/// authority. Retain the full event source at the point of the edit.
+pub fn lifecycle(
+    book: &mut Book,
+    events: &mut ordinary_events::Removed,
+    data: &[u8],
+    op: grant_history::Lifecycle,
+    height: u64,
+    signer: [u8; 32],
+    seed: u8,
+    owner: bool,
+) -> Option<u8>;
 /// Emit changed role values and membership insertions and deletions once each. A pair of opposite changes
 /// still emits its two transaction events but has no net World contribution.
 pub fn changes(

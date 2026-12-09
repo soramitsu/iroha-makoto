@@ -1,3 +1,4 @@
+use grant_history::GrantKind;
 use payload::Span;
 use operator_json::Schema;
 use transfer_input::Batch;
@@ -671,6 +672,83 @@ fn apply_asset(
     Some(outcome)
 }
 
+fn delegation(
+    ledger: &Ledger,
+    staged: &account_changes::Overlay,
+    data: &[u8],
+    token: payload::Span,
+    signer: [u8; 32],
+) -> Option<bool> {
+    let mut id = ledger.definition;
+    let mut owner = definition_owner(&ledger);
+    match supply_permission::owner_definition(&data, token) {
+        Some(currency_id) => {
+            if currency_id != id {
+                id = currency_id;
+                if id == ledger.fees.asset {
+                    owner = owner_of(&ledger.fee_terms);
+                } else {
+                    let currency = match parked(&ledger, &staged.values, id) {
+                        Some(v) => v,
+                        None => {
+                            return None;
+                        }
+                    };
+                    owner = owner_of(&currency.profile);
+                }
+            }
+        }
+        None => {}
+    }
+    account_changes::may_delegate(&staged, &data, token, signer, id, owner)
+}
+
+fn seed_authority(
+    ledger: &Ledger,
+    staged: &account_changes::Overlay,
+    data: &[u8],
+    op: grant_history::Lifecycle,
+    signer: [u8; 32],
+) -> Option<u8> {
+    if op.remove || op.reserved {
+        return Some(1u8);
+    }
+    let mut r = compact_record::reader(&data, op.seeds);
+    let n = compact_record::count(&data, &mut r);
+    if !r.ok || n > 511 {
+        return None;
+    }
+    let mut bytes = [0u8; 16384];
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let original = compact_record::field(&data, &mut r);
+        if !r.ok {
+            return None;
+        }
+        let normalized = grant_history::normalize_permission(&data, original, &mut bytes);
+        let token = match normalized {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        match delegation(&ledger, &staged, &bytes, token, signer) {
+            Some(allowed) => {
+                if !allowed {
+                    return grant_history::seed_denial(&bytes, token);
+                }
+            }
+            None => {
+                return None;
+            }
+        }
+        i += 1;
+    }
+    if compact_record::done(&r) { Some(1u8) } else { None }
+}
+
 // Keep the first handler refusal while decoding every signed instruction.
 // Updates become visible only if all the instructions apply.
 fn transaction(
@@ -872,30 +950,20 @@ fn transaction(
                                 tag = 8;
                                 price = 96;
                                 if outcome == 1 {
-                                    let mut id = ledger.definition;
-                                    let mut owner = definition_owner(&ledger);
-                                    match supply_permission::owner_definition(&data, change.token) {
-                                        Some(currency_id) => {
-                                            if currency_id != id {
-                                                id = currency_id;
-                                                if id == ledger.fees.asset {
-                                                    owner = owner_of(&ledger.fee_terms);
-                                                } else {
-                                                    let currency = match parked(
-                                                        &ledger,
-                                                        &registrations.values,
-                                                        id,
-                                                    ) {
-                                                        Some(v) => v,
-                                                        None => {
-                                                            return None;
-                                                        }
-                                                    };
-                                                    owner = owner_of(&currency.profile);
-                                                }
+                                    let mut allowed = false;
+                                    if change.kind != GrantKind::Membership {
+                                        allowed = match delegation(
+                                            &ledger,
+                                            &registrations,
+                                            &data,
+                                            change.token,
+                                            batch.authority,
+                                        ) {
+                                            Some(v) => v,
+                                            None => {
+                                                return None;
                                             }
-                                        }
-                                        None => {}
+                                        };
                                     }
                                     if ledger.parent_height == u64::MAX {
                                         return None;
@@ -906,8 +974,7 @@ fn transaction(
                                         change,
                                         ledger.parent_height + 1,
                                         batch.authority,
-                                        id,
-                                        owner,
+                                        allowed,
                                     );
                                     outcome = match applied {
                                         Some(v) => v,
@@ -921,14 +988,58 @@ fn transaction(
                                     }
                                 }
                             }
-                            None => {
-                                price = match asset_amount_isi::ordinary_log_gas(&data, wrapped) {
-                                    Some(v) => v,
-                                    None => {
-                                        return None;
+                            None => match grant_history::lifecycle(&data, wrapped) {
+                                Some(op) => {
+                                    tag = 8;
+                                    price = grant_history::lifecycle_gas(op.remove);
+                                    if outcome == 1 {
+                                        if ledger.parent_height == u64::MAX {
+                                            return None;
+                                        }
+                                        let seed = match seed_authority(
+                                            &ledger,
+                                            &registrations,
+                                            &data,
+                                            op,
+                                            batch.authority,
+                                        ) {
+                                            Some(v) => v,
+                                            None => {
+                                                return None;
+                                            }
+                                        };
+                                        let applied = account_changes::lifecycle(
+                                            &mut registrations,
+                                            &data,
+                                            op,
+                                            ledger.parent_height + 1,
+                                            batch.authority,
+                                            seed,
+                                        );
+                                        outcome = match applied {
+                                            Some(v) => v,
+                                            None => {
+                                                return None;
+                                            }
+                                        };
+                                        if outcome != 1 {
+                                            rejected_instruction = (batch.count
+                                                - batch.remaining) as u32;
+                                        }
                                     }
-                                };
-                            }
+                                }
+                                None => {
+                                    price = match asset_amount_isi::ordinary_log_gas(
+                                        &data,
+                                        wrapped,
+                                    ) {
+                                        Some(v) => v,
+                                        None => {
+                                            return None;
+                                        }
+                                    };
+                                }
+                            },
                         },
                     },
                 }

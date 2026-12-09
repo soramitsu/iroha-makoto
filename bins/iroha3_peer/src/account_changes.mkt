@@ -165,6 +165,7 @@ pub fn prepare(
         return None;
     }
     let register = b"iroha.register";
+    let unregister = b"iroha.unregister";
     let metadata = b"iroha.set_key_value";
     let removal = b"iroha.remove_key_value";
     let grant = b"iroha.grant";
@@ -180,6 +181,7 @@ pub fn prepare(
         && !contains(&proposal, used, &mint)
         && !contains(&proposal, used, &burn)
         && !contains(&proposal, used, &register)
+        && !contains(&proposal, used, &unregister)
         && !contains(&proposal, used, &metadata)
         && !contains(&proposal, used, &removal)
         && !contains(&proposal, used, &grant)
@@ -226,6 +228,48 @@ pub fn prepare(
                     return None;
                 }
             };
+            match grant_history::lifecycle(&proposal, wrapped) {
+                Some(op) => {
+                    let opened = permission_context(
+                        &mut staged,
+                        &mut governed_context,
+                        &parameters,
+                        params,
+                        chain,
+                        &world,
+                        size,
+                        root,
+                        batch.authority,
+                    );
+                    if !opened {
+                        return None;
+                    }
+                    if !op.remove {
+                        let owner = match account_id::ed25519_key_at(
+                            &proposal,
+                            op.owner.start,
+                            op.owner.end,
+                        ) {
+                            Some(v) => v,
+                            None => {
+                                return None;
+                            }
+                        };
+                        let selected = select(
+                            &mut staged,
+                            &mut queries,
+                            &proposal,
+                            owner,
+                            op.owner,
+                            false,
+                        );
+                        if !selected {
+                            return None;
+                        }
+                    }
+                }
+                None => {}
+            }
             match grant_history::grant(&proposal, wrapped) {
                 Some(change) => {
                     if change.kind != GrantKind::Amendment {
@@ -680,23 +724,9 @@ pub fn change_permission(
     change: grant_history::Grant,
     height: u64,
     signer: [u8; 32],
-    definition: [u8; 16],
-    definition_owner: Option<[u8; 32]>,
+    allowed: bool,
 ) -> Option<u8> {
     if change.kind == GrantKind::Amendment {
-        let allowed = match may_delegate(
-            &staged,
-            &data,
-            change,
-            signer,
-            definition,
-            definition_owner,
-        ) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
         let verdict = ledger_roles::amend(
             &mut staged.values,
             &data,
@@ -730,15 +760,8 @@ pub fn change_permission(
         }
         return verdict;
     }
-    match may_delegate(&staged, &data, change, signer, definition, definition_owner) {
-        Some(allowed) => {
-            if !allowed {
-                return Some(141u8);
-            }
-        }
-        None => {
-            return None;
-        }
+    if !allowed {
+        return Some(141u8);
     }
     if !staged.current[slot] {
         return None;
@@ -795,18 +818,22 @@ pub fn change_permission(
     }
 }
 
-fn may_delegate(
+pub fn may_delegate(
     staged: &Overlay,
     data: &[u8],
-    change: grant_history::Grant,
+    token: payload::Span,
     signer: [u8; 32],
     definition: [u8; 16],
     definition_owner: Option<[u8; 32]>,
 ) -> Option<bool> {
-    let issuer = match account_details::metadata_owner(&data, change.token, staged.chain) {
+    // Initial only permits genesis to delegate CanManageRoles, even for holders.
+    if grant_history::manager(&data, token) {
+        return Some(false);
+    }
+    let issuer = match account_details::metadata_owner(&data, token, staged.chain) {
         Some(owner) => owner == signer,
         None => {
-            let scope = match supply_permission::scope(&data, change.token, staged.chain) {
+            let scope = match supply_permission::scope(&data, token, staged.chain) {
                 Some(v) => v,
                 None => {
                     return None;
@@ -832,12 +859,7 @@ fn may_delegate(
                     return Some(false);
                 }
             };
-            held = match grant_history::has_permission(
-                &staged.values.wire,
-                set,
-                &data,
-                change.token,
-            ) {
+            held = match grant_history::has_permission(&staged.values.wire, set, &data, token) {
                 Some(v) => v,
                 None => {
                     return None;
@@ -849,4 +871,46 @@ fn may_delegate(
         }
     }
     Some(true)
+}
+
+pub fn lifecycle(
+    staged: &mut Overlay,
+    data: &[u8],
+    op: grant_history::Lifecycle,
+    height: u64,
+    signer: [u8; 32],
+    seed: u8,
+) -> Option<u8> {
+    let mut present = false;
+    if !op.remove {
+        let owner = match account_id::ed25519_key_at(&data, op.owner.start, op.owner.end) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let slot = match find(&staged, owner) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        present = staged.current[slot];
+    }
+    let mut events = staged.removed;
+    let verdict = ledger_roles::lifecycle(
+        &mut staged.values,
+        &mut events,
+        &data,
+        op,
+        height,
+        signer,
+        seed,
+        present,
+    );
+    if verdict == Some(1u8) {
+        staged.removed = events;
+        staged.roles_changed = true;
+    }
+    verdict
 }

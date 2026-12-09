@@ -14,7 +14,7 @@ pub fn set(book: &mut Book, key: [u8; 32], kind: u8, source: &[u8], original: Sp
 pub fn restore(input: &[u8], span: Span) -> Option<Book>;
 pub fn save(book: &Book, out: &mut [u8], at: usize) -> Option<usize>;
 
-/// Reclaim a retained original after the last direct permission is revoked.
+/// Reclaim a revoked direct permission set or a deleted role and its members.
 pub fn remove(book: &mut Book, key: [u8; 32], kind: u8) -> bool;
 
 /// Copy the exact bounded original into the caller’s buffer.
