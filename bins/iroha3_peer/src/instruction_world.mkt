@@ -5,6 +5,7 @@ use execution_clock::Evidence;
 use sumeragi::VoteKind;
 use payload::Layout;
 use transaction_history::Status;
+use transfer_input::RefusalKind;
 // All eight required originals have nonempty encodings, including empty vectors.
 fn input(name: &[u8], buffer: &mut [u8]) -> usize
     uses io
@@ -1334,7 +1335,7 @@ fn execute(
             let expected = if plan.measurement.completion == Completion::AliasDenied {
                 181u8
             } else if plan.measurement.completion == Completion::ArtifactRefused {
-                186u8
+                if plan.measurement.refusal.kind == RefusalKind::CodeCap { 187u8 } else { 186u8 }
             } else {
                 1u8
             };

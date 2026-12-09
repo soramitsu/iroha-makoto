@@ -8,6 +8,7 @@ use contract_binding::Arguments;
 use contract_binding::Selected;
 use contract_binding::Binding;
 use contract_binding::BoolAccess;
+use transfer_input::RefusalKind;
 use contract_review::BooleanReview;
 use pointer_abi::Kind;
 use bech32_checksum::Variant;
@@ -2970,9 +2971,143 @@ fn deployment_gate(
         at += 4;
     }
     if found {
-        refusal = transfer_input::ArtifactRefusal { entry: entry, syscall: lowest, write: write };
+        refusal = transfer_input::ArtifactRefusal {
+            kind: RefusalKind::Hints,
+            entry: entry,
+            syscall: lowest,
+            write: write,
+            size: 0,
+            cap: 0,
+        };
+    } else if selected.cycles > 1000000 {
+        // ivm_max_cycles_upper_bound, checked after the verifier accepts.
+        refusal = transfer_input::ArtifactRefusal {
+            kind: RefusalKind::Cycles,
+            entry: entry,
+            syscall: 0,
+            write: false,
+            size: 0,
+            cap: 0,
+        };
     }
     Binding::Accepted
+}
+
+fn innermost(data: &[u8], span: Span, levels: usize) -> Option<Span> {
+    let mut at = span;
+    let mut i = 0usize;
+    while i < levels
+        decreases levels - i
+    {
+        let mut r = reader(&data, at);
+        let inner = field(&data, &mut r);
+        if !r.ok || !done(&r) {
+            return None;
+        }
+        at = inner;
+        i += 1;
+    }
+    Some(at)
+}
+
+fn decimal(data: &[u8], span: Span) -> Option<u64> {
+    if span.start >= span.end || span.end > data.len() || span.end - span.start > 20 {
+        return None;
+    }
+    if data[span.start] == 48 && span.end - span.start > 1 {
+        return None;
+    }
+    let mut value = 0u64;
+    let mut i = span.start;
+    while i < span.end
+        decreases span.end - i
+    {
+        let c = data[i];
+        if c < 48 || c > 57 {
+            return None;
+        }
+        let digit = (c - 48) as u64;
+        if value > (18446744073709551615u64 - digit) / 10 {
+            return None;
+        }
+        value = value * 10 + digit;
+        i += 1;
+    }
+    Some(value)
+}
+
+// Rust's max_contract_code_bytes: the custom parameter's JSON payload read as
+// a u64, otherwise 16 MiB. None when the payload is not a plain decimal, whose
+// reading by Rust's JSON decoder the peer does not reproduce.
+fn code_cap(parameters: &[u8], used: usize) -> Option<u64> {
+    if used > parameters.len() {
+        return None;
+    }
+    let mut all = reader(&parameters, Span { start: 0, end: used });
+    let mut skipped = 0usize;
+    while skipped < 5
+        decreases 5 - skipped
+    {
+        let skip = field(&parameters, &mut all);
+        skipped += 1;
+    }
+    let custom = field(&parameters, &mut all);
+    if !all.ok || !done(&all) {
+        return None;
+    }
+    let name = b"max_contract_code_bytes";
+    let mut map = reader(&parameters, custom);
+    let n = compact_record::count(&parameters, &mut map);
+    let mut cap = 16777216u64;
+    let mut i = 0usize;
+    while i < n
+        decreases n - i
+    {
+        let key = field(&parameters, &mut map);
+        let value = field(&parameters, &mut map);
+        if !map.ok {
+            return None;
+        }
+        let label = match innermost(&parameters, key, 2) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let mut same = label.end - label.start == name.len();
+        let mut j = 0usize;
+        while same && j < name.len()
+            decreases name.len() - j
+        {
+            same = parameters[label.start + j] == name[j];
+            j += 1;
+        }
+        if same {
+            let mut entry = reader(&parameters, value);
+            let id = field(&parameters, &mut entry);
+            let json = field(&parameters, &mut entry);
+            if !entry.ok || !done(&entry) {
+                return None;
+            }
+            let text = match innermost(&parameters, json, 2) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            cap = match decimal(&parameters, text) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+        }
+        i += 1;
+    }
+    if !done(&map) {
+        return None;
+    }
+    Some(cap)
 }
 
 fn accepted_registration(
@@ -3135,6 +3270,36 @@ pub fn deployment(
         };
         return None;
     }
+    // Rust compares the code length with the cap before it verifies the image.
+    let code = match payload::read_bytes(
+        &proposal,
+        item.code.start,
+        item.code.end,
+        Layout::Compact,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let cap = match code_cap(&parameters, params) {
+        Some(v) => v,
+        None => {
+            refusal = Refusal::Unsupported;
+            return None;
+        }
+    };
+    let length = (code.end - code.start) as u64;
+    if length > cap {
+        artifact = transfer_input::ArtifactRefusal {
+            kind: RefusalKind::CodeCap,
+            entry: Span { start: 0, end: 0 },
+            syscall: 0,
+            write: false,
+            size: length,
+            cap: cap,
+        };
+    }
     // open() already verified the complete signed payload under this network.
     let mut envelope = reader(&proposal, tx);
     let signature = field(&proposal, &mut envelope);
@@ -3164,7 +3329,7 @@ pub fn deployment(
     );
     match staged {
         Some(plan) => {
-            if artifact.entry.start < artifact.entry.end {
+            if artifact.kind != RefusalKind::Clear {
                 Some(deployment_wire::refused(plan, artifact))
             } else {
                 Some(plan)

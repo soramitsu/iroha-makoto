@@ -74,6 +74,33 @@ pub fn measure(
 /// still covers. A deployment whose image is not straight-line, whose literal
 /// stage is not checked, or that reaches a syscall of another access class is
 /// refused locally (Unsupported) rather than certified.
+///
+/// Rust checks the code length against the custom parameter
+/// max_contract_code_bytes (default 16 MiB) before it verifies the image and
+/// the header's max_cycles against the pipeline bound (1,000,000) after it:
+/// both are committed as Rust's rejections (RefusalKind CodeCap, Cycles). A
+/// cap whose JSON payload is not a plain decimal u64 is refused locally.
+///
+/// Blocks the peer cannot follow, refused locally (40 Unsupported, 41
+/// Evidence) because its admission is a subset of Rust's verifier and it
+/// cannot name Rust's text or verdict for them; each is compared against a
+/// Rust capture (--contract-artifact KIND and the hint kinds):
+/// - Rust refuses with InvalidParameter(SmartContract) (186): an undecodable
+///   opcode, a branch target off an instruction boundary, an entry falling
+///   off the end, indirect control flow, a KotoTest syscall, recursion,
+///   control flow shared by function roots, callable descriptors that do not
+///   cover exactly the entries and call roots or whose types differ, DBG1, a
+///   malformed literal table (header, count, padding, length, TLV, index),
+///   code that is not a multiple of four bytes, under-reported hints behind a
+///   branch (40); a blank compiler_fingerprint, an entry reaching another
+///   entry, a zero max_cycles, a truncated or oversized image, a program
+///   vector above 64, a manifest that does not match the image (41).
+/// - Rust deploys (1): forward and backward branches, call and return, a
+///   program vector of 64 or max_cycles of exactly 1,000,000, hints whose
+///   complete flag is absent (40); an entry name of 65 bytes (41). Calls of
+///   entries with arguments are refused (40), and a call input that is
+///   truncated or carries trailing bytes, which Rust rejects as NotPermitted,
+///   is refused (41).
 pub fn deployment(
     proposal: &[u8],
     used: usize,

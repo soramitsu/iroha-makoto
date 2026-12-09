@@ -884,7 +884,7 @@ fn transaction(
             return Some(LocalOutcome {
                 rejected_instruction: if code == 181 {
                     3u32
-                } else if code == 186 {
+                } else if code == 186 || code == 187 {
                     1u32
                 } else {
                     0u32
