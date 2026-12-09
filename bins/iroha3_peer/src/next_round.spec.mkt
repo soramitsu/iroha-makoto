@@ -234,3 +234,11 @@ pub fn author_parent(
 /// local history. Fail on a malformed, oversized or inaccessible file.
 pub fn optional_original(source: usize, name: &[u8], out: &mut [u8]) -> Option<usize>
     uses io;
+
+/// Combine authenticated public beacon shares from the four-seat retained session.
+/// Verify the complete proposed pulse under the same active World claims, predecessor
+/// cursor and schedule as the ordinary follower. Publish pulse.nrt only after admission.
+/// Arguments are the genesis input, checkpoint, root, archive, height, output directory
+/// and complete framed GlobalThresholdBeaconPartialSignatureV1 originals.
+pub fn form_pulse() -> u8
+    uses io;
