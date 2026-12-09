@@ -1,0 +1,58 @@
+use qc_wire::SafetyRecord;
+use round_machine::SignRequest;
+
+/// The signing custody of the round driver for every height and view. It replaces, for the
+/// round driver, `commit_custody`'s view-zero and H2 view-one paths. The files are those of
+/// an installed custody directory: the stock store id, `<instance>/<H(key)>.record` (the
+/// stock SafetyRecordEnvelope with the Iroha checksum), `validator.key` and `signer.lock`.
+///
+/// Every operation holds the exclusive `signer.lock` from reading the durable record to its
+/// last write or signature, so no other writer of the key interleaves. `persist` and `sign`
+/// each re-read and re-validate the durable record (`qc_wire::read_safety_record`, which
+/// checks the checksum, protocol hashes, consistency and both retained signatures).
+/// Instance and key must match.
+/// - `persist` installs a record only if `round_guard::successor` allows it to replace the
+///   durable one. The record is staged, fsynced, exchanged and the directory synced.
+/// - `sign` signs only if `round_guard::covers` finds the request reserved in the durable
+///   record. A retained Prepare or proposal signature is returned without signing.
+///
+/// So the key signs once per height, view and phase, and signs nothing that is not durable.
+/// A signature is SHA-256 of the preimage, signed by the installed scalar after the
+/// scalar's proof of possession for the key, and verified before it is returned.
+#[derive(Copy)]
+pub struct Custody {
+    directory: [u8; 1024],
+    used: usize,
+    store_id: [u8; 16],
+    key: [u8; 48],
+    instance: [u8; 32],
+}
+
+#[derive(Copy)]
+pub struct Loaded {
+    /// The durable record was read and validated (false: a custody failure).
+    pub ok: bool,
+    pub record: SafetyRecord,
+}
+
+/// Bind an installed custody directory to its store id, key and instance.
+pub fn open(
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+    key: &[u8; 48],
+    instance: &[u8; 32],
+) -> Option<Custody>
+    uses io;
+
+/// The durable record, validated, for a start or restart of the round machine.
+pub fn load(c: &Custody) -> Loaded
+    uses io;
+
+/// Make `record` the durable record of the key, if it may replace the current one.
+pub fn persist(c: &Custody, record: &SafetyRecord) -> bool
+    uses io;
+
+/// Sign a request of the round machine that the durable record reserves.
+pub fn sign(c: &Custody, request: &SignRequest) -> Option<[u8; 96]>
+    uses io;
