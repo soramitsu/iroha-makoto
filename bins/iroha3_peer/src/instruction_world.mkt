@@ -1,8 +1,11 @@
+use contract_effects::Refusal;
+
 use transfer_input::Completion;
 use execution_clock::Evidence;
 use sumeragi::VoteKind;
 use payload::Layout;
 use transaction_history::Status;
+use transfer_input::RefusalKind;
 // All eight required originals have nonempty encodings, including empty vectors.
 fn input(name: &[u8], buffer: &mut [u8]) -> usize
     uses io
@@ -957,6 +960,7 @@ fn execute(
         }
     }
     let read_directory = if fresh_successor { 6usize } else { 2usize };
+    let mut contract_refusal = Refusal::Clear;
     let deployment = if height == 2 {
         contract_context::deployment(
             &proposal,
@@ -969,10 +973,14 @@ fn execute(
             world_size,
             expected_world,
             &ledger.originals,
+            &mut contract_refusal,
         )
     } else {
         None
     };
+    if contract_refusal != Refusal::Clear {
+        return contract_effects::refusal_code(contract_refusal);
+    }
     let mut journal = contract_effects::empty();
     let measured = match deployment {
         Some(plan) => {
@@ -1018,6 +1026,9 @@ fn execute(
             read
         }
     };
+    if journal.refusal != Refusal::Clear {
+        return contract_effects::refusal_code(journal.refusal);
+    }
     let mut reselected: Option<[u8; 32]> = None;
     if phase == Phase::Block && resuming {
         let requested = match genesis_assets::selected(
@@ -1338,12 +1349,19 @@ fn execute(
             if measured == None {
                 executed.writes
             } else {
-                if executed.transactions != 1 {
-                    return 18;
+                let head = match measured {
+                    Some(v) => v,
+                    None => {
+                        return contract_effects::refusal_code(Refusal::Invariant);
+                    }
+                };
+                if !transfer_input::payments_match(&head, &outcomes, executed.transactions) {
+                    return contract_effects::refusal_code(Refusal::Invariant);
                 }
+                let decision = if executed.transactions == 1 { outcomes[0] } else { 1u8 };
                 let stored = contract_effects::publish(
                     &journal,
-                    outcomes[0],
+                    decision,
                     executed.writes,
                     &mut before,
                     &mut after,
@@ -1352,7 +1370,7 @@ fn execute(
                 match stored {
                     Some(n) => n,
                     None => {
-                        return 18;
+                        return contract_effects::refusal_code(Refusal::Invariant);
                     }
                 }
             }
@@ -1360,19 +1378,26 @@ fn execute(
         Some(plan) => {
             let expected = if plan.measurement.completion == Completion::AliasDenied {
                 181u8
+            } else if plan.measurement.completion == Completion::ArtifactRefused {
+                if plan.measurement.refusal.kind == RefusalKind::CodeCap { 187u8 } else { 186u8 }
             } else {
                 1u8
             };
             if executed.transactions != 1 || outcomes[0] != expected {
                 return 18;
             }
-            let published = deployment_wire::publish(
-                &plan,
-                executed.writes,
-                &mut before,
-                &mut after,
-                &mut ledger.originals,
-            );
+            // A refused artifact, like a missing alias grant, adds no claim.
+            let published = if plan.measurement.completion == Completion::ArtifactRefused {
+                Some(executed.writes)
+            } else {
+                deployment_wire::publish(
+                    &plan,
+                    executed.writes,
+                    &mut before,
+                    &mut after,
+                    &mut ledger.originals,
+                )
+            };
             match published {
                 Some(n) => n,
                 None => {
@@ -1940,7 +1965,11 @@ fn execute(
             let closing_keys = match updated {
                 Some(v) => v,
                 None => {
-                    return 19;
+                    return if measured != None {
+                        contract_effects::refusal_code(Refusal::Invariant)
+                    } else {
+                        19
+                    };
                 }
             };
             let state = execution_state::encode(

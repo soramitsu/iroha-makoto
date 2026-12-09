@@ -895,11 +895,17 @@ fn transaction(
     if account_changes::deleted(&registry, batch.authority) {
         return None;
     }
-    match transfer_input::measured_verdict(batch) {
+    match transfer_input::settled_verdict(batch) {
         Some(code) => {
             return Some(LocalOutcome {
                 rejected_instruction: ordinary_results::failure(
-                    if code == 181 { 3u32 } else { 0u32 },
+                    if code == 181 {
+                        3u32
+                    } else if code == 186 || code == 187 {
+                        1u32
+                    } else {
+                        0u32
+                    },
                 ),
                 code: code,
                 kind: 6,
