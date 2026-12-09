@@ -3,6 +3,7 @@ import fcntl
 from hashlib import sha256
 import os
 import shutil
+import struct
 import subprocess
 
 from tamper_replay import compact, fields, reframe
@@ -24,12 +25,13 @@ def provision(capture, owners):
         base = owners / str(seat)
         records = base / "records"
         records.chmod(0o700)
-        owner = sha256(b"iroha.makoto.global-share.owner.v2\0" + (base / "id").read_bytes()
+        owner = sha256(b"iroha.makoto.global-share.owner.v3\0" + (base / "id").read_bytes()
                        + instance + (base / "validator.pub").read_bytes()
                        + parts[2] + parts[10] + bytes([seat + 1])).digest()
         with os.fdopen(os.open(records / "beacon.record", os.O_WRONLY | os.O_CREAT | os.O_EXCL,
                                0o600), "wb") as file:
-            file.write(bytes([0]) + owner)
+            initial = bytes(40) + owner + bytes(372)
+            file.write(initial + sha256(initial).digest())
             file.flush()
             os.fsync(file.fileno())
         shutil.copy(capture / f"fixture-shares/seat-{seat}", records / "beacon.share")
@@ -64,9 +66,11 @@ def sign_round(args, work, owners, anchor, archive, height, source):
                 return None
             return (out / "partial.nrt").read_bytes()
 
+        prior = journal.read_bytes()
+        scratch = records / ".makoto-prepare-stage"
         if seat == 3 and height == 19:
-            missed = journal.read_bytes()
-            assert missed[0] == 1 and int.from_bytes(missed[33:41], "little") == 9
+            assert int.from_bytes(prior[:8], "little") == 0
+            assert scratch.exists()
         if seat == 0:
             with (records / "signer.lock").open("a+b") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
@@ -88,8 +92,12 @@ def sign_round(args, work, owners, anchor, archive, height, source):
 
         target.write_bytes(sign("signed"))
         saved = journal.read_bytes()
-        assert saved[0] == 2 and saved[105:477] == target.read_bytes()
-        assert sha256(saved[:477]).digest() == saved[477:]
+        assert len(saved) == 476 and int.from_bytes(saved[:8], "little") == height
+        assert saved[72:444] == target.read_bytes() and saved[40:72] == prior[40:72]
+        assert sha256(saved[:444]).digest() == saved[444:]
+        # Crash immediately after exchange leaves the previous generation at
+        # the staging name. The installed bytes alone authorize offline replay.
+        scratch.write_bytes(prior)
         for name in ("beacon.share", "validator.key"):
             (records / name).rename(base / name)
         assert sign("offline") == target.read_bytes() and journal.read_bytes() == saved
@@ -99,27 +107,24 @@ def sign_round(args, work, owners, anchor, archive, height, source):
         if seat == 0:
             # Preserve both the Norito CRC and journal checksum. Recovery must
             # independently validate the representation proof before release.
-            invalid = saved[:105] + altered_response(target.read_bytes())
+            invalid = saved[:72] + altered_response(target.read_bytes())
             journal.write_bytes(invalid + sha256(invalid).digest())
             sign("bad-proof", 19)
-            # Recreate the exact public bytes at the earlier reservation cut in
-            # this disposable fixture. Retrying must recover the same proof.
-            reservation = bytes([1]) + saved[1:105] + bytes(372)
-            conflict = bytearray(reservation)
-            conflict[41] ^= 1
+            conflict = bytearray(saved[:444])
+            conflict[8] ^= 1
             journal.write_bytes(conflict + sha256(conflict).digest())
             sign("other-statement", 19)
-            journal.write_bytes(reservation + sha256(reservation).digest())
-            (records / ".makoto-prepare-stage").write_bytes(b"interrupted write")
-            assert sign("reserved") == target.read_bytes() and journal.read_bytes() == saved
+            journal.write_bytes(saved[:-1] + bytes([saved[-1] ^ 1]))
+            sign("bad-checksum", 19)
+            journal.write_bytes(saved)
+            assert sign("after-exchange") == target.read_bytes() and journal.read_bytes() == saved
             if height == 19:
                 sign("regression", 19, request=[*anchor, archive, "9"])
 
-        # Exercise a second salt on the same statement only in this disposable
-        # test journal. Rust checks the complete second corpus independently.
-        retry = bytearray(b"\x01" + saved[1:105] + bytes(372))
-        retry[73] ^= 1
-        journal.write_bytes(retry + sha256(retry).digest())
+        # Simulate stopping before exchange in this disposable test store.
+        # No proof escaped that cut. A fresh retry uses independent randomness.
+        journal.write_bytes(prior)
+        scratch.write_bytes(saved if seat % 2 else saved[:117])
         other = sign("alternate")
         first_fields = fields(target.read_bytes(), 40, 372, 4)
         other_fields = fields(other, 40, 372, 4)
@@ -130,9 +135,20 @@ def sign_round(args, work, owners, anchor, archive, height, source):
         (alternate / target.name).write_bytes(other)
         journal.write_bytes(saved)
         if seat == 3 and height == 9:
-            # Leave seat 4 reserved across a real commit by a different pair.
-            retry[73] ^= 1
-            journal.write_bytes(retry + sha256(retry).digest())
+            # No H9 release from seat four is used. Leave a complete unpublished
+            # staging file alongside the initial cut until H19.
+            journal.write_bytes(prior)
+            scratch.write_bytes(saved)
+
+    # The voting permutation may rotate. A validator's authenticated roster
+    # index remains fixed. Check an actual selected voter in another position.
+    topology = (args.capture / f"height-{height}/topology.bin").read_bytes()
+    _, *order, leader, tail, active = struct.unpack("<8I", topology)
+    rank, seat = next((rank, seat) for rank, seat in enumerate(order)
+                      if rank != seat and active & (1 << seat))
+    frame = (destination / f"partial-{seat+1}.nrt").read_bytes()
+    assert int.from_bytes(fields(frame, 40, len(frame), 4)[1], "little") == seat + 1
+    print(f"H{height} voting permutation position {rank}, roster seat {seat}, DKG index {seat+1}.", flush=True)
 
     one = (destination / "partial-1.nrt").read_bytes()
     body = fields(one, 40, len(one), 4)

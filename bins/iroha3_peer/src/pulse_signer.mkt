@@ -5,28 +5,10 @@ use round_signer::Local;
 use next_round::PulseSource;
 use beacon_partial::Statement;
 
-// Initial installation is exactly 00 || owner. Later records contain
-// stage, owner, LE height, statement hash, random salt, frame and SHA256.
-// The fixed frame is zero in a reservation, canonical Compact in a release.
-fn transfer(data: &[u8], start: usize, out: &mut [u8], at: usize, n: usize) -> bool {
-    if start > data.len() || at > out.len() {
-        return false;
-    }
-    if n > data.len() - start || n > out.len() - at {
-        return false;
-    }
-    let mut i: usize = 0;
-    while i < n
-        decreases n - i
-    {
-        out[at + i] = data[start + i];
-        i += 1;
-    }
-    true
-}
+use pulse_journal::Action;
 
 fn owner(local: &Local, source: &PulseSource, key: &[u8; 48], seat: &Statement) -> [u8; 32] {
-    let domain = b"iroha.makoto.global-share.owner.v2\0";
+    let domain = b"iroha.makoto.global-share.owner.v3\0";
     let index = [seat.index];
     let mut h = sha2::new();
     sha2::update(&mut h, &domain);
@@ -39,135 +21,22 @@ fn owner(local: &Local, source: &PulseSource, key: &[u8; 48], seat: &Statement) 
     sha2::finalize(&h)
 }
 
-fn checksum(bytes: &[u8; 509]) -> [u8; 32] {
-    let mut payload_bytes = [0u8; 477];
-    let copied = transfer(&bytes, 0, &mut payload_bytes, 0, 477);
-    sha2::digest(&payload_bytes)
-}
-
-fn install(path: &RecordPath, bytes: &mut [u8; 509]) -> bool
-    uses io
-{
-    let sum = checksum(&bytes);
-    let copied = transfer(&sum, 0, &mut bytes, 477, 32);
-    if !copied {
-        return false;
-    }
-    let installed = commit_custody::install_record(&path, &bytes, 509);
-    installed
-}
-
-// A complete current cut can be released with the private files offline.
-fn inspect(
-    source: &PulseSource,
-    seat: &Statement,
-    binding: [u8; 32],
-    bytes: &[u8; 509],
-    used: usize,
-    out: &mut [u8; 372],
-) -> Option<u8> {
-    let mut installed = [0u8; 32];
-    let copied = transfer(&bytes, 1, &mut installed, 0, 32);
-    if !copied || installed != binding {
-        return None;
-    }
-    if used == 33 && bytes[0] == 0 {
-        return Some(0u8);
-    }
-    if used != 509 || (bytes[0] != 1 && bytes[0] != 2) {
-        return None;
-    }
-    let mut digest = [0u8; 32];
-    let mut message = digest;
-    let a = transfer(&bytes, 477, &mut digest, 0, 32);
-    let b = transfer(&bytes, 41, &mut message, 0, 32);
-    let c = transfer(&bytes, 105, &mut out, 0, 372);
-    if !a || !b || !c || checksum(&bytes) != digest {
-        return None;
-    }
-    let prior = match compact_record::word(&bytes, payload::Span { start: 33, end: 41 }, 8) {
-        Some(h) => h,
-        None => {
-            return None;
-        }
-    };
-    let height = source.context.height;
-    if prior == 0 || !beacon_partial::permits(prior, message, height, sha2::digest(&seat.bytes)) {
-        return None;
-    }
-    if bytes[0] == 1 && out != [0u8; 372] {
-        return None;
-    }
-    if prior < height {
-        return Some(0u8);
-    }
-    if bytes[0] == 1 {
-        return Some(1u8);
-    }
-    if beacon_partial::verifies_for(&source.reducer, seat.index, &out, 372) {
-        Some(2u8)
-    } else {
-        None
-    }
-}
-
-fn prove(
-    source: &PulseSource,
-    seat: &Statement,
-    path: &RecordPath,
-    bytes: &mut [u8; 509],
-    fresh: bool,
-    secret: &[u8; 96],
-    out: &mut [u8; 372],
-) -> bool
+fn prove(source: &PulseSource, seat: &Statement, secret: &[u8; 96]) -> Option<[u8; 372]>
     uses io
 {
     let mut salt = [0u8; 32];
-    if fresh {
-        let sampled = os_random(&mut salt, 32);
-        if sampled != 0 {
-            return false;
-        }
-    } else {
-        let got = transfer(&bytes, 73, &mut salt, 0, 32);
-        if !got {
-            return false;
-        }
+    let sampled = os_random(&mut salt, 32);
+    if sampled != 0 {
+        return None;
     }
     let mut public = [0u8; 288];
     let signed = bls_private::sign(&secret, &seat.bytes, &salt, &mut public);
     if !signed {
-        return false;
+        return None;
     }
+    let mut out = [0u8; 372];
     let encoded = beacon_partial::encode_share(&source.reducer, seat.index, &public, &mut out);
-    if encoded != Some(372usize) {
-        return false;
-    }
-    if fresh {
-        // Verify before installation. A crash after reservation recovers exactly
-        // the same public proof from the bound statement and durable salt.
-        bytes[0] = 1;
-        let h = payload::write_word(&mut bytes, 33, 8, source.context.height);
-        let statement = sha2::digest(&seat.bytes);
-        let empty = [0u8; 372];
-        let wrote_digest = transfer(&statement, 0, &mut bytes, 41, 32);
-        let wrote_salt = transfer(&salt, 0, &mut bytes, 73, 32);
-        let cleared = transfer(&empty, 0, &mut bytes, 105, 372);
-        if h != Some(41usize) || !wrote_digest || !wrote_salt || !cleared {
-            return false;
-        }
-        let durable = install(&path, &mut bytes);
-        if !durable {
-            return false;
-        }
-    }
-    bytes[0] = 2;
-    let saved = transfer(&out, 0, &mut bytes, 105, 372);
-    if !saved {
-        return false;
-    }
-    let durable = install(&path, &mut bytes);
-    durable
+    if encoded == Some(372usize) { Some(out) } else { None }
 }
 
 fn live_key(local: &Local, key: &[u8; 48]) -> bool
@@ -181,22 +50,22 @@ fn live_key(local: &Local, key: &[u8; 48]) -> bool
     valid && wiped == 0
 }
 
-fn locked(source: &PulseSource, local: &Local, handle: i64, out: &mut [u8; 372]) -> bool
+fn locked(source: &PulseSource, local: &Local, handle: i64) -> Option<[u8; 372]>
     uses io
 {
     if local.seat >= 4 || !custody_records::installed_id(&local.directory, local.used, &local.id) {
-        return false;
+        return None;
     }
     let key = match qc_wire::roster_key(&source.roster, local.seat) {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
     let seat = match beacon_partial::statement(&source.reducer, &key) {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
     let votes = match custody_records::record_path(
@@ -207,7 +76,7 @@ fn locked(source: &PulseSource, local: &Local, handle: i64, out: &mut [u8; 372])
     ) {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
     let mut vote = [0u8; 16384];
@@ -215,61 +84,79 @@ fn locked(source: &PulseSource, local: &Local, handle: i64, out: &mut [u8; 372])
     let n = match prior {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
     let recorded = match qc_wire::record_height(&vote, n) {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
     let name = b"beacon.record";
     let mut file = [0u8; 1024];
     let size = custody_records::child_path(&local.directory, local.used, &name, &mut file);
     if size == 0 {
-        return false;
+        return None;
     }
     let path = RecordPath { path: file, size: size, dir: local.directory, dir_size: local.used };
-    let mut bytes = [0u8; 509];
+    // A previous process may have stopped immediately after exchange.
+    // Reestablish directory then file durability even on an offline replay.
+    if os_sync(handle) != 0 {
+        return None;
+    }
+    let mut bytes = [0u8; 476];
     let read = read_durable(open_child(&local.directory, local.used, &name, 4), &mut bytes);
     let used = match read {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
-    if os_sync(handle) != 0 {
-        return false;
-    }
     let binding = owner(&local, &source, &key, &seat);
-    let checked = inspect(&source, &seat, binding, &bytes, used, &mut out);
-    let state = match checked {
+    let record = match pulse_journal::decode(bytes, used, binding) {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
-    if state == 2 {
-        return true;
+    let height = source.context.height;
+    let digest = sha2::digest(&seat.bytes);
+    let probe = pulse_journal::transition(record, height, digest, None);
+    if probe.action == Action::Replay {
+        let out = pulse_journal::frame(&probe);
+        return if beacon_partial::verifies_for(&source.reducer, seat.index, &out, 372) {
+            Some(out)
+        } else {
+            None
+        };
     }
-    if recorded >= source.context.height
+    if probe.action != Action::Sign
+        || recorded >= height
         || custody_history::authenticate(source.context, &source.parent, &key, &vote, n, recorded)
             == None
         || !live_key(&local, &key) {
-        return false;
+        return None;
     }
     let share = b"beacon.share";
     let mut secret = [0u8; 96];
     let length = read_durable(open_child(&local.directory, local.used, &share, 4), &mut secret);
-    let ok = if length == Some(96usize) {
-        let signed = prove(&source, &seat, &path, &mut bytes, state == 0, &secret, &mut out);
+    let candidate = if length == Some(96usize) {
+        let signed = prove(&source, &seat, &secret);
         signed
     } else {
-        false
+        None
     };
     let wiped = os_wipe(&mut secret);
-    ok && wiped == 0
+    if wiped != 0 {
+        return None;
+    }
+    let next = pulse_journal::transition(record, height, digest, candidate);
+    if next.action != Action::Install {
+        return None;
+    }
+    let installed = commit_custody::install_record(&path, &next.bytes, 476);
+    if installed { Some(pulse_journal::frame(&next)) } else { None }
 }
 
 pub fn command() -> u8 {
@@ -297,18 +184,23 @@ pub fn command() -> u8 {
     }
     let name = b"signer.lock";
     let guard = open_child(&local.directory, local.used, &name, 3);
-    let mut out = [0u8; 372];
     let durable = if guard >= 0 {
-        let ok = locked(&source, &local, handle, &mut out);
+        let signed = locked(&source, &local, handle);
         let released = os_close(guard);
-        ok && released == 0
+        if released == 0 { signed } else { None }
     } else {
-        false
+        None
     };
     let closed = os_close(handle);
-    if !durable || closed != 0 {
+    if closed != 0 {
         return 19;
     }
+    let out = match durable {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
     let output = b"partial.nrt";
     let saved = evidence_io::publish_named(10, &output, &out, 372);
     if saved { 0 } else { 12 }
