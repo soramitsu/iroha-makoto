@@ -1,0 +1,80 @@
+"""Prove the peer's pure deployment module without the native I/O entry points."""
+
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "bins/iroha3_peer/src"
+PROOFS = ROOT / "tools/contract_deployment_proofs"
+DEPENDENCIES = ("ivm", "iroha_core", "iroha_data_model", "iroha_crypto",
+                "iroha_sumeragi", "norito", "blake3", "bech32")
+
+
+def copy_helper(destination, module, function):
+    # These two modules also reach peer I/O. Retain the exact declarations and
+    # bodies of the pure functions called by deployment_wire, including imports.
+    for extension in (".mkt", ".spec.mkt"):
+        name = module + extension
+        source = (SOURCE / name).read_text()
+        start = source.index(f"pub fn {function}(")
+        if extension == ".mkt":
+            end = source.index("\n}", start) + 2
+        else:
+            end = source.index(";\n", start) + 1
+        imports = ""
+        if (module == "wire_archive" and extension == ".spec.mkt") or (
+                module == "account_authority" and extension == ".mkt"):
+            imports = "use payload::Span;\n"
+        (destination / name).write_text(imports + source[start:end] + "\n")
+
+
+def stage(package):
+    destination = package / "src"
+    destination.mkdir(parents=True)
+    for module in ("deployment_wire", "ledger_originals"):
+        for extension in (".mkt", ".spec.mkt"):
+            shutil.copyfile(SOURCE / (module + extension), destination / (module + extension))
+    copy_helper(destination, "wire_archive", "copy_span")
+    copy_helper(destination, "account_authority", "permission_row")
+    manifest = """[package]
+name = "direct_deployment"
+version = "0.1.0"
+edition = "2027"
+
+[toolchain]
+makoto = "0.1.0"
+
+[library]
+modules = ["deployment_wire", "ledger_originals", "wire_archive", "account_authority"]
+
+[dependencies]
+"""
+    for name in DEPENDENCIES:
+        path = os.path.relpath(ROOT / "libraries" / name, package)
+        manifest += f'{name} = {{ path = "{path}" }}\n'
+    (package / "Kamotsu.toml").write_text(manifest)
+    shutil.copytree(PROOFS, package / "proofs/deployment_wire")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--kamotsu", type=Path, required=True)
+    args = parser.parse_args()
+    proofs = sorted(PROOFS.glob("*.proof"))
+    if not proofs:
+        parser.error(f"missing deployment proofs in {PROOFS}")
+    with tempfile.TemporaryDirectory(prefix="direct-deployment-") as work:
+        package = Path(work).resolve()
+        stage(package)
+        for proof in proofs:
+            subprocess.run([args.kamotsu.resolve(), "--package", package, "prove",
+                            "--item", f"deployment_wire::{proof.stem}"], check=True)
+
+
+if __name__ == "__main__":
+    main()

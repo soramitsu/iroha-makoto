@@ -27,3 +27,18 @@ pub fn measure(
     book: &mut ledger_originals::Book,
 ) -> Option<transfer_input::MeasuredCall>
     uses io;
+
+/// Admit a complete signed first scalar contract registration. Account authorization,
+/// alias policy and all ledger preconditions are authenticated before publication.
+pub fn deployment(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    time: u64,
+    parameters: &[u8],
+    params: usize,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    book: &ledger_originals::Book,
+) -> Option<deployment_wire::Plan>;

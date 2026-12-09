@@ -1,0 +1,7 @@
+-- @goal deployment_wire::original#s15.termination.1 sha256:c42fa52cc4324eb339c191aee78a1d9af1a188325e280455a3ee885e46177e66
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal deployment_wire::original#s23.overflow.1 sha256:be9d2c1313ba7be022879c85eff956c763be5ed0eb47e30e32c808e8cce45dda
+intros
+first | omega | (subst_vars; simp_all <;> omega)

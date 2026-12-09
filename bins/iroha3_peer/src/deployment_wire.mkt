@@ -1,0 +1,1002 @@
+use transfer_input::Completion;
+use bech32_checksum::Variant;
+use payload::Layout;
+use encoder::Writer;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+use compact_record::count;
+
+pub fn end_slot(at: usize, capacity: usize) -> Option<usize> {
+    let slots = capacity / 96;
+    if at > slots {
+        return None;
+    }
+    if slots - at < 7 {
+        return None;
+    }
+    Some(at + 7)
+}
+fn body(end: usize) -> Span {
+    Span { start: 40, end: end }
+}
+fn all(end: usize) -> Span {
+    Span { start: 0, end: end }
+}
+fn equal(data: &[u8], s: Span, target: &[u8]) -> bool {
+    if s.end > data.len() {
+        return false;
+    }
+    if s.start > s.end {
+        return false;
+    }
+    if s.end - s.start != target.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < target.len()
+        decreases target.len() - i
+    {
+        if data[s.start + i] != target[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+// The compact writer reserves an aligned frame. Only signing uses its header.
+// Bare records and EventBox leaves start at the corresponding payload offset.
+fn finish(w: &Writer, out: &mut [u8]) -> Option<usize> {
+    let schema = [0u8; 16];
+    let n = encoder::seal(&w, &mut out, &schema);
+    n
+}
+fn copy_range(w: &mut Writer, out: &mut [u8], data: &[u8], s: Span, framed: bool) -> bool {
+    if s.start > s.end {
+        return false;
+    }
+    if s.end > data.len() {
+        return false;
+    }
+    if framed {
+        encoder::write_length(&mut w, &mut out, (s.end - s.start) as u64);
+    }
+    let mut i = s.start;
+    while i < s.end
+        decreases s.end - i
+    {
+        encoder::write_word(&mut w, &mut out, 1, data[i] as u64);
+        i += 1;
+    }
+    true
+}
+fn integer(w: &mut Writer, out: &mut [u8], width: usize, value: u64) {
+    encoder::write_length(&mut w, &mut out, width as u64);
+    encoder::write_word(&mut w, &mut out, width, value);
+}
+pub fn signing(data: &[u8], manifest: Span, out: &mut [u8]) -> Option<usize> {
+    // Re-emit each compact length. This also selects the Compact layout
+    // flag on the signed frame.
+    let mut w = encoder::start(Layout::Compact, 8);
+    let mut fields = reader(&data, manifest);
+    let mut i: usize = 0;
+    while i < 14
+        decreases 14 - i
+    {
+        let entry = field(&data, &mut fields);
+        let wrote = copy_range(&mut w, &mut out, &data, entry, true);
+        if !wrote {
+            return None;
+        }
+        i += 1;
+    }
+    let signature = field(&data, &mut fields);
+    if !done(&fields) {
+        return None;
+    }
+    // Registered schema of ContractManifest's signature payload.
+    let schema = [
+        0xb4u8,
+        0xbb,
+        0x42,
+        0x54,
+        0x0d,
+        0x44,
+        0xc4,
+        0x68,
+        0xed,
+        0x44,
+        0xd5,
+        0xf9,
+        0x4c,
+        0x59,
+        0xb0,
+        0x07,
+    ];
+    let size = encoder::seal(&w, &mut out, &schema);
+    size
+}
+pub fn selector(data: &[u8], manifest: Span) -> Option<Span> {
+    let mut r = reader(&data, manifest);
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        let entry = field(&data, &mut r);
+        i += 1;
+    }
+    let entries = field(&data, &mut r);
+    if !r.ok {
+        return None;
+    }
+    let opt = match payload::read_option(&data, entries.start, entries.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if opt.tag != 1 || opt.end != entries.end {
+        return None;
+    }
+    let mut items = reader(&data, Span { start: opt.start, end: opt.end });
+    let n = count(&data, &mut items);
+    let entry = field(&data, &mut items);
+    if n != 1 || !done(&items) {
+        return None;
+    }
+    let mut row = reader(&data, entry);
+    let text = field(&data, &mut row);
+    let name = match payload::read_string(&data, text.start, text.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !row.ok || name.end != text.end {
+        return None;
+    }
+    Some(name)
+}
+fn address(network: [u8; 32], key: [u8; 32]) -> Option<[u8; 60]> {
+    let domain = b"iroha:contract-address:v1";
+    let mut preimage = [0u8; 113];
+    let mut i: usize = 0;
+    while i < domain.len()
+        decreases domain.len() - i
+    {
+        preimage[i] = domain[i];
+        i += 1;
+    }
+    // Network, BE Universal ID and first nonce (both zero), BE address length,
+    // then the canonical v1 single Ed25519 account bytes.
+    preimage[76] = 36;
+    preimage[77] = 2;
+    preimage[79] = 1;
+    preimage[80] = 32;
+    i = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        preimage[25 + i] = network[i];
+        preimage[81 + i] = key[i];
+        i += 1;
+    }
+    let digest = match blake3::hash(&preimage, preimage.len()) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut bytes = [0u8; 29];
+    bytes[0] = 1;
+    i = 0;
+    while i < 20
+        decreases 20 - i
+    {
+        bytes[9 + i] = digest[i];
+        i += 1;
+    }
+    let hrp = b"irohac";
+    let mut text = [0u8; 60];
+    let n = bech32_checksum::encode(Variant::Bech32m, &hrp, 6, &bytes, 29, &mut text);
+    if n != Some(60) {
+        return None;
+    }
+    Some(text)
+}
+fn unrestricted(parameters: &[u8], params: usize) -> bool {
+    let mut r = reader(&parameters, all(params));
+    let mut i: usize = 0;
+    while i < 5
+        decreases 5 - i
+    {
+        let entry = field(&parameters, &mut r);
+        i += 1;
+    }
+    let map = field(&parameters, &mut r);
+    if !done(&r) {
+        return false;
+    }
+    let mut items = match collections::open_map(&parameters, map.start, map.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let reserved = b"gov_protected_namespaces";
+    while items.left > 0
+        decreases items.left
+    {
+        let remaining = items.left;
+        let got = collections::next_entry(&parameters, &mut items);
+        if items.left >= remaining {
+            return false;
+        }
+        let pair = match got {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let mut key = reader(&parameters, pair.key);
+        let text = field(&parameters, &mut key);
+        let name = match payload::read_string(&parameters, text.start, text.end, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if !done(&key) || name.end != text.end || equal(&parameters, name, &reserved) {
+            return false;
+        }
+    }
+    true
+}
+fn alias_authority(
+    data: &[u8],
+    alias: Span,
+    key: [u8; 32],
+    book: &ledger_originals::Book,
+) -> Option<bool> {
+    let name = match payload::read_string(&data, alias.start, alias.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let suffix = b"::universal";
+    if name.end != alias.end || name.end > data.len() {
+        return None;
+    }
+    if name.start > name.end {
+        return None;
+    }
+    if name.end - name.start <= suffix.len() {
+        return None;
+    }
+    if name.end - name.start > 63 {
+        return None;
+    }
+    let end = name.end - suffix.len();
+    if !equal(&data, Span { start: end, end: name.end }, &suffix) {
+        return None;
+    }
+    let mut i = name.start;
+    while i < end
+        decreases end - i
+    {
+        let b = data[i];
+        if !(b >= 97 && b <= 122) && (i == name.start || (!(b >= 48 && b <= 57) && b != 95)) {
+            return None;
+        }
+        i += 1;
+    }
+    // The caller verifies this whole set under the predecessor World.
+    let original = match ledger_originals::get(&book, key, 1) {
+        Some(v) => v,
+        None => {
+            return Some(false);
+        }
+    };
+    let prefix = b"{\"scope\":{\"scope\":\"alias\",\"value\":{\"canonical_name\":{\"dataspace\":\"universal\",\"domain\":null,\"label\":\"";
+    let tail = b"\"},\"dataspace_id\":0}}}";
+    let grant = b"CanManageAccountAlias";
+    let mut wire = [0u8; 512];
+    let mut w = encoder::start(Layout::Compact, 8);
+    let token = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_string(&mut w, &mut wire, &grant);
+    encoder::finish_field(&mut w, &mut wire, token);
+    let value = encoder::begin_field(&mut w, &mut wire);
+    let json = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_length(
+        &mut w,
+        &mut wire,
+        (prefix.len() + tail.len() + (end - name.start)) as u64,
+    );
+    let prefix_ok = copy_range(&mut w, &mut wire, &prefix, all(prefix.len()), false);
+    if !prefix_ok {
+        return None;
+    }
+    let label_ok = copy_range(
+        &mut w,
+        &mut wire,
+        &data,
+        Span { start: name.start, end: end },
+        false,
+    );
+    if !label_ok {
+        return None;
+    }
+    let tail_ok = copy_range(&mut w, &mut wire, &tail, all(tail.len()), false);
+    if !tail_ok {
+        return None;
+    }
+    encoder::finish_field(&mut w, &mut wire, json);
+    encoder::finish_field(&mut w, &mut wire, value);
+    let got = finish(&w, &mut wire);
+    let n = match got {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    match grant_history::has_permission(&book.wire, original, &wire, body(n)) {
+        Some(found) => {
+            if found {
+                return Some(true);
+            }
+            // A different CanManageAccountAlias might grant a broader scope.
+            // Only issue a denial when the set contains no such token.
+            if no_alias_token(&book.wire, original) { Some(false) } else { None }
+        }
+        None => None,
+    }
+}
+
+fn no_alias_token(data: &[u8], original: Span) -> bool {
+    let grant = b"CanManageAccountAlias";
+    let mut permissions = reader(&data, original);
+    let total = count(&data, &mut permissions);
+    if !permissions.ok || total > 511 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < total
+        decreases total - i
+    {
+        let entry = field(&data, &mut permissions);
+        let mut token = reader(&data, entry);
+        let name = field(&data, &mut token);
+        let value = field(&data, &mut token);
+        if !permissions.ok || !done(&token) {
+            return false;
+        }
+        let text = match payload::read_string(&data, name.start, name.end, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if text.end != name.end || equal(&data, text, &grant) {
+            return false;
+        }
+        i += 1;
+    }
+    done(&permissions)
+}
+
+fn lifecycle(w: &mut Writer, out: &mut [u8], owner: &[u8; 79], hash: &[u8; 32]) {
+    integer(&mut w, &mut out, 2, 1);
+    let origin = encoder::begin_field(&mut w, &mut out);
+    encoder::write_tag(&mut w, &mut out, 0);
+    let direct = encoder::begin_field(&mut w, &mut out);
+    encoder::write_field(&mut w, &mut out, &owner);
+    encoder::finish_field(&mut w, &mut out, direct);
+    encoder::finish_field(&mut w, &mut out, origin);
+    let holder = encoder::begin_field(&mut w, &mut out);
+    encoder::write_tag(&mut w, &mut out, 0);
+    encoder::write_field(&mut w, &mut out, &owner);
+    encoder::finish_field(&mut w, &mut out, holder);
+    integer(&mut w, &mut out, 1, 0);
+    integer(&mut w, &mut out, 4, 0);
+    let active = encoder::begin_field(&mut w, &mut out);
+    encoder::write_option(&mut w, &mut out, true, &hash);
+    encoder::finish_field(&mut w, &mut out, active);
+    let retained = encoder::begin_field(&mut w, &mut out);
+    encoder::write_option(&mut w, &mut out, true, &hash);
+    encoder::finish_field(&mut w, &mut out, retained);
+    integer(&mut w, &mut out, 8, 1);
+    integer(&mut w, &mut out, 1, 0);
+}
+fn binding(owner: &[u8; 79], subject: &[u8; 79], hash: &[u8; 32], out: &mut [u8]) -> Option<usize> {
+    let mut w = encoder::start(Layout::Compact, 8);
+    encoder::write_field(&mut w, &mut out, &subject);
+    let life = encoder::begin_field(&mut w, &mut out);
+    lifecycle(&mut w, &mut out, &owner, &hash);
+    encoder::finish_field(&mut w, &mut out, life);
+    let n = finish(&w, &mut out);
+    n
+}
+fn nonce(w: &mut Writer, out: &mut [u8]) {
+    let key = b"contract_deploy_nonce";
+    let k = encoder::begin_field(&mut w, &mut out);
+    encoder::write_string(&mut w, &mut out, &key);
+    encoder::finish_field(&mut w, &mut out, k);
+    // Bare Json is a single compact string field containing the integer 1.
+    let json = b"\x02\x011";
+    encoder::write_field(&mut w, &mut out, &json);
+}
+fn updated_owner(out: &mut [u8]) -> Option<usize> {
+    let mut w = encoder::start(Layout::Compact, 8);
+    let metadata = encoder::begin_field(&mut w, &mut out);
+    encoder::write_count(&mut w, &mut out, 1);
+    let pair = encoder::begin_field(&mut w, &mut out);
+    nonce(&mut w, &mut out);
+    encoder::finish_field(&mut w, &mut out, pair);
+    encoder::finish_field(&mut w, &mut out, metadata);
+    integer(&mut w, &mut out, 1, 0);
+    integer(&mut w, &mut out, 1, 0);
+    integer(&mut w, &mut out, 8, 0);
+    let n = finish(&w, &mut out);
+    n
+}
+fn alias_value(data: &[u8], alias: Span, time: u64) -> Option<[u8; 32]> {
+    let mut wire = [0u8; 160];
+    let mut w = encoder::start(Layout::Compact, 8);
+    let alias_ok = copy_range(&mut w, &mut wire, &data, alias, true);
+    if !alias_ok {
+        return None;
+    }
+    integer(&mut w, &mut wire, 1, 0);
+    integer(&mut w, &mut wire, 1, 0);
+    integer(&mut w, &mut wire, 8, time);
+    let got = finish(&w, &mut wire);
+    let n = match got {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    world_snapshot::value_hash(&wire, 40, n)
+}
+
+enum Event {
+    Code,
+    Account,
+    Activation,
+    Nonce,
+}
+fn leaf(
+    data: &[u8],
+    item: Deployment,
+    owner: &[u8; 79],
+    subject: &[u8; 79],
+    hash: &[u8; 32],
+    event: Event,
+) -> Option<[u8; 32]> {
+    let group: u32 = match event {
+        Event::Code => 12,
+        Event::Account => 2,
+        Event::Activation => 12,
+        Event::Nonce => 2,
+    };
+    let kind: u32 = match event {
+        Event::Code => 0,
+        Event::Account => 0,
+        Event::Activation => 2,
+        Event::Nonce => 7,
+    };
+    let mut wire = [0u8; 640];
+    let mut w = encoder::start(Layout::Compact, 8);
+    encoder::write_tag(&mut w, &mut wire, 2);
+    let outer = encoder::begin_field(&mut w, &mut wire);
+    let shared = encoder::begin_field(&mut w, &mut wire);
+    let payload = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_tag(&mut w, &mut wire, group);
+    let category = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_tag(&mut w, &mut wire, kind);
+    let inner = encoder::begin_field(&mut w, &mut wire);
+    match event {
+        Event::Code => {
+            let artifact_ok = copy_range(&mut w, &mut wire, &data, item.artifact, true);
+            if !artifact_ok {
+                return None;
+            }
+            encoder::write_field(&mut w, &mut wire, &owner);
+        }
+        Event::Account => {
+            let account = encoder::begin_field(&mut w, &mut wire);
+            encoder::write_field(&mut w, &mut wire, &subject);
+            let empty = account_details::initial();
+            let empty_ok = copy_range(&mut w, &mut wire, &empty, all(empty.len()), false);
+            if !empty_ok {
+                return None;
+            }
+            encoder::finish_field(&mut w, &mut wire, account);
+        }
+        Event::Activation => {
+            let address_ok = copy_range(&mut w, &mut wire, &data, item.address, true);
+            if !address_ok {
+                return None;
+            }
+            encoder::write_field(&mut w, &mut wire, &hash);
+            encoder::write_field(&mut w, &mut wire, &owner);
+            let life = encoder::begin_field(&mut w, &mut wire);
+            lifecycle(&mut w, &mut wire, &owner, &hash);
+            encoder::finish_field(&mut w, &mut wire, life);
+        }
+        Event::Nonce => {
+            encoder::write_field(&mut w, &mut wire, &owner);
+            nonce(&mut w, &mut wire);
+        }
+    }
+    encoder::finish_field(&mut w, &mut wire, inner);
+    encoder::finish_field(&mut w, &mut wire, category);
+    encoder::finish_field(&mut w, &mut wire, payload);
+    encoder::finish_field(&mut w, &mut wire, shared);
+    encoder::finish_field(&mut w, &mut wire, outer);
+    let got = finish(&w, &mut wire);
+    let n = match got {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if n < 40 {
+        return None;
+    }
+    iroha_hash::hash_range(&wire, 40, n - 40)
+}
+
+fn store(
+    data: &[u8],
+    item: Deployment,
+    key: [u8; 32],
+    binding: &[u8],
+    size: usize,
+    book: &mut ledger_originals::Book,
+) -> bool {
+    let mut bytes = [0u8; 32808];
+    let mut w = encoder::start(Layout::Compact, 8);
+    let artifact_ok = copy_range(&mut w, &mut bytes, &data, item.artifact, true);
+    if !artifact_ok {
+        return false;
+    }
+    let code_ok = copy_range(&mut w, &mut bytes, &data, item.code, true);
+    if !code_ok {
+        return false;
+    }
+    let manifest_ok = copy_range(&mut w, &mut bytes, &data, item.manifest, true);
+    if !manifest_ok {
+        return false;
+    }
+    let binding_ok = copy_range(&mut w, &mut bytes, &binding, body(size), true);
+    if !binding_ok {
+        return false;
+    }
+    let got = finish(&w, &mut bytes);
+    let n = match got {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let ok = ledger_originals::set(&mut book, key, 4, &bytes, body(n));
+    ok
+}
+pub fn original(
+    book: &ledger_originals::Book,
+    record: Span,
+    part: usize,
+    out: &mut [u8],
+) -> Option<usize> {
+    if record.end > book.size || part >= 4 {
+        return None;
+    }
+    let mut r = reader(&book.wire, record);
+    let mut chosen = all(0);
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let row = field(&book.wire, &mut r);
+        if i == part {
+            chosen = row;
+        }
+        i += 1;
+    }
+    if !done(&r) {
+        return None;
+    }
+    let n = wire_archive::copy_span(&book.wire, chosen, &mut out);
+    n
+}
+fn insert(
+    before: &mut [u8],
+    after: &mut [u8],
+    at: usize,
+    name: &[u8],
+    key: [u8; 32],
+    value: Option<[u8; 32]>,
+) -> bool {
+    if value == None {
+        return false;
+    }
+    let prior = world_snapshot::claim(&mut before, at, &name, key, None);
+    let new = world_snapshot::claim(&mut after, at, &name, key, value);
+    prior && new
+}
+fn named(before: &[u8], at: usize, names: &mut [u8], name: &[u8]) -> bool {
+    let mut claim = [0u8; 96];
+    let ok = world_snapshot::table_count(&mut claim, 0, &name, 0);
+    if !ok {
+        return false;
+    }
+    if at >= before.len() / 96 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        if before[at * 96 + i] != claim[i] {
+            return false;
+        }
+        i += 1;
+    }
+    let stored = world_snapshot::field_name(&mut names, at, &name);
+    stored
+}
+pub fn field_name(before: &[u8], at: usize, names: &mut [u8]) -> bool {
+    let contract_code = b"world.contract_code";
+    let found_contract_code = named(&before, at, &mut names, &contract_code);
+    if found_contract_code {
+        return true;
+    }
+    let contract_manifests = b"world.contract_manifests";
+    let found_contract_manifests = named(&before, at, &mut names, &contract_manifests);
+    if found_contract_manifests {
+        return true;
+    }
+    let contract_subject_bindings = b"world.contract_subject_bindings";
+    let found_contract_subject_bindings = named(
+        &before,
+        at,
+        &mut names,
+        &contract_subject_bindings,
+    );
+    if found_contract_subject_bindings {
+        return true;
+    }
+    let contract_instances = b"world.contract_instances";
+    let found_contract_instances = named(&before, at, &mut names, &contract_instances);
+    if found_contract_instances {
+        return true;
+    }
+    let contract_alias_bindings = b"world.contract_alias_bindings";
+    let found_contract_alias_bindings = named(&before, at, &mut names, &contract_alias_bindings);
+    if found_contract_alias_bindings {
+        return true;
+    }
+    false
+}
+pub fn stage(
+    data: &[u8],
+    item: Deployment,
+    network: [u8; 32],
+    owner: [u8; 32],
+    source: [u8; 32],
+    time: u64,
+    parameters: &[u8],
+    params: usize,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    book: &ledger_originals::Book,
+) -> Option<Plan> {
+    let expected = match address(network, owner) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let actual = match payload::read_string(
+        &data,
+        item.address.start,
+        item.address.end,
+        Layout::Compact,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if actual.end != item.address.end
+        || !equal(&data, actual, &expected)
+        || !unrestricted(&parameters, params) {
+        return None;
+    }
+    let subject = match baseline_host::subject_key(&expected) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut author = [0u8; 79];
+    let mut account = [0u8; 79];
+    let a = peer_id::write_ed25519(&mut author, 4, &owner);
+    let b = peer_id::write_ed25519(&mut account, 4, &subject);
+    let mut hash = [0u8; 32];
+    let c = wire_archive::copy_span(&data, item.hash, &mut hash);
+    if a != Some(79) || b != Some(79) || c != Some(32) {
+        return None;
+    }
+    let code = b"world.contract_code";
+    let manifests = b"world.contract_manifests";
+    let subjects = b"world.contract_subject_bindings";
+    let instances = b"world.contract_instances";
+    let aliases = b"world.contract_alias_bindings";
+    let accounts = b"world.accounts";
+    // No existing forward aliases entails no derived reverse alias conflict.
+    // Roles are unchanged. The exact direct grant alone authorizes this operation.
+    let mut guards = [0u8; 768];
+    let g0 = world_snapshot::table_count(&mut guards, 0, &code, 0);
+    let g1 = world_snapshot::table_count(&mut guards, 1, &manifests, 0);
+    let g2 = world_snapshot::table_count(&mut guards, 2, &subjects, 0);
+    let g3 = world_snapshot::table_count(&mut guards, 3, &instances, 0);
+    let g4 = world_snapshot::table_count(&mut guards, 4, &aliases, 0);
+    let g5 = account_authority::permission_row(&book, owner, &mut guards, 5);
+    let g6 = root_fee_policy::claim(&parameters, params, &mut guards, 6);
+    let g7 = asset_rows::initial_executor(&mut guards, 7);
+    if !g0
+        || !g1
+        || !g2
+        || !g3
+        || !g4
+        || !g5
+        || g6 == None
+        || !g7
+        || !world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &guards, 8) {
+        return None;
+    }
+    let key = match world_snapshot::value_hash(&data, item.address.start, item.address.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let artifact = match world_snapshot::value_hash(&data, item.artifact.start, item.artifact.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let synthetic = match world_snapshot::value_hash(&account, 0, 79) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut active = [0u8; 512];
+    let n_input = binding(&author, &account, &hash, &mut active);
+    let n = match n_input {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut updated = [0u8; 128];
+    let m_input = updated_owner(&mut updated);
+    let m = match m_input {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let empty = account_details::initial();
+    let mut before = [0u8; 672];
+    let mut after = [0u8; 672];
+    let prior = asset_rows::default_account(&mut before, 0, owner);
+    let new = account_details::claim(&mut after, 0, owner, &updated, body(m));
+    let p1 = insert(
+        &mut before,
+        &mut after,
+        1,
+        &accounts,
+        synthetic,
+        world_snapshot::value_hash(&empty, 0, empty.len()),
+    );
+    let p2 = insert(
+        &mut before,
+        &mut after,
+        2,
+        &code,
+        artifact,
+        world_snapshot::value_hash(&data, item.code.start, item.code.end),
+    );
+    let p3 = insert(
+        &mut before,
+        &mut after,
+        3,
+        &manifests,
+        artifact,
+        world_snapshot::value_hash(&data, item.manifest.start, item.manifest.end),
+    );
+    let p4 = insert(
+        &mut before,
+        &mut after,
+        4,
+        &subjects,
+        key,
+        world_snapshot::value_hash(&active, 40, n),
+    );
+    let p5 = insert(
+        &mut before,
+        &mut after,
+        5,
+        &instances,
+        key,
+        world_snapshot::value_hash(&data, item.hash.start, item.hash.end),
+    );
+    let p6 = insert(
+        &mut before,
+        &mut after,
+        6,
+        &aliases,
+        key,
+        alias_value(&data, item.alias, time),
+    );
+    if !prior
+        || !new
+        || !p1
+        || !p2
+        || !p3
+        || !p4
+        || !p5
+        || !p6
+        || !world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &before, 7) {
+        return None;
+    }
+    let granted = match alias_authority(&data, item.alias, owner, &book) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !granted {
+        let assignments = b"world.account_roles";
+        let mut roles = [0u8; 96];
+        let no_roles = world_snapshot::table_count(&mut roles, 0, &assignments, 0);
+        if !no_roles
+            || !world_snapshot::verify(
+                &world,
+                used,
+                asset_rows::baseline_schema(),
+                root,
+                &roles,
+                1,
+            ) {
+            return None;
+        }
+        // Rust reaches the final commit before checking alias authority. Its
+        // transaction overlay is discarded, including the code registration event.
+        let mut denied = transfer_input::measured_read(source, transfer_input::deployment_gas());
+        denied.completion = Completion::AliasDenied;
+        return Some(Plan {
+            before: [0u8; 672],
+            after: [0u8; 672],
+            owner: owner,
+            address: key,
+            originals: ledger_originals::empty(),
+            measurement: denied,
+        });
+    }
+    let mut originals = ledger_originals::empty();
+    let saved = store(&data, item, key, &active, n, &mut originals);
+    let changed = ledger_originals::set(&mut originals, owner, 0, &updated, body(m));
+    if !saved || !changed {
+        return None;
+    }
+    let registered = match leaf(&data, item, &author, &account, &hash, Event::Code) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let created = match leaf(&data, item, &author, &account, &hash, Event::Account) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let activated = match leaf(&data, item, &author, &account, &hash, Event::Activation) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let incremented = match leaf(&data, item, &author, &account, &hash, Event::Nonce) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let events = transfer_input::DeploymentEvents {
+        code: registered,
+        account: created,
+        activation: activated,
+        nonce: incremented,
+    };
+    let receipt = transfer_input::MeasuredCall {
+        source: source,
+        gas: transfer_input::deployment_gas(),
+        completion: Completion::Deployed,
+        events: events,
+    };
+    Some(Plan {
+        before: before,
+        after: after,
+        owner: owner,
+        address: key,
+        originals: originals,
+        measurement: receipt,
+    })
+}
+pub fn publish(
+    plan: &Plan,
+    at: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+    book: &mut ledger_originals::Book,
+) -> Option<usize> {
+    if plan.measurement.completion == Completion::AliasDenied {
+        return Some(at);
+    }
+    let end = match end_slot(at, before.len()) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if end_slot(at, after.len()) != Some(end) {
+        return None;
+    }
+    let owner = match ledger_originals::get(&plan.originals, plan.owner, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let deployment = match ledger_originals::get(&plan.originals, plan.address, 4) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut next = book;
+    let a = ledger_originals::set(&mut next, plan.owner, 0, &plan.originals.wire, owner);
+    let b = ledger_originals::set(&mut next, plan.address, 4, &plan.originals.wire, deployment);
+    if !a || !b {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < 672
+        invariant at as int * 96 + 672 <= before.len() as int
+        invariant at as int * 96 + 672 <= after.len() as int
+        decreases 672 - i
+    {
+        before[at * 96 + i] = plan.before[i];
+        after[at * 96 + i] = plan.after[i];
+        i += 1;
+    }
+    book = next;
+    Some(end)
+}
+
+#[test]
+fn seven_complete_claims_fit_exactly() {
+    let fits = end_slot(2, 864);
+    let short = end_slot(2, 863);
+    let overflow = end_slot(usize::MAX, usize::MAX);
+    assert fits == Some(9usize) && short == None && overflow == None;
+}

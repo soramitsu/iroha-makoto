@@ -527,7 +527,10 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
                 return false;
             }
         } else {
-            return false;
+            let named = deployment_wire::field_name(&before, i, &mut names);
+            if !named {
+                return false;
+            }
         }
         i += 1;
     }

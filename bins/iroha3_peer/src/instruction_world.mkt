@@ -1,3 +1,4 @@
+use transfer_input::Completion;
 use execution_clock::Evidence;
 use sumeragi::VoteKind;
 use payload::Layout;
@@ -912,18 +913,40 @@ fn execute(
         }
     }
     let read_directory = if fresh_successor { 6usize } else { 2usize };
-    let measured = contract_context::measure(
-        &proposal,
-        used,
-        network,
-        height,
-        identity.creation_time_ms,
-        &world,
-        world_size,
-        expected_world,
-        read_directory,
-        &mut ledger.originals,
-    );
+    let deployment = if height == 2 {
+        contract_context::deployment(
+            &proposal,
+            used,
+            network,
+            identity.creation_time_ms,
+            &parameters,
+            parameters_size,
+            &world,
+            world_size,
+            expected_world,
+            &ledger.originals,
+        )
+    } else {
+        None
+    };
+    let measured = match deployment {
+        Some(plan) => Some(plan.measurement),
+        None => {
+            let read = contract_context::measure(
+                &proposal,
+                used,
+                network,
+                height,
+                identity.creation_time_ms,
+                &world,
+                world_size,
+                expected_world,
+                read_directory,
+                &mut ledger.originals,
+            );
+            read
+        }
+    };
     let mut reselected: Option<[u8; 32]> = None;
     if phase == Phase::Block && resuming {
         let requested = match genesis_assets::selected(
@@ -1242,6 +1265,32 @@ fn execute(
             return 18;
         }
     };
+    let ledger_writes = match deployment {
+        None => executed.writes,
+        Some(plan) => {
+            let expected = if plan.measurement.completion == Completion::AliasDenied {
+                181u8
+            } else {
+                1u8
+            };
+            if executed.transactions != 1 || outcomes[0] != expected {
+                return 18;
+            }
+            let published = deployment_wire::publish(
+                &plan,
+                executed.writes,
+                &mut before,
+                &mut after,
+                &mut ledger.originals,
+            );
+            match published {
+                Some(n) => n,
+                None => {
+                    return 18;
+                }
+            }
+        }
+    };
     let scheduled = phase != Phase::Instructions;
     let mut event_root = [0u8; 32];
     let mut input_root = [0u8; 32];
@@ -1532,7 +1581,7 @@ fn execute(
         None => retained_election::absent(),
     };
     let mut schedule_size: usize = 0;
-    let mut writes = executed.writes;
+    let mut writes = ledger_writes;
     if scheduled {
         // The parent carrier is free once all local block outputs have been encoded.
         schedule_size = if cold_schedule > 0 {
@@ -1625,7 +1674,7 @@ fn execute(
             expected_world,
             &before,
             &after,
-            executed.writes,
+            ledger_writes,
             scheduled,
             epoch_pulse_world::present(&pulse),
             installation != None,

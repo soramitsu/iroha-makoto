@@ -1,0 +1,3 @@
+-- @goal deployment_wire::integer#s0.overflow.1 sha256:df808b113955aabb2166c8112143b9c50ec7ca5fda2531c627ec5116e260ae29
+intros
+first | omega | (subst_vars; simp_all <;> omega)
