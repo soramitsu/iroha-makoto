@@ -162,7 +162,20 @@ Writable entries install the item and byte ceilings from the authenticated
 parent parameters. Each syscall reserves the retained effect before staging
 its mutation. A limit violation produces a paid fault and rolls back the
 invocation. Pass `--output-limits DIRECTORY` to compare the certified
-226-, 227- and 228-byte cases. The two-slot GET/SET fixture uses
+226-, 227- and 228-byte cases. Stock Rust labels the refused 226-byte
+reservation 190. In the single-slot fixture each SET reserves its new
+stored record plus 131 bytes, never offset by the predecessor, and a DEL
+reserves 139. Pass
+`--boundary DIRECTORY` to require the certified byte, deletion, gas and
+arithmetic boundary captures with their exact decisions, charges and
+fault sites. Produce each with
+`MAKOTO_OUTPUT_BYTES=B MAKOTO_OUTPUT_ITEMS=I MAKOTO_CASES=GAS:DECISION,...`
+and `makoto_certified_world_execution CAPTURES/NAME --contract-typed TYPE MODE`.
+`MAKOTO_CASES` sets one signed transaction per height from three; the
+limits are optional. The single-slot modes are `write`, `clear`,
+`del-only`, `del-first`, `set-twice`, the funded fault modes and
+`arith-divu`, `arith-rem`, `arith-remu`, `arith-divceil`, `arith-abs`,
+`arith-divmin` and `arith-remmin`. The two-slot GET/SET fixture uses
 `--contract-typed bool items-get N` for item caps of 1, 2 or 3.
 The older `items` guest uses multi-slot HAS, which the general host
 does not admit. The certified multi-state modes are `multi-slots N` and

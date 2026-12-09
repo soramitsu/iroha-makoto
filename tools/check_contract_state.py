@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -296,10 +297,15 @@ def deployment(peer, fixture, work, denied=False, mutations=None, refusal=None):
             loose.unlink()
             refuse(book[:end - 1] + bytes([value[-1] ^ 1]) + book[end:], "changed scalar")
             if height == 5 and not seeded and (fixture / "fresh-height-3/closing-state.bare").exists():
-                # A canonical Boolean from an earlier World also fails.
                 stale = (fixture / "fresh-height-3/closing-state.bare").read_bytes()
-                assert stale != value and len(stale) == len(value)
-                refuse(book[:end - len(value)] + stale + book[end:], "stale scalar")
+                if stale == value:
+                    # After a paid failure at height four that World is still current.
+                    before = json.loads((fixture / "fresh-height-4/manifest.json").read_text())
+                    assert before["decisions"] != [1]
+                else:
+                    # A canonical record of the same size from an earlier World also fails.
+                    assert len(stale) == len(value)
+                    refuse(book[:end - len(value)] + stale + book[end:], "stale scalar")
 
         stock_rows = {
             bytes.fromhex(path.stem.removeprefix("closing-state-")): path.read_bytes()
@@ -494,6 +500,125 @@ def general_state_corpus(root):
     return [(root / name, height, status) for name, (height, status) in refused.items()]
 
 
+# Each capture: (decision, gas, fault kind and PC or None) per signed transaction from H3.
+BOUNDARY = {
+    # Output bytes: each SET reserves its stored record plus 131 bytes, a DEL 139.
+    "bool-1": [(183, 315, "HostOutputBytesExceeded@44")],
+    "bool-226": [(183, 315, "HostOutputBytesExceeded@44")],
+    "unit-225": [(183, 314, "HostOutputBytesExceeded@44")],
+    "unit-226": [(1, 633, None), (1, 720, None)],
+    "string-268": [(183, 357, "HostOutputBytesExceeded@44")],
+    "string-269": [(1, 719, None), (183, 490, "HostOutputBytesExceeded@44")],
+    "bytes-271": [(183, 360, "HostOutputBytesExceeded@44")],
+    "bytes-272": [(1, 725, None), (1, 856, None)],
+    "int-314": [(1, 1718, None), (183, 578, "HostOutputBytesExceeded@44")],
+    "decimal-314": [(183, 403, "HostOutputBytesExceeded@44")],
+    "decimal-315": [(1, 1723, None), (183, 580, "HostOutputBytesExceeded@44")],
+    "quantity-314": [(183, 403, "HostOutputBytesExceeded@44")],
+    "quantity-315": [(1, 811, None), (183, 580, "HostOutputBytesExceeded@44")],
+    "name-316": [(183, 405, "HostOutputBytesExceeded@44")],
+    "name-317": [(1, 815, None), (1, 993, None)],
+    "delonly-138": [(183, 79, "HostOutputBytesExceeded@4")],
+    "delonly-139": [(1, 241, None)],
+    "delfirst-226": [(183, 385, "HostOutputBytesExceeded@52")],
+    "delfirst-227": [(1, 705, None), (1, 705, None)],
+    "settwice-227": [(1, 794, None), (1, 882, None)],
+    "clear-227": [(1, 851, None)],
+    "string-settwice-271": [(183, 907, "HostOutputBytesExceeded@72")],
+    "string-settwice-272": [(1, 923, None)],
+    "items1-delfirst": [(1, 705, None), (1, 705, None)],
+    "items1-settwice": [(1, 794, None)],
+    # Gas one unit short of each funded fault, then exactly at it.
+    "abort-gas": [(180, 624, "OutOfGas@64"), (183, 640, "AssertionFailed@68")],
+    "cycle-gas": [(180, 472, "OutOfGas@52"), (183, 473, "ExceededMaxCycles@56")],
+    "divide-gas": [(180, 619, "OutOfGas@64"), (183, 629, "AssertionFailed@64")],
+    "badresult-gas": [(180, 628, "OutOfGas@80"), (183, 636, "DecodeError@80")],
+    "noresult-gas": [(180, 624, "OutOfGas@72"), (183, 632, "AssertionFailed@72")],
+    "mathaddr-gas": [(180, 1017, "OutOfGas@100"), (183, 1024, "PointerAbi(InvalidAddress)@100")],
+    "bool-226-gas": [(180, 163, "OutOfGas@44"), (183, 315, "HostOutputBytesExceeded@44")],
+    "delonly-138-gas": [
+        (180, 0, "OutOfGas@Initialization"),
+        (180, 9, "OutOfGas@0"),
+        (180, 15, "OutOfGas@4"),
+        (183, 79, "HostOutputBytesExceeded@4"),
+    ],
+    "string-269-gas": [
+        (1, 719, None),
+        (180, 293, "OutOfGas@44"),
+        (183, 490, "HostOutputBytesExceeded@44"),
+    ],
+    "math-bad-scale-gas": [(180, 1488, "OutOfGas@100"), (183, 1492, "Numeric(InvalidScale)@100")],
+    "math-exact-scale-gas": [
+        (180, 3254, "OutOfGas@96"),
+        (183, 3274, "Numeric(ExactDivisionScaleOverflow)@96"),
+    ],
+    "math-inexact-gas": [(180, 1222, "OutOfGas@92"), (183, 1274, "Numeric(InexactConversion)@92")],
+    "math-mantissa-gas": [(180, 1722, "OutOfGas@96"), (183, 1766, "Numeric(MantissaOverflow)@96")],
+    "math-mode-gas": [(180, 1327, "OutOfGas@100"), (183, 1331, "Numeric(InvalidFailureMode)@100")],
+    "math-negative-quantity-gas": [
+        (180, 1172, "OutOfGas@92"),
+        (183, 1176, "Numeric(NegativeQuantity)@92"),
+    ],
+    "math-repeat-gas": [(180, 1414, "OutOfGas@96"), (183, 1434, "Numeric(RepeatingDecimal)@96")],
+    "math-reserved-gas": [
+        (180, 1327, "OutOfGas@100"),
+        (183, 1331, "Numeric(ReservedRegisterNonZero)@100"),
+    ],
+    "math-root-gas": [(180, 1172, "OutOfGas@92"), (183, 1176, "Numeric(NegativeSquareRoot)@92")],
+    "math-rounding-gas": [
+        (180, 1489, "OutOfGas@104"),
+        (183, 1493, "Numeric(InvalidRoundingMode)@104"),
+    ],
+    "math-scale-gas": [(180, 1418, "OutOfGas@96"), (183, 1438, "Numeric(ScaleOverflow)@96")],
+    "math-underflow-gas": [
+        (180, 1346, "OutOfGas@96"),
+        (183, 1350, "Numeric(QuantityUnderflow)@96"),
+    ],
+    # Integer traps that end the guest with AssertionFailed.
+    "arith-abs": [(183, 623, "AssertionFailed@76")],
+    "arith-divceil": [(183, 631, "AssertionFailed@64")],
+    "arith-divmin": [(183, 633, "AssertionFailed@80")],
+    "arith-divu": [(183, 629, "AssertionFailed@64")],
+    "arith-rem": [(183, 629, "AssertionFailed@64")],
+    "arith-remmin": [(183, 633, "AssertionFailed@80")],
+    "arith-remu": [(183, 629, "AssertionFailed@64")],
+}
+
+
+def boundary_corpus(root):
+    """Require the certified output-byte, deletion, gas-boundary and arithmetic captures."""
+    for name, expected in BOUNDARY.items():
+        observed = []
+        for source in sorted((root / name).glob("fresh-height-*")):
+            decisions = json.loads((source / "manifest.json").read_text())["decisions"]
+            assert len(decisions) == 1, (name, source)
+            gas = int((source / "gas-0.txt").read_text())
+            fault = source / "fault.txt"
+            site = None
+            if fault.exists():
+                text = fault.read_text()
+                kind = re.search(r"kind: (\w+(?:\(\w+(?:\(\w+\))?\))?)", text).group(1)
+                found = re.search(r"position: (\w+)(?: \{ pc_offset: (\d+) \})?", text)
+                site = f"{kind}@{found.group(2) or found.group(1)}"
+            observed.append((decisions[0], gas, site))
+        if observed != expected:
+            raise ValueError(f"boundary capture {name}: {observed} != {expected}")
+    return [root / name for name in sorted(BOUNDARY)]
+
+
+def compare_typed(peer, fixture, work):
+    target = work / f"typed-{fixture.name}"
+    target.mkdir()
+    calls = []
+    for source in sorted(fixture.glob("fresh-height-*")):
+        decisions = json.loads((source / "manifest.json").read_text())["decisions"]
+        assert (source / "fault.bare").exists() == any(value != 1 for value in decisions)
+        amounts = [int((source / f"gas-{i}.txt").read_text()) for i in range(len(decisions))]
+        calls.append((decisions[0], amounts[0]) if len(decisions) == 1 else (decisions, amounts))
+    assert calls
+    deployment(peer, fixture, target, mutations=calls)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("peer", type=Path)
@@ -510,7 +635,15 @@ def main():
                         action="append", default=[], help="stock-accepted case the peer must refuse")
     parser.add_argument("--general-state", action="store_true",
                         help="require the multi-slot corpus under --typed and its exact refusal codes")
+    parser.add_argument("--boundary", type=Path,
+                        help="directory of the certified byte, deletion, gas and arithmetic boundary captures")
     args = parser.parse_args()
+    boundary = []
+    if args.boundary:
+        try:
+            boundary = boundary_corpus(args.boundary.resolve())
+        except ValueError as error:
+            parser.error(str(error))
     if args.general_state:
         if not args.typed:
             parser.error("--general-state requires --typed")
@@ -518,8 +651,8 @@ def main():
             args.refusal.extend(general_state_corpus(args.typed.resolve()))
         except ValueError as error:
             parser.error(str(error))
-    if args.kamotsu and not (args.mutations or args.typed):
-        parser.error("--kamotsu requires --mutations or --typed")
+    if args.kamotsu and not (args.mutations or args.typed or args.boundary):
+        parser.error("--kamotsu requires --mutations, --typed or --boundary")
     with tempfile.TemporaryDirectory() as work:
         peer = args.peer.resolve()
         deployment(peer, args.fixture.resolve(), Path(work))
@@ -537,16 +670,11 @@ def main():
             for fixture in roots:
                 if not (fixture / "manifest.json").is_file():
                     parser.error(f"incomplete typed capture at {fixture}")
-                target = Path(work) / f"typed-{fixture.name}"
-                target.mkdir()
-                calls = []
-                for source in sorted(fixture.glob("fresh-height-*")):
-                    decisions = json.loads((source / "manifest.json").read_text())["decisions"]
-                    assert (source / "fault.bare").exists() == any(value != 1 for value in decisions)
-                    amounts = [int((source / f"gas-{i}.txt").read_text()) for i in range(len(decisions))]
-                    calls.append((decisions[0], amounts[0]) if len(decisions) == 1 else (decisions, amounts))
-                assert calls
-                deployment(peer, fixture, target, mutations=calls)
+                compare_typed(peer, fixture, Path(work))
+        if args.boundary:
+            for fixture in boundary:
+                compare_typed(peer, fixture, Path(work))
+            roots.extend(boundary)
         for case, height, code in args.refusal:
             fixture = Path(case).resolve()
             target = Path(work) / f"refused-{fixture.name}"
