@@ -219,6 +219,10 @@ def deployment(peer, fixture, work, denied=None, mutations=None, refusal=None):
               f"complete publication: {reason}")
         return
 
+    if mutations == []:
+        # A deployment-only capture: the stock deployment is the whole oracle.
+        print(f"{fixture.name} deployment matched stock World, executed wire, preimage and result.")
+        return
     expected_calls = mutations or [(1, None)]
     synchronized = None
     for height, (decision, gas) in enumerate(expected_calls, 3):
@@ -643,7 +647,8 @@ def main():
     parser.add_argument("--general-state", action="store_true",
                         help="require the multi-slot corpus under --typed and its exact refusal codes")
     parser.add_argument("--hints", type=Path,
-                        help="directory with the empty, read-only and decoy entry-hint deployments")
+                        help="directory with the empty, read-only and decoy entry-hint deployments"
+                             " and optionally abort-tail")
     parser.add_argument("--boundary", type=Path,
                         help="directory of the certified byte, deletion, gas and arithmetic boundary captures")
     args = parser.parse_args()
@@ -692,6 +697,13 @@ def main():
             target.mkdir()
             deployment(peer, args.hints.resolve() / "decoy", target,
                        mutations=[(1, 168), (180, 86)])
+            # Rust's reachability stops at CONTRACT_ABORT: an uncovered SET after
+            # it is unreachable and the deployment succeeds (abort-tail, optional).
+            extra = args.hints.resolve() / "abort-tail"
+            if extra.is_dir():
+                target = Path(work) / "hints-abort-tail"
+                target.mkdir()
+                deployment(peer, extra, target, mutations=[])
         if args.boundary:
             for fixture in boundary:
                 compare_typed(peer, fixture, Path(work))

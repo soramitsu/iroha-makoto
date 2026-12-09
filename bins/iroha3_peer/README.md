@@ -122,13 +122,16 @@ in either list, a State write one in the write list, whatever name follows
 `state:`. Otherwise the transaction is committed as rejected with
 `InvalidParameter(SmartContract)` naming the lowest uncovered syscall, and
 pays the same 576 gas. The peer scans the straight-line image of an
-admitted deployment and commits that rejection. An image with any other
+admitted deployment up to its first `CONTRACT_ABORT`, where Rust's
+reachability stops, and commits that rejection. An image with any other
 control flow, an unchecked literal stage or a syscall of a ledger, dynamic
 or unregistered access class is refused locally (exit 40), because the
 peer cannot name Rust's verdict for it. Capture
 `HINTS/{empty,read-only,decoy}` with `--contract-hints KIND` and pass
 `--hints HINTS` to compare both refusals and the deployment and calls of
-the `decoy` hint. Replay the pure deployment obligations with
+the `decoy` hint. A `HINTS/abort-tail` capture, when present, is compared as a
+deployment only: its uncovered SET follows a `CONTRACT_ABORT`, so Rust
+deploys it. Replay the pure deployment obligations with
 `python3 tools/prove_contract_deployment.py --kamotsu PATH`. That command
 elaborates every goal of the staged program first, about 19,700 goals.
 `--stage DIRECTORY` writes the same package for a prover that elaborates

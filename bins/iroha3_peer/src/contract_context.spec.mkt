@@ -71,7 +71,9 @@ pub fn measure(
 /// the write list; the lowest uncovered number is reported. The admitted
 /// deployment is then committed as rejected (transfer_input::ArtifactRefusal,
 /// verdict 186) before the alias check. A state: key naming no declared state
-/// still covers. A deployment whose image is not straight-line, whose literal
+/// still covers. Reachability stops at CONTRACT_ABORT (is_terminal_contract_abort,
+/// SCALL or wide SYSTEM encoding), so a State call after it is never reported.
+/// A deployment whose image is not straight-line, whose literal
 /// stage is not checked, or that reaches a syscall of another access class is
 /// refused locally (Unsupported) rather than certified.
 ///
