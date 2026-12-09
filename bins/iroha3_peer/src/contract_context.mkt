@@ -1,4 +1,3 @@
-use contract_binding::BoolAccess;
 use baseline_host::Failure;
 use baseline_run::Stop;
 use literal_admission::LiteralStatus;
@@ -691,26 +690,54 @@ fn attach_scalar(
             return Some(Scalar { first: segment.first as u64, present: present, length: length });
         }
     };
-    let access = contract_binding::record_access(&image, selected.after_interface, tag);
-    let attached = contract_effects::bind(
-        &mut journal,
-        contract_state_rows::content(&row),
-        &image,
-        used,
-        segment,
-        access == BoolAccess::Write,
-        tag,
-        name,
-    );
-    if !attached {
-        return None;
-    }
+    contract_effects::bind(&mut journal, contract_state_rows::content(&row));
     let end = if present { 8 + length } else { 8usize };
     let opened = baseline_host::bind_record(&mut host, tag, &raw, 8, end);
     if !opened {
         return None;
     }
     Some(Scalar { first: segment.first as u64, present: present, length: length })
+}
+
+fn host_trap(fault: Failure) -> Option<Trap> {
+    match fault {
+        Failure::PermissionDenied => Some(Trap::PermissionDenied),
+        Failure::NoritoInvalid => Some(Trap::NoritoInvalid),
+        Failure::HostOutputItemsExceeded => Some(Trap::HostOutputItemsExceeded),
+        Failure::HostOutputBytesExceeded => Some(Trap::HostOutputBytesExceeded),
+        Failure::DecodeError => Some(Trap::DecodeError),
+        Failure::NumericFault => Some(Trap::Numeric),
+        Failure::PointerAbiFault => Some(Trap::Pointer),
+        Failure::StagedOutOfGas => Some(Trap::OutOfGas),
+        _ => None,
+    }
+}
+
+#[test]
+fn an_unfunded_staged_int_call_is_a_paid_execution_fault() {
+    let mut host = baseline_host::start(256);
+    let mut layout = baseline_memory::windowed_layout(100, 0, false);
+    let mapped = baseline_memory::add_window(&mut layout, 0x200000, 96);
+    let mut backing = [0u8; 96];
+    let mut output = [0u8; 0];
+    let image = b"";
+    let view = baseline_image::raw(0);
+    let effect = baseline_host::invoke_image(
+        0x010100u32,
+        0,
+        387,
+        &mut host,
+        &mut layout,
+        &mut backing,
+        &mut output,
+        &image,
+        &view,
+    );
+    let trap = host_trap(host.fault);
+    assert mapped
+        && effect.charge == 384
+        && host.fault == Failure::StagedOutOfGas
+        && trap == Some(Trap::OutOfGas);
 }
 
 fn execute(
@@ -743,6 +770,9 @@ fn execute(
         return false;
     }
     let mut host = baseline_host::start(65536);
+    if receipt == ContractReceipt::State && !report {
+        contract_effects::install_limits(&journal, &mut host);
+    }
     // The deployed ContractCall path supplies the transaction creation time to CoreHost.
     baseline_host::set_block_context(&mut host, height, call.creation_time_ms);
     baseline_host::set_ed25519_authority(&mut host, call.caller);
@@ -869,21 +899,37 @@ fn execute(
             return false;
         }
         journal.gas = call.gas - vm.gas;
-        if invocation.stage == Stage::Execution {
-            // Commit only trap kinds whose certified stock fault site has been
-            // compared. A cycle limit, ABORT assertion or disallowed ABI type
-            // defers locally until its own Rust comparison exists.
-            let kind = if invocation.stop == Stop::OutOfGas {
+        if invocation.stage != Stage::Returned {
+            let kind = if invocation.stage == Stage::InvalidResult {
+                // The protected Unit word was initialized but nonzero.
+                // Rust validates it at the return opcode.
+                Trap::DecodeError
+            } else if invocation.stage == Stage::BadReturn
+                && invocation.stop == Stop::HostFault
+                && vm.registers[10] == 0x100000
+                && vm.registers[11] == 1
+                && vm.registers[31] == 0x300000 + layout.stack_bytes as u64 {
+                // The result points to the root Unit slot but that word was
+                // never written. Rust classifies this as call integrity.
+                Trap::Assertion
+            } else if invocation.stage != Stage::Execution {
+                return false;
+            } else if invocation.stop == Stop::OutOfGas {
                 Trap::OutOfGas
+            } else if invocation.stop == Stop::CycleLimit {
+                Trap::CycleLimit
+            } else if invocation.stop == Stop::AssertionFailed {
+                // ABORT retires and records the next PC before Rust snapshots
+                // the constrained exit. Faults at RET keep the executing PC.
+                Trap::Assertion
+            } else if invocation.stop == Stop::ArithmeticTrap {
+                // Baseline scalar division, remainder, absolute value and
+                // ceiling division trap before retiring the instruction.
+                Trap::Assertion
             } else if invocation.stop == Stop::HostFault {
-                match host.fault {
-                    Failure::PermissionDenied => Trap::PermissionDenied,
-                    Failure::NoritoInvalid => Trap::NoritoInvalid,
-                    Failure::DecodeError => Trap::DecodeError,
-                    Failure::NumericFault => Trap::Numeric,
-                    Failure::PointerAbiFault => Trap::Pointer,
-                    Failure::StagedOutOfGas => Trap::OutOfGas,
-                    _ => {
+                match host_trap(host.fault) {
+                    Some(v) => v,
+                    None => {
                         return false;
                     }
                 }
@@ -914,7 +960,7 @@ fn execute(
                 },
                 pc: if initialization { 0u64 } else { vm.pc - scalar.first },
             };
-        } else if invocation.stage != Stage::Returned || !vm.halted {
+        } else if !vm.halted {
             return false;
         }
         return contract_effects::capture(&mut journal, &host);

@@ -1,7 +1,7 @@
--- @goal contract_effects::scalar_tag#s1.termination.1 sha256:c89f5ffdc454f2eff84bea655c7b3eb266ec1d497c7289ed40420b7317ed088f
+-- @goal contract_effects::scalar_tag#s1.termination.1 sha256:8814b3034809848b0f2136e9cea076915b2574b6a3301a4075c003a14c1a1305
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::scalar_tag#s14.overflow.1 sha256:4a69a22ffa5523fc3598cea9d93fd836cf231724289441da0897f5707d704224
+-- @goal contract_effects::scalar_tag#s14.overflow.1 sha256:7257ca9afa7c6f724b82b9ad8d54024735b65ebc04034c680ce9c2dc1e78325f
 intros
 first | omega | (subst_vars; simp_all <;> omega)
