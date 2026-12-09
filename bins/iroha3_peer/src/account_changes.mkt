@@ -1,3 +1,4 @@
+use asset_amount_isi::Kind;
 use grant_history::Status;
 use compact_record::reader;
 use compact_record::field;
@@ -697,23 +698,23 @@ pub fn change_permission(
         }
         return verdict;
     }
-    let mut owner = account_details::metadata_owner(&data, change.token, staged.chain);
-    if owner == None {
-        let scope = match supply_permission::transfer_scope(&data, change.token, staged.chain) {
-            Some(v) => v,
-            None => {
+    let issuer = match account_details::metadata_owner(&data, change.token, staged.chain) {
+        Some(owner) => owner == signer,
+        None => {
+            let scope = match supply_permission::scope(&data, change.token, staged.chain) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let needs_definition = scope.kind != Kind::Transfer || !scope.exact;
+            if needs_definition && (scope.definition != definition || definition_owner == None) {
                 return None;
             }
-        };
-        if scope.exact {
-            owner = Some(scope.holder);
-        } else if scope.definition == definition && definition_owner != None {
-            owner = definition_owner;
-        } else {
-            return None;
+            supply_permission::issuer(scope, signer, definition_owner == Some(signer))
         }
-    }
-    if owner != Some(signer) {
+    };
+    if !issuer {
         let mut cursor: usize = 0;
         let mut held = false;
         while !held && cursor <= staged.values.size

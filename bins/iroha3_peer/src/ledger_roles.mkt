@@ -330,7 +330,7 @@ fn delegable(data: &[u8], role: Span, chain: u32) -> bool {
         // Never infer delegation from possession for other governed permissions.
         if !p.ok
             || (account_details::metadata_owner(&data, token, chain) == None
-                && supply_permission::transfer_scope(&data, token, chain) == None) {
+                && supply_permission::scope(&data, token, chain) == None) {
             return false;
         }
         i += 1;

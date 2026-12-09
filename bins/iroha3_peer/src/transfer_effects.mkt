@@ -864,14 +864,10 @@ fn transaction(
                                 if outcome == 1 {
                                     let mut id = ledger.definition;
                                     let mut owner = definition_owner(&ledger);
-                                    match supply_permission::transfer_scope(
-                                        &data,
-                                        change.token,
-                                        registrations.chain,
-                                    ) {
-                                        Some(scope) => {
-                                            if !scope.exact && scope.definition != id {
-                                                id = scope.definition;
+                                    match supply_permission::owner_definition(&data, change.token) {
+                                        Some(currency_id) => {
+                                            if currency_id != id {
+                                                id = currency_id;
                                                 if id == ledger.fees.asset {
                                                     owner = owner_of(&ledger.fee_terms);
                                                 } else {

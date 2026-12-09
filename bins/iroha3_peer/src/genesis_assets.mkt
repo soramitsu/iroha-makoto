@@ -543,14 +543,7 @@ pub fn currencies(proposal: &[u8], used: usize, network: [u8; 32]) -> Option<ass
             let requested = match asset_amount_isi::decode(&proposal, op) {
                 Some(v) => Some(v.asset.definition),
                 None => match grant_history::direct_instruction(&proposal, op) {
-                    Some(change) => match supply_permission::transfer_scope(
-                        &proposal,
-                        change.token,
-                        u32::MAX,
-                    ) {
-                        Some(scope) => Some(scope.definition),
-                        None => None,
-                    },
+                    Some(change) => supply_permission::owner_definition(&proposal, change.token),
                     None => None,
                 },
             };
