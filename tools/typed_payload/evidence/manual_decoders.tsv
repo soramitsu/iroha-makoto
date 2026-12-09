@@ -1,0 +1,352 @@
+AccountAddress	semantic	from_canonical_bytes	crates/iroha_data_model/src/account/address.rs
+AccountAlias	structural		crates/iroha_data_model/src/account/rekey.rs
+AccountId	structural		crates/iroha_data_model/src/account.rs
+Action	semantic	Message,authority,lifecycle_instruction_validation_active,validate	crates/iroha_data_model/src/trigger/model.rs
+ActionC10V1	semantic	Message,authority,lifecycle_instruction_validation_active,validate	crates/iroha_data_model/src/ivm_c10/trigger.rs
+ActionIntentV1	semantic	preflight_action_fields	crates/iroha_data_model/src/transaction/signed_attachments.rs
+ActivateContractInstance	structural		crates/iroha_data_model/src/isi/smart_contract_code.rs
+ActivatePublicLaneValidator	structural		crates/iroha_data_model/src/isi/staking.rs
+ActivateRamLfeProgramPolicy	structural		crates/iroha_data_model/src/isi/ram_lfe.rs
+ActivateRetailDailyLimitV1	structural		crates/iroha_data_model/src/isi/retail_daily_limit.rs
+AddSignatory	structural		crates/iroha_data_model/src/isi/transparent.rs
+AdvanceGameDeadlineV1	structural		crates/iroha_data_model/src/isi/game.rs
+AggregateOracleFeed	structural		crates/iroha_data_model/src/isi/oracle.rs
+ApplyThresholdKeyLifecycleCertificateV1	structural		crates/iroha_data_model/src/isi/consensus_keys.rs
+AssetDefinitionId	semantic	Message,from_uuid_bytes,from_uuid_bytes_unchecked	crates/iroha_data_model/src/asset/id.rs
+AttestRuntimeSupportV1	structural		crates/iroha_data_model/src/isi/runtime_upgrade.rs
+BatchObjects	semantic	try_into	crates/iroha_core_zk/src/kagemusha_wallet_state_v1/lifecycle/dispatch/intake.rs
+BfvGoldilocksDigest384V1	semantic	Message	crates/iroha_crypto/src/fhe_bfv.rs
+BigInt	semantic	canonical_twos_payload,from_payload	crates/iroha_primitives/src/bigint.rs
+BindRetailIdentityV1	structural		crates/iroha_data_model/src/isi/retail_daily_limit.rs
+Blob	structural		crates/iroha_p2p/src/peer.rs
+BlobDigest	structural		crates/iroha_data_model/src/da/types.rs
+BlockHeaderWire	structural		crates/iroha_data_model/src/block/header.rs
+BlockSignature	semantic	checked_block_signature_from_wire	crates/iroha_data_model/src/block/header.rs
+BlockSignatureWire	structural		crates/iroha_data_model/src/block/header.rs
+BlockSignatures	semantic	decode_elements,decode_owned,from_ordered,is_some_and,last,push,saturating_mul,signature_plan,size_of,try_reserve_exact,used,with_context_fields	crates/iroha_data_model/src/block/signatures.rs
+BondInstructionBox	semantic	Message,variant	crates/iroha_data_model/src/isi/bond.rs
+BoundedCanonicalRequestSignatureV1	structural		crates/iroha_torii/src/app_auth.rs
+BoundedCanonicalRequestWitnessSignaturesV1	structural		crates/iroha_torii/src/app_auth.rs
+BoundedCanonicalRequestWitnessV1	structural		crates/iroha_torii/src/app_auth.rs
+Box	semantic	guarded_try_deserialize,into_boxed_str	crates/norito/src/core.rs
+BrowserExtensionManifest	structural		crates/sorafs_orchestrator/src/proxy.rs
+BudgetRouteMsg	structural		crates/iroha_p2p/src/peer.rs
+BurnBox	semantic	Message	crates/iroha_data_model/src/isi/mint_burn.rs
+ByteSequence	semantic	all,cfg,contains,from_bytes	crates/iroha_sumeragi/src/bytes.rs
+Bytes	structural		crates/iroha_config_base/src/util.rs
+CallSchemaV1	structural		crates/ivm_abi/src/call/schema/codec.rs
+CancelSmartContractCodeUpload	structural		crates/iroha_data_model/src/isi/smart_contract_code.rs
+CancelTwitterEscrow	structural		crates/iroha_data_model/src/isi/social.rs
+ChainId	semantic	Message,decode_wire,parse,reason	crates/iroha_model_base/src/chain.rs
+ChainIdText	semantic	decode_text_wire	crates/iroha_model_base/src/chain.rs
+ChallengeGameSessionV1	structural		crates/iroha_data_model/src/isi/game.rs
+ChallengeRecordSnapshot	structural		crates/iroha_torii/src/sorafs/por/persistence_randomness.rs
+ClaimGamePayoutV1	structural		crates/iroha_data_model/src/isi/game.rs
+ClaimTwitterFollowReward	structural		crates/iroha_data_model/src/isi/social.rs
+CommitCertificate	semantic	from_decoded	crates/iroha_data_model/src/block/commit_certificate.rs
+CommitContractDeployment	structural		crates/iroha_data_model/src/isi/smart_contract_code.rs
+CommitGameCheckpointV1	structural		crates/iroha_data_model/src/isi/game.rs
+CommitGameInputsV1	structural		crates/iroha_data_model/src/isi/game.rs
+CommittedTxPredicate	semantic	decode_nodes,inflate	crates/iroha_data_model/src/query/tx_predicate.rs
+CompoundPredicate	semantic	from_wire	crates/iroha_data_model/src/query/dsl_fast.rs
+ConfidentialFeatureDigestWire	structural		crates/iroha_data_model/src/block/header.rs
+ConfidentialMemoEnvelopeV1	structural		crates/iroha_data_model/src/confidential.rs
+ConfidentialStatus	semantic	from_discriminant	crates/iroha_data_model/src/confidential.rs
+ConsensusChunkMsg	structural		crates/iroha_p2p/src/peer.rs
+ConsensusPayloadMsg	structural		crates/iroha_p2p/src/peer.rs
+ConsensusSafetyMsg	structural		crates/iroha_p2p/src/peer.rs
+ConstString	structural		crates/iroha_primitives/src/conststr.rs
+ContainRuntimeV1	structural		crates/iroha_data_model/src/isi/runtime_upgrade.rs
+ContractAddress	semantic	Message,from_str	crates/iroha_data_model/src/smart_contract.rs
+ContractAlias	semantic	Message,from_str,reason	crates/iroha_data_model/src/smart_contract.rs
+ContractArgumentRecord	semantic	canonical_frame_payload,charge_typed_nested_frame,prepaid_validation_active,try_reserve_exact,verify_exact_payload	crates/iroha_data_model/src/transaction/executable.rs
+ContractEmissionsV1	semantic	decode_vec_from_slice_serial,from_untrusted	crates/iroha_data_model/src/smart_contract/event/custody.rs
+Coordinates	semantic	decode_coordinates	crates/iroha_core/src/query/native_context_archive/prepared_intents.rs
+CoreQueryEntityTagV1	semantic	Message	crates/ivm_abi/src/core_query.rs
+Cow	structural		crates/norito/src/core.rs
+CreateParliamentGovernanceAttemptV1	semantic	decode_flags	crates/iroha_data_model/src/isi/governance/parliament.rs
+CustomInstruction	structural		crates/iroha_data_model/src/isi/transparent.rs
+CustomParameters	semantic	decode_map_entries,is_some_and,last,push,reserve_authoring,validate_current_map_reservation	crates/iroha_data_model/src/parameter/custom/collection.rs
+DaCommitmentBundle	semantic	archived,archived_payload_align,archived_payload_size,bytes,logical_len,prepare_decode_from_slice,with_payload_ctx	crates/iroha_data_model/src/da/commitment/commitment_bundle.rs
+DaPinIntentBundle	semantic	archived,archived_payload_align,archived_payload_size,bytes,logical_len,prepare_decode_from_slice,with_payload_ctx	crates/iroha_data_model/src/da/pin_intent/bundle.rs
+DaProofPolicyBundle	structural		crates/iroha_data_model/src/da/commitment/proof_policy.rs
+DeactivateContractInstance	structural		crates/iroha_data_model/src/isi/smart_contract_code.rs
+DeactivateRamLfeProgramPolicy	structural		crates/iroha_data_model/src/isi/ram_lfe.rs
+DecodeErrorDropProbe	structural		crates/iroha_core/src/smartcontracts/isi/query/singular_memory.rs
+DecodedOwner	semantic	decode_payload	crates/iroha_crypto/src/ram_lfe/program.rs
+DeploySoracloudAppInfra	semantic	decode_flags	crates/iroha_data_model/src/isi/soracloud.rs
+Directives	semantic	Message,from_str	crates/iroha_config/src/logger.rs
+DisableConsensusKey	structural		crates/iroha_data_model/src/isi/consensus_keys.rs
+DkgCheckpointSourceV1	semantic	decode_fields,with_context_fields	crates/iroha_crypto/src/threshold_bls/checkpoint.rs
+DomainId	semantic	decode_wire_labels,from_canonical_wire_labels	crates/iroha_model_base/src/domain.rs
+DropBeforeDecodeProbe	semantic	reserve_decode_allocation,vec	crates/iroha_core/src/smartcontracts/isi/query/singular_memory.rs
+Dummy	structural		crates/iroha_p2p/src/network.rs,crates/iroha_p2p/src/peer.rs
+DurationMs	semantic	from_millis	crates/iroha_config_base/src/util.rs
+DurationSeconds	semantic	seconds	crates/settlement_router/src/lib.rs
+EmbeddedStateFieldDescriptor	semantic	decode_embedded_state_field_payload	crates/ivm_abi/src/metadata.rs
+EmbeddedStateType	semantic	decode_embedded_state_type_payload	crates/ivm_abi/src/metadata.rs
+EncodeErrorDropProbe	structural		crates/iroha_core/src/smartcontracts/isi/query/singular_memory.rs
+EntrypointValueTypeV1	semantic	Message,validate	crates/iroha_data_model/src/smart_contract/entrypoint.rs
+EscrowId	structural		crates/iroha_data_model/src/escrow.rs
+EventBox	structural		crates/iroha_data_model/src/events/mod.rs
+EventBoxC10V1	structural		crates/iroha_data_model/src/ivm_c10/events.rs
+EventFilterBox	structural		crates/iroha_data_model/src/events/mod.rs
+EventFilterBoxC10V1	structural		crates/iroha_data_model/src/ivm_c10/events.rs
+EventMessage	structural		crates/iroha_data_model/src/events/mod.rs
+EventSubscriptionRequest	structural		crates/iroha_data_model/src/events/mod.rs
+Evidence	semantic	decode_native	crates/iroha_data_model/src/block/consensus.rs
+EvidenceFieldCommitment	semantic	Message	crates/iroha_data_model/src/hijiri/mod.rs
+EvidenceHashBundle	semantic	Message	crates/iroha_data_model/src/hijiri/mod.rs
+Executable	structural		crates/iroha_data_model/src/transaction/executable.rs
+ExecutableBatchItem	structural		crates/iroha_data_model/src/transaction/executable.rs
+ExecuteTrigger	structural		crates/iroha_data_model/src/isi/transparent.rs
+ExecutionResultCommitment	semantic	as_ref,expand,map_or	crates/iroha_data_model/src/sumeragi_finality/commitment/wire.rs
+ExecutionStep	structural		crates/iroha_data_model/src/transaction/signed.rs
+ExecutionTime	structural		crates/iroha_data_model/src/events/time.rs
+ExitPublicLaneValidator	structural		crates/iroha_data_model/src/isi/staking.rs
+ExpireGameSessionV1	structural		crates/iroha_data_model/src/isi/game.rs
+ExpireSpaceDirectoryManifest	structural		crates/iroha_data_model/src/isi/space_directory.rs
+ExposedPrivateKey	semantic	parse	crates/iroha_crypto/src/lib.rs
+FastpqCommitmentV1	structural		crates/iroha_data_model/src/fastpq/commitment.rs
+FeeMultiplierBand	semantic	Message	crates/iroha_data_model/src/hijiri/mod.rs
+FieldPath	structural		crates/iroha_torii_shared/src/list_query/filter.rs
+FilterExpr	semantic	Message,filter_expr_to_value,from_json_value,parse_value	crates/iroha_torii_shared/src/list_query/filter.rs
+FinalizeSmartContractCodeUpload	structural		crates/iroha_data_model/src/isi/smart_contract_code.rs
+ForcedProviderSnapshot	structural		crates/iroha_torii/src/sorafs/por/persistence_randomness.rs
+Format	semantic	Message,from_str	crates/iroha_config/src/logger.rs
+FriValues	semantic	Message,iter_mut,take,try_into	crates/fastpq_prover/src/backend/deep_proof/fri_values.rs
+FsyncMode	semantic	Message,from_str	crates/iroha_config/src/kura.rs
+GoldilocksDigest384V1	semantic	Message	crates/iroha_data_model/src/privacy.rs
+GoldilocksFp4V1	semantic	Message,coefficients	crates/fastpq_prover/src/field.rs,crates/iroha_core_zk/src/stark.rs
+GossipTransaction	semantic	decode_gossip_transaction_payload,undecoded_frame	crates/iroha_core/src/gossiper.rs
+GovernanceManifestActivation	structural		crates/iroha_torii_shared/src/status/governance.rs
+GovernanceManifestAdmissionCounters	structural		crates/iroha_torii_shared/src/status/governance.rs
+GovernanceManifestQuorumCounters	structural		crates/iroha_torii_shared/src/status/governance.rs
+GovernanceProposalCounters	structural		crates/iroha_torii_shared/src/status/governance.rs
+GovernanceProtectedNamespaceCounters	structural		crates/iroha_torii_shared/src/status/governance.rs
+GovernanceStatus	structural		crates/iroha_torii_shared/src/status/governance.rs
+GrantBox	semantic	Message	crates/iroha_data_model/src/isi/transparent.rs
+GuardedBlob	structural		crates/iroha_p2p/src/peer.rs
+Hash	semantic	decode_archived,from_marked_bytes	crates/iroha_crypto/src/hash.rs
+HashOf	structural		crates/iroha_crypto/src/hash.rs
+HijiriFeePolicy	semantic	Message	crates/iroha_data_model/src/hijiri/mod.rs
+IdBox	structural		crates/iroha_data_model/src/id.rs
+InitMode	semantic	Message,from_str	crates/iroha_config/src/kura.rs
+InitializeAssetEscrowReadScopeV1	structural		crates/iroha_data_model/src/isi/asset_escrow_scope.rs
+InstructionBox	semantic	Message,all,cfg,decode_instruction_envelope,decode_instruction_from_borrowed_pair,decode_instruction_pair_fields_from_slice,floor_char_boundary,instruction_canonical_framing_error,invalid,is_decode_resource_limit,map_or,or_else,truncate	crates/iroha_data_model/src/isi/mod.rs
+IntrinsicallyBoundedText	semantic	allocation_limit,with_decode_limits_scope	crates/iroha_version/src/lib.rs
+InvalidInstruction	structural		crates/iroha_data_model/src/isi/transparent.rs
+IvmPath	structural		crates/iroha_genesis/src/lib.rs
+JoinGameSessionV1	structural		crates/iroha_data_model/src/isi/game.rs
+Json	semantic	decode_wire_text,drop,require_canonical_text,try_from_canonical_string	crates/iroha_primitives/src/json.rs
+KagemushaDevicePublicKeyV1	semantic	Message,from_sec1_bytes	crates/iroha_data_model/src/kagemusha/kagemusha_wallet_v1/keys.rs
+KagemushaDeviceSignatureV1	semantic	Message,from_raw_bytes	crates/iroha_data_model/src/kagemusha/kagemusha_wallet_v1/keys.rs
+KagemushaWalletRecoveryCapsuleV1	semantic	Message,decode_field_prefix,decode_frame_v1,freeze,require_versions,seal	crates/iroha_data_model/src/kagemusha/kagemusha_wallet_v1/custody.rs
+KaigiAuthorizationScalarV1	semantic	Message	crates/iroha_data_model/src/kaigi/scalar.rs
+KaigiIdentityDigestV1	structural		crates/iroha_data_model/src/kaigi/authorization.rs
+KeyedStateRoot	structural		crates/iroha_data_model/src/sumeragi_finality/keyed_root.rs
+LaneSettlementReceipt	semantic	decode_from_slice_canonical	crates/iroha_data_model/src/block/consensus.rs
+LaneSwapMetadata	semantic	decode_from_slice_canonical	crates/iroha_data_model/src/block/consensus.rs
+Log	structural		crates/iroha_data_model/src/isi/transparent.rs
+ManifestAliasBinding	structural		crates/iroha_data_model/src/sorafs/pin_registry.rs
+ManifestDigest	structural		crates/iroha_data_model/src/sorafs/pin_registry.rs
+ManifestRootCid	semantic	Message	crates/iroha_data_model/src/sorafs/pin_registry.rs
+MerkleProof	structural		crates/iroha_crypto/src/merkle.rs
+MerkleTree	semantic	Message,ensure_serialized_leaf_count,from_serialized_parts,read_len_dyn_slice	crates/iroha_crypto/src/merkle.rs
+Metadata	semantic	Message,insert,reserve_decode_btree_allocation	crates/iroha_model_base/src/metadata.rs
+MintBox	semantic	Message	crates/iroha_data_model/src/isi/mint_burn.rs
+Mode	semantic	Message,from_str	crates/iroha_config/src/snapshot.rs
+Name	semantic	cfg,decode_wire	crates/iroha_model_base/src/name.rs
+NetworkId	semantic	from_genesis_hash	crates/iroha_data_model/src/id.rs
+NexusDataspaceTeuStatus	structural		crates/iroha_torii_shared/src/status/nexus.rs
+NexusLaneManifestValidatorBindingStatus	structural		crates/iroha_torii_shared/src/status/nexus.rs
+NexusLaneRuntimeUpgradeHookStatus	structural		crates/iroha_torii_shared/src/status/nexus.rs
+NexusLaneTeuBuckets	structural		crates/iroha_torii_shared/src/status/nexus.rs
+NexusLaneTeuDeferrals	structural		crates/iroha_torii_shared/src/status/nexus.rs
+NonNegativeOffsetV1	semantic	Message	crates/ivm_abi/src/core_query.rs
+NonZeroU16	structural		crates/norito/src/core.rs
+NonZeroU32	structural		crates/norito/src/core.rs
+NonZeroU64	structural		crates/norito/src/core.rs
+NposParentServiceCommitQc	semantic	from_untrusted	crates/iroha_data_model/src/consensus/parent_service.rs
+NposPenaltyActions	semantic	from_untrusted	crates/iroha_data_model/src/consensus/penalty_actions.rs
+Numeric	semantic	Message,archived_payload_align,from_ref,is_multiple_of,prepaid_validation_error,try_new_raw,validate_decimal	crates/iroha_primitives/src/numeric.rs
+NumericSpec	semantic	Message,prepaid_validation_error,try_from_scale	crates/iroha_primitives/src/numeric.rs
+OpenGameSessionV1	structural		crates/iroha_data_model/src/isi/game.rs
+OpenOracleDispute	structural		crates/iroha_data_model/src/isi/oracle.rs
+OpenVpnLeaseEscrow	structural		crates/iroha_data_model/src/isi/vpn.rs
+Order	semantic	Message	crates/iroha_torii_shared/src/list_query/sort.rs
+PeerId	structural		crates/iroha_model_base/src/peer.rs
+PeerTrustGossip	structural		crates/iroha_core/src/peers_gossiper.rs
+PeersGossip	semantic	from_iter	crates/iroha_core/src/peers_gossiper.rs
+PhantomData	structural		crates/norito/src/core.rs
+PhoneNumberCommitmentValueV1	semantic	decode_error	crates/iroha_crypto/src/ram_lfe/phone_control.rs
+PlainBallotDto	semantic	Message,from_str	crates/iroha_torii/src/gov.rs
+PorCoordinatorSnapshot	structural		crates/iroha_torii/src/sorafs/por/persistence_randomness.rs
+PositiveAttestationIncentive	semantic	Message	crates/iroha_data_model/src/hijiri/mod.rs
+PredecodeGuardedBlob	structural		crates/iroha_p2p/src/peer.rs
+PricingScheduleV1	structural		crates/sorafs_manifest/src/capacity.rs
+PriorityMsg	structural		crates/iroha_p2p/src/peer.rs
+PrivacyExact12CatalogCommitmentV1	semantic	Message,from_bytes	crates/iroha_data_model/src/privacy.rs
+PrivacyProofWireMagicV1	semantic	Message,from_bytes	crates/iroha_data_model/src/privacy.rs
+PrivacyX509KeyUsageRequirementV1	structural		crates/iroha_data_model/src/privacy/credentials.rs
+PrivateArchiveBytes	semantic	copy_from	crates/iroha_core_zk/src/kagemusha_wallet_archive_bytes_v1.rs
+PrivateFoldBytes	semantic	from_owned,try_write,write_all	crates/iroha_kagemusha_proof/src/private_fold.rs
+ProofAttachment	semantic	Message,structural_error	crates/iroha_data_model/src/proof.rs
+ProofAttachmentList	semantic	Message,canonical_frame_len_from_payload_len	crates/iroha_data_model/src/proof.rs
+ProofBox	structural		crates/iroha_data_model/src/proof.rs
+ProposalId	semantic	try_into_bytes	crates/iroha_data_model/src/governance/types.rs
+ProposeOracleChange	structural		crates/iroha_data_model/src/isi/oracle.rs
+ProviderAdmissionCouncilPolicyV1	structural		crates/iroha_data_model/src/sorafs/provider_admission.rs
+ProxyCacheTagging	structural		crates/sorafs_orchestrator/src/proxy.rs
+ProxyCircuitHints	structural		crates/sorafs_orchestrator/src/proxy.rs
+ProxyGuardSelection	structural		crates/sorafs_orchestrator/src/proxy.rs
+ProxyRouteHint	structural		crates/sorafs_orchestrator/src/proxy.rs
+ProxyTelemetryHints	structural		crates/sorafs_orchestrator/src/proxy.rs
+ProxyTelemetryLabels	structural		crates/sorafs_orchestrator/src/proxy.rs
+ProxyTelemetryPrivacy	structural		crates/sorafs_orchestrator/src/proxy.rs
+ProxyTelemetrySampling	structural		crates/sorafs_orchestrator/src/proxy.rs
+PublicKey	structural		crates/iroha_crypto/src/lib.rs
+PublicKeyCompact	semantic	decode_compact	crates/iroha_crypto/src/public_key_decode.rs
+PublishSpaceDirectoryManifest	structural		crates/iroha_data_model/src/isi/space_directory.rs
+Quantity	semantic	Message,from_canonical_numeric,prepaid_validation_error	crates/iroha_primitives/src/numeric.rs
+QuantityV1	structural		crates/ivm_abi/src/core_query.rs
+QueryBox	semantic	Message,decode_registered_query	crates/iroha_data_model/src/query/mod.rs
+QueryOutputBatchBoxTuple	semantic	Message,validate	crates/iroha_data_model/src/query/mod.rs
+QuerySignature	structural		crates/iroha_data_model/src/query/mod.rs
+RawVersioned	structural		crates/iroha_version/src/lib.rs
+RebindPublicLaneValidatorPeer	structural		crates/iroha_data_model/src/isi/staking.rs
+RecordBridgeReceipt	structural		crates/iroha_data_model/src/isi/bridge.rs
+RecordTwitterBinding	structural		crates/iroha_data_model/src/isi/oracle.rs
+RecordedVerdictSnapshot	structural		crates/iroha_torii/src/sorafs/por.rs
+RefundExpiredVpnLease	structural		crates/iroha_data_model/src/isi/vpn.rs
+RegisterBox	semantic	Message	crates/iroha_data_model/src/isi/register.rs
+RegisterCommitteePeerWithPop	structural		crates/iroha_data_model/src/isi/register.rs
+RegisterDomainCommittee	structural		crates/iroha_data_model/src/isi/endorsement.rs
+RegisterExecutionProofProfileV1	structural		crates/iroha_data_model/src/isi/game.rs
+RegisterOracleFeed	structural		crates/iroha_data_model/src/isi/oracle.rs
+RegisterPeerWithPop	structural		crates/iroha_data_model/src/isi/register.rs
+RegisterPublicLaneCandidate	structural		crates/iroha_data_model/src/isi/staking.rs
+RegisterPublicLaneValidator	structural		crates/iroha_data_model/src/isi/staking.rs
+RegisterRamLfeProgramPolicy	structural		crates/iroha_data_model/src/isi/ram_lfe.rs
+RegisterSmartContractBytes	structural		crates/iroha_data_model/src/isi/smart_contract_code.rs
+RegisterSmartContractCode	structural		crates/iroha_data_model/src/isi/smart_contract_code.rs
+RegisterSmartContractCodeC10V1	structural		crates/iroha_data_model/src/ivm_c10/result.rs
+RegisterTriggerC10V1	structural		crates/iroha_data_model/src/ivm_c10/result.rs
+RemoveAssetKeyValue	structural		crates/iroha_data_model/src/isi/transparent.rs
+RemoveKeyValueBox	semantic	Message	crates/iroha_data_model/src/isi/transparent.rs
+RemoveSignatory	structural		crates/iroha_data_model/src/isi/transparent.rs
+RemoveSmartContractBytes	structural		crates/iroha_data_model/src/isi/smart_contract_code.rs
+RepoInstructionBox	semantic	Message,prepaid_validation_active,prepaid_validation_error,try_box_for_decode	crates/iroha_data_model/src/isi/repo.rs
+ResolveOracleDispute	structural		crates/iroha_data_model/src/isi/oracle.rs
+RetailMonetaryMovementV1	structural		crates/iroha_data_model/src/isi/retail_daily_limit.rs
+RevealGameInputsV1	structural		crates/iroha_data_model/src/isi/game.rs
+RevokeBox	semantic	Message	crates/iroha_data_model/src/isi/transparent.rs
+RevokeSpaceDirectoryManifest	structural		crates/iroha_data_model/src/isi/space_directory.rs
+RevokeTwitterBinding	structural		crates/iroha_data_model/src/isi/oracle.rs
+Role	structural		crates/iroha_data_model/src/role.rs
+RollbackOracleChange	structural		crates/iroha_data_model/src/isi/oracle.rs
+RootFeeExemptions	semantic	from_sorted	crates/iroha_data_model/src/block/consensus/root_fees/exemptions.rs
+RoutedMsg	structural		crates/iroha_p2p/src/peer.rs
+RowValues	semantic	Message	crates/fastpq_prover/src/backend/deep_proof/row_values.rs
+RwaInstructionBox	semantic	Message	crates/iroha_data_model/src/isi/rwa.rs
+SchedulerLayerWidthBuckets	structural		crates/iroha_torii_shared/src/status/nexus.rs
+SecretByte	structural		crates/iroha_core_privacy/src/privacy_engines/atomic_private_settlement/wallet/preparation/custody.rs
+SecretPosition	structural		crates/iroha_core_privacy/src/privacy_engines/atomic_private_settlement/wallet/preparation/custody.rs
+SelectorTuple	structural		crates/iroha_data_model/src/query/dsl_fast.rs
+SendToTwitter	structural		crates/iroha_data_model/src/isi/social.rs
+SessionCadenceSnapshot	structural		crates/iroha_crypto/src/streaming.rs
+SetAccountQuorum	structural		crates/iroha_data_model/src/isi/transparent.rs
+SetAssetDefinitionAlias	structural		crates/iroha_data_model/src/isi/asset_alias.rs
+SetAssetHoldingLimit	structural		crates/iroha_data_model/src/isi/asset_transfer_control.rs
+SetAssetKeyValue	structural		crates/iroha_data_model/src/isi/transparent.rs
+SetAssetTransferAvailability	structural		crates/iroha_data_model/src/isi/asset_transfer_control.rs
+SetAssetTransferBlacklist	structural		crates/iroha_data_model/src/isi/asset_transfer_control.rs
+SetAssetTransferControl	structural		crates/iroha_data_model/src/isi/asset_transfer_control.rs
+SetAssetUidPolicyReaderV1	structural		crates/iroha_data_model/src/isi/asset_uid_reader.rs
+SetAssetUidPolicyV1	structural		crates/iroha_data_model/src/isi/asset_uid.rs
+SetContractAlias	structural		crates/iroha_data_model/src/isi/contract_alias.rs
+SetDomainEndorsementPolicy	structural		crates/iroha_data_model/src/isi/endorsement.rs
+SetKeyValueBox	semantic	Message	crates/iroha_data_model/src/isi/transparent.rs
+SetParameter	structural		crates/iroha_data_model/src/isi/transparent.rs
+SettleAtomic	semantic	Message,field,prepaid_validation_error,validate	crates/iroha_data_model/src/isi/settlement/atomic.rs
+SettleGameSessionV1	structural		crates/iroha_data_model/src/isi/game.rs
+SettleVpnLease	structural		crates/iroha_data_model/src/isi/vpn.rs
+SettlementInstructionBox	semantic	Message	crates/iroha_data_model/src/isi/settlement.rs
+SharedEventPayload	structural		crates/iroha_data_model/src/events/mod.rs
+Signature	semantic	decode_signature_payload_from_slice,decode_signature_payload_unpacked,validate_signature_payload_for_decode	crates/iroha_crypto/src/signature/mod.rs
+SignatureOf	structural		crates/iroha_crypto/src/signature/mod.rs
+SignedAttachmentOccurrenceV1	semantic	schema_error	crates/iroha_data_model/src/transaction/signed_attachments.rs
+SignedAttachmentsV1	semantic	canonical_frame_len_from_payload_len,schema_error,validate_v1	crates/iroha_data_model/src/transaction/signed_attachments.rs
+SignedQuery	semantic	into_signed,with_payload_ctx	crates/iroha_data_model/src/query/mod.rs
+SignedTransaction	semantic	decode_codec_field,decode_slice_field,default	crates/iroha_data_model/src/transaction/signed.rs
+Sm3Digest	structural		crates/iroha_crypto/src/sm.rs
+SmallStr	semantic	Message,from_string	crates/iroha_primitives/src/small.rs
+SorafsGarPolicy	structural		crates/iroha_data_model/src/events/data/sorafs.rs
+SorafsGarPolicyDetail	structural		crates/iroha_data_model/src/events/data/sorafs.rs
+SorafsGarViolation	structural		crates/iroha_data_model/src/events/data/sorafs.rs
+SorafsGatewayEvent	structural		crates/iroha_data_model/src/events/data/sorafs.rs
+SoranetRoute	structural		crates/norito/src/streaming.rs
+SortKey	structural		crates/iroha_torii_shared/src/list_query/sort.rs
+StakeGameItemV1	structural		crates/iroha_data_model/src/isi/game.rs
+StartGameSessionV1	structural		crates/iroha_data_model/src/isi/game.rs
+StatePath	semantic	decode_wire	crates/iroha_model_base/src/state_path.rs
+StateValueRecordV1	semantic	decode_state_value_payload_wrapper,decode_state_value_record_payload	crates/ivm_abi/src/state_value.rs
+StateValueSchemaV1	semantic	decode_state_value_payload_wrapper,decode_state_value_schema_payload	crates/ivm_abi/src/state_value.rs
+StorageTicketId	structural		crates/iroha_data_model/src/da/types.rs
+StreamBudgetV1	structural		crates/sorafs_manifest/src/provider_advert.rs
+StreamingSessionSnapshot	structural		crates/iroha_crypto/src/streaming.rs
+StreamingTicketCapabilities	semantic	from_bits	crates/iroha_data_model/src/events/data/events.rs
+String	semantic	Message,all,as_ptr,contains,iter,record_payload_access,record_slice_access,string_payload,try_copy_string_for_decode	crates/iroha_torii/src/app_auth.rs,crates/norito/src/core.rs
+SubmitAgendaProposal	structural		crates/iroha_data_model/src/isi/ministry.rs
+SubmitBridgeProof	structural		crates/iroha_data_model/src/isi/bridge.rs
+SubmitDefiOracleAttestation	structural		crates/iroha_data_model/src/isi/oracle.rs
+SubmitDomainEndorsement	structural		crates/iroha_data_model/src/isi/endorsement.rs
+SubmitOracleObservation	structural		crates/iroha_data_model/src/isi/oracle.rs
+SubmitParliamentLifecycleTransitionV1	semantic	decode_flags	crates/iroha_data_model/src/isi/governance/parliament.rs
+SumeragiConsensusMode	semantic	Message,decode_all	crates/iroha_data_model/src/parameter/system.rs
+SumeragiLaneCustodySigners	semantic	read_len_dyn_slice	crates/iroha_data_model/src/sumeragi_lanes/custody/signers.rs
+SumeragiLaneSamples	structural		crates/iroha_data_model/src/sumeragi_lanes/samples.rs
+TicketBodyV1	structural		crates/iroha_data_model/src/soranet/ticket.rs
+TicketEnvelopeV1	structural		crates/iroha_data_model/src/soranet/ticket.rs
+TimeEventFilter	structural		crates/iroha_data_model/src/events/time.rs
+TimestampMs	semantic	Message,from_unix_millis,payload_range	crates/settlement_router/src/lib.rs
+TopologyActionV1	semantic	Message,reserve_decode_box_allocation	crates/iroha_data_model/src/sorafs/topology_authority/action_codec.rs
+TransactionEntrypoint	structural		crates/iroha_data_model/src/transaction/signed.rs
+TransactionGossip	semantic	decode_transaction_gossip_payload	crates/iroha_core/src/gossiper.rs
+TransactionPayload	semantic	decode_canonical_field,decode_slice_field,validate_signed_attachments_v1	crates/iroha_data_model/src/transaction/signed.rs
+TransactionRejectionReasonC10V1	structural		crates/iroha_data_model/src/ivm_c10.rs
+TransferAssetBatch	structural		crates/iroha_data_model/src/isi/transfer.rs
+TransferAssetBatchEntry	structural		crates/iroha_data_model/src/isi/transfer.rs
+TransferBox	semantic	Message	crates/iroha_data_model/src/isi/transfer.rs
+TransportCapabilityResolutionSnapshot	structural		crates/iroha_crypto/src/streaming.rs
+Trigger	semantic	into_trigger	crates/iroha_data_model/src/trigger/model.rs
+UnregisterBox	semantic	Message	crates/iroha_data_model/src/isi/register.rs
+Upgrade	structural		crates/iroha_data_model/src/isi/transparent.rs
+UpgradeSoracloudAppInfra	semantic	decode_flags	crates/iroha_data_model/src/isi/soracloud.rs
+UploadSmartContractCodeChunk	structural		crates/iroha_data_model/src/isi/smart_contract_code.rs
+Uptime	semantic	from_nanos,from_secs,saturating_add	crates/iroha_torii_shared/src/status/common.rs
+Vec	semantic	Message	crates/iroha_data_model/src/sorafs/provider_admission.rs
+VerifyExecutionProofV1	structural		crates/iroha_data_model/src/isi/game.rs
+VerifyProof	structural		crates/iroha_data_model/src/isi/zk.rs
+VerifyingKeyBox	structural		crates/iroha_data_model/src/proof.rs
+VerifyingKeyId	structural		crates/iroha_data_model/src/proof.rs
+VoteOracleChangeStage	structural		crates/iroha_data_model/src/isi/oracle.rs
+XorQuantity	semantic	Message,prepaid_validation_error,try_from_quantity	crates/iroha_primitives/src/numeric.rs
+ZkX509WitnessV1	semantic	decode_witness_payload_v1,with_decode_limits,witness_decode_limits_v1	crates/iroha_core_privacy/src/privacy_engines/zk_x509/codec.rs
+Zst	structural		crates/iroha_primitives/src/small.rs
+bool	semantic	bool_from_tag,first,invalid_tag	crates/norito/src/core.rs
+char	semantic	Message,char_from_scalar,from_u32,prepaid_validation_error	crates/norito/src/core.rs
+f32	semantic	from_bits	crates/norito/src/core.rs
+f64	semantic	from_bits	crates/norito/src/core.rs
+i128	structural		crates/norito/src/core.rs
+i16	structural		crates/norito/src/core.rs
+i32	structural		crates/norito/src/core.rs
+i64	structural		crates/norito/src/core.rs
+i8	semantic	first	crates/norito/src/core.rs
+isize	structural		crates/norito/src/core.rs
+u128	structural		crates/norito/src/core.rs
+u16	structural		crates/norito/src/core.rs
+u32	structural		crates/norito/src/core.rs
+u64	structural		crates/norito/src/core.rs
+u8	semantic	__norito_from_byte_elements,read_byte_value	crates/norito/src/core.rs
+usize	semantic	len_u64_to_usize	crates/norito/src/core.rs
