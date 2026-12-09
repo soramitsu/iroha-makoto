@@ -55,7 +55,7 @@ To repeat the Log comparison, check out the listed library candidates, set `MAKO
 python3 tools/check_log_replay.py --rust-core-lib "$RUST_CORE_RLIB"
 ```
 
-The comparison also led to two protocol specification corrections on Rust branch `codex/makoto-spec-parity`. Numeric syscall instruction words differ between baseline v1 and C10. The 29-test Rust numeric syscall suite passed, including the new comparison across both profiles (`69409f4c8e`). An ordinary Log preserves State. Its reserved deferred retail assessment form can consume its authenticated pending marker once. Rust's executor and the Lean model both implement that distinction (`09d04e5903`). [Lean Log model](../../iroha/formal/lean/Iroha/Isi/Kernel.lean)
+The comparison also led to two protocol specification corrections on Rust branch `makoto-spec-parity`. Numeric syscall instruction words differ between baseline v1 and C10. The 29-test Rust numeric syscall suite passed, including the new comparison across both profiles (`69409f4c8e`). An ordinary Log preserves State. Its reserved deferred retail assessment form can consume its authenticated pending marker once. Rust's executor and the Lean model both implement that distinction (`09d04e5903`). [Lean Log model](../../iroha/formal/lean/Iroha/Isi/Kernel.lean)
 
 Rust's fixture generator requires both `test-fixtures` and `transparent_api`. The corrected Cargo manifest and invocation expose that requirement. The epoch checker now exercises executed wires and the acceptance of the incumbent quorum under a signed retention decision.
 
