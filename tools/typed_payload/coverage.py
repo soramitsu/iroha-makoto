@@ -48,18 +48,25 @@ def main():
     v = W.Validator(c.table, instructions, model.leaves())
     table = c.table
     nodes = reachable(table, roots["payload"])
-    for root, *_ in instructions.values():
-        nodes |= reachable(table, root)
+    for root, _hash, _align, tolerant in instructions.values():
+        # A tolerant instruction's frame is an opaque envelope to Rust's payload decode
+        # (wire.instruction), so its body's variants are not decoded there.
+        if not tolerant:
+            nodes |= reachable(table, root)
     variants = {(ty, disc) for ty in nodes if table.nodes[ty][0] == W.ENUM for disc, *_ in table.nodes[ty][1]}
     admitted_instr, mutated_instr = collections.Counter(), collections.Counter()
     admitted_var, mutated_var = collections.Counter(), collections.Counter()
     for payload, (status, msg), entry in zip(cands, verdicts, index):
-        rust_ok = status == 1 or (status == 2 and "Signature verification failed" in msg)
+        rust_ok = status == 1 or (status == 2 and msg.startswith("CryptoError"))
         v.visits = []
         v.value(roots["payload"], payload, 0, len(payload), W.MAX_DEPTH + 1)
         hit_instr, hit_var = set(), set()
         for ty, start, end, depth in v.visits:
             node = table.nodes[ty]
+            while node[0] == W.ALIAS:
+                # A transparent wrapper is visited under its own id; credit the enum.
+                ty = node[1]
+                node = table.nodes[ty]
             if node[0] == W.ENUM and end - start >= 4:
                 hit_var.add((ty, struct.unpack_from("<I", payload, start)[0]))
         for wid in v.seen_wire_ids if hasattr(v, "seen_wire_ids") else ():

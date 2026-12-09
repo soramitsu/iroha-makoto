@@ -190,7 +190,10 @@ class Generator:
         # Each enum is reached through the first instruction (in wire-id order) that
         # reaches it; one value per variant.
         owner = {}
-        for wid, (root, *_rest) in sorted(self.instructions.items()):
+        # Prefer instructions whose frames Rust decodes: a tolerant frame is an opaque
+        # envelope to the payload decode, so a variant inside it is never decoded there.
+        order = sorted(self.instructions.items(), key=lambda item: (bool(item[1][-1]), item[0]))
+        for wid, (root, *_rest) in order:
             for ty in self.path_to_all(root):
                 if self.t.nodes[ty][0] == W.ENUM:
                     owner.setdefault(ty, (wid, root))

@@ -116,7 +116,15 @@ python3 envelopes.py block $C/verdicts.bin evidence/network.bare $C/in2.bin
 $ck < $C/in0.bin > $C/makoto.txt          # schema_table::payload
 $ck < $C/in1.bin > $C/makoto_signed.txt   # transaction::authenticated_payload (admission)
 $ck < $C/in2.bin > $C/makoto_block.txt    # block_entries push, root and typed (block validation)
-cmp $C/makoto.txt $C/makoto_signed.txt && cmp $C/makoto.txt $C/makoto_block.txt
+cmp $C/makoto_signed.txt $C/makoto_block.txt
+```
+
+The admission and block modes agree on every candidate. They also agree with the payload
+mode, except where Rust decoded the payload and only the oracle's signature failed
+(status 2 with a `CryptoError`: the payload names another authority); there the payload
+mode admits and both signed modes refuse.
+
+```sh
 python3 compare.py evidence $RUST $C/candidates.bin $C/index.jsonl $C/verdicts.bin $C/makoto.txt
 ```
 
