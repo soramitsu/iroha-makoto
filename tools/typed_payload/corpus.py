@@ -13,7 +13,10 @@ import struct
 import sys
 from pathlib import Path
 
+import codec_leaf
+import key_leaf
 import contract_leaf
+import generate
 import model
 import wire as W
 
@@ -107,6 +110,10 @@ def edit(data: bytes, fields, a: int, b: int, repl: bytes) -> bytes:
     return bytes(out)
 
 
+GENERATED_MUTATION_BYTES = 4096
+GENERATED_MAX_BYTES = 60000
+
+
 class Corpus:
     def __init__(self, evidence: Path, rust: Path):
         self.sc, self.c, self.instr, self.roots = model.build(evidence, rust)
@@ -115,6 +122,7 @@ class Corpus:
         self.fields = split_payload(template)
         self.items = []  # (payload bytes, record)
         self.seen = {}
+        self.gen = generate.Generator(self.c.table, self.instr)
 
     def add(self, fields, **record):
         self.items.append((payload(fields), record))
@@ -154,6 +162,7 @@ class Corpus:
         ok, visits, fields = self.walk(root, body)
         if not ok:
             return
+        self.gen.harvest(body, visits)
         self.header_mutations(emit, raw_frame, hash16, body, align)
         self.pair_mutations(emit, wire_id, raw_frame)
         emit("trailing-byte", body + b"\x00")
@@ -277,6 +286,17 @@ class Corpus:
         elif kind == W.CHECKED and node[2] == "entrypoint_type":
             for label, a, b, repl in contract_leaf.entrypoint_mutations(start, end):
                 put(label, a, b, repl)
+        elif kind == W.CHECKED and node[2] == "trigger_action":
+            for label, a, b, repl in codec_leaf.action_mutations(body, start, end):
+                put(label, a, b, repl)
+        elif kind == W.CHECKED and node[2] in ("multisig_policy", "multisig_member") or (
+            kind == W.CHECKED and node[2].startswith("sccp_bytes")
+        ):
+            for label, a, b, repl in key_leaf.validated_mutations(node[2], start, end):
+                put(label, a, b, repl)
+        elif kind == W.TAIL and node[2] == "proof_attachment":
+            for label, a, b, repl in codec_leaf.proof_mutations(body, start, end):
+                put(label, a, b, repl)
 
     def order_mutations(self, put, body, start, end, node, count):
         entries, at = [], start + 8
@@ -390,6 +410,23 @@ class Corpus:
             self.depth = depth
             self.node_mutations(emit, executable, fields, ty, start, end, index)
 
+    def generated_cases(self):
+        """Schema-built values for every instruction and reachable enum variant."""
+        entries = {e["wire_id"].encode(): e for e in self.sc.instructions}
+        for wid, body, label in self.gen.cases():
+            root, hash16, align, _tolerant = self.instr[wid]
+            raw = frame(hash16, body, align)
+            if len(body) > GENERATED_MAX_BYTES:
+                # Beyond the differential checker's 64 KiB record buffer.
+                continue
+            if len(body) > GENERATED_MUTATION_BYTES:
+                # Large values (wide fixed arrays) are decided as built, unmutated.
+                pairs = [pair(wid, raw)]
+                self.add(self.with_executable(instructions(pairs)), wire=wid.decode(),
+                         case=f"generated {label}", mutation="seed")
+                continue
+            self.seed(entries[wid], raw, f"generated {label}")
+
     def write(self, candidates: Path, index: Path):
         with candidates.open("wb") as out, index.open("w") as idx:
             for data, record in self.items:
@@ -408,6 +445,7 @@ def main():
     for entry in c.sc.instructions:
         for case, raw in enumerate(fixtures.get(entry["frame"], [])):
             c.seed(entry, raw, case)
+    c.generated_cases()
     c.write(Path(sys.argv[3]), Path(sys.argv[4]))
     print(f"{len(c.items)} candidates")
 

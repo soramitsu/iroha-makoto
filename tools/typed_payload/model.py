@@ -8,6 +8,8 @@ import json
 import sys
 from pathlib import Path
 
+import codec_leaf
+import key_leaf
 import contract_leaf
 import json_leaf
 import schema as S
@@ -32,6 +34,21 @@ def overrides(type_id, name, shape, c):
         return (W.REJECT, type_id)
     if type_id in CHECKED:
         return (W.CHECKED, c.plain(type_id), CHECKED[type_id])
+    if type_id in NEWTYPE:
+        # A derived tuple newtype whose schema copies its field's schema.
+        return (W.RECORD, [c.node(NEWTYPE[type_id])])
+    if type_id == "ProofAttachment":
+        # proof.rs: three required fields, then an optional tail without trailing Nones.
+        return (W.TAIL, c.plain(type_id), "proof_attachment", 3)
+    if type_id == "ValidationFail":
+        # executor.rs InternalError(#[codec(skip)] String): the schema drops the field, but
+        # the Norito derive ignores `codec(skip)` and reads the String (as ivm_c10.rs notes).
+        kind, variants = c.structural(type_id, name, shape)
+        return (kind, [(d, c.node("String"), False) if (d, p) == (9, None) else (d, p, i) for d, p, i in variants])
+    if type_id.startswith("Box<"):
+        # norito core.rs DecodeFromSlice for Box<T>: the owned payload frame holds
+        # decode_field_canonical::<T>, one more field frame around T.
+        return (W.RECORD, [c.node(type_id[len("Box<") : -1])])
     if type_id == "ContractArgumentRecord":
         # Hand-written DecodeFromSlice: [u64 n][n raw bytes] with n <= 1 MiB.
         return (W.BOUNDED_BYTES, 1 << 20)
@@ -43,7 +60,9 @@ def overrides(type_id, name, shape, c):
     if type_id in ("String", "ConstString"):
         return (W.STRING,)
     if shape.kind == "bitmap":
-        return (W.RAW, W.INT_WIDTH[shape.args[0]], 0)
+        # iroha_data_model_derive event_set: `struct Set(u32 or u64)` with the derived
+        # codec, so the integer sits in its own field frame; every bit pattern decodes.
+        return (W.RECORD, [c.node(shape.args[0])])
     if type_id in LEAVES:
         return (W.LEAF, LEAVES[type_id])
     if type_id.startswith("HashOf<"):
@@ -78,26 +97,66 @@ LEAVES = {
     "AssetDefinitionId": "asset_definition_id",
     "ContractAddress": "contract_address",
     "ContractAlias": "contract_alias",
+    "KaigiAuthorizationScalarV1": "kaigi_scalar",
+    "GoldilocksDigest384V1": "goldilocks48",
+    "BfvGoldilocksDigest384V1": "goldilocks48",
+    "PrivacyZkAceIdentityCommitmentV1": "goldilocks48",
+    "PrivacyZkAceReplayNullifierV1": "goldilocks48",
+    "PrivacyProofWireMagicV1": "proof_magic",
+    "PrivacyExact12CatalogCommitmentV1": "exact12_commitment",
+    "ManifestRootCid": "manifest_root_cid",
+    "ChainId": "chain_id",
+    # define_hash32_newtype (governance/types.rs) encodes these as HashWire32.
+    "ContractCodeHash": "hash_wire32",
+    "ContractAbiHash": "hash_wire32",
+    "AgendaItemId": "hash_wire32",
+    "DraftId": "hash_wire32",
+    "ProposalContentId": "hash_wire32",
+    "GovernanceAttemptId": "hash_wire32",
+    "BodyInstanceId": "hash_wire32",
+    "BodyElectionAttemptId": "hash_wire32",
+    "AssignmentId": "hash_wire32",
+    "SortitionRequestId": "hash_wire32",
+    "BallotAttemptId": "hash_wire32",
+    "BeaconSessionId": "hash_wire32",
+    "BeaconPulseId": "hash_wire32",
+    "TleSessionId": "hash_wire32",
+    "TleKeySessionId": "hash_wire32",
+    "GovernanceCertificateId": "hash_wire32",
 }
+NEWTYPE = {"AxtAssetIncarnationV1": "Hash"}
+
+
 # Types whose derived structure is decoded first and then checked semantically.
-CHECKED = {"EntrypointValueTypeV1": "entrypoint_type"}
+CHECKED = {
+    "EntrypointValueTypeV1": "entrypoint_type",
+    "Action": "trigger_action",
+    "ActionC10V1": "trigger_action",
+    # #[norito(validate = ...)] rules applied after the derived decode.
+    "MultisigPolicy": "multisig_policy",
+    "MultisigMember": "multisig_member",
+    "SccpForgedMintPayloadV1": "sccp_bytes_4k",
+    "SccpLcAdvanceBytesV1": "sccp_bytes_1m",
+    "SccpLcEvidenceBytesV1": "sccp_bytes_1m",
+    "SccpSourceProofBytesV1": "sccp_bytes_8m",
+}
 # The table's LEAF and CHECKED operands (payload_leaf::check). Never renumber.
 LEAF_IDS = {
     "asset_definition_id": 0, "domain_id": 1, "hash": 2, "json": 3, "name": 4, "numeric": 5,
     "numeric_spec": 6, "public_key": 7, "quantity": 8, "signature": 9, "xor_quantity": 10,
     "contract_address": 11, "entrypoint_type": 12, "contract_alias": 13,
+    "kaigi_scalar": 14, "goldilocks48": 15, "proof_magic": 16, "exact12_commitment": 17,
+    "manifest_root_cid": 18, "chain_id": 19, "trigger_action": 20, "proof_attachment": 21,
+    "hash_wire32": 22, "multisig_policy": 23, "multisig_member": 24, "sccp_bytes_4k": 25,
+    "sccp_bytes_1m": 26, "sccp_bytes_8m": 27,
 }
 
 # Hand-written decoders with semantic rules this release does not port, and the two
 # instructions whose transaction-level binding requires signed attachments. A value
 # that contains one is refused: Makoto never admits what Rust refuses.
 REJECT = {
-    "Action", "ActionC10V1", "ActionIntentV1", "BfvGoldilocksDigest384V1", "GoldilocksDigest384V1",
-    "KaigiAuthorizationScalarV1", "ManifestRootCid", "PrivacyExact12CatalogCommitmentV1",
-    "PrivacyProofWireMagicV1", "ProofAttachment",
-    "SettleAtomic", "SignedAttachmentOccurrenceV1", "SignedAttachmentsV1", "TopologyActionV1",
-    "Trigger", "ChainId", "RepoInstructionBox",
-    "BootstrapPrivacyPgcAccountsV1", "SubmitPrivacyZkX509CertificateV1", "Vec<Array<u8, 32>>",
+    "ActionIntentV1", "SettleAtomic", "SignedAttachmentOccurrenceV1", "SignedAttachmentsV1",
+    "BootstrapPrivacyPgcAccountsV1", "SubmitPrivacyZkX509CertificateV1",
 }
 
 
@@ -164,14 +223,13 @@ def leaf_public_key(v, data, start, end, depth):
     key = framed_bytes(data, start, end)
     if not key:
         return False
-    # Ed25519 (the Makoto leaf also requires a canonical prime-order point) and
-    # BLS-normal G1 keys. Other algorithms Rust accepts (secp256k1, BLS-small,
-    # ML-DSA, ...) are refused.
+    # Ed25519 (the Makoto leaf also requires a canonical prime-order point),
+    # BLS-normal G1 keys, and key_leaf for every other algorithm.
     if key[0] == 0:
         return len(key) == 33
     if key[0] == 2:
         return contract_leaf.bls_g1_key(key[1:])
-    return False
+    return key_leaf.valid(key[0], key[1:])
 
 
 def leaf_contract_address(v, data, start, end, depth):
@@ -284,12 +342,13 @@ def leaves():
         "contract_address": leaf_contract_address,
         "entrypoint_type": leaf_entrypoint_type,
         "contract_alias": leaf_contract_alias,
+        **codec_leaf.LEAVES,
     }
 
 
 def leaf_mutations(name, body, start, end):
     """Type-specific edits of one leaf value: (label, start, end, replacement)."""
-    out = []
+    out = codec_leaf.mutations(name, body, start, end)
     if name == "name":
         s = W.field(body, start, end)
         if s and s[1] > s[0]:
@@ -350,6 +409,7 @@ def leaf_mutations(name, body, start, end):
             out.append(("key-short", start, end, W_u64(r[0] - 1) + body[r[1] : end - 2]))
         if r and r[0] == 49 and body[r[1] + 1] == 2:
             out.extend(contract_leaf.public_key_mutations(start, end))
+        out.extend(key_leaf.mutations(start, end))
     elif name == "contract_address":
         out.extend(contract_leaf.address_mutations(start, end))
     elif name == "contract_alias":
@@ -440,6 +500,7 @@ def load_fixtures(rust: Path):
 
 
 def build(evidence: Path, rust: Path):
+    key_leaf.configure(rust)
     sc = S.load(evidence)
     literal = frozenset((evidence / "byte_fields.txt").read_text().split())
     c = W.Compiler(sc, overrides, literal)

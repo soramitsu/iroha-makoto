@@ -1,6 +1,5 @@
 use payload::Span;
 use baseline_host::State;
-use baseline_image::Segment;
 
 /// Retained record kind five is keyed by the physical StatePath World digest.
 /// Only a complete, authenticated typed record is retained for the next call.
@@ -8,7 +7,8 @@ use baseline_image::Segment;
 pub struct Journal {
     pub gas: u64,
     pub fault: transfer_input::CallFault,
-    budget: u64,
+    max_items: u64,
+    max_bytes: u64,
     active: bool,
     path: [u8; 16387],
     length: usize,
@@ -22,19 +22,13 @@ pub struct Journal {
 }
 pub fn empty() -> Journal;
 
-/// Read the authenticated smart_contract output limits before running a writer.
-/// A single physical slot consumes one retained item. Replacing the value or
-/// staging its deletion resizes that item. The key includes the 68-byte scope.
-pub fn configure(journal: &mut Journal, parameters: &[u8], used: usize) -> bool;
+/// Read both governed smart-contract output limits from the parent parameters.
+pub fn configure(journal: &mut Journal, parameters: &[u8], used: usize) -> bool
+    ensures !result || (journal.max_items > 0 && journal.max_bytes > 0);
 
-/// The ordinary Worker retains a 64-byte entry header, physical path and
-/// unframed KRV1 payload. A deletion retains the key and header with no value.
-/// Check the peak, including a provisional SET followed by DEL or rollback.
-pub fn fits(logical: usize, payload: usize, bytes: u64) -> bool
-    ensures result
-        == (logical as int <= 16316
-            && payload as int <= 1024
-            && logical as int + 132 + payload as int <= bytes as int);
+/// Install those limits before executing the entry. The host meters each
+/// retained output at its producing instruction and rolls back on a trap.
+pub fn install_limits(journal: &Journal, host: &mut State);
 
 /// Select the one authenticated embedded scalar tag. A different tag cannot
 /// share its nominal schema, even when both payloads are pointer-shaped.
@@ -60,18 +54,8 @@ pub fn locate(
     logical: Span,
 ) -> Option<[u8; 32]>;
 
-/// Bind one authenticated opening. Reads always use the exact predecessor.
-/// A writable image outside the proven single-slot budget defers locally.
-pub fn bind(
-    journal: &mut Journal,
-    prior: [u8; 32],
-    image: &[u8],
-    used: usize,
-    segment: Segment,
-    writable: bool,
-    tag: u8,
-    logical: Span,
-) -> bool;
+/// Bind the authenticated predecessor value at the selected physical key.
+pub fn bind(journal: &mut Journal, prior: [u8; 32]);
 
 /// Store one canonical KRV1 payload as the exact World Vec<u8> original.
 /// Its eight-byte little-endian length is independent of the Compact path length.

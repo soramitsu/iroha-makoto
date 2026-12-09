@@ -107,7 +107,13 @@ rejects this history. A separate test swaps two intact signed transactions
 and repairs the checksum to isolate the ordered entrypoint root check.
 Other signing algorithms and multisig bundles stop the scan.
 
-Complete typed validation, block signature and committee verification, execution results,
+Every transaction payload of the block is then typed-decoded as admission decodes
+it (`block_wire::finish_typed`, the generated TransactionPayload table): a value the
+pinned Rust decoder refuses stops the scan with status 6. The frame payload is held
+in a 16 MiB buffer, the bound of the peer's proposal buffer; a larger block stops the
+scan with status 9.
+
+Block signature and committee verification, execution results,
 DA commitment and pin-intent trees, signed availability, execution, durable
 recovery and peer transport remain open. A party
 able to rewrite the store can construct a self-consistent history. Keep this

@@ -145,10 +145,24 @@ World and requires every scoped value in its bank. Records fit a 1024-byte
 payload. The worker defers unsupported declarations, map writes, overlarge
 books and calls outside the admitted instruction and workspace bounds.
 
-A writable entry must fit the authenticated smart-contract output ceiling.
-The worker reserves one physical key and its entry overhead, plus the fixed
-Bool or Unit size or the full record workspace for variable-size SET. A
-smaller ceiling defers execution locally. Generate the stock write, clear and
+Writable entries install the item and byte ceilings from the authenticated
+parent parameters. Each syscall reserves the retained effect before staging
+its mutation. A byte-limit violation produces a paid fault and rolls back the
+invocation. Pass `--output-limits DIRECTORY` to compare the certified
+226-, 227- and 228-byte cases. The current single-slot profile can retain
+one item. The stock two-slot item-limit fixtures require multi-slot admission
+and publication.
+
+The peer publishes cycle exhaustion, ABORT, invalid and missing Unit results,
+scalar arithmetic traps and the certified staged numeric faults. A baseline
+guest cannot produce AbiTypeNotAllowed because all production pointer types
+are allowed in its profile. Invalid Unit results trap at the return opcode
+inside the VM. The post-run ReturnValidation path requires a broader return
+schema or host effects outside this profile. Unclassified VM stops still
+defer. Argument-bearing entries, non-Unit returns, several invocations per
+block, records above 1024 bytes and map mutations also defer.
+
+Generate the stock write, clear and
 reserved fixtures under one directory with the corresponding
 `--contract-state-write`, `--contract-state-clear` and
 `--contract-state-reserved` example options. Pass
