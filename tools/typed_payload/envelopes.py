@@ -2,6 +2,8 @@
 
 python3 envelopes.py payloads <candidates.bin> <out>       mode 0: bare payloads
 python3 envelopes.py signed <verdicts.bin> <network> <out>  mode 1: Rust-signed envelopes
+python3 envelopes.py block <verdicts.bin> <network> <out>   mode 2: the same, checked as
+                                                            a one-transaction block sequence
 """
 
 import struct
@@ -17,7 +19,7 @@ def main():
     data = Path(sys.argv[2]).read_bytes()
     network = Path(sys.argv[3]).read_bytes()
     assert len(network) == 32
-    out = bytearray(b"\x01" + network)
+    out = bytearray((b"\x02" if mode == "block" else b"\x01") + network)
     at = 0
     while at < len(data):
         (n,) = struct.unpack_from("<I", data, at + 1)

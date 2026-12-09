@@ -14,13 +14,14 @@ from schema import Schema, Shape
 
 # Wire node kinds. The numbering is the Makoto table encoding.
 RAW, NONZERO, BOOL, CHAR, STRING, BYTES, RECORD, ENUM, OPTION, RESULT = range(1, 11)
-VEC, ARRAY, MAP, SET, LEAF, UNIT, BOX, REJECT, BOUNDED_BYTES, ALIAS, ENTRIES = range(11, 22)
+VEC, ARRAY, MAP, SET, LEAF, UNIT, BOX, REJECT, BOUNDED_BYTES, ALIAS, ENTRIES, CHECKED = range(11, 23)
 
 KIND_NAMES = {
     RAW: "raw", NONZERO: "nonzero", BOOL: "bool", CHAR: "char", STRING: "string",
     BYTES: "bytes", RECORD: "record", ENUM: "enum", OPTION: "option", RESULT: "result",
     VEC: "vec", ARRAY: "array", MAP: "map", SET: "set", LEAF: "leaf", UNIT: "unit",
     BOX: "box", REJECT: "reject", BOUNDED_BYTES: "bounded_bytes", ALIAS: "alias", ENTRIES: "entries",
+    CHECKED: "checked",
 }
 
 INT_WIDTH = {
@@ -162,6 +163,16 @@ class Compiler:
     def alias(self, type_id: str):
         """Reuse the node of `type_id` for a transparent wrapper."""
         return ("ALIAS", self.node(type_id))
+
+    def plain(self, type_id: str) -> int:
+        """The structural node of `type_id`, ignoring its override."""
+        key = ("plain", type_id)
+        if key not in self.table.ids:
+            index = self.table.reserve(f"{type_id} (structure)")
+            self.table.ids[key] = index
+            name, shape = self.schema.types[type_id]
+            self.table.nodes[index] = self.structural(type_id, name, shape)
+        return self.table.ids[key]
 
     def build(self, type_id: str):
         entry = self.schema.types.get(type_id)
@@ -367,6 +378,9 @@ class Validator:
             return at == end
         if k == ALIAS:
             return self._value(node[1], data, start, end, depth)
+        if k == CHECKED:
+            # Structure first, then the semantic rule of the Rust decoder.
+            return self._value(node[1], data, start, end, depth) and self.leaves[node[2]](self, data, start, end, depth)
         if k == LEAF:
             return self.leaves[node[1]](self, data, start, end, depth)
         if k == BOX:
@@ -381,7 +395,7 @@ class Validator:
         for _ in range(MAX_DEPTH):
             node = self.t.nodes[ty]
             k = node[0]
-            if k == ALIAS:
+            if k in (ALIAS, CHECKED):
                 ty = node[1]
                 continue
             if k in (RECORD, STRING, BOX, RESULT):

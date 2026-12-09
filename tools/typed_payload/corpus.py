@@ -13,6 +13,7 @@ import struct
 import sys
 from pathlib import Path
 
+import contract_leaf
 import model
 import wire as W
 
@@ -273,6 +274,9 @@ class Corpus:
         elif kind == W.LEAF:
             for label, a, b, repl in model.leaf_mutations(node[1], body, start, end):
                 put(label, a, b, repl)
+        elif kind == W.CHECKED and node[2] == "entrypoint_type":
+            for label, a, b, repl in contract_leaf.entrypoint_mutations(start, end):
+                put(label, a, b, repl)
 
     def order_mutations(self, put, body, start, end, node, count):
         entries, at = [], start + 8
@@ -355,6 +359,37 @@ class Corpus:
                 self.depth = depth
                 self.node_mutations(emit, body, fields, ty, start, end, index)
 
+    def fixture_cases(self, evidence: Path):
+        """Seeds from transactions the node already executes (fixtures.py seeds):
+        instruction frames are seeded like the Rust fixture frames; the contract
+        call executable is mutated element by element inside the template payload."""
+        data = (evidence / "fixture_frames.bin").read_bytes()
+        at, frames = 0, []
+        while at < len(data):
+            (n,) = struct.unpack_from("<I", data, at)
+            wire_id = data[at + 4 : at + 4 + n]
+            at += 4 + n
+            (m,) = struct.unpack_from("<I", data, at)
+            frames.append((wire_id, data[at + 4 : at + 4 + m]))
+            at += 4 + m
+        by_wire = {e["wire_id"].encode(): e for e in self.sc.instructions}
+        for case, (wire_id, raw) in enumerate(frames):
+            self.seed(by_wire[wire_id], raw, f"fixture-{case}")
+        data = (evidence / "fixture_executables.bin").read_bytes()
+        (n,) = struct.unpack_from("<I", data, 0)
+        executable = data[4 : 4 + n]
+        self.add(self.with_executable(executable), wire="-", case="fixture-call", mutation="seed")
+        ok, visits, fields = self.walk(self.roots["executable"], executable)
+        if not ok:
+            return
+
+        def emit(kind, new_body=None, **extra):
+            self.add(self.with_executable(new_body), **dict(extra, wire="-", case="fixture-call", mutation=kind))
+
+        for index, (ty, start, end, depth) in enumerate(visits):
+            self.depth = depth
+            self.node_mutations(emit, executable, fields, ty, start, end, index)
+
     def write(self, candidates: Path, index: Path):
         with candidates.open("wb") as out, index.open("w") as idx:
             for data, record in self.items:
@@ -369,6 +404,7 @@ def main():
     fixtures = model.load_fixtures(rust)
     c.executable_cases()
     c.transaction_cases()
+    c.fixture_cases(evidence)
     for entry in c.sc.instructions:
         for case, raw in enumerate(fixtures.get(entry["frame"], [])):
             c.seed(entry, raw, case)

@@ -8,6 +8,7 @@ import json
 import sys
 from pathlib import Path
 
+import contract_leaf
 import json_leaf
 import schema as S
 import unicodedata
@@ -29,6 +30,11 @@ def overrides(type_id, name, shape, c):
     """Wire forms that differ from the derived structural form."""
     if type_id in REJECT:
         return (W.REJECT, type_id)
+    if type_id in CHECKED:
+        return (W.CHECKED, c.plain(type_id), CHECKED[type_id])
+    if type_id == "ContractArgumentRecord":
+        # Hand-written DecodeFromSlice: [u64 n][n raw bytes] with n <= 1 MiB.
+        return (W.BOUNDED_BYTES, 1 << 20)
     if type_id.startswith("NonZero<"):
         width = W.INT_WIDTH[type_id[len("NonZero<") : -1]]
         return (W.NONZERO, width)
@@ -70,8 +76,17 @@ LEAVES = {
     "Signature": "signature",
     "DomainId": "domain_id",
     "AssetDefinitionId": "asset_definition_id",
+    "ContractAddress": "contract_address",
+    "ContractAlias": "contract_alias",
 }
-LEAF_IDS = {name: i for i, name in enumerate(sorted(set(LEAVES.values()) | {"hash", "signature"}))}
+# Types whose derived structure is decoded first and then checked semantically.
+CHECKED = {"EntrypointValueTypeV1": "entrypoint_type"}
+# The table's LEAF and CHECKED operands (payload_leaf::check). Never renumber.
+LEAF_IDS = {
+    "asset_definition_id": 0, "domain_id": 1, "hash": 2, "json": 3, "name": 4, "numeric": 5,
+    "numeric_spec": 6, "public_key": 7, "quantity": 8, "signature": 9, "xor_quantity": 10,
+    "contract_address": 11, "entrypoint_type": 12, "contract_alias": 13,
+}
 
 # Hand-written decoders with semantic rules this release does not port, and the two
 # instructions whose transaction-level binding requires signed attachments. A value
@@ -79,9 +94,9 @@ LEAF_IDS = {name: i for i, name in enumerate(sorted(set(LEAVES.values()) | {"has
 REJECT = {
     "Action", "ActionC10V1", "ActionIntentV1", "BfvGoldilocksDigest384V1", "GoldilocksDigest384V1",
     "KaigiAuthorizationScalarV1", "ManifestRootCid", "PrivacyExact12CatalogCommitmentV1",
-    "PrivacyProofWireMagicV1", "ProofAttachment", "ContractArgumentRecord", "EntrypointValueTypeV1",
+    "PrivacyProofWireMagicV1", "ProofAttachment",
     "SettleAtomic", "SignedAttachmentOccurrenceV1", "SignedAttachmentsV1", "TopologyActionV1",
-    "Trigger", "ChainId", "ContractAddress", "ContractAlias", "RepoInstructionBox",
+    "Trigger", "ChainId", "RepoInstructionBox",
     "BootstrapPrivacyPgcAccountsV1", "SubmitPrivacyZkX509CertificateV1", "Vec<Array<u8, 32>>",
 }
 
@@ -149,9 +164,40 @@ def leaf_public_key(v, data, start, end, depth):
     key = framed_bytes(data, start, end)
     if not key:
         return False
-    # Ed25519 only; the Makoto leaf also requires a canonical prime-order point.
-    # Other algorithms Rust accepts (secp256k1, BLS, ML-DSA, ...) are refused.
-    return key[0] == 0 and len(key) == 33
+    # Ed25519 (the Makoto leaf also requires a canonical prime-order point) and
+    # BLS-normal G1 keys. Other algorithms Rust accepts (secp256k1, BLS-small,
+    # ML-DSA, ...) are refused.
+    if key[0] == 0:
+        return len(key) == 33
+    if key[0] == 2:
+        return contract_leaf.bls_g1_key(key[1:])
+    return False
+
+
+def leaf_contract_address(v, data, start, end, depth):
+    raw = text(data, start, end)
+    return raw is not None and contract_leaf.contract_address(raw)
+
+
+def contract_alias(raw):
+    """Rust `ContractAlias::from_str` acceptance (smart_contract.rs): `name::dataspace` or
+    `name::domain.dataspace`, each segment a canonical Name without `:`. The trim and
+    control-character checks are implied by the Name rule on every segment."""
+    if raw is None or b"::" not in raw:
+        return False
+    name, right = raw.split(b"::", 1)
+    if b"::" in right or b"@" in right or right.count(b".") > 1:
+        return False
+    segments = [name] + right.split(b".")
+    return all(seg and b":" not in seg and valid_name(seg) for seg in segments)
+
+
+def leaf_contract_alias(v, data, start, end, depth):
+    return contract_alias(text(data, start, end))
+
+
+def leaf_entrypoint_type(v, data, start, end, depth):
+    return contract_leaf.entrypoint_type(data, start, end)
 
 
 def leaf_hash(v, data, start, end, depth):
@@ -235,6 +281,9 @@ def leaves():
         "signature": leaf_signature,
         "domain_id": leaf_domain_id,
         "asset_definition_id": leaf_asset_definition_id,
+        "contract_address": leaf_contract_address,
+        "entrypoint_type": leaf_entrypoint_type,
+        "contract_alias": leaf_contract_alias,
     }
 
 
@@ -299,6 +348,12 @@ def leaf_mutations(name, body, start, end):
             out.append(("key-algorithm-unknown", r[1] + 1, r[1] + 2, b"\x63"))
             out.append(("key-flip-last", end - 1, end, bytes([body[end - 1] ^ 0xFF])))
             out.append(("key-short", start, end, W_u64(r[0] - 1) + body[r[1] : end - 2]))
+        if r and r[0] == 49 and body[r[1] + 1] == 2:
+            out.extend(contract_leaf.public_key_mutations(start, end))
+    elif name == "contract_address":
+        out.extend(contract_leaf.address_mutations(start, end))
+    elif name == "contract_alias":
+        out.extend(contract_leaf.alias_mutations(start, end))
     elif name in ("numeric", "quantity", "xor_quantity"):
         out.extend(numeric_mutations(body, start, end))
     elif name == "hash":
