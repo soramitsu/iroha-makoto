@@ -6,7 +6,7 @@ use next_round::PulseSource;
 use beacon_partial::Statement;
 
 // Initial installation is exactly 00 || owner. Later records contain
-// stage, owner, LE height, message hash, random salt, frame and SHA256.
+// stage, owner, LE height, statement hash, random salt, frame and SHA256.
 // The fixed frame is zero in a reservation, canonical Compact in a release.
 fn transfer(data: &[u8], start: usize, out: &mut [u8], at: usize, n: usize) -> bool {
     if start > data.len() || at > out.len() {
@@ -26,7 +26,7 @@ fn transfer(data: &[u8], start: usize, out: &mut [u8], at: usize, n: usize) -> b
 }
 
 fn owner(local: &Local, source: &PulseSource, key: &[u8; 48], seat: &Statement) -> [u8; 32] {
-    let domain = b"iroha.makoto.global-share.owner.v1\0";
+    let domain = b"iroha.makoto.global-share.owner.v2\0";
     let index = [seat.index];
     let mut h = sha2::new();
     sha2::update(&mut h, &domain);
@@ -57,9 +57,7 @@ fn install(path: &RecordPath, bytes: &mut [u8; 509]) -> bool
     installed
 }
 
-// A reservation is never advanced. Only the same exact pulse can finish it.
-// A completed older pulse may advance past an authenticated preceding cursor.
-// Releasing an already completed current pulse also rechecks both equations.
+// A complete current cut can be released with the private files offline.
 fn inspect(
     source: &PulseSource,
     seat: &Statement,
@@ -93,22 +91,17 @@ fn inspect(
             return None;
         }
     };
-    if prior == 0 || prior > source.context.height {
+    let height = source.context.height;
+    if prior == 0 || !beacon_partial::permits(prior, message, height, sha2::digest(&seat.bytes)) {
         return None;
     }
-    if prior < source.context.height {
-        if bytes[0] != 2 || prior > source.previous {
-            return None;
-        }
+    if bytes[0] == 1 && out != [0u8; 372] {
+        return None;
+    }
+    if prior < height {
         return Some(0u8);
     }
-    if message != seat.message {
-        return None;
-    }
     if bytes[0] == 1 {
-        if out != [0u8; 372] {
-            return None;
-        }
         return Some(1u8);
     }
     if beacon_partial::verifies_for(&source.reducer, seat.index, &out, 372) {
@@ -116,27 +109,6 @@ fn inspect(
     } else {
         None
     }
-}
-
-fn reserve(path: &RecordPath, bytes: &mut [u8; 509], height: u64, message: [u8; 32]) -> bool
-    uses io
-{
-    let mut salt = [0u8; 32];
-    let sampled = os_random(&mut salt, 32);
-    if sampled != 0 {
-        return false;
-    }
-    bytes[0] = 1;
-    let h = payload::write_word(&mut bytes, 33, 8, height);
-    let a = transfer(&message, 0, &mut bytes, 41, 32);
-    let b = transfer(&salt, 0, &mut bytes, 73, 32);
-    let empty = [0u8; 372];
-    let c = transfer(&empty, 0, &mut bytes, 105, 372);
-    if h != Some(41usize) || !a || !b || !c {
-        return false;
-    }
-    let ready = install(&path, &mut bytes);
-    ready
 }
 
 fn prove(
@@ -150,70 +122,44 @@ fn prove(
 ) -> bool
     uses io
 {
+    let mut salt = [0u8; 32];
     if fresh {
-        if !bls_private::matches(&secret, &seat.h, &seat.v, &seat.h0, &seat.h1, &seat.key) {
+        let sampled = os_random(&mut salt, 32);
+        if sampled != 0 {
             return false;
         }
-        let durable = reserve(&path, &mut bytes, source.context.height, seat.message);
+    } else {
+        let got = transfer(&bytes, 73, &mut salt, 0, 32);
+        if !got {
+            return false;
+        }
+    }
+    let mut public = [0u8; 288];
+    let signed = bls_private::sign(&secret, &seat.bytes, &salt, &mut public);
+    if !signed {
+        return false;
+    }
+    let encoded = beacon_partial::encode_share(&source.reducer, seat.index, &public, &mut out);
+    if encoded != Some(372usize) {
+        return false;
+    }
+    if fresh {
+        // Verify before installation. A crash after reservation recovers exactly
+        // the same public proof from the bound statement and durable salt.
+        bytes[0] = 1;
+        let h = payload::write_word(&mut bytes, 33, 8, source.context.height);
+        let statement = sha2::digest(&seat.bytes);
+        let empty = [0u8; 372];
+        let wrote_digest = transfer(&statement, 0, &mut bytes, 41, 32);
+        let wrote_salt = transfer(&salt, 0, &mut bytes, 73, 32);
+        let cleared = transfer(&empty, 0, &mut bytes, 105, 372);
+        if h != Some(41usize) || !wrote_digest || !wrote_salt || !cleared {
+            return false;
+        }
+        let durable = install(&path, &mut bytes);
         if !durable {
             return false;
         }
-    }
-    let mut opening = [0u8; 144];
-    let valid = bls_private::opening(
-        &secret,
-        &seat.h,
-        &seat.v,
-        &seat.h0,
-        &seat.h1,
-        &seat.key,
-        &mut opening,
-    );
-    if !valid {
-        return false;
-    }
-    // This checksum binds the verified store, transcript, seat and complete
-    // message as well as the durable random salt. No secret nonce is journaled.
-    let context = checksum(&bytes);
-    let mut masks = [0u8; 144];
-    let prepared = bls_private::commitments(
-        &secret,
-        &context,
-        &seat.h,
-        &seat.v,
-        &seat.h0,
-        &seat.h1,
-        &mut masks,
-    );
-    if !prepared {
-        return false;
-    }
-    let challenge = match beacon_partial::signing_challenge(
-        &source.reducer,
-        seat.index,
-        &opening,
-        &masks,
-    ) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let mut responses = [0u8; 96];
-    let answered = bls_private::responses(&secret, &context, &challenge, &mut responses);
-    if !answered {
-        return false;
-    }
-    let encoded = beacon_partial::encode_share(
-        &source.reducer,
-        seat.index,
-        &opening,
-        &masks,
-        &responses,
-        &mut out,
-    );
-    if encoded != Some(372usize) {
-        return false;
     }
     bytes[0] = 2;
     let saved = transfer(&out, 0, &mut bytes, 105, 372);
@@ -247,7 +193,7 @@ fn locked(source: &PulseSource, local: &Local, handle: i64, out: &mut [u8; 372])
             return false;
         }
     };
-    let seat = match beacon_partial::statement(&source.reducer, (local.seat + 1) as u8) {
+    let seat = match beacon_partial::statement(&source.reducer, &key) {
         Some(v) => v,
         None => {
             return false;

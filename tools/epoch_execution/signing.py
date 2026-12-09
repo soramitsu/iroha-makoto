@@ -24,7 +24,7 @@ def provision(capture, owners):
         base = owners / str(seat)
         records = base / "records"
         records.chmod(0o700)
-        owner = sha256(b"iroha.makoto.global-share.owner.v1\0" + (base / "id").read_bytes()
+        owner = sha256(b"iroha.makoto.global-share.owner.v2\0" + (base / "id").read_bytes()
                        + instance + (base / "validator.pub").read_bytes()
                        + parts[2] + parts[10] + bytes([seat + 1])).digest()
         with os.fdopen(os.open(records / "beacon.record", os.O_WRONLY | os.O_CREAT | os.O_EXCL,
@@ -38,6 +38,8 @@ def provision(capture, owners):
 def sign_round(args, work, owners, anchor, archive, height, source):
     destination = work / f"signed/height-{height}"
     destination.mkdir(parents=True)
+    alternate = work / f"alternate/height-{height}"
+    alternate.mkdir(parents=True)
     prefix = [*anchor, archive, str(height)]
 
     def invoke(command, argv, status=0):
@@ -62,6 +64,9 @@ def sign_round(args, work, owners, anchor, archive, height, source):
                 return None
             return (out / "partial.nrt").read_bytes()
 
+        if seat == 3 and height == 19:
+            missed = journal.read_bytes()
+            assert missed[0] == 1 and int.from_bytes(missed[33:41], "little") == 9
         if seat == 0:
             with (records / "signer.lock").open("a+b") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
@@ -110,6 +115,25 @@ def sign_round(args, work, owners, anchor, archive, height, source):
             if height == 19:
                 sign("regression", 19, request=[*anchor, archive, "9"])
 
+        # Exercise a second salt on the same statement only in this disposable
+        # test journal. Rust checks the complete second corpus independently.
+        retry = bytearray(b"\x01" + saved[1:105] + bytes(372))
+        retry[73] ^= 1
+        journal.write_bytes(retry + sha256(retry).digest())
+        other = sign("alternate")
+        first_fields = fields(target.read_bytes(), 40, 372, 4)
+        other_fields = fields(other, 40, 372, 4)
+        assert first_fields[:3] == other_fields[:3]
+        first_points = fields(first_fields[3], 0, len(first_fields[3]), 5)
+        other_points = fields(other_fields[3], 0, len(other_fields[3]), 5)
+        assert all(a != b for a, b in zip(first_points[:2], other_points[:2]))
+        (alternate / target.name).write_bytes(other)
+        journal.write_bytes(saved)
+        if seat == 3 and height == 9:
+            # Leave seat 4 reserved across a real commit by a different pair.
+            retry[73] ^= 1
+            journal.write_bytes(retry + sha256(retry).digest())
+
     one = (destination / "partial-1.nrt").read_bytes()
     body = fields(one, 40, len(one), 4)
     wrong = reframe(one, compact(body[0], b"\x02\x00", *body[2:]))
@@ -123,5 +147,5 @@ def sign_round(args, work, owners, anchor, archive, height, source):
         old = work / "signed/height-9/partial-1.nrt"
         invoke("form-pulse", [*prefix, source, old, destination / "partial-3.nrt"], 19)
         assert not (source / "pulse.nrt").exists()
-    invoke("form-pulse", [*prefix, source, destination / "partial-4.nrt", destination / "partial-1.nrt"])
+    invoke("form-pulse", [*prefix, source, destination / "partial-3.nrt", destination / "partial-1.nrt"])
     print(f"H{height} recovered every local partial and formed a Makoto-only pulse.", flush=True)

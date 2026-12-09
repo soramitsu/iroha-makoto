@@ -1280,22 +1280,11 @@ fn reduce_pulse(
         ) {
             return 19;
         }
-        let previous = if cursor == 0 {
-            0u64
-        } else {
-            match compact_record::word(&cut.latest, payload::Span { start: 67, end: 75 }, 8) {
-                Some(h) => h,
-                None => {
-                    return 19;
-                }
-            }
-        };
         source = Some(PulseSource {
             reducer: reducer,
             context: step.next.context,
             roster: step.next.admitted,
             parent: step.certificate,
-            previous: previous,
         });
         return 0;
     }

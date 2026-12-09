@@ -252,7 +252,6 @@ pub struct PulseSource {
     pub context: sumeragi::Context,
     pub roster: qc_wire::AdmittedRoster,
     pub parent: qc_wire::Certificate,
-    pub previous: u64,
 }
 pub fn signing_source() -> Option<PulseSource>
     uses io;

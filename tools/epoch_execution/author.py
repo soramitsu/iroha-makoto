@@ -160,8 +160,10 @@ def main():
             builder = clock(work / "builder", args.kamotsu, args.package, args.libraries)
         produce(args, work, binary, builder)
         if args.sign_pulses:
-            subprocess.run([args.sign_pulses, args.capture.resolve(), "--check-shares", work / "signed"],
-                           check=True, timeout=300)
+            for corpus in ("signed", "alternate"):
+                print(f"Rust verifying {corpus} proofs", flush=True)
+                subprocess.run([args.sign_pulses, args.capture.resolve(), "--check-shares", work / corpus],
+                               check=True, timeout=300)
 
 
 if __name__ == "__main__":
