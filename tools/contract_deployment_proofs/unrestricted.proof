@@ -1,0 +1,11 @@
+-- @goal deployment_wire::unrestricted#s4.termination.1 sha256:0f5ac21633c65967e2352db1b3325f247f1e1f01525f17b7a31a94cb421f0902
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal deployment_wire::unrestricted#s9.overflow.1 sha256:82d141ceec097f7dda3250b7fe38ec48747fdbb3d49700d70dc1104d8dd29316
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal deployment_wire::unrestricted#s26.termination.1 sha256:39d75235218ea66fc9964b8b6d5b9c009b84a4a73d92055a5d0eee94c3c2bc07
+intros
+first | omega | (subst_vars; simp_all <;> omega)

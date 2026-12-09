@@ -1,0 +1,63 @@
+use payload::Span;
+use transfer_input::Deployment;
+
+/// A complete first Universal alias deployment. The seven account, registry and
+/// lifecycle writes remain private until instruction execution and payment succeed.
+#[derive(Copy)]
+pub struct Plan {
+    pub before: [u8; 672],
+    pub after: [u8; 672],
+    owner: [u8; 32],
+    address: [u8; 32],
+    originals: ledger_originals::Book,
+    pub measurement: transfer_input::MeasuredCall,
+}
+/// Derive the signed registration frame by omitting only the final provenance field.
+pub fn signing(data: &[u8], manifest: Span, out: &mut [u8]) -> Option<usize>;
+/// Return the single public entrypoint's name, subject to full image/signature verification by the caller.
+pub fn selector(data: &[u8], manifest: Span) -> Option<Span>;
+/// Caller authenticates the registration and manifest signature with the same owner key.
+/// Derive all event leaves and row replacements from the exact signed originals. Open a
+/// complete direct permission set, absence of protected namespace policy, empty
+/// contract tables, a plain owner and a fresh synthetic account under this World.
+/// An exact alias grant admits deployment. A signed denial requires absence of all
+/// direct alias management tokens and an empty authenticated role assignment table.
+/// The rejection charges all three instructions and discards their writes and events.
+/// Broader grants and unresolved inherited authority require a different execution path.
+pub fn stage(
+    data: &[u8],
+    item: Deployment,
+    network: [u8; 32],
+    owner: [u8; 32],
+    source: [u8; 32],
+    time: u64,
+    parameters: &[u8],
+    params: usize,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    book: &ledger_originals::Book,
+) -> Option<Plan>;
+/// Read a retained registration original. The consumer always authenticates it anew.
+pub fn original(
+    book: &ledger_originals::Book,
+    record: Span,
+    part: usize,
+    out: &mut [u8],
+) -> Option<usize>;
+pub fn field_name(before: &[u8], at: usize, names: &mut [u8]) -> bool;
+/// Bound each complete deployment to seven checked, disjoint claim slots.
+pub fn end_slot(at: usize, capacity: usize) -> Option<usize>
+    ensures match result {
+        Some(end) => end as int == at as int + 7 && end as int * 96 <= capacity as int,
+        None => at as int * 96 + 672 > capacity as int,
+    };
+
+/// Add both retained originals without disturbing any role or fee records.
+pub fn publish(
+    plan: &Plan,
+    at: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+    book: &mut ledger_originals::Book,
+) -> Option<usize>;

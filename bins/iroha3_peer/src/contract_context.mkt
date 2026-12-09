@@ -532,6 +532,7 @@ struct Scalar {
     length: usize,
 }
 fn attach_scalar(
+    book: &ledger_originals::Book,
     directory: usize,
     host: &mut baseline_host::State,
     call: Call,
@@ -549,7 +550,7 @@ fn attach_scalar(
     uses io
 {
     let subject_file = b".subject-binding.bare";
-    let got = evidence_io::read_named(directory, parent, &subject_file, &mut raw);
+    let got = registered_part(&book, call.address, 3, directory, parent, &subject_file, &mut raw);
     let n = match got {
         Some(v) => v,
         None => {
@@ -632,6 +633,7 @@ fn attach_scalar(
 }
 
 fn execute(
+    book: &ledger_originals::Book,
     directory: usize,
     report: bool,
     gas: &mut u64,
@@ -654,7 +656,7 @@ fn execute(
 {
     let mut layout = baseline_memory::windowed_layout(call.gas, 256, false);
     let heap = baseline_memory::add_window(&mut layout, 0x100000, 16);
-    let input = baseline_memory::add_window(&mut layout, 0x200000, 320);
+    let input = baseline_memory::add_window(&mut layout, 0x200000, 1024);
     if !heap || !input {
         return false;
     }
@@ -669,6 +671,7 @@ fn execute(
     let mut scalar = Scalar { present: false, length: 0 };
     if receipt == ContractReceipt::State {
         let read = attach_scalar(
+            &book,
             directory,
             &mut host,
             call,
@@ -697,7 +700,7 @@ fn execute(
         }
     }
     let mut vm = baseline_run::start_with_memory(call.gas, &layout);
-    let mut backing = [0u8; 336];
+    let mut backing = [0u8; 1040];
     let mut output = [0u8; 1];
     if receipt == ContractReceipt::Boolean {
         let mut selected = Selected { after_interface: 0, cycles: 0 };
@@ -892,6 +895,7 @@ fn execute(
 }
 
 fn registered(
+    book: &ledger_originals::Book,
     directory: usize,
     report: bool,
     gas: &mut u64,
@@ -910,7 +914,7 @@ fn registered(
 {
     let parent = height - 1;
     let artifact = b".artifact.bare";
-    let ka_input = evidence_io::read_named(directory, parent, &artifact, &mut raw);
+    let ka_input = registered_part(&book, call.address, 0, directory, parent, &artifact, &mut raw);
     let ka = match ka_input {
         Some(v) => v,
         None => {
@@ -924,7 +928,7 @@ fn registered(
         }
     };
     let code = b".code.bare";
-    let nc_input = evidence_io::read_named(directory, parent, &code, &mut raw);
+    let nc_input = registered_part(&book, call.address, 1, directory, parent, &code, &mut raw);
     let nc = match nc_input {
         Some(v) => v,
         None => {
@@ -954,7 +958,7 @@ fn registered(
         }
     };
     let manifest = b".manifest.bare";
-    let nm_input = evidence_io::read_named(directory, parent, &manifest, &mut raw);
+    let nm_input = registered_part(&book, call.address, 2, directory, parent, &manifest, &mut raw);
     let nm = match nm_input {
         Some(v) => v,
         None => {
@@ -969,7 +973,16 @@ fn registered(
     };
     let mut frame = [0u8; 65535];
     let signing = b".signing.nrt";
-    let nf_input = evidence_io::read_named(directory, parent, &signing, &mut frame);
+    let nf_input = match ledger_originals::get(&book, call.address, 4) {
+        Some(_) => {
+            let wrote = deployment_wire::signing(&raw, Span { start: 0, end: nm }, &mut frame);
+            wrote
+        }
+        None => {
+            let read = evidence_io::read_named(directory, parent, &signing, &mut frame);
+            read
+        }
+    };
     let nf = match nf_input {
         Some(v) => v,
         None => {
@@ -986,6 +999,7 @@ fn registered(
         return false;
     }
     execute(
+        &book,
         directory,
         report,
         &mut gas,
@@ -1113,7 +1127,9 @@ pub fn run(receipt: ContractReceipt, wire: &mut [u8], world: &mut [u8], scratch:
         }
     };
     let mut gas = 0u64;
+    let empty = ledger_originals::empty();
     let ok = registered(
+        &empty,
         3,
         true,
         &mut gas,
@@ -1561,6 +1577,7 @@ fn measure_with(
     let mut gas = 0u64;
     let chain = ChainLabel { bytes: [0u8; 128], used: 0 };
     let ok = registered(
+        &book,
         directory,
         false,
         &mut gas,
@@ -1603,5 +1620,179 @@ fn measure_with(
             }
         }
     }
-    Some(transfer_input::MeasuredCall { source: source, gas: gas })
+    Some(transfer_input::measured_read(source, gas))
+}
+
+fn registered_part(
+    book: &ledger_originals::Book,
+    address: [u8; 32],
+    part: usize,
+    directory: usize,
+    parent: u64,
+    name: &[u8],
+    out: &mut [u8],
+) -> Option<usize>
+    uses io
+{
+    match ledger_originals::get(&book, address, 4) {
+        Some(record) => {
+            let read = deployment_wire::original(&book, record, part, &mut out);
+            read
+        }
+        None => {
+            let read = evidence_io::read_named(directory, parent, &name, &mut out);
+            read
+        }
+    }
+}
+fn accepted_registration(data: &[u8], item: transfer_input::Deployment, owner: [u8; 32]) -> bool {
+    let mut hash = [0u8; 32];
+    let copied = wire_archive::copy_span(&data, item.hash, &mut hash);
+    if copied != Some(32) {
+        return false;
+    }
+    let bytes = match payload::read_bytes(&data, item.code.start, item.code.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if bytes.end != item.code.end {
+        return false;
+    }
+    let mut image = [0u8; 32768];
+    let mut raw = [0u8; 32768];
+    let mut frame = [0u8; 32768];
+    let mut selector = [0u8; 64];
+    let image_size = wire_archive::copy_span(&data, bytes, &mut image);
+    let manifest_size = wire_archive::copy_span(&data, item.manifest, &mut raw);
+    let signed = deployment_wire::signing(&data, item.manifest, &mut frame);
+    let name = match deployment_wire::selector(&data, item.manifest) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let length = wire_archive::copy_span(&data, name, &mut selector);
+    let ni = match image_size {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let nm = match manifest_size {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let nf = match signed {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let ns = match length {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let signer = match provenance(&raw, nm, &frame, nf) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if signer.key != owner {
+        return false;
+    }
+    let mut selected = Selected { after_interface: 0, cycles: 0 };
+    let result_code = contract_binding::select(
+        &image,
+        ni,
+        &frame,
+        nf,
+        &signer.key,
+        &signer.signature,
+        &hash,
+        &selector,
+        ns,
+        &mut selected,
+    );
+    result_code == Binding::Accepted
+        && contract_binding::scalar_name(&image, selected.after_interface) != None
+}
+pub fn deployment(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    time: u64,
+    parameters: &[u8],
+    params: usize,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    book: &ledger_originals::Book,
+) -> Option<deployment_wire::Plan> {
+    let entries = match transfer_input::entries(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut rows = reader(&proposal, entries);
+    let n = compact_record::count(&proposal, &mut rows);
+    let entry = field(&proposal, &mut rows);
+    if n != 1 || !done(&rows) {
+        return None;
+    }
+    let tx = match transfer_input::envelope(&proposal, entry) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let batch = match transfer_input::open(&proposal, tx, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let item = match transfer_input::deployment(&proposal, batch) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !accepted_registration(&proposal, item, batch.authority) {
+        return None;
+    }
+    // open() already verified the complete signed payload under this network.
+    let mut envelope = reader(&proposal, tx);
+    let signature = field(&proposal, &mut envelope);
+    let body = field(&proposal, &mut envelope);
+    if !envelope.ok {
+        return None;
+    }
+    let source = match transaction::external_hash(&proposal, body) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    deployment_wire::stage(
+        &proposal,
+        item,
+        network,
+        batch.authority,
+        source,
+        time,
+        &parameters,
+        params,
+        &world,
+        size,
+        root,
+        &book,
+    )
 }

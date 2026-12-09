@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 from check_certified_world import Block, bank_fields
+from tamper_replay import compact, reframe
 from check_initial_round import bootstrap
 from check_instruction_world import INPUTS, run
 
@@ -93,10 +94,10 @@ def proposal(peer, fixture, work, height):
         assert not saved.exists(), reason
 
     if height == 4:
-        # Supply all the same deployed inputs. An unfunded length query cannot
+        # Supply all the same deployed inputs. An unfunded contract call cannot
         # be published as the successful read-only profile.
         refused("certified gas fault")
-        print("Unfunded length call refused without publishing a successor.")
+        print("Unfunded contract call refused without publishing a successor.")
         return
 
     result = execute()
@@ -123,16 +124,95 @@ def proposal(peer, fixture, work, height):
           "Twenty missing or changed originals refused without publication.")
 
 
+def deployment(peer, fixture, work, denied=False):
+    # Only the signed genesis and proposal originals are supplied. Rust outputs
+    # stay outside each input directory and serve solely as comparison oracles.
+    inputs = work / "deployment"
+    checkpoint = work / "genesis.json"
+    case, _ = bootstrap(fixture, inputs, checkpoint)
+    assert case["decisions"] == ([181] if denied else [1])
+    assert case["event_count"] == (3 if denied else 7)
+    assert int((fixture / "gas-0.txt").read_text()) == 576
+    output = work / "registered"
+    output.mkdir()
+
+    def compare(result, source, height, state):
+        assert result.returncode == 0, result
+        actual = bank_fields(state)
+        expected = Block((source / f"{height}.wire").read_bytes()).preimage
+        assert actual[9] == (source / "closing.nrt").read_bytes(), "World"
+        assert actual[12] == (source / "executed.wire").read_bytes(), "executed block"
+        assert actual[16] == expected, "result preimage"
+        lines = {parts[0]: parts[1:] for line in result.stdout.splitlines() if (parts := line.split())}
+        digest = bytes(map(int, lines["consensus-result"][2:])).hex()
+        assert digest == json.loads((source / "manifest.json").read_text())["result"]
+        return bytes(map(int, lines["transaction-membership"][1:])).hex()
+
+    first = run(peer, inputs, case, output, mode="execute-block")
+    saved = output / "ordinary-state.nrt"
+    parent = compare(first, fixture, 2, saved)
+    # Check the real authenticated proposal envelope on the same initial inputs.
+    command = [peer, "execute-round", inputs, checkpoint, case["opening_root"]]
+    opened = subprocess.run(command, capture_output=True, text=True, timeout=300)
+    assert opened.returncode == 0, opened
+    assert opened.stdout.startswith(first.stdout), opened
+    assert opened.stdout.splitlines()[-1].startswith("round-proposal 2 ")
+    message = inputs / "proposal-message.nrt"
+    shutil.copyfile(fixture / "fresh-proposal" / "bad-signature.nrt", message)
+    rejected = subprocess.run(command, capture_output=True, text=True, timeout=300)
+    assert rejected.returncode != 0 and not rejected.stdout, rejected
+    if denied:
+        print("Missing alias grant matched stock rejection, rollback, fees and complete publication.")
+        return
+
+    source = fixture / "fresh-height-3"
+    follow = work / "successor"
+    follow.mkdir()
+    for name in ("block.nrt", "parent.wire"):
+        shutil.copyfile(source / name, follow / name)
+    successor = work / "called"
+    successor.mkdir()
+    case = json.loads((source / "manifest.json").read_text())
+
+    def call(previous):
+        return run(peer, follow, case, successor, mode="execute-block",
+                   parent_state=previous, membership=parent)
+
+    next_state = successor / "ordinary-state.nrt"
+    compare(call(saved), source, 3, next_state)
+    next_state.unlink()
+    # Reframe altered retained originals to test their independent World checks.
+    for suffix in ("code.bare", "manifest.bare", "subject-binding.bare", "owner-account.bare"):
+        original = (fixture / f"2.{suffix}").read_bytes()
+        fields = bank_fields(saved)
+        assert fields[3].count(original) == 1, suffix
+        changed = original[:-1] + bytes([original[-1] ^ 1])
+        altered = output / "changed.nrt"
+        fields[3] = fields[3].replace(original, changed)
+        altered.write_bytes(reframe(saved.read_bytes(), compact(*fields)))
+        rejected = call(altered)
+        assert rejected.returncode in (12, 18, 19) and not rejected.stdout, (suffix, rejected)
+        assert not next_state.exists(), suffix
+    print("Deployment and restarted invocation matched complete stock Worlds, executed blocks "
+          "and consensus preimages. Four altered retained originals were refused.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("peer", type=Path)
-    parser.add_argument("fixture", type=Path, help="makoto_certified_world_execution --contract-state")
+    parser.add_argument("fixture", type=Path, help="makoto_certified_world_execution --contract-state or --contract-pointer-state")
+    parser.add_argument("--denied", type=Path, help="additional --contract-no-grant fixture")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
         peer = args.peer.resolve()
-        check(peer, args.fixture, Path(work))
+        deployment(peer, args.fixture.resolve(), Path(work))
+        if args.denied:
+            denied = Path(work) / "denied"
+            denied.mkdir()
+            deployment(peer, args.denied.resolve(), denied, True)
+        check(peer, args.fixture.resolve(), Path(work))
         for height in (3, 4):
-            proposal(peer, args.fixture, Path(work), height)
+            proposal(peer, args.fixture.resolve(), Path(work), height)
 
 
 if __name__ == "__main__":

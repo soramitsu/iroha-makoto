@@ -541,7 +541,7 @@ pub fn currencies(
             }
         };
         let mut j: usize = 0;
-        let total = batch.count;
+        let total = batch.remaining;
         while j < total
             decreases total - j
         {

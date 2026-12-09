@@ -99,7 +99,24 @@ executes the two reads and certifies a later out-of-gas refusal at the second
 read. Run `python3 tools/check_contract_state.py PEER OUTPUT` to compare the
 receipt with the stock Worker and check altered or missing originals.
 
-The same test runs `execute-block` on the original signed proposal. It supplies
+At height two, `execute-block` and `execute-round` can process the first Universal
+deployment. The authority signs all three instructions in one transaction and signs
+the manifest. An exact direct alias grant permits deployment. The peer derives the
+address, subject, lifecycle, nonce and four events, and retains the registration in
+`ordinary-state.nrt`. At height three a restarted peer can use that state and the next
+proposal and parent wire. It checks the retained values against the parent World.
+
+The profile requires an ordinary fresh owner, a supported scalar contract, empty
+contract tables, and absence of a protected namespace policy. When the authority
+has no direct alias management token and the role assignment table is empty,
+the third instruction fails. The peer charges 576 gas across the three instructions
+and discards registration writes and events. It declines unresolved permission
+scopes. Generate a second stock capture with `DENIED --contract-no-grant` and pass
+`--denied DENIED` to the comparison. The positive test also supports
+`--contract-pointer-state`. Replay the pure deployment obligations with
+`python3 tools/prove_contract_deployment.py --kamotsu PATH`.
+
+The cold archive test runs `execute-block` on the signed call proposal. It supplies
 the code, manifest, signing frame, artifact key and subject binding under their
 parent-height filenames in the input directory. Include
 `<parent>.owner-account.bare` when the deployer's original account is not
