@@ -27,14 +27,14 @@ def round_files(current, path):
         shutil.copyfile(current / name, path / name)
 
 
-def run(args, work):
+def bootstrap(args, work):
     capture = args.capture.resolve()
     inputs = work / "genesis"
     archive = work / "committed"
     archive.mkdir()
     initial = capture / "height-1"
     first = capture / "height-2"
-    round_files(first, inputs)
+    inputs.mkdir()
     original = inputs / "parent.wire"
     shutil.copyfile(capture / "genesis.wire", original)
     # Genesis authenticates this deployment input by hash.
@@ -53,7 +53,16 @@ def run(args, work):
         instance=(first / "instance.bin").read_bytes().hex(), epochs=[],
         chain_id_hex=b"sumeragi-certified-test-chain".hex(),
     )))
-    anchor = [inputs, checkpoint, "genesis"]
+    return [inputs, checkpoint, "genesis"], archive
+
+
+def run(args, work):
+    capture = args.capture.resolve()
+    anchor, archive = bootstrap(args, work)
+    inputs = anchor[0]
+    for name in ("block.nrt", "proposal-message.nrt"):
+        shutil.copyfile(capture / "height-2" / name, inputs / name)
+    network = (capture / "height-2/network.bin").read_bytes().hex()
     outcomes = []
     for height in range(2, 22):
         current = capture / f"height-{height}"

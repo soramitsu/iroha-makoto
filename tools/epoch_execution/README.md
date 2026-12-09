@@ -28,3 +28,34 @@ definition from local State, and sorted initial validator records from signed ge
 Each recovered value must open the corresponding current World claim. Explicitly
 supplied originals undergo the same checks. The fixture exercises Retain with
 the empty eligible pool. It does not exercise key rotation or private-share generation.
+
+## Author and certify every successor
+
+At a mandatory height, put the original signed threshold control in `pulse.nrt`
+beside `block.nrt` for `draft-round` and `author-round`. For `build-round`, put
+it in the output directory before submitting the signed transactions. The peer
+checks the control against the exact retained tip, cursor and session before
+including those bytes in the Core header. Other heights refuse this file.
+The next height derives the frozen election locally. An explicitly supplied
+original must be readable, complete and consistent with the authenticated row.
+
+Run the comparison against the signed-genesis capture. Use a Rust core rlib built
+with `dev-tools,iroha-core-tests` and its matching Cargo dependency directory.
+
+```sh
+python3 tools/epoch_execution/author.py "$PEER" "$SIGNED_GENESIS_CAPTURE" \
+    --iroha "$RUST_CHECKOUT" --core "$CORE_RLIB" --kamotsu "$KAMOTSU"
+```
+
+The Rust helper installs the four public test-chain owners at H1 in an empty
+temporary directory. No later vote, leader record or lock is preloaded. The peer
+authors the proposal, signs the elected Prepare and Commit shares, forms both
+certificates and publishes each successor. The comparison requires exact stock
+proposal, CommitQC and Kura bytes. It also checks pulse omissions, wrong heights,
+unchanged records after refusal and offline replay of reserved signatures.
+
+With `--kamotsu`, the comparison also assembles each application from the
+separate stock signed transactions. Only the assembly test build substitutes
+the captured millisecond clock. The supplied peer runs the real signing and
+publication paths. Omit that flag to use the original resultless blocks.
+For staged packages use `--package` and `--libraries` to select matching sources.

@@ -218,9 +218,34 @@ pub fn load_supplied(
     target_cut
 }
 
+pub fn optional_original(source: usize, name: &[u8], out: &mut [u8]) -> Option<usize> {
+    let mut path = [0u8; 1024];
+    let named = evidence_io::named_input(source, 0, &name, &mut path);
+    let n = match named {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fd = os_open(&path, n, 0);
+    if fd == -2 {
+        return Some(0usize);
+    }
+    if fd < 0 {
+        return None;
+    }
+    let got = evidence_io::read_file(fd, &mut out);
+    let closed = os_close(fd);
+    if closed != 0 || got == Some(0usize) {
+        return None;
+    }
+    got
+}
+
 // Either supply both original witnesses, or recover both from the retained chain.
 // The pulse and election verifiers authenticate the selected bytes at the parent root.
 fn session_original(
+    source: usize,
     active: &mut [u8; 32],
     session: &mut [u8],
     recovered: &[u8],
@@ -231,9 +256,9 @@ fn session_original(
 {
     let active_file = b"active-session.bin";
     let record_file = b"beacon-session.bare";
-    let pointer = evidence_io::read_named(6, 0, &active_file, &mut active);
-    let original = evidence_io::read_named(6, 0, &record_file, &mut session);
-    if pointer == None && original == None {
+    let pointer = optional_original(source, &active_file, &mut active);
+    let original = optional_original(source, &record_file, &mut session);
+    if pointer == Some(0usize) && original == Some(0usize) {
         active = identity;
         let copied = execution_state::copy(
             &recovered,
@@ -259,6 +284,7 @@ fn genesis_keys(network: [u8; 32], out: &mut [u8], original: &mut [u8]) -> usize
     n
 }
 fn freeze_election(
+    source: usize,
     state: &[u8],
     pulse_size: usize,
     recovered: &[u8],
@@ -279,33 +305,43 @@ fn freeze_election(
 {
     let mut active = [0u8; 32];
     let mut currency = [0u8; 65535];
-    let ss = session_original(&mut active, &mut session, &recovered, retained, identity);
+    let ss = session_original(source, &mut active, &mut session, &recovered, retained, identity);
     if ss == 0 {
         return None;
     }
     let currency_file = b"xor-definition.bare";
-    let supplied = evidence_io::read_named(6, 0, &currency_file, &mut currency);
+    let supplied = optional_original(source, &currency_file, &mut currency);
     let cs = match supplied {
-        Some(n) => n,
         None => {
+            return None;
+        }
+        Some(n) => if n != 0 {
+            n
+        } else {
             let copied = execution_state::copy(&state, step.state_inputs.definition, &mut currency);
             copied
-        }
+        },
     };
     let key_file = b"election-keys.bare";
-    let provided = evidence_io::read_named(6, 0, &key_file, &mut keys);
+    let provided = optional_original(source, &key_file, &mut keys);
     let ks = match provided {
-        Some(n) => n,
         None => {
+            return None;
+        }
+        Some(n) => if n != 0 {
+            n
+        } else {
             let built = genesis_keys(network, &mut keys, &mut scratch_bytes(8388608));
             built
-        }
+        },
     };
     let pulse_file = b"election-pulses.bare";
-    let available = evidence_io::read_named(6, 0, &pulse_file, &mut pulses);
+    let available = optional_original(source, &pulse_file, &mut pulses);
     let ps = match available {
-        Some(n) => n,
-        None => pulse_size,
+        None => {
+            return None;
+        }
+        Some(n) => if n != 0 { n } else { pulse_size },
     };
     retained_election::freeze(
         &world,
@@ -331,7 +367,17 @@ fn freeze_election(
     )
 }
 
-fn walk_to(
+#[derive(Copy)]
+struct Retained {
+    step: Committed,
+    anchor: beacon_pulse::Parent,
+    latest: [u8; 84],
+    pulse_size: usize,
+    recovered: [u8; 65535],
+    retained: usize,
+    identity: [u8; 32],
+}
+fn restore(
     pulses: &mut [u8],
     history: &mut History,
     target: u64,
@@ -342,11 +388,9 @@ fn walk_to(
     state: &mut [u8],
     preimage: &mut [u8],
     app: &mut [u8],
-    message: &[u8],
-    message_len: usize,
     sidecar: &mut [u8],
     stripe: &mut [u8],
-) -> Option<Loaded>
+) -> Option<Retained>
     uses io
 {
     let mut latest = [0u8; 84];
@@ -412,139 +456,299 @@ fn walk_to(
             );
         }
         if step.tip.height + 1 == target {
-            let block_len = service_body::read(&message, message_len, 6, &mut app);
-            if message_len == 0 || block_len == 0 {
-                return None;
-            }
-            let checked_round = round_proposal::present(
-                &step.next,
-                Some(step.authority.admitted),
-                step.tip,
-                step.identity.hash,
-                history.genesis.network,
-                &message,
-                message_len,
-                &app,
-                block_len,
-                &mut stripe,
-            );
-            let opened = match checked_round {
-                Some(v) => v,
-                None => {
-                    return None;
-                }
-            };
-            let control = if opened.authority.pulse_required {
-                let witness = match sync_wire::witness(&message, opened.original) {
-                    Some(v) => v,
-                    None => {
-                        return None;
-                    }
-                };
-                let mut active = [0u8; 32];
-                let session = session_original(
-                    &mut active,
-                    &mut sidecar,
-                    &recovered,
-                    retained,
-                    identity,
-                );
-                if session == 0 {
-                    return None;
-                }
-                let mut previous = [0u8; 84];
-                let cursor_file = b"opening-beacon-latest.bare";
-                let provided = evidence_io::read_named(6, 0, &cursor_file, &mut previous);
-                let cursor = match provided {
-                    Some(n) => n,
-                    None => {
-                        previous = latest;
-                        if pulse_size == 8 { 0usize } else { 84usize }
-                    }
-                };
-                let parent = beacon_pulse::Parent {
-                    core: step.tip.hash,
-                    result_hash: step.tip.result_hash,
-                    iroha: step.identity.hash,
-                };
-                match epoch_pulse_world::admit(
-                    &world,
-                    step.world_len,
-                    step.post_world,
-                    history.genesis.network,
-                    opened.core.context,
-                    &schedule,
-                    step.schedule_len,
-                    &parent,
-                    active,
-                    &sidecar,
-                    session,
-                    &previous,
-                    cursor,
-                    &message,
-                    witness,
-                ) {
-                    Some(v) => v,
-                    None => {
-                        return None;
-                    }
-                }
-            } else {
-                epoch_pulse_world::absent()
-            };
-            let mut frozen = retained_election::absent();
-            if step.authority.pulse_required {
-                let cut = freeze_election(
-                    &state,
-                    pulse_size,
-                    &recovered,
-                    retained,
-                    identity,
-                    &world,
-                    &schedule,
-                    &parameters,
-                    &step,
-                    opened.core.context,
-                    history.genesis.network,
-                    &anchor,
-                    &mut sidecar,
-                    &mut scratch_bytes(16777216),
-                    &mut pulses,
-                );
-                frozen = match cut {
-                    Some(v) => v,
-                    None => {
-                        return None;
-                    }
-                };
-            }
-            return Some(Loaded {
-                control: control,
-                frozen: frozen,
-                genesis: history.genesis,
-                parent: step.tip,
-                certificate: step.certificate,
-                parent_leader: step.leader,
-                parent_roster: step.authority.admitted,
-                identity: step.identity,
-                post_world: step.post_world,
-                state_inputs: step.state_inputs,
-                state_len: step.state_len,
-                wire_len: step.wire_len,
-                preimage_len: step.preimage_len,
-                world_len: step.world_len,
-                schedule_len: step.schedule_len,
-                params_len: step.params_len,
-                block_len: block_len,
-                message_len: message_len,
-                opening: opened,
+            return Some(Retained {
+                step: step,
+                anchor: anchor,
+                latest: latest,
+                pulse_size: pulse_size,
+                recovered: recovered,
+                retained: retained,
+                identity: identity,
             });
         }
         height += 1;
     }
     None
 }
+fn controls(
+    source: usize,
+    cut: &Retained,
+    network: [u8; 32],
+    state: &[u8],
+    world: &[u8],
+    schedule: &[u8],
+    parameters: &[u8],
+    message: &[u8],
+    witness: payload::Span,
+    sidecar: &mut [u8],
+    pulses: &mut [u8],
+) -> Option<Controls>
+    uses io
+{
+    let step = cut.step;
+    if witness.start > witness.end
+        || witness.end > message.len()
+        || (witness.start != witness.end) != step.next.pulse_required {
+        return None;
+    }
+    let anchor = cut.anchor;
+    let latest = cut.latest;
+    let pulse_size = cut.pulse_size;
+    let retained = cut.retained;
+    let identity = cut.identity;
+    let control = if step.next.pulse_required {
+        let mut active = [0u8; 32];
+        let session = session_original(
+            source,
+            &mut active,
+            &mut sidecar,
+            &cut.recovered,
+            retained,
+            identity,
+        );
+        if session == 0 {
+            return None;
+        }
+        let mut previous = [0u8; 84];
+        let cursor_file = b"opening-beacon-latest.bare";
+        let provided = optional_original(source, &cursor_file, &mut previous);
+        let cursor = match provided {
+            None => {
+                return None;
+            }
+            Some(n) => if n != 0 {
+                n
+            } else {
+                previous = latest;
+                if pulse_size == 8 { 0usize } else { 84usize }
+            },
+        };
+        let parent = beacon_pulse::Parent {
+            core: step.tip.hash,
+            result_hash: step.tip.result_hash,
+            iroha: step.identity.hash,
+        };
+        match epoch_pulse_world::admit(
+            &world,
+            step.world_len,
+            step.post_world,
+            network,
+            step.next.context,
+            &schedule,
+            step.schedule_len,
+            &parent,
+            active,
+            &sidecar,
+            session,
+            &previous,
+            cursor,
+            &message,
+            witness,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        }
+    } else {
+        epoch_pulse_world::absent()
+    };
+    let mut frozen = retained_election::absent();
+    if step.authority.pulse_required {
+        let cut = freeze_election(
+            source,
+            &state,
+            pulse_size,
+            &cut.recovered,
+            retained,
+            identity,
+            &world,
+            &schedule,
+            &parameters,
+            &step,
+            step.next.context,
+            network,
+            &anchor,
+            &mut sidecar,
+            &mut scratch_bytes(16777216),
+            &mut pulses,
+        );
+        frozen = match cut {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+    }
 
+    Some(Controls { pulse: control, frozen: frozen })
+}
+pub fn author_parent(
+    source: usize,
+    history: &mut History,
+    target: u64,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    sidecar: &mut [u8],
+    stripe: &mut [u8],
+    witness: &[u8],
+    length: usize,
+    pulses: &mut [u8],
+) -> Option<AuthorParent> {
+    let restored = restore(
+        &mut pulses,
+        &mut history,
+        target,
+        &mut world,
+        &mut schedule,
+        &mut parameters,
+        &mut wire,
+        &mut state,
+        &mut preimage,
+        &mut app,
+        &mut sidecar,
+        &mut stripe,
+    );
+    let cut = match restored {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let step = cut.step;
+
+    let span = payload::Span { start: 0, end: length };
+    let checked = controls(
+        source,
+        &cut,
+        history.genesis.network,
+        &state,
+        &world,
+        &schedule,
+        &parameters,
+        &witness,
+        span,
+        &mut sidecar,
+        &mut pulses,
+    );
+    match checked {
+        Some(v) => Some(AuthorParent { step: step, controls: v }),
+        None => None,
+    }
+}
+fn walk_to(
+    pulses: &mut [u8],
+    history: &mut History,
+    target: u64,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    message: &[u8],
+    message_len: usize,
+    sidecar: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Loaded>
+    uses io
+{
+    let restored = restore(
+        &mut pulses,
+        &mut history,
+        target,
+        &mut world,
+        &mut schedule,
+        &mut parameters,
+        &mut wire,
+        &mut state,
+        &mut preimage,
+        &mut app,
+        &mut sidecar,
+        &mut stripe,
+    );
+    let cut = match restored {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let step = cut.step;
+    let block_len = service_body::read(&message, message_len, 6, &mut app);
+    if message_len == 0 || block_len == 0 {
+        return None;
+    }
+    let checked_round = round_proposal::present(
+        &step.next,
+        Some(step.authority.admitted),
+        step.tip,
+        step.identity.hash,
+        history.genesis.network,
+        &message,
+        message_len,
+        &app,
+        block_len,
+        &mut stripe,
+    );
+    let opened = match checked_round {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let witness = match sync_wire::witness(&message, opened.original) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let checked = controls(
+        6,
+        &cut,
+        history.genesis.network,
+        &state,
+        &world,
+        &schedule,
+        &parameters,
+        &message,
+        witness,
+        &mut sidecar,
+        &mut pulses,
+    );
+    let bound = match checked {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Loaded {
+        control: bound.pulse,
+        frozen: bound.frozen,
+        genesis: history.genesis,
+        parent: step.tip,
+        certificate: step.certificate,
+        parent_leader: step.leader,
+        parent_roster: step.authority.admitted,
+        identity: step.identity,
+        post_world: step.post_world,
+        state_inputs: step.state_inputs,
+        state_len: step.state_len,
+        wire_len: step.wire_len,
+        preimage_len: step.preimage_len,
+        world_len: step.world_len,
+        schedule_len: step.schedule_len,
+        params_len: step.params_len,
+        block_len: block_len,
+        message_len: message_len,
+        opening: opened,
+    })
+}
 pub fn begin_history(
     genesis: [u8; 32],
     world: &mut [u8],

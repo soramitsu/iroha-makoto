@@ -10,7 +10,8 @@ pub struct Candidate {
     pub core: sync_wire::Header,
     pub timeout: [u8; 1064],
     pub timeout_len: usize,
-    pub header: [u8; 512],
+    pub controls: next_round::Controls,
+    pub header: [u8; 2048],
     pub header_size: usize,
     pub content: [u8; 32772],
     pub content_size: usize,
@@ -19,6 +20,11 @@ pub struct Candidate {
 }
 
 /// Verify the genesis and each parent cut required by the proposed Iroha header.
+/// A required pulse must be supplied as pulse.nrt beside the input application
+/// (in the output directory for build-round). Admit its canonical signed bytes
+/// against the active key and exact retained parent before putting those same
+/// bytes in the header. Other rounds reject a supplied pulse. The following
+/// boundary derives its frozen election from authenticated originals.
 /// Return the original parent record separately when the candidate follows H2.
 /// The retained predecessor data refer to the caller's wire and State buffers.
 pub fn load(
