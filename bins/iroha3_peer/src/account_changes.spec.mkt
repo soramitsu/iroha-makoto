@@ -76,6 +76,25 @@ pub fn change_permission(
     change: grant_history::Grant,
     height: u64,
     signer: [u8; 32],
+    allowed: bool,
+) -> Option<u8>;
+
+/// Evaluate a supported seed, direct grant or amendment against the current overlay.
+pub fn may_delegate(
+    staged: &Overlay,
+    data: &[u8],
+    token: payload::Span,
+    signer: [u8; 32],
     definition: [u8; 16],
     definition_owner: Option<[u8; 32]>,
+) -> Option<bool>;
+/// Resolve the initial account against staged registrations. A rollback restores
+/// both the role book and the original values used to reconstruct events.
+pub fn lifecycle(
+    staged: &mut Overlay,
+    data: &[u8],
+    op: grant_history::Lifecycle,
+    height: u64,
+    signer: [u8; 32],
+    seed: u8,
 ) -> Option<u8>;

@@ -26,6 +26,9 @@ PROFILES = {
     "delegation": ("grant-and-use", "revoke-and-deny", "reciprocal-grants", "partial-revoke"),
     "ordered": ("mixed-grant-use", "mixed-revoke-rollback", "mixed-transfer-rollback"),
     "identity_transfers": ("self-partial", "self-exact", "self-overdraw", "self-missing", "self-zero"),
+    "role_lifecycle": ("role-create", "role-create-errors", "role-delete-rollback", "role-recreate",
+                       "role-delete", "role-inherited-manager", "role-remove-manager", "role-missing-owner",
+                       "role-quantity-seeds", "role-last-member", "role-delete-unassigned"),
     "ledger_roles": ("role-scope", "role-overlap", "role-survives", "role-rollback",
                      "role-withdraw", "role-refusals", "role-restore", "role-self-withdraw", "role-net-zero",
                      "role-issuer-grant", "role-issuer-revoke", "role-amend", "role-amend-rollback",
@@ -58,13 +61,27 @@ def role_records(book):
             yield start, at
 
 
-def check_permission_root(book, case, height):
+def substitute_caller_epoch(book, start, end):
+    size, pos = varint(book, start + 35)
+    role, permissions, epochs = fields(book, pos, pos + size, 3)
+    count = int.from_bytes(epochs[:8], "little")
+    stamps = fields(epochs, 8, len(epochs), 2 * count)
+    index, = [i + 1 for i in range(0, len(stamps), 2) if b"CanModifyAccountMetadata" in stamps[i]]
+    assert stamps[index] == (2).to_bytes(8, "little") and pos + size <= end
+    stamps[index] = (77).to_bytes(8, "little")
+    changed = compact(role, permissions, epochs[:8] + compact(*stamps))
+    assert len(changed) == size
+    return book[:pos] + changed + book[pos + size:]
+
+
+def check_permission_root(book, case, height, lifecycle=False):
     """Independently open the role projection in every stock FASTPQ statement."""
     def marked(data):
         digest = hashlib.blake2b(data, digest_size=32).digest()
         return digest[:-1] + bytes([digest[-1] | 1])
 
     tuples = []
+    observed = {}
     for start, end in role_records(book):
         n, pos = varint(book, start + 35)
         assert pos + n <= end
@@ -76,20 +93,45 @@ def check_permission_root(book, case, height):
         assert epochs[:8] == permissions[:8]
         stamps = fields(epochs, 8, len(epochs), 2 * count)
         assert stamps[::2] == tokens
+        name, = fields(role, 0, len(role), 1)
+        width, offset = varint(name, 0)
+        assert offset + width == len(name)
+        name = name[offset:].decode()
+        assert name not in observed and (end - pos - n) % 32 == 0
+        observed[name] = (count, (end - pos - n) // 32)
         for token, epoch in zip(tokens, stamps[1::2]):
-            # Only the metadata grant on operators changes. A failed double
-            # revoke at H14 preserves H13. Reissue at H15 replaces that stamp.
-            amended = b"operators" in role and b"CanModifyAccountMetadata" in token
-            if amended:
-                assert height in (13, 14, 15)
-            expected = (15 if height == 15 else 13) if amended else 1
+            if lifecycle:
+                # Initial discards the proposed epoch 77, canonicalizes the
+                # transfer and coalesces it with the other typed seed.
+                assert b'"extra"' not in token
+                expected = {"managers": 1, "editors": 2 if height < 5 else 5, "treasury": 10}[name]
+            else:
+                amended = name == "operators" and b"CanModifyAccountMetadata" in token
+                if amended:
+                    assert height in (13, 14, 15)
+                expected = (15 if height == 15 else 13) if amended else 1
             assert epoch == expected.to_bytes(8, "little")
             tuples.append(marked(role) + marked(token) + epoch)
-    assert len(tuples) == (4 if 13 <= height <= 15 else 3)
-    root = marked(b"fastpq:v1:permission-table:blake2b-256" +
-                  len(tuples).to_bytes(8, "little") + b"".join(sorted(tuples)))
-    statements = list(case.glob("fastpq-statement-*.nrt"))
-    assert statements
+    if lifecycle:
+        expected_roles = {}
+        if height <= 5:
+            expected_roles["editors"] = (2, 2)
+        if height in (5, 6):
+            expected_roles["empty"] = (0, 1)
+        if height <= 7:
+            expected_roles["managers"] = (1, 1)
+        if height in (10, 11):
+            expected_roles["treasury"] = (6, int(height == 10))
+        assert observed == expected_roles, (height, observed)
+    else:
+        assert len(tuples) == (4 if 13 <= height <= 15 else 3)
+    root = bytes(32)
+    if tuples:
+        root = marked(b"fastpq:v1:permission-table:blake2b-256" +
+                      len(tuples).to_bytes(8, "little") + b"".join(sorted(tuples)))
+    decisions = json.loads((case / "manifest.json").read_bytes())["decisions"]
+    statements = {case / f"fastpq-statement-{i}.nrt" for i in range(len(decisions))}
+    assert statements and statements == set(case.glob("fastpq-statement-*.nrt"))
     for statement in statements:
         frame = statement.read_bytes()
         assert list(fields(frame, 40, len(frame), 12))[-2] == root
@@ -98,7 +140,7 @@ def check_permission_root(book, case, height):
 def check(peer, fixtures, work, profile, former_permissions=None):
     names = PROFILES[profile]
     account_only = profile in ("permissions", "delegation")
-    cold = account_only or profile in ("ordered", "rotation", "transfer_delegation", "multi_currency", "identity_transfers", "mint_budget", "ledger_roles", "supply_delegation")
+    cold = account_only or profile in ("ordered", "rotation", "transfer_delegation", "multi_currency", "identity_transfers", "mint_budget", "ledger_roles", "role_lifecycle", "supply_delegation")
     genesis, checkpoint = work / "genesis", work / "checkpoint.json"
     first, _ = bootstrap(fixtures / names[0], genesis, checkpoint)
     if cold:
@@ -112,7 +154,7 @@ def check(peer, fixtures, work, profile, former_permissions=None):
         return subprocess.run([peer, *args], env={**os.environ, "PATH": ""}, cwd=work,
                               timeout=300, capture_output=True, text=True)
 
-    if profile == "ledger_roles":
+    if profile in ("ledger_roles", "role_lifecycle"):
         opening = work / "derived-genesis"
         opening.mkdir()
         case = fixtures / names[0]
@@ -121,6 +163,7 @@ def check(peer, fixtures, work, profile, former_permissions=None):
         assert bytes(map(int, built.stdout.split()[1:])).hex() == first["opening_root"]
         assert (opening / "opening.nrt").read_bytes() == (case / "opening.nrt").read_bytes()
 
+    former_editors = None
     previous_result = None
     for height, name in enumerate(names, 2):
         case = fixtures / name
@@ -200,6 +243,45 @@ def check(peer, fixtures, work, profile, former_permissions=None):
                 parent.write_bytes(reframe(original.read_bytes(), compact(*parts)))
                 require_refusal(run("draft-round", *anchor, corrupted, app, draft), "altered direct grant")
                 assert not list(draft.iterdir())
+
+        if profile == "role_lifecycle" and height in (3, 6, 7, 8, 12):
+            altered = work / f"role-substitution-{height}"
+            shutil.copytree(archive, altered)
+            original = archive / (previous_result + ".state")
+            parts = list(bank_fields(original))
+            book = parts[3]
+            records = list(role_records(book))
+            changes = []
+            if height == 3:
+                (start, end), = [(a, b) for a, b in records if b"editors" in book[a:b]]
+                former_editors = book[start:end]
+                changes.append(("caller epoch", substitute_caller_epoch(book, start, end)))
+                changes.append(("member order", book[:end - 64] + book[end - 32:end]
+                                + book[end - 64:end - 32] + book[end:]))
+            elif height == 6:
+                assert former_editors is not None
+                (start, end), = [(a, b) for a, b in records if b"editors" in book[a:b]]
+                changes.append(("previous incarnation", book[:start] + former_editors + book[end:]))
+                (start, end), = [(a, b) for a, b in records if b"empty" in book[a:b]]
+                changes.append(("omitted empty role", book[:start] + book[end:]))
+            elif height == 7:
+                changes.append(("resurrected assignments", book + former_editors))
+            elif height == 8:
+                (start, end), = records
+                # Move the intact manager role to the other registered account.
+                members = (former_editors[-64:-32], former_editors[-32:])
+                other, = [member for member in members if member != book[end - 32:end]]
+                changes.append(("inherited management", book[:end - 32] + other + book[end:]))
+            else:
+                (start, end), = records
+                changes.append(("omitted unassigned role", book[:start] + book[end:]))
+            for label, changed in changes:
+                assert changed != book
+                parts[3] = changed
+                (altered / original.name).write_bytes(reframe(original.read_bytes(), compact(*parts)))
+                require_refusal(run("draft-round", *anchor, altered, app, draft), label)
+                assert not list(draft.iterdir())
+                print(f"H{height} refused {label} before publication.", flush=True)
 
         if profile == "transfer_delegation" and height in (4, 5):
             altered = work / f"altered-transfer-grant-{height}"
@@ -284,8 +366,8 @@ def check(peer, fixtures, work, profile, former_permissions=None):
         previous_result = expected["result"]
         state = bank_fields(archive / (previous_result + ".state"))
         assert state[9] == (case / "closing.nrt").read_bytes()
-        if profile == "ledger_roles":
-            check_permission_root(state[3], case, height)
+        if profile in ("ledger_roles", "role_lifecycle"):
+            check_permission_root(state[3], case, height, profile == "role_lifecycle")
         business_inc = "fee-asset-incarnation.bare" if account_only else "asset-incarnation.bare"
         assert b"\x20" + state[14] == (case / business_inc).read_bytes()
         fee_inc = "fee-asset-incarnation.bare" if (case / "fee-asset-incarnation.bare").is_file() else "asset-incarnation.bare"
@@ -308,6 +390,7 @@ if __name__ == "__main__":
     parser.add_argument("--ordered", dest="profile", action="store_const", const="ordered", help="Compare transfers, permissions, metadata and logs in a single transaction")
     parser.add_argument("--identity-transfers", dest="profile", action="store_const", const="identity_transfers", help="Compare both transfer journal legs when they share one holding")
     parser.add_argument("--supply-delegation", dest="profile", action="store_const", const="supply_delegation", help="Compare mint and burn delegation by owners and exact token holders")
+    parser.add_argument("--role-lifecycle", dest="profile", action="store_const", const="role_lifecycle", help="Compare role creation, removal, re-registration, seed normalization and rollback")
     parser.add_argument("--ledger-roles", dest="profile", action="store_const", const="ledger_roles", help="Compare direct grants, membership, role amendments, final epochs and rollback")
     parser.add_argument("--mint-budget", dest="profile", action="store_const", const="mint_budget", help="Compare finite issuance and its rollback through exhaustion")
     parser.add_argument("--multi-currency", dest="profile", action="store_const", const="multi_currency", help="Compare signed batches spanning multiple Global asset definitions")

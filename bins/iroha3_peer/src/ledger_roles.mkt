@@ -2,7 +2,6 @@ use grant_history::GrantKind;
 use compact_record::reader;
 use compact_record::field;
 use compact_record::done;
-use compact_record::variant;
 
 // A retained entry is keyed by the World role ID hash. Its payload holds a
 // compact Role field followed by distinct Ed25519 keys in ascending byte order.
@@ -59,20 +58,25 @@ fn insert(book: &mut Book, key: [u8; 32], member: [u8; 32], bytes: &mut [u8], si
 }
 
 pub fn register(book: &mut Book, data: &[u8], registration: Span) -> Option<[u8; 32]> {
-    let object = match variant(&data, registration, 5) {
+    let op = match grant_history::registration(&data, registration) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    let mut outer = reader(&data, object);
-    let inner = field(&data, &mut outer);
-    let mut r = reader(&data, inner);
-    let role = field(&data, &mut r);
-    let owner = field(&data, &mut r);
-    if !done(&outer) || !done(&r) {
+    install(&mut book, &data, op, 1)
+}
+fn install(
+    book: &mut Book,
+    data: &[u8],
+    op: grant_history::Lifecycle,
+    height: u64,
+) -> Option<[u8; 32]> {
+    if op.remove || op.reserved || height == 0 {
         return None;
     }
+    let owner = op.owner;
+    let role = op.role;
     let member = match account_id::ed25519_key_at(&data, owner.start, owner.end) {
         Some(v) => v,
         None => {
@@ -81,7 +85,7 @@ pub fn register(book: &mut Book, data: &[u8], registration: Span) -> Option<[u8;
     };
     let mut stored = [0u8; 16384];
     let mut bytes = [0u8; 16384];
-    let wrote = grant_history::stamped(&data, role, 1, &mut stored, &mut bytes);
+    let wrote = grant_history::stamped(&data, role, height, &mut stored, &mut bytes);
     let n = match wrote {
         Some(v) => v,
         None => {
@@ -489,7 +493,80 @@ pub fn amend(
     if kept { Some(1u8) } else { None }
 }
 
-// Compare the role value independently of its sorted member list.
+fn manages(book: &Book, signer: [u8; 32]) -> bool {
+    let mut cursor: usize = 0;
+    while cursor <= book.size
+        decreases book.size + 1 - cursor
+    {
+        let next = permissions(&book, signer, &mut cursor);
+        let set = match next {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if grant_history::has_manager(&book.wire, set) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn lifecycle(
+    book: &mut Book,
+    events: &mut ordinary_events::Removed,
+    data: &[u8],
+    op: grant_history::Lifecycle,
+    height: u64,
+    signer: [u8; 32],
+    seed: u8,
+    owner: bool,
+) -> Option<u8> {
+    let key = match world_snapshot::value_hash(&data, op.id.start, op.id.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let manager = manages(&book, signer);
+    let present = ledger_originals::get(&book, key, 3) != None;
+    let verdict = if op.remove {
+        grant_history::deletion_verdict(manager, present)
+    } else {
+        grant_history::registration_verdict(op.reserved, seed, manager, present, owner)
+    };
+    if verdict != 1 {
+        return Some(verdict);
+    }
+    if !op.remove {
+        let added = install(&mut book, &data, op, height);
+        if added == None {
+            return None;
+        }
+    }
+    // The entry contains every member in Rust's account-key order. Capture it
+    // before deletion. The transaction overlay also rolls this journal back.
+    let entry = match ledger_originals::get(&book, key, 3) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let saved = ordinary_events::remember(&mut events, &book.wire, entry);
+    if !saved {
+        return None;
+    }
+    if op.remove {
+        let deleted = ledger_originals::remove(&mut book, key, 3);
+        if !deleted {
+            return None;
+        }
+    }
+    Some(1u8)
+}
+
+// Visit each role in the union once. The first pass covers retained and
+// deleted roles. The second covers only newly registered IDs.
 pub fn changes(
     parent: &Book,
     current: &Book,
@@ -497,113 +574,181 @@ pub fn changes(
     after: &mut [u8],
     start: usize,
 ) -> Option<usize> {
+    let first = visit(&parent, &parent, &current, false, &mut before, &mut after, start);
+    let count = match first {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let final_count = visit(&current, &parent, &current, true, &mut before, &mut after, count);
+    final_count
+}
+fn visit(
+    source: &Book,
+    parent: &Book,
+    current: &Book,
+    additions: bool,
+    before: &mut [u8],
+    after: &mut [u8],
+    start: usize,
+) -> Option<usize> {
+    let mut count = start;
+    let mut at: usize = 0;
+    while at < source.size
+        decreases source.size - at
+    {
+        let found = ledger_originals::next(&source, &mut at, 3);
+        let entry = match found {
+            Some(v) => v,
+            None => {
+                return if at == source.size { Some(count) } else { None };
+            }
+        };
+        let mut r = reader(&source.wire, entry);
+        let role = field(&source.wire, &mut r);
+        let mut fields = reader(&source.wire, role);
+        let id = field(&source.wire, &mut fields);
+        if !r.ok || !fields.ok {
+            return None;
+        }
+        let key = match world_snapshot::value_hash(&source.wire, id.start, id.end) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let prior = ledger_originals::get(&parent, key, 3);
+        if !additions || prior == None {
+            let next = ledger_originals::get(&current, key, 3);
+            let result_count = compare_rows(
+                &source.wire,
+                id,
+                key,
+                &parent,
+                prior,
+                &current,
+                next,
+                &mut before,
+                &mut after,
+                count,
+            );
+            count = match result_count {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+        }
+    }
+    Some(count)
+}
+fn compare_rows(
+    ids: &[u8],
+    id: Span,
+    key: [u8; 32],
+    parent: &Book,
+    prior: Option<Span>,
+    current: &Book,
+    next: Option<Span>,
+    before: &mut [u8],
+    after: &mut [u8],
+    start: usize,
+) -> Option<usize> {
     let name = b"world.account_roles";
-    let unit = match world_snapshot::value_hash(&parent.wire, 0, 0) {
+    let unit = match world_snapshot::value_hash(&ids, 0, 0) {
         Some(v) => v,
         None => {
             return None;
         }
     };
     let mut count = start;
-    let mut at: usize = 0;
-    while at < parent.size
-        decreases parent.size - at
+    let mut left = Span { start: 0, end: 0 };
+    let mut right = left;
+    let mut prior_hash: Option<[u8; 32]> = None;
+    let mut closing_hash: Option<[u8; 32]> = None;
+    match prior {
+        Some(entry) => {
+            let mut row = reader(&parent.wire, entry);
+            let role = field(&parent.wire, &mut row);
+            prior_hash = world_snapshot::value_hash(&parent.wire, role.start, role.end);
+            if !row.ok || prior_hash == None || (row.end - row.at) % 32 != 0 {
+                return None;
+            }
+            left = Span { start: row.at, end: row.end };
+        }
+        None => {}
+    }
+    match next {
+        Some(entry) => {
+            let mut row = reader(&current.wire, entry);
+            let role = field(&current.wire, &mut row);
+            closing_hash = world_snapshot::value_hash(&current.wire, role.start, role.end);
+            if !row.ok || closing_hash == None || (row.end - row.at) % 32 != 0 {
+                return None;
+            }
+            right = Span { start: row.at, end: row.end };
+        }
+        None => {}
+    }
+    if prior_hash != closing_hash {
+        let table = b"world.roles";
+        let was = world_snapshot::claim(&mut before, count, &table, key, prior_hash);
+        let now = world_snapshot::claim(&mut after, count, &table, key, closing_hash);
+        if !was || !now {
+            return None;
+        }
+        count += 1;
+    }
+    let mut i = left.start;
+    let mut j = right.start;
+    while i < left.end || j < right.end
+        decreases (left.end - i) + (right.end - j)
     {
-        let found = ledger_originals::next(&parent, &mut at, 3);
-        let entry = match found {
-            Some(v) => v,
-            None => {
-                return if at == parent.size { Some(count) } else { None };
-            }
+        let order = if i == left.end {
+            2u8
+        } else if j == right.end {
+            0u8
+        } else {
+            compare(&parent.wire, i, genesis_foundation::hash(&current.wire, j))
         };
-        let mut a = reader(&parent.wire, entry);
-        let role = field(&parent.wire, &mut a);
-        let mut r = reader(&parent.wire, role);
-        let id = field(&parent.wire, &mut r);
-        if !a.ok || !r.ok {
-            return None;
-        }
-        let key = match world_snapshot::value_hash(&parent.wire, id.start, id.end) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-        let next = match ledger_originals::get(&current, key, 3) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-        let mut b = reader(&current.wire, next);
-        let updated = field(&current.wire, &mut b);
-        if !b.ok || (a.end - a.at) % 32 != 0 || (b.end - b.at) % 32 != 0 {
-            return None;
-        }
-        let prior_hash = world_snapshot::value_hash(&parent.wire, role.start, role.end);
-        let closing_hash = world_snapshot::value_hash(&current.wire, updated.start, updated.end);
-        if prior_hash == None || closing_hash == None {
-            return None;
-        }
-        if prior_hash != closing_hash {
-            let table = b"world.roles";
-            let was = world_snapshot::claim(&mut before, count, &table, key, prior_hash);
-            let now = world_snapshot::claim(&mut after, count, &table, key, closing_hash);
+        if order != 1 {
+            let removed = order == 0;
+            let member = if removed {
+                genesis_foundation::hash(&parent.wire, i)
+            } else {
+                genesis_foundation::hash(&current.wire, j)
+            };
+            let k = match supply_authority::assignment_key(&ids, id, member) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let was = world_snapshot::claim(
+                &mut before,
+                count,
+                &name,
+                k,
+                if removed { Some(unit) } else { None },
+            );
+            let now = world_snapshot::claim(
+                &mut after,
+                count,
+                &name,
+                k,
+                if removed { None } else { Some(unit) },
+            );
             if !was || !now {
                 return None;
             }
             count += 1;
         }
-        let mut i = a.at;
-        let mut j = b.at;
-        while i < a.end || j < b.end
-            decreases (a.end - i) + (b.end - j)
-        {
-            let order = if i == a.end {
-                2u8
-            } else if j == b.end {
-                0u8
-            } else {
-                compare(&parent.wire, i, genesis_foundation::hash(&current.wire, j))
-            };
-            if order != 1 {
-                let removed = order == 0;
-                let member = if removed {
-                    genesis_foundation::hash(&parent.wire, i)
-                } else {
-                    genesis_foundation::hash(&current.wire, j)
-                };
-                let k = match supply_authority::assignment_key(&parent.wire, id, member) {
-                    Some(v) => v,
-                    None => {
-                        return None;
-                    }
-                };
-                let was = world_snapshot::claim(
-                    &mut before,
-                    count,
-                    &name,
-                    k,
-                    if removed { Some(unit) } else { None },
-                );
-                let now = world_snapshot::claim(
-                    &mut after,
-                    count,
-                    &name,
-                    k,
-                    if removed { None } else { Some(unit) },
-                );
-                if !was || !now {
-                    return None;
-                }
-                count += 1;
-            }
-            if order != 2 {
-                i += 32;
-            }
-            if order != 0 {
-                j += 32;
-            }
+        if order != 2 {
+            i += 32;
+        }
+        if order != 0 {
+            j += 32;
         }
     }
     Some(count)

@@ -552,6 +552,44 @@ pub fn currencies(
                     return None;
                 }
             };
+            match grant_history::lifecycle(&proposal, op) {
+                Some(change) => {
+                    if !change.remove && !change.reserved {
+                        let mut seeds = compact_record::reader(&proposal, change.seeds);
+                        let n = compact_record::count(&proposal, &mut seeds);
+                        if !seeds.ok || n > 511 {
+                            return None;
+                        }
+                        let mut k: usize = 0;
+                        while k < n
+                            decreases n - k
+                        {
+                            let token = compact_record::field(&proposal, &mut seeds);
+                            if !seeds.ok {
+                                return None;
+                            }
+                            match supply_permission::owner_definition(&proposal, token) {
+                                Some(currency) => {
+                                    let recorded = asset_totals::set(
+                                        &mut touched,
+                                        currency,
+                                        quantity::zero(),
+                                    );
+                                    if !recorded {
+                                        return None;
+                                    }
+                                }
+                                None => {}
+                            }
+                            k += 1;
+                        }
+                        if !done(&seeds) {
+                            return None;
+                        }
+                    }
+                }
+                None => {}
+            }
             let requested = match asset_amount_isi::decode(&proposal, op) {
                 Some(v) => Some(v.asset.definition),
                 None => match grant_history::grant(&proposal, op) {
