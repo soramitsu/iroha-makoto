@@ -2,7 +2,8 @@
 
 The stock test chain reauthors availability, signs the recorded Set A and
 publishes in one process. The checked peer uses the participant's publication
-and recovery functions in one process, verifying the supplied QC at each height.
+and recovery functions in one process, verifying the supplied QC at each height and
+extending the membership it rebuilt for the previous block, as the participant does.
 Times include those differences, process startup and output checks. Fixture generation,
 negative controls and input preparation are outside the timed interval.
 """
@@ -24,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from check_separate_assets import (
     Block, DERIVED, PROFILES, bank_fields, bootstrap, check_permission_root, complete_state,
 )
+from tamper_replay import compact, reframe
 
 
 def build(kamotsu, work):
@@ -73,11 +75,52 @@ def cpu():
     return time.process_time() + children.ru_utime + children.ru_stime
 
 
+def refuse_tampered(binary, work, publish, commits, archive, middle):
+    """Within one process the peer extends the membership it rebuilt for the previous
+    block. A restarted peer rebuilds it from the signed genesis and every archived block,
+    so it must refuse a changed or missing archived block and changed stored membership
+    nodes, and publish nothing. Return the exit codes."""
+    case = commits[middle - 2].parent
+    state = (json.loads((case / "manifest.json").read_text())["result"]) + ".state"
+
+    def changed_byte(path, at):
+        data = bytearray(path.read_bytes())
+        data[at] ^= 1
+        path.write_bytes(bytes(data))
+
+    def changed_nodes(path):
+        parts = list(bank_fields(path))
+        cursor, nodes = parts[10], parts[11]
+        assert len(cursor) == 88 and nodes and len(nodes) % 114 == 0
+        parts[11] = nodes[:-1] + bytes([nodes[-1] ^ 1])
+        path.write_bytes(reframe(path.read_bytes(), compact(*parts)))
+
+    codes = {}
+    for label, change in (
+        ("changed archived H3", lambda d: changed_byte(d / "3.wire", (d / "3.wire").stat().st_size // 2)),
+        ("missing archived H3", lambda d: (d / "3.wire").unlink()),
+        (f"changed membership nodes of H{middle}", lambda d: changed_nodes(d / state)),
+    ):
+        altered = work / "tampered"
+        shutil.copytree(archive, altered)
+        change(altered)
+        retained = {p.name: p.read_bytes() for p in altered.iterdir() if p.is_file()}
+        args = [altered if a == archive else a for a in publish]
+        run = subprocess.run([binary, *args], cwd=work, stdout=subprocess.DEVNULL)
+        if run.returncode == 0 or retained != {p.name: p.read_bytes() for p in altered.iterdir() if p.is_file()}:
+            raise ValueError(f"restart after H{middle} accepted {label}")
+        print(f"Restart after H{middle} refused {label} with exit {run.returncode}")
+        codes[label] = run.returncode
+        shutil.rmtree(altered)
+    return codes
+
+
 def restart(binary, work, publish, commits, archive):
     archive.mkdir()
     middle = str(1 + len(commits) // 2)
-    for args in (publish[:-1] + [middle], publish):
-        subprocess.run([binary, *args], cwd=work, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([binary, *publish[:-1], middle], cwd=work, check=True, stdout=subprocess.DEVNULL)
+    refuse_tampered(binary, work, publish, commits, archive, int(middle))
+    subprocess.run([binary, *publish], cwd=work, check=True, stdout=subprocess.DEVNULL)
     for height, wire in enumerate(commits, 2):
         case = wire.parent
         result = json.loads((case / "manifest.json").read_text())["result"]

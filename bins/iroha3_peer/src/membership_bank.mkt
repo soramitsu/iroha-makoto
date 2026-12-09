@@ -169,6 +169,40 @@ fn append_certified(
     if cut.status == Status::Ready { Some(Parent { tip: cut.tip }) } else { None }
 }
 
+#[derive(Copy)]
+struct Rebuilt {
+    before: Parent,
+    after: Parent,
+}
+
+pub fn no_carry() -> Carry {
+    let empty = transaction_history::empty();
+    Carry {
+        known: false,
+        network: [0u8; 32],
+        before_height: 0,
+        before_hash: [0u8; 32],
+        before: empty,
+        last_height: 0,
+        last_hash: [0u8; 32],
+        last: empty,
+    }
+}
+
+fn move_range(source: &[u8], target: &mut [u8], start: usize, end: usize) -> bool {
+    if start > end || end > source.len() || end > target.len() {
+        return false;
+    }
+    let mut i = start;
+    while i < end
+        decreases end - i
+    {
+        target[i] = source[i];
+        i += 1;
+    }
+    true
+}
+
 pub fn reconstruct(
     directory: usize,
     network: [u8; 32],
@@ -181,6 +215,39 @@ pub fn reconstruct(
     hashes: &mut [u8],
     wire: &mut [u8],
 ) -> Option<Parent> {
+    let rebuilt = rebuild(
+        directory,
+        network,
+        parent,
+        &genesis_wire,
+        genesis_size,
+        &last,
+        last_size,
+        &mut arena,
+        &mut hashes,
+        &mut wire,
+    );
+    match rebuilt {
+        Some(v) => Some(v.after),
+        None => None,
+    }
+}
+
+// The membership through the parent's predecessor and through the parent.
+fn rebuild(
+    directory: usize,
+    network: [u8; 32],
+    parent: block_header::Identity,
+    genesis_wire: &[u8],
+    genesis_size: usize,
+    last: &[u8],
+    last_size: usize,
+    arena: &mut [u8],
+    hashes: &mut [u8],
+    wire: &mut [u8],
+) -> Option<Rebuilt>
+    uses io
+{
     if parent.height < 2 {
         return None;
     }
@@ -227,9 +294,15 @@ pub fn reconstruct(
         return None;
     }
     let advanced = append_certified(&history, parent, &last, last_size, &mut arena, &mut hashes);
-    advanced
+    match advanced {
+        Some(v) => Some(Rebuilt { before: history, after: v }),
+        None => None,
+    }
 }
-pub fn from_archive(
+
+pub fn from_carry(
+    carry: &mut Carry,
+    carried: &mut [u8],
     network: [u8; 32],
     parent: block_header::Identity,
     genesis_wire: &[u8],
@@ -242,26 +315,62 @@ pub fn from_archive(
     hashes: &mut [u8],
     wire: &mut [u8],
 ) -> Option<Parent> {
-    let advanced = reconstruct(
-        5,
-        network,
-        parent,
-        &genesis_wire,
-        genesis_size,
-        &last,
-        last_size,
-        &mut arena,
-        &mut hashes,
-        &mut wire,
-    );
-    let final_parent = match advanced {
+    let held = carry;
+    carry = no_carry();
+    let mut start: Option<Parent> = None;
+    if held.known && held.network == network && parent.height >= 2 {
+        if held.last_height == parent.height - 1 && held.last_hash == parent.parent {
+            start = Some(Parent { tip: held.last });
+        } else if held.before_height == parent.height - 1 && held.before_hash == parent.parent {
+            start = Some(Parent { tip: held.before });
+        }
+    }
+    let mut resumed = false;
+    let mut rebuilt: Option<Rebuilt> = None;
+    match start {
+        Some(base) => {
+            let used = transaction_history::retained(&base.tip);
+            let copied = move_range(&carried, &mut arena, 0, used);
+            if copied {
+                resumed = true;
+                let advanced = append_certified(
+                    &base,
+                    parent,
+                    &last,
+                    last_size,
+                    &mut arena,
+                    &mut hashes,
+                );
+                rebuilt = match advanced {
+                    Some(v) => Some(Rebuilt { before: base, after: v }),
+                    None => None,
+                };
+            }
+        }
+        None => {}
+    }
+    if !resumed {
+        rebuilt = rebuild(
+            5,
+            network,
+            parent,
+            &genesis_wire,
+            genesis_size,
+            &last,
+            last_size,
+            &mut arena,
+            &mut hashes,
+            &mut wire,
+        );
+    }
+    let checked = match rebuilt {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    let cursor = transaction_history::save(&final_parent.tip);
-    let extent = transaction_history::retained(&final_parent.tip);
+    let cursor = transaction_history::save(&checked.after.tip);
+    let extent = transaction_history::retained(&checked.after.tip);
     if !round_block::same_bytes(
         &state,
         fields.cursor,
@@ -276,5 +385,53 @@ pub fn from_archive(
         ) {
         return None;
     }
-    Some(final_parent)
+    // The arena is append-only, so a resumed carry already holds the prefix through its base.
+    let from = if resumed { transaction_history::retained(&checked.before.tip) } else { 0 };
+    let saved = move_range(&arena, &mut carried, from, extent);
+    if saved {
+        carry = Carry {
+            known: true,
+            network: network,
+            before_height: parent.height - 1,
+            before_hash: parent.parent,
+            before: checked.before.tip,
+            last_height: parent.height,
+            last_hash: parent.hash,
+            last: checked.after.tip,
+        };
+    }
+    Some(checked.after)
+}
+
+pub fn from_archive(
+    network: [u8; 32],
+    parent: block_header::Identity,
+    genesis_wire: &[u8],
+    genesis_size: usize,
+    last: &[u8],
+    last_size: usize,
+    state: &[u8],
+    fields: execution_state::Inputs,
+    arena: &mut [u8],
+    hashes: &mut [u8],
+    wire: &mut [u8],
+) -> Option<Parent> {
+    let mut carry = no_carry();
+    let mut none = [0u8; 1];
+    let checked = from_carry(
+        &mut carry,
+        &mut none,
+        network,
+        parent,
+        &genesis_wire,
+        genesis_size,
+        &last,
+        last_size,
+        &state,
+        fields,
+        &mut arena,
+        &mut hashes,
+        &mut wire,
+    );
+    checked
 }

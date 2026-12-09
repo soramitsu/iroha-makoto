@@ -159,8 +159,12 @@ pub struct ManifestSpans {
 pub fn manifest(owner: &VerifiedExecution, data: &[u8], used: usize) -> Option<ManifestSpans>;
 
 /// Execute the full signed proposal delivered by the remote service against the local availability body and retained World.
+/// Membership and its arena carry what this process rebuilt for earlier parents (membership_bank::from_carry);
+/// a caller that executes a single block passes membership_bank::no_carry().
 pub fn verify_received(
     recent: Option<next_round::Recent>,
+    membership: &mut membership_bank::Carry,
+    membership_arena: &mut [u8],
     following: bool,
     message: &mut [u8],
     used: usize,
@@ -170,6 +174,8 @@ pub fn verify_received(
 /// Reexecute the durable received proposal and publish its complete local state and certified wire under the owned writer.
 pub fn publish_received(
     recent: Option<next_round::Recent>,
+    membership: &mut membership_bank::Carry,
+    membership_arena: &mut [u8],
     following: bool,
     cert: &qc_wire::Certificate,
     writer: &round_store::Writer,

@@ -157,6 +157,8 @@ fn collect(
 }
 fn step(
     recent: Option<next_round::Recent>,
+    membership: &mut membership_bank::Carry,
+    membership_arena: &mut [u8],
     fd: i64,
     history: &mut next_round::History,
     key: &round_signer::Local,
@@ -226,6 +228,8 @@ fn step(
     let mut admitted: Option<instruction_world::VerifiedRound> = None;
     let checked = instruction_world::verify_received(
         recent,
+        &mut membership,
+        &mut membership_arena,
         following,
         &mut message,
         n,
@@ -326,6 +330,8 @@ fn step(
     };
     let status = instruction_world::publish_received(
         recent,
+        &mut membership,
+        &mut membership_arena,
         following,
         &qc,
         &writer,
@@ -358,11 +364,12 @@ pub fn run(port: u16, through: u64) -> u8 {
     if role_file < 0 {
         return 19;
     }
-    let status = participate(role_file, port, through);
+    let status = participate(role_file, port, through, &mut scratch_bytes(16777216));
     let closed = os_close(role_file);
     if closed == 0 { status } else { 19u8 }
 }
-fn participate(role_file: i64, port: u16, through: u64) -> u8
+/// Membership_arena keeps the membership arena that one step rebuilt for the next.
+fn participate(role_file: i64, port: u16, through: u64, membership_arena: &mut [u8]) -> u8
     uses io
 {
     let mut data = [0u8; 65535];
@@ -404,12 +411,15 @@ fn participate(role_file: i64, port: u16, through: u64) -> u8
         return 14;
     }
     let mut recent: Option<next_round::Recent> = None;
+    let mut membership = membership_bank::no_carry();
     while height < through
         decreases through - height
     {
         let prior = history;
         let code = step(
             recent,
+            &mut membership,
+            &mut membership_arena,
             fd,
             &mut history,
             &key,

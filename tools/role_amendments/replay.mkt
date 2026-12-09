@@ -3,6 +3,8 @@
 fn replay_one(
     height: u64,
     recent: Option<next_round::Recent>,
+    membership: &mut membership_bank::Carry,
+    membership_arena: &mut [u8],
     message: &mut [u8],
     body: &mut [u8],
 ) -> u8
@@ -54,6 +56,8 @@ fn replay_one(
     };
     let status = instruction_world::publish_received(
         recent,
+        &mut membership,
+        &mut membership_arena,
         height > 2,
         &qc,
         &writer,
@@ -64,7 +68,7 @@ fn replay_one(
     if closed { status } else { 12u8 }
 }
 
-fn replay_chain(fd: i64, through: u64) -> u8
+fn replay_chain(fd: i64, through: u64, membership_arena: &mut [u8]) -> u8
     uses io
 {
     let mut raw = [0u8; 65535];
@@ -91,6 +95,7 @@ fn replay_chain(fd: i64, through: u64) -> u8
     let parent = next_round::history_checkpoint(&history);
     let mut height = parent.tip.height;
     let mut recent: Option<next_round::Recent> = None;
+    let mut membership = membership_bank::no_carry();
     while height < through
         decreases through - height
     {
@@ -99,6 +104,8 @@ fn replay_chain(fd: i64, through: u64) -> u8
         let status = replay_one(
             height,
             recent,
+            &mut membership,
+            &mut membership_arena,
             &mut scratch_bytes(16777216),
             &mut scratch_bytes(16777216),
         );
@@ -127,7 +134,7 @@ fn main() -> u8
     if fd < 0 {
         return 12;
     }
-    let status = replay_chain(fd, through);
+    let status = replay_chain(fd, through, &mut scratch_bytes(16777216));
     let closed = os_close(fd);
     if closed == 0 { status } else { 12u8 }
 }

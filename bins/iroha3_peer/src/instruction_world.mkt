@@ -452,6 +452,8 @@ enum Purpose {
 
 fn execute(
     recent: Option<next_round::Recent>,
+    membership: &mut membership_bank::Carry,
+    membership_arena: &mut [u8],
     role_file: i64,
     requested_height: u64,
     network: [u8; 32],
@@ -1444,7 +1446,9 @@ fn execute(
                         if original_size == 0 {
                             return 12;
                         }
-                        history = membership_bank::from_archive(
+                        history = membership_bank::from_carry(
+                            &mut membership,
+                            &mut membership_arena,
                             network,
                             prior.identity,
                             &executed_wire,
@@ -2317,8 +2321,12 @@ pub fn run(height: u64, phase: Phase) -> u8 {
     let mut owner: Option<VerifiedRound> = None;
     let mut no_draft: Option<VerifiedCandidate> = None;
     let mut empty = [0u8; 1];
+    let mut membership = membership_bank::no_carry();
+    let mut membership_arena = [0u8; 1];
     dispatch(
         None,
+        &mut membership,
+        &mut membership_arena,
         height,
         network,
         parent_root,
@@ -2408,7 +2416,20 @@ pub fn verify_author(
     draft = None;
     let mut no_vote: Option<VerifiedRound> = None;
     let purpose = if assemble { Purpose::Assemble } else { Purpose::Author };
-    open_worker(None, purpose, None, 0, false, &mut no_vote, &mut draft, &mut original_body)
+    let mut membership = membership_bank::no_carry();
+    let mut membership_arena = [0u8; 1];
+    open_worker(
+        None,
+        &mut membership,
+        &mut membership_arena,
+        purpose,
+        None,
+        0,
+        false,
+        &mut no_vote,
+        &mut draft,
+        &mut original_body,
+    )
 }
 
 fn open_round(purpose: Purpose, following: bool, owner: &mut Option<VerifiedRound>) -> u8
@@ -2416,7 +2437,20 @@ fn open_round(purpose: Purpose, following: bool, owner: &mut Option<VerifiedRoun
 {
     let mut no_draft: Option<VerifiedCandidate> = None;
     let mut empty = [0u8; 1];
-    open_worker(None, purpose, None, 0, following, &mut owner, &mut no_draft, &mut empty)
+    let mut membership = membership_bank::no_carry();
+    let mut membership_arena = [0u8; 1];
+    open_worker(
+        None,
+        &mut membership,
+        &mut membership_arena,
+        purpose,
+        None,
+        0,
+        following,
+        &mut owner,
+        &mut no_draft,
+        &mut empty,
+    )
 }
 
 pub fn publish_session(
@@ -2428,8 +2462,12 @@ pub fn publish_session(
     let mut no_round: Option<VerifiedRound> = None;
     let mut no_draft: Option<VerifiedCandidate> = None;
     let mut empty = [0u8; 1];
+    let mut membership = membership_bank::no_carry();
+    let mut membership_arena = [0u8; 1];
     open_worker(
         None,
+        &mut membership,
+        &mut membership_arena,
         Purpose::Finalize,
         Some(custody),
         0,
@@ -2442,6 +2480,8 @@ pub fn publish_session(
 
 pub fn verify_received(
     recent: Option<next_round::Recent>,
+    membership: &mut membership_bank::Carry,
+    membership_arena: &mut [u8],
     following: bool,
     message: &mut [u8],
     used: usize,
@@ -2454,6 +2494,8 @@ pub fn verify_received(
     let mut no_draft: Option<VerifiedCandidate> = None;
     open_worker(
         recent,
+        &mut membership,
+        &mut membership_arena,
         Purpose::Authorize,
         None,
         used,
@@ -2466,6 +2508,8 @@ pub fn verify_received(
 
 pub fn publish_received(
     recent: Option<next_round::Recent>,
+    membership: &mut membership_bank::Carry,
+    membership_arena: &mut [u8],
     following: bool,
     cert: &qc_wire::Certificate,
     writer: &round_store::Writer,
@@ -2480,6 +2524,8 @@ pub fn publish_received(
     let mut no_draft: Option<VerifiedCandidate> = None;
     open_worker(
         recent,
+        &mut membership,
+        &mut membership_arena,
         Purpose::Finalize,
         Some(custody),
         used,
@@ -2492,6 +2538,8 @@ pub fn publish_received(
 
 fn open_worker(
     recent: Option<next_round::Recent>,
+    membership: &mut membership_bank::Carry,
+    membership_arena: &mut [u8],
     purpose: Purpose,
     session_commit: Option<SessionCommit>,
     received_len: usize,
@@ -2527,6 +2575,8 @@ fn open_worker(
     }
     dispatch(
         recent,
+        &mut membership,
+        &mut membership_arena,
         2,
         anchor.network,
         world,
@@ -2547,6 +2597,8 @@ fn open_worker(
 
 fn dispatch(
     recent: Option<next_round::Recent>,
+    membership: &mut membership_bank::Carry,
+    membership_arena: &mut [u8],
     height: u64,
     network: [u8; 32],
     parent_root: [u8; 32],
@@ -2571,6 +2623,8 @@ fn dispatch(
     }
     let status = execute(
         recent,
+        &mut membership,
+        &mut membership_arena,
         role_file,
         height,
         network,

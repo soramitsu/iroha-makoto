@@ -351,7 +351,18 @@ fn publish_live(
             return 12;
         }
     };
-    instruction_world::publish_received(None, height > 2, &certificate, &writer, &mut input, n)
+    let mut membership = membership_bank::no_carry();
+    let mut membership_arena = [0u8; 1];
+    instruction_world::publish_received(
+        None,
+        &mut membership,
+        &mut membership_arena,
+        height > 2,
+        &certificate,
+        &writer,
+        &mut input,
+        n,
+    )
 }
 
 fn persist(
@@ -1134,8 +1145,12 @@ fn follow_offer(
         None => {}
     }
     let mut owner: Option<instruction_world::VerifiedRound> = None;
+    let mut membership = membership_bank::no_carry();
+    let mut membership_arena = [0u8; 1];
     let status = instruction_world::verify_received(
         None,
+        &mut membership,
+        &mut membership_arena,
         following,
         &mut proposal,
         size,
