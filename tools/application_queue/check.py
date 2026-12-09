@@ -20,10 +20,9 @@ sys.path.insert(0, str(ROOT / "libraries/iroha_data_model/conformance/proposal_a
 from compare import compile_reference
 
 
-def peer_at_fixture_clock(package, kamotsu):
-    peer = ROOT / "bins/iroha3_peer"
+def peer_at_fixture_clock(package, kamotsu, peer=ROOT / "bins/iroha3_peer", libraries=ROOT / "libraries"):
     shutil.copytree(peer / "src", package / "src")
-    relative = os.path.relpath(ROOT / "libraries", package)
+    relative = os.path.relpath(libraries, package)
     (package / "Kamotsu.toml").write_text((peer / "Kamotsu.toml").read_text().replace("../../libraries/", relative + "/"))
     source = package / "src/draft_proposal.mkt"
     text = source.read_text()

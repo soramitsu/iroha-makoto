@@ -195,3 +195,42 @@ pub fn from_genesis(
     parameters: &[u8],
     p: usize,
 ) -> Option<History>;
+
+/// Both the leader and followers must derive controls under the same authenticated
+/// predecessor. Only a scheduled pulse consumes a signed public witness.
+#[derive(Copy)]
+pub struct Controls {
+    pub pulse: epoch_pulse_world::Control,
+    pub frozen: retained_election::Frozen,
+}
+#[derive(Copy)]
+pub struct AuthorParent {
+    pub step: Committed,
+    pub controls: Controls,
+}
+/// Use the same retained history and opening checks as the follower before
+/// constructing an unsigned proposal. Source names the input directory (or
+/// the build output containing the pulse and any optional original rows).
+pub fn author_parent(
+    source: usize,
+    history: &mut History,
+    target: u64,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    sidecar: &mut [u8],
+    stripe: &mut [u8],
+    witness: &[u8],
+    length: usize,
+    pulses: &mut [u8],
+) -> Option<AuthorParent>
+    uses io;
+
+/// Some(0) means absent. Only nonempty, completely read originals override
+/// local history. Fail on a malformed, oversized or inaccessible file.
+pub fn optional_original(source: usize, name: &[u8], out: &mut [u8]) -> Option<usize>
+    uses io;
