@@ -9,3 +9,16 @@ pub fn candidate(
     out: &mut [u8],
     identity: &mut [u8; 32],
 ) -> usize;
+
+/// Append one certified mandatory pulse to the chronological table witness,
+/// including the original canonical row length. Derive the latest round-zero
+/// cursor from that same public pulse. The consumer still authenticates both.
+pub fn append_pulse(
+    preimage: &[u8],
+    used: usize,
+    height: u64,
+    commitment: [u8; 32],
+    list: &mut [u8],
+    length: usize,
+    latest: &mut [u8; 84],
+) -> usize;

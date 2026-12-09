@@ -8,3 +8,8 @@ pub fn append(
     rows: &mut [u8],
     start: usize,
 ) -> Option<usize>;
+
+/// Regenerate the compact ordered consensus-key inventory from signed immediate
+/// registrations. The election verifier checks the complete table and every
+/// record against the current parent World before using this candidate.
+pub fn inventory(data: &[u8], used: usize, network: [u8; 32], out: &mut [u8]) -> usize;

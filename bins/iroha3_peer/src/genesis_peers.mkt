@@ -18,14 +18,15 @@ fn registration(data: &[u8], program: &genesis_program::Program, i: usize) -> Op
         None => None,
     }
 }
-fn record(
-    data: &[u8],
-    peer: Span,
-    pop: Span,
-    names: &mut [u8],
-    rows: &mut [u8],
-    at: usize,
-) -> Option<usize> {
+#[derive(Copy)]
+struct Activation {
+    label: [u8; 102],
+    id: [u8; 100],
+    key: Span,
+    bytes: [u8; 512],
+    start: usize,
+}
+fn activation(data: &[u8], peer: Span, pop: Span) -> Option<Activation> {
     let mut r = compact_record::reader(&data, peer);
     let public = compact_record::field(&data, &mut r);
     let key = match peer_id::bls_normal_key(&data, peer.start, peer.end) {
@@ -95,6 +96,27 @@ fn record(
     if !w.ok {
         return None;
     }
+    Some(Activation { label: label, id: id, key: id_span, bytes: block, start: w.at })
+}
+fn record(
+    data: &[u8],
+    peer: Span,
+    pop: Span,
+    names: &mut [u8],
+    rows: &mut [u8],
+    at: usize,
+) -> Option<usize> {
+    let row = match activation(&data, peer, pop) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let label = row.label;
+    let id = row.id;
+    let id_span = row.key;
+    let mut block = row.bytes;
+
     let records = b"world.consensus_keys";
     let placed = genesis_foundation::typed(
         &mut names,
@@ -104,10 +126,10 @@ fn record(
         &id,
         Some(id_span),
         &block,
-        Span { start: w.at, end: block.len() },
+        Span { start: row.start, end: block.len() },
     );
     let mut pk = [0u8; 103];
-    w = catalog_encoding::writer(pk.len());
+    let mut w = catalog_encoding::writer(pk.len());
     text(&mut w, &mut pk, &label, Span { start: 0, end: 102 });
     if !w.ok || w.at != 0 {
         return None;
@@ -146,23 +168,14 @@ pub fn append(
         i -= 1;
         match registration(&data, &program, i) {
             Some(s) => {
-                let mut r = compact_record::reader(&data, s);
-                let peer = compact_record::field(&data, &mut r);
-                let pop = compact_record::field(&data, &mut r);
-                // Native H1 uses immediate activation. A future expiry requires a separate lifecycle transition.
-                let mut opc: usize = 0;
-                while r.at < r.end && opc < 2
-                    decreases 2 - opc
-                {
-                    let item = compact_record::field(&data, &mut r);
-                    if !r.ok || item.end - item.start != 1 || data[item.start] != 0 {
+                let parts = match binding(&data, s) {
+                    Some(v) => v,
+                    None => {
                         return None;
                     }
-                    opc += 1;
-                }
-                if !compact_record::done(&r) {
-                    return None;
-                }
+                };
+                let peer = parts.peer;
+                let pop = parts.pop;
                 let inserted = record(&data, peer, pop, &mut names, &mut rows, at);
                 at = match inserted {
                     Some(v) => v,
@@ -196,4 +209,141 @@ pub fn append(
         Span { start: w.at, end: vector.len() },
     );
     if n == usize::MAX { None } else { Some(n) }
+}
+
+#[derive(Copy)]
+struct Binding {
+    peer: Span,
+    pop: Span,
+}
+fn binding(data: &[u8], s: Span) -> Option<Binding> {
+    let mut r = compact_record::reader(&data, s);
+    let peer = compact_record::field(&data, &mut r);
+    let pop = compact_record::field(&data, &mut r);
+    // Native H1 uses immediate activation. A future expiry requires a separate lifecycle transition.
+    let mut opc: usize = 0;
+    while r.at < r.end && opc < 2
+        decreases 2 - opc
+    {
+        let item = compact_record::field(&data, &mut r);
+        if !r.ok || item.end - item.start != 1 || data[item.start] != 0 {
+            return None;
+        }
+        opc += 1;
+    }
+    if !compact_record::done(&r) {
+        return None;
+    }
+    Some(Binding { peer: peer, pop: pop })
+}
+// Pair bodies begin with a compact key field. Compare the original typed key bytes
+// independently of the outer pair length and the registration order.
+fn order(data: &[u8], a: usize, b: usize) -> i8 {
+    let mut left = compact_record::reader(&data, Span { start: a, end: data.len() });
+    let mut right = compact_record::reader(&data, Span { start: b, end: data.len() });
+    let x = compact_record::field(&data, &mut left);
+    let y = compact_record::field(&data, &mut right);
+    if !left.ok || !right.ok {
+        return 0;
+    }
+    let mut i = x.start;
+    let mut j = y.start;
+    while i < x.end && j < y.end
+        decreases x.end - i
+    {
+        if data[i] < data[j] {
+            return -1;
+        }
+        if data[i] > data[j] {
+            return 1;
+        }
+        i += 1;
+        j += 1;
+    }
+    if i < x.end { 1 } else if j < y.end { -1 } else { 0 }
+}
+
+pub fn inventory(data: &[u8], used: usize, network: [u8; 32], out: &mut [u8]) -> usize {
+    let program = match genesis_program::open(&data, used, network) {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    let mut rows = [0u8; 32768];
+    let mut w = catalog_encoding::writer(rows.len());
+    let mut starts = [0usize; 31];
+    let mut ends = [0usize; 31];
+    let mut count: usize = 0;
+    let mut i: usize = 0;
+    while i < program.count
+        decreases program.count - i
+    {
+        match registration(&data, &program, i) {
+            Some(s) => {
+                if count == starts.len() {
+                    return 0;
+                }
+                let pair = match binding(&data, s) {
+                    Some(v) => v,
+                    None => {
+                        return 0;
+                    }
+                };
+                let row = match activation(&data, pair.peer, pair.pop) {
+                    Some(v) => v,
+                    None => {
+                        return 0;
+                    }
+                };
+                let stop = w.at;
+                text(
+                    &mut w,
+                    &mut rows,
+                    &row.bytes,
+                    Span { start: row.start, end: row.bytes.len() },
+                );
+                text(&mut w, &mut rows, &row.id, row.key);
+                if !w.ok {
+                    return 0;
+                }
+                let mut j = count;
+                while j > 0 && order(&rows, w.at, starts[j - 1]) <= 0
+                    decreases j
+                {
+                    let cmp = order(&rows, w.at, starts[j - 1]);
+                    if cmp == 0 {
+                        return 0;
+                    }
+
+                    starts[j] = starts[j - 1];
+                    ends[j] = ends[j - 1];
+                    j -= 1;
+                }
+                starts[j] = w.at;
+                ends[j] = stop;
+                count += 1;
+            }
+            None => {}
+        }
+        i += 1;
+    }
+    if count != program.roster.count {
+        return 0;
+    }
+    let mut packed = [0u8; 32768];
+    let mut list = catalog_encoding::writer(packed.len());
+    i = count;
+    while i > 0
+        decreases i
+    {
+        i -= 1;
+        text(&mut list, &mut packed, &rows, Span { start: starts[i], end: ends[i] });
+    }
+    number(&mut list, &mut packed, count as u64, 8);
+    if !list.ok {
+        return 0;
+    }
+    let size = execution_state::copy(&packed, Span { start: list.at, end: packed.len() }, &mut out);
+    size
 }
