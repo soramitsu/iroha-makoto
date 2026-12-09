@@ -113,6 +113,10 @@ The two mandatory pulses, at H9 and H19, are formed locally from public threshol
 
 Every partial in these comparisons was signed by Rust. The node does not yet sign its own partial, deal or receive DKG shares, or rotate the threshold key, and the fixture exercises only retention with an empty eligible pool.
 
+### Stored proofs after the merge
+
+The streams above were developed apart and merged on 9 December 2026. Goal digests cover their surrounding module, so every stored proof was re-bound to the merged sources and replayed. Lean accepted all 470 library obligations: 339 in `iroha_core`, 63 in `iroha_data_model`, 55 in `blst` and 13 in `iroha_executor_data_model`. It also accepted the 85 obligations of the peer's pure deployment module and the 15 of the IVM scalar overlay. The peer's entry points perform host I/O and remain outside these proofs.
+
 ### Finite issuance
 
 The Makoto proof requires every finite allowance to be positive and representable as a 32-bit count. The Rust constructor enforced that rule, but binary decoding and direct JSON decoding of the token admitted zero. Consuming the invalid allowance then succeeded once. The corrected Rust type stores a nonzero count. Both decoders reject zero and retain the valid wire representation. Nine targeted Rust tests and 7,239 cross-implementation cases passed. [Allowance comparison](../libraries/iroha_core/conformance/mint_budget/compare.py) and [Makoto specification](../libraries/iroha_core/src/mint_budget.spec.mkt)
