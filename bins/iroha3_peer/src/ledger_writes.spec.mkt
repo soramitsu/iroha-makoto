@@ -44,6 +44,9 @@ pub fn authenticate(
 /// instructions produce at most one final write per position. Definition originals must match
 /// the authenticated predecessor, including all fields outside the locally computed total.
 pub fn derive(
+    world: &[u8],
+    world_size: usize,
+    world_root: [u8; 32],
     installation: Option<initial_beacon::Effect>,
     opening: &Opening,
     proposal: &[u8],

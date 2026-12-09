@@ -12,6 +12,7 @@ pub fn empty() -> Overlay {
         removed: ordinary_events::no_removals(),
         checked: [false; 128],
         permissions: [false; 128],
+        roles_verified: false,
         roles_changed: false,
         asset_signers: [false; 128],
         chain: 0,
@@ -171,6 +172,7 @@ pub fn prepare(
     let grant = b"iroha.grant";
     let revoke = b"iroha.revoke";
     let mut staged = empty();
+    staged.roles_verified = true;
     staged.before_values = book;
     staged.values = book;
     staged.chain = chain;
@@ -718,6 +720,33 @@ pub fn asset_allowed(
     Some(false)
 }
 
+pub fn amendment_gate(
+    staged: &Overlay,
+    change: grant_history::Grant,
+    signer: [u8; 32],
+    policy: u8,
+) -> Option<u8> {
+    if !staged.roles_verified {
+        return None;
+    }
+    let mut manager = false;
+    if policy == 166 {
+        let required = b"\x24\x23CanGrantSmartContractCodeManagement\x06\x05\x04null";
+        manager = match holds_permission(
+            &staged,
+            &required,
+            payload::Span { start: 0, end: required.len() },
+            signer,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+    }
+    let held = ledger_roles::holds(&staged.values, change.target, signer);
+    grant_history::amendment_gate(staged.roles_verified, policy, manager, held)
+}
 pub fn change_permission(
     staged: &mut Overlay,
     data: &[u8],
@@ -727,6 +756,9 @@ pub fn change_permission(
     allowed: bool,
 ) -> Option<u8> {
     if change.kind == GrantKind::Amendment {
+        if !staged.roles_verified {
+            return None;
+        }
         let verdict = ledger_roles::amend(
             &mut staged.values,
             &data,
@@ -846,31 +878,38 @@ pub fn may_delegate(
             supply_permission::issuer(scope, signer, definition_owner == Some(signer))
         }
     };
-    if !issuer {
-        let mut cursor: usize = 0;
-        let mut held = false;
-        while !held && cursor <= staged.values.size
-            decreases staged.values.size + 1 - cursor
-        {
-            let found = ledger_roles::permissions(&staged.values, signer, &mut cursor);
-            let set = match found {
-                Some(v) => v,
-                None => {
-                    return Some(false);
-                }
-            };
-            held = match grant_history::has_permission(&staged.values.wire, set, &data, token) {
-                Some(v) => v,
-                None => {
-                    return None;
-                }
-            };
-        }
-        if !held {
-            return Some(false);
-        }
+    if issuer {
+        return Some(true);
     }
-    Some(true)
+    holds_permission(&staged, &data, token, signer)
+}
+
+fn holds_permission(
+    staged: &Overlay,
+    data: &[u8],
+    token: payload::Span,
+    signer: [u8; 32],
+) -> Option<bool> {
+    let mut cursor: usize = 0;
+    let mut held = false;
+    while !held && cursor <= staged.values.size
+        decreases staged.values.size + 1 - cursor
+    {
+        let found = ledger_roles::permissions(&staged.values, signer, &mut cursor);
+        let set = match found {
+            Some(v) => v,
+            None => {
+                return Some(false);
+            }
+        };
+        held = match grant_history::has_permission(&staged.values.wire, set, &data, token) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+    }
+    Some(held)
 }
 
 pub fn lifecycle(
@@ -881,6 +920,9 @@ pub fn lifecycle(
     signer: [u8; 32],
     seed: u8,
 ) -> Option<u8> {
+    if !staged.roles_verified {
+        return None;
+    }
     let mut present = false;
     if !op.remove {
         let owner = match account_id::ed25519_key_at(&data, op.owner.start, op.owner.end) {

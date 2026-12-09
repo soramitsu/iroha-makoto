@@ -673,6 +673,9 @@ fn apply_asset(
 }
 
 fn delegation(
+    world: &[u8],
+    world_size: usize,
+    world_root: [u8; 32],
     ledger: &Ledger,
     staged: &account_changes::Overlay,
     data: &[u8],
@@ -688,12 +691,35 @@ fn delegation(
                 if id == ledger.fees.asset {
                     owner = owner_of(&ledger.fee_terms);
                 } else {
-                    let currency = match parked(&ledger, &staged.values, id) {
+                    let currency = match parked(&ledger, &staged.before_values, id) {
                         Some(v) => v,
                         None => {
                             return None;
                         }
                     };
+                    // A definition consulted only for an amendment does not
+                    // select the working currency. Authenticate its original
+                    // here, including on a transaction that later rolls back.
+                    let mut claim = [0u8; 96];
+                    let bound = asset_rows::definition_claim(
+                        &mut claim,
+                        0,
+                        id,
+                        currency.profile.max_scale,
+                        &currency.original,
+                        currency.used,
+                    );
+                    if !bound
+                        || !world_snapshot::verify(
+                            &world,
+                            world_size,
+                            asset_rows::baseline_schema(),
+                            world_root,
+                            &claim,
+                            1,
+                        ) {
+                        return None;
+                    }
                     owner = owner_of(&currency.profile);
                 }
             }
@@ -703,7 +729,93 @@ fn delegation(
     account_changes::may_delegate(&staged, &data, token, signer, id, owner)
 }
 
+fn permission_change(
+    world: &[u8],
+    world_size: usize,
+    world_root: [u8; 32],
+    ledger: &Ledger,
+    staged: &mut account_changes::Overlay,
+    data: &[u8],
+    change: grant_history::Grant,
+    signer: [u8; 32],
+) -> Option<u8> {
+    if ledger.parent_height == u64::MAX {
+        return None;
+    }
+    let mut allowed = false;
+    if change.kind == GrantKind::Amendment {
+        let mut bytes = [0u8; 16384];
+        let normalized = grant_history::amendment_token(
+            &data,
+            change.token,
+            change.remove,
+            staged.chain,
+            &mut bytes,
+        );
+        let token = match normalized {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let policy = grant_history::amendment_policy(&bytes, token);
+        let gate = account_changes::amendment_gate(&staged, change, signer, policy);
+        if gate != Some(1u8) {
+            return gate;
+        }
+        if policy == 166 {
+            allowed = true;
+        } else if !grant_history::amendment_genesis_only(&bytes, token) {
+            allowed = match delegation(
+                &world,
+                world_size,
+                world_root,
+                &ledger,
+                &staged,
+                &bytes,
+                token,
+                signer,
+            ) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+        }
+    } else if change.kind == GrantKind::Direct {
+        allowed = match delegation(
+            &world,
+            world_size,
+            world_root,
+            &ledger,
+            &staged,
+            &data,
+            change.token,
+            signer,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+    }
+    // Only authority uses the projection. The signed token determines
+    // repetition, absence, stored bytes, epochs and event payloads.
+    let applied = account_changes::change_permission(
+        &mut staged,
+        &data,
+        change,
+        ledger.parent_height + 1,
+        signer,
+        allowed,
+    );
+    applied
+}
+
 fn seed_authority(
+    world: &[u8],
+    world_size: usize,
+    world_root: [u8; 32],
     ledger: &Ledger,
     staged: &account_changes::Overlay,
     data: &[u8],
@@ -734,7 +846,7 @@ fn seed_authority(
                 return None;
             }
         };
-        match delegation(&ledger, &staged, &bytes, token, signer) {
+        match delegation(&world, world_size, world_root, &ledger, &staged, &bytes, token, signer) {
             Some(allowed) => {
                 if !allowed {
                     return grant_history::seed_denial(&bytes, token);
@@ -752,6 +864,9 @@ fn seed_authority(
 // Keep the first handler refusal while decoding every signed instruction.
 // Updates become visible only if all the instructions apply.
 fn transaction(
+    world: &[u8],
+    world_size: usize,
+    world_root: [u8; 32],
     data: &[u8],
     batch: &mut Batch,
     ledger: &mut Ledger,
@@ -950,31 +1065,15 @@ fn transaction(
                                 tag = 8;
                                 price = 96;
                                 if outcome == 1 {
-                                    let mut allowed = false;
-                                    if change.kind != GrantKind::Membership {
-                                        allowed = match delegation(
-                                            &ledger,
-                                            &registrations,
-                                            &data,
-                                            change.token,
-                                            batch.authority,
-                                        ) {
-                                            Some(v) => v,
-                                            None => {
-                                                return None;
-                                            }
-                                        };
-                                    }
-                                    if ledger.parent_height == u64::MAX {
-                                        return None;
-                                    }
-                                    let applied = account_changes::change_permission(
+                                    let applied = permission_change(
+                                        &world,
+                                        world_size,
+                                        world_root,
+                                        &ledger,
                                         &mut registrations,
                                         &data,
                                         change,
-                                        ledger.parent_height + 1,
                                         batch.authority,
-                                        allowed,
                                     );
                                     outcome = match applied {
                                         Some(v) => v,
@@ -997,6 +1096,9 @@ fn transaction(
                                             return None;
                                         }
                                         let seed = match seed_authority(
+                                            &world,
+                                            world_size,
+                                            world_root,
                                             &ledger,
                                             &registrations,
                                             &data,
@@ -1093,7 +1195,11 @@ fn apply(
     let mut unavailable = account_changes::empty();
     let mut groups = transfer_transcripts::empty();
     let mut no_failure = [0u32; 0];
+    let no_world = [0u8; 0];
     let applied = apply_block(
+        &no_world,
+        0,
+        [0u8; 32],
         None,
         &mut ledger,
         &data,
@@ -1115,6 +1221,9 @@ fn apply(
 }
 
 pub fn apply_selected(
+    world: &[u8],
+    world_size: usize,
+    world_root: [u8; 32],
     installation: Option<initial_beacon::Effect>,
     ledger: &mut Ledger,
     proposal: &[u8],
@@ -1134,6 +1243,9 @@ pub fn apply_selected(
     let mut staged: Ledger = ledger;
     staged.capture_permissions = false;
     let projected = apply_block(
+        &world,
+        world_size,
+        world_root,
         installation,
         &mut staged,
         &proposal,
@@ -1165,6 +1277,9 @@ fn amount_at(h: &Holdings, index: usize) -> Quantity {
 }
 
 fn apply_block(
+    world: &[u8],
+    world_size: usize,
+    world_root: [u8; 32],
     installation: Option<initial_beacon::Effect>,
     ledger: &mut Ledger,
     data: &[u8],
@@ -1280,6 +1395,9 @@ fn apply_block(
             }
             None => {
                 let applied = transaction(
+                    &world,
+                    world_size,
+                    world_root,
                     &data,
                     &mut batch,
                     &mut ledger,

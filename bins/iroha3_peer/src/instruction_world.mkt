@@ -1232,6 +1232,9 @@ fn execute(
         }
     }
     let derivation = ledger_writes::derive(
+        &world,
+        world_size,
+        expected_world,
         installation,
         &opening,
         &proposal,
