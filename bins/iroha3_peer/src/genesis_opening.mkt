@@ -105,6 +105,7 @@ pub fn derive(
             network,
             policy.asset,
             policy.asset,
+            None,
         ) {
             Some(v) => v,
             None => {

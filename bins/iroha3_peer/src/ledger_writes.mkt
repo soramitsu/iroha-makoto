@@ -75,6 +75,7 @@ pub fn authenticate(
     proposal: &[u8],
     proposal_used: usize,
     network: [u8; 32],
+    measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<Opening> {
     if ledger.accounts == 0 || ledger.accounts > 128 {
         return None;
@@ -111,13 +112,14 @@ pub fn authenticate(
         state.accounts,
         state.definition,
         transfer_effects::definition_owner(&state),
+        measured,
     ) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    let touched = match genesis_assets::currencies(&proposal, proposal_used, network) {
+    let touched = match genesis_assets::currencies(&proposal, proposal_used, network, measured) {
         Some(v) => v,
         None => {
             return None;
@@ -316,6 +318,7 @@ pub fn derive(
     groups: &mut transfer_transcripts::Groups,
     transcript_slots: &mut [u8],
     closing: &mut Ledger,
+    measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<Projection> {
     let parent = opening.ledger;
     let mut next = parent;
@@ -336,6 +339,7 @@ pub fn derive(
         &mut transcript_slots,
         &mut registry,
         &mut rejected,
+        measured,
     );
     let count = match execution {
         Some(n) => n,

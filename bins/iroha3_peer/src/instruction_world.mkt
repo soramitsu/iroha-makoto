@@ -364,6 +364,8 @@ fn membership_parent(
     header: &[u8],
     used: usize,
     network: [u8; 32],
+    expected_hash: [u8; 32],
+    genesis: &mut [u8],
     arena: &mut [u8],
 ) -> Option<membership_bank::Parent>
     uses io
@@ -380,7 +382,33 @@ fn membership_parent(
         }
         None => {
             if height != 2 {
-                return None;
+                let parent = match round_block::header(&header, used, network) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                if parent.hash != expected_hash || parent.height != height - 1 {
+                    return None;
+                }
+                let name = b"genesis.wire";
+                let size = input(&name, &mut genesis);
+                if size == 0 {
+                    return None;
+                }
+                let history = membership_bank::reconstruct(
+                    2,
+                    network,
+                    parent,
+                    &genesis,
+                    size,
+                    &header,
+                    used,
+                    &mut arena,
+                    &mut scratch_bytes(131072),
+                    &mut scratch_bytes(16777216),
+                );
+                return history;
             }
             let seeded = membership_bank::genesis(
                 &header,
@@ -883,6 +911,19 @@ fn execute(
             );
         }
     }
+    let read_directory = if fresh_successor { 6usize } else { 2usize };
+    let measured = contract_context::measure(
+        &proposal,
+        used,
+        network,
+        height,
+        identity.creation_time_ms,
+        &world,
+        world_size,
+        expected_world,
+        read_directory,
+        &mut ledger.originals,
+    );
     let mut reselected: Option<[u8; 32]> = None;
     if phase == Phase::Block && resuming {
         let requested = match genesis_assets::selected(
@@ -891,6 +932,7 @@ fn execute(
             network,
             ledger.fees.asset,
             ledger.definition,
+            measured,
         ) {
             Some(v) => v,
             None => {
@@ -957,6 +999,7 @@ fn execute(
         &proposal,
         used,
         network,
+        measured,
     ) {
         Some(v) => v,
         None => {
@@ -964,7 +1007,7 @@ fn execute(
         }
     };
     // The largest supported proposal has 4096 ordinary transactions.
-    let admitted = proposal_admission::ordinary(
+    let admitted = proposal_admission::measured(
         &proposal,
         used,
         network,
@@ -973,6 +1016,7 @@ fn execute(
         parameters_size,
         &mut hashes,
         phase == Phase::Block,
+        measured,
     );
     if !admitted {
         return 19;
@@ -1190,6 +1234,7 @@ fn execute(
         &mut groups,
         &mut successor,
         &mut ledger,
+        measured,
     );
     let executed = match derivation {
         Some(v) => v,
@@ -1364,6 +1409,8 @@ fn execute(
                     &parent_wire,
                     size,
                     network,
+                    expected_hash,
+                    &mut executed_wire,
                     &mut arena,
                 );
                 restored
@@ -1391,7 +1438,7 @@ fn execute(
         membership_root = membership.commitment;
         cursor = membership.cursor;
         extent = membership.extent;
-        let commitment = ordinary_events::root_with_removed(
+        let commitment = ordinary_events::root_with_removed_measured(
             &proposal,
             used,
             network,
@@ -1410,6 +1457,7 @@ fn execute(
             &executed.removed,
             &opening.other_supplies,
             &mut events,
+            measured,
         );
         event_root = match commitment {
             Some(v) => v,
@@ -1417,7 +1465,7 @@ fn execute(
                 return 18;
             }
         };
-        let complete = ordinary_results::roots(
+        let complete = ordinary_results::roots_measured(
             &proposal,
             used,
             network,
@@ -1428,6 +1476,7 @@ fn execute(
             executed.transactions,
             &mut input_root,
             &mut output_root,
+            measured,
         );
         if !complete {
             return 18;
@@ -1447,7 +1496,7 @@ fn execute(
             }
         };
         transcript_hash = iroha_hash::hash_prefix(&parent_wire, transcript_size);
-        let encoded = ordinary_executed_block::write(
+        let encoded = ordinary_executed_block::write_measured(
             &proposal,
             used,
             network,
@@ -1464,6 +1513,7 @@ fn execute(
             expected_world,
             &mut successor,
             &mut executed_wire,
+            measured,
         );
         wire_size = match encoded {
             Some(n) => n,
