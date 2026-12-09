@@ -59,3 +59,29 @@ separate stock signed transactions. Only the assembly test build substitutes
 the captured millisecond clock. The supplied peer runs the real signing and
 publication paths. Omit that flag to use the original resultless blocks.
 For staged packages use `--package` and `--libraries` to select matching sources.
+
+## Form the mandatory pulse from public shares
+
+Regenerate the signed fixture with the Rust exporter that includes the public
+partial signatures. Run the comparison from this checkout.
+
+```sh
+(cd "$RUST_CHECKOUT" && cargo run --offline -p iroha_core \
+    --features dev-tools,iroha-core-tests --example makoto_epoch_execution \
+    -- "$SIGNED_GENESIS_CAPTURE" --signed-genesis)
+python3 "$LIBRARIES/iroha_data_model/conformance/beacon_pulse/compare.py" \
+    --kamotsu "$KAMOTSU" --partials "$SIGNED_GENESIS_CAPTURE"
+python3 tools/epoch_execution/pulses.py "$PEER" "$SIGNED_GENESIS_CAPTURE"
+```
+
+Set `LIBRARIES` to the libraries directory used to build the peer. The data
+model comparison checks each admission decision and recovers quorum on the
+same reducer after a refused share.
+
+The Rust exporter checks the two-of-four reducer at both pulse heights and
+writes its exact accepted and refused share frames. The peer reopens its local
+certified history, reconstructs the same control from every signer pair and
+checks the resulting proposal header and execution result. An authenticated
+duplicate counts once. A changed signer index or response invalidates that
+input. Add `--form-pulse` to the full author comparison above to generate
+each mandatory pulse from two public shares.

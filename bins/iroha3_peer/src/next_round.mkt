@@ -1148,3 +1148,159 @@ pub fn offered(history: &History, message: &[u8], used: usize) -> Option<sync_wi
         view,
     )
 }
+
+pub fn form_pulse() -> u8 {
+    let mut arg = [0u8; 20];
+    let n = os_arg(6, &mut arg);
+    if n <= 0 {
+        return 64;
+    }
+    let height = match operator_json::decimal(&arg, payload::Span { start: 0, end: n as usize }) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let root = match genesis_snapshot::root_arg(4) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let status = reduce_pulse(
+        root,
+        height,
+        &mut scratch_bytes(33554432),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+    );
+    status
+}
+
+fn reduce_pulse(
+    root: [u8; 32],
+    height: u64,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+) -> u8
+    uses io
+{
+    let seeded = begin_history(root, &mut world, &mut schedule, &mut parameters);
+    let mut history = match seeded {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let restored = restore(
+        &mut scratch_bytes(16777216),
+        &mut history,
+        height,
+        &mut world,
+        &mut schedule,
+        &mut parameters,
+        &mut scratch_bytes(58720256),
+        &mut scratch_bytes(58720256),
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(33554432),
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(8388608),
+    );
+    let cut = match restored {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let step = cut.step;
+    if !step.next.pulse_required || step.next.context.height != height || cut.retained == 0 {
+        return 19;
+    }
+    let network = history.genesis.network;
+    let epoch = match epoch_pulse_world::scheduled_epoch(
+        &schedule,
+        step.schedule_len,
+        network,
+        step.next.context,
+    ) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let parent = beacon_pulse::Parent {
+        core: step.tip.hash,
+        result_hash: step.tip.result_hash,
+        iroha: step.identity.hash,
+    };
+    let mut reducer = match beacon_partial::open(
+        &cut.recovered,
+        cut.retained,
+        network,
+        cut.identity,
+        &epoch,
+        &parent,
+    ) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let mut path = [0u8; 1024];
+    let mut part = [0u8; 1024];
+    let mut index: usize = 8;
+    let mut next = os_arg(index, &mut path);
+    while index < 4104 && next != -2
+        decreases 4104 - index
+    {
+        let read = evidence_io::file_arg(index, 0, &mut part);
+        let used = match read {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let accepted = beacon_partial::accept(&mut reducer, &part, used);
+        if accepted == None {
+            return 19;
+        }
+        index += 1;
+        next = os_arg(index, &mut path);
+    }
+    if next != -2 || index == 8 {
+        return 64;
+    }
+    let mut pulse = [0u8; 1024];
+    let formed = beacon_partial::finish(&reducer, &mut pulse);
+    let length = match formed {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let cursor = if cut.pulse_size == 8 { 0usize } else { 84usize };
+    let verified = epoch_pulse_world::admit(
+        &world,
+        step.world_len,
+        step.post_world,
+        network,
+        step.next.context,
+        &schedule,
+        step.schedule_len,
+        &parent,
+        cut.identity,
+        &cut.recovered,
+        cut.retained,
+        &cut.latest,
+        cursor,
+        &pulse,
+        payload::Span { start: 0, end: length },
+    );
+    if verified == None {
+        return 19;
+    }
+    let name = b"pulse.nrt";
+    let saved = evidence_io::publish_named(7, &name, &pulse, length);
+    if saved { 0 } else { 12 }
+}

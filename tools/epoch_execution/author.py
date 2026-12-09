@@ -58,7 +58,13 @@ def produce(args, work, binary, builder=None):
             author("missing-pulse", True)
             shutil.copyfile(capture / f"height-{28-height}/pulse.nrt", pulse)
             author("other-pulse", True)
-            shutil.copyfile(at / "pulse.nrt", pulse)
+            if args.form_pulse:
+                pulse.unlink()
+                invoke("form-pulse", *anchor, archive, str(height), source,
+                       at / "partial-4.nrt", at / "partial-1.nrt")
+                assert pulse.read_bytes() == (at / "pulse.nrt").read_bytes()
+            else:
+                shutil.copyfile(at / "pulse.nrt", pulse)
         elif height in (8, 10, 11, 20, 21):
             shutil.copyfile(capture / "height-9/pulse.nrt", pulse)
             author("out-of-window", True)
@@ -127,6 +133,8 @@ def main():
     parser.add_argument("--libraries", type=Path, default=HERE.parents[1] / "libraries")
     parser.add_argument("--kamotsu", type=Path, help="also reconstruct every payload from separate signed transactions")
     parser.add_argument("--package", type=Path, default=HERE.parents[1] / "bins/iroha3_peer")
+    parser.add_argument("--form-pulse", action="store_true",
+                        help="combine public shares from the capture before authoring both mandatory proposals")
     args = parser.parse_args()
     builder = args.libraries / "iroha_data_model/conformance/proposal_admission/compare.py"
     compile_reference = runpy.run_path(str(builder))["compile_reference"]
