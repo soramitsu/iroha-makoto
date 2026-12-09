@@ -126,11 +126,22 @@ supplies the trusted parent header and World hashes. The peer reconstructs
 transaction membership along that header chain. Normal voting also checks the
 stored cursor, node arena and certified history.
 
-This execution profile admits one direct, empty-metadata, zero-argument call
-that returns Unit after observing both scalar reads. The VM supplies measured
-gas to fee settlement, event generation and result assembly. The comparison
-checks the complete successor World, executed wire and consensus preimage.
-Unfunded calls currently refuse execution without publishing a successor.
+The ordinary execution profile admits a single signed, empty-metadata,
+zero-argument call to the registered Unit entry. For a declared Boolean scalar,
+the peer authenticates the prior KRV1 record and stages the final value or
+deletion until protected return and fee settlement. On restart it verifies
+the retained value and the full sorted physical key vector against the parent
+World. An out-of-gas or permission trap discards provisional writes, charges
+the measured gas and records the registered code hash and faulting byte offset.
+
+A writable entry must fit the authenticated smart-contract output ceiling.
+The worker reserves space for the single scoped key and its entry overhead,
+including the full Boolean record whenever the entry can issue SET. A smaller
+ceiling defers execution locally. Generate the stock write, clear and reserved
+fixtures under one directory with the corresponding `--contract-state-write`,
+`--contract-state-clear` and `--contract-state-reserved` example options.
+Pass `--mutations DIRECTORY --kamotsu PATH` to the comparison to verify
+restart, fee-paying rollback, retained key edits and exact result commitments.
 
 `contract-chain-id CHECKPOINT EVIDENCE_DIR HEIGHT` supplies the chain label authenticated by the checkpoint to the deployed guest. It checks the original Blob returned by SYSVAR_CHAIN_ID and reports the gas used. The stock CoreHost charged 134 gas for the test contract. A missing or changed label is refused. Replay the corresponding four-validator capture with `--chain-id`.
 

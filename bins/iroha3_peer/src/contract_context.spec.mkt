@@ -12,7 +12,9 @@ pub enum ContractReceipt {
 pub fn run(receipt: ContractReceipt, wire: &mut [u8], world: &mut [u8], scratch: &mut [u8]) -> u8
     uses io;
 
-/// Measure a successful read-only direct deployment against the exact predecessor.
+/// Run the authenticated single-slot entry against the exact predecessor.
+/// Retain its provisional value, charged gas and deterministic trap until fee
+/// settlement. Only a protected return permits a changed World position.
 /// The caller separately verifies the account original, admission and governed fee.
 pub fn measure(
     proposal: &[u8],
@@ -24,6 +26,9 @@ pub fn measure(
     size: usize,
     root: [u8; 32],
     directory: usize,
+    parameters: &[u8],
+    params: usize,
+    journal: &mut contract_effects::Journal,
     book: &mut ledger_originals::Book,
 ) -> Option<transfer_input::MeasuredCall>
     uses io;

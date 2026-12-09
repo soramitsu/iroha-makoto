@@ -673,6 +673,11 @@ pub fn field_name(before: &[u8], at: usize, names: &mut [u8]) -> bool {
     if found_contract_instances {
         return true;
     }
+    let state = b"world.smart_contract_state";
+    let found_state = named(&before, at, &mut names, &state);
+    if found_state {
+        return true;
+    }
     let contract_alias_bindings = b"world.contract_alias_bindings";
     let found_contract_alias_bindings = named(&before, at, &mut names, &contract_alias_bindings);
     if found_contract_alias_bindings {
@@ -880,7 +885,11 @@ pub fn stage(
         }
         // Rust reaches the final commit before checking alias authority. Its
         // transaction overlay is discarded, including the code registration event.
-        let mut denied = transfer_input::measured_read(source, transfer_input::deployment_gas());
+        let mut denied = transfer_input::measured_invocation(
+            source,
+            transfer_input::deployment_gas(),
+            transfer_input::no_fault(),
+        );
         denied.completion = Completion::AliasDenied;
         return Some(Plan {
             before: [0u8; 672],
@@ -931,6 +940,7 @@ pub fn stage(
         source: source,
         gas: transfer_input::deployment_gas(),
         completion: Completion::Deployed,
+        fault: transfer_input::no_fault(),
         events: events,
     };
     Some(Plan {

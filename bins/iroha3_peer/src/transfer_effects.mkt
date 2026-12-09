@@ -879,18 +879,16 @@ fn transaction(
     groups: &mut transfer_transcripts::Groups,
     slots: &mut [u8],
 ) -> Option<LocalOutcome> {
-    if batch.count == 0
-        || (batch.count == 3 && batch.contract_gas == transfer_input::deployment_gas()) {
-        if batch.remaining != 0 {
-            return None;
+    match transfer_input::measured_verdict(batch) {
+        Some(code) => {
+            return Some(LocalOutcome {
+                rejected_instruction: if code == 181 { 3u32 } else { 0u32 },
+                code: code,
+                kind: 6,
+                gas: batch.contract_gas,
+            });
         }
-        let denied = batch.denied_alias.start < batch.denied_alias.end;
-        return Some(LocalOutcome {
-            rejected_instruction: if denied { 3u32 } else { 0u32 },
-            code: if denied { 181u8 } else { 1u8 },
-            kind: 6,
-            gas: batch.contract_gas,
-        });
+        None => {}
     }
     let mut staged: Holdings = state;
     let mut total: Quantity = supply;

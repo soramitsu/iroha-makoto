@@ -930,6 +930,7 @@ fn execute(
     } else {
         None
     };
+    let mut journal = contract_effects::empty();
     let measured = match deployment {
         Some(plan) => Some(plan.measurement),
         None => {
@@ -943,6 +944,9 @@ fn execute(
                 world_size,
                 expected_world,
                 read_directory,
+                &parameters,
+                parameters_size,
+                &mut journal,
                 &mut ledger.originals,
             );
             read
@@ -1263,7 +1267,29 @@ fn execute(
         }
     };
     let ledger_writes = match deployment {
-        None => executed.writes,
+        None => {
+            if measured == None {
+                executed.writes
+            } else {
+                if executed.transactions != 1 {
+                    return 18;
+                }
+                let stored = contract_effects::publish(
+                    &journal,
+                    outcomes[0],
+                    executed.writes,
+                    &mut before,
+                    &mut after,
+                    &mut ledger.originals,
+                );
+                match stored {
+                    Some(n) => n,
+                    None => {
+                        return 18;
+                    }
+                }
+            }
+        }
         Some(plan) => {
             let expected = if plan.measurement.completion == Completion::AliasDenied {
                 181u8
@@ -1789,6 +1815,21 @@ fn execute(
         let published = if !export && purpose != Purpose::Finalize {
             true
         } else if phase == Phase::Block {
+            let updated = contract_effects::advance_keys(
+                &journal,
+                &mut keys,
+                keys_size,
+                &successor,
+                size,
+                root,
+                &mut bank,
+            );
+            let closing_keys = match updated {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
             let state = execution_state::encode(
                 height,
                 network,
@@ -1801,7 +1842,7 @@ fn execute(
                 &parameters,
                 parameters_size,
                 &keys,
-                keys_size,
+                closing_keys,
                 &next_schedule,
                 schedule_size,
                 &successor,

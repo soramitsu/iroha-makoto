@@ -51,7 +51,7 @@ pub fn remove(book: &mut Book, key: [u8; 32], kind: u8) -> bool {
     true
 }
 pub fn set(book: &mut Book, key: [u8; 32], kind: u8, source: &[u8], original: Span) -> bool {
-    if kind > 4
+    if kind > 5
         || original.start >= original.end
         || original.end > source.len()
         || original.end - original.start > 16384

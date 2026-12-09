@@ -1,3 +1,8 @@
+use contract_binding::BoolAccess;
+use baseline_host::Failure;
+use baseline_run::Stop;
+use literal_admission::LiteralStatus;
+use transfer_input::Trap;
 use contract_binding::Arguments;
 use contract_binding::Selected;
 use contract_binding::Binding;
@@ -528,10 +533,12 @@ fn reviewed_argument(
 
 #[derive(Copy)]
 struct Scalar {
+    first: u64,
     present: bool,
     length: usize,
 }
 fn attach_scalar(
+    journal: &mut contract_effects::Journal,
     book: &ledger_originals::Book,
     directory: usize,
     host: &mut baseline_host::State,
@@ -582,26 +589,54 @@ fn attach_scalar(
             return None;
         }
     };
-    let scope = iroha_hash::hash_bytes(&call.address_text);
-    let row = match contract_state_rows::read(
-        &world,
-        count,
-        root,
-        scope,
+    let mut view = baseline_image::raw(0);
+    let checked = baseline_image::contract(
         &image,
-        name.start,
-        name.end,
-    ) {
+        used,
+        selected.after_interface,
+        selected.cycles,
+        &mut view,
+    );
+    if checked != LiteralStatus::Checked {
+        return None;
+    }
+    let segment = baseline_image::segment(&view);
+    let scope = iroha_hash::hash_bytes(&call.address_text);
+    let located = contract_effects::locate(&mut journal, scope, &image, name);
+    let key = match located {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let row = match contract_state_rows::read_key(&world, count, root, key) {
         Some(v) => v,
         None => {
             return None;
         }
     };
     let present = contract_state_rows::content(&row) != [0u8; 32];
+    let retained = ledger_originals::get(&book, key, 5);
     let mut length = 0usize;
+    if !present && retained != None {
+        return None;
+    }
     if present {
-        let suffix = b".state.bare";
-        let size_input = evidence_io::read_named(directory, parent, &suffix, &mut raw);
+        let size_input = match retained {
+            Some(s) => {
+                let n = ledger_originals::copy(&book.wire, s, &mut raw);
+                Some(n)
+            }
+            None => {
+                // A restarted local deployment must carry its own opening.
+                if ledger_originals::get(&book, call.address, 4) != None {
+                    return None;
+                }
+                let suffix = b".state.bare";
+                let external = evidence_io::read_named(directory, parent, &suffix, &mut raw);
+                external
+            }
+        };
         let size = match size_input {
             Some(v) => v,
             None => {
@@ -629,14 +664,34 @@ fn attach_scalar(
     if !bound {
         return None;
     }
-    Some(Scalar { present: present, length: length })
+    let access = contract_binding::bool_access(&image, selected.after_interface);
+    if access != BoolAccess::Unavailable {
+        let attached = contract_effects::bind(
+            &mut journal,
+            contract_state_rows::content(&row),
+            &image,
+            used,
+            segment,
+            access == BoolAccess::Write,
+            name,
+        );
+        if !attached {
+            return None;
+        }
+        let end = if present { 8 + length } else { 8usize };
+        let opened = baseline_host::bind_bool_record(&mut host, &raw, 8, end);
+        if !opened {
+            return None;
+        }
+    }
+    Some(Scalar { first: segment.first as u64, present: present, length: length })
 }
 
 fn execute(
     book: &ledger_originals::Book,
     directory: usize,
     report: bool,
-    gas: &mut u64,
+    journal: &mut contract_effects::Journal,
     chain: &ChainLabel,
     receipt: ContractReceipt,
     call: Call,
@@ -668,9 +723,10 @@ fn execute(
     if !address_bound {
         return false;
     }
-    let mut scalar = Scalar { present: false, length: 0 };
+    let mut scalar = Scalar { first: 0, present: false, length: 0 };
     if receipt == ContractReceipt::State {
         let read = attach_scalar(
+            &mut journal,
             &book,
             directory,
             &mut host,
@@ -782,16 +838,41 @@ fn execute(
         &mut host,
         &mut output,
     );
+    if receipt == ContractReceipt::State && !report {
+        if vm.gas > call.gas {
+            return false;
+        }
+        journal.gas = call.gas - vm.gas;
+        if invocation.stage == Stage::Execution {
+            // Unsupported host calls and local capacity refusals are deferrals.
+            // Only the two deterministic traps with stock fault-site evidence commit.
+            let kind = if invocation.stop == Stop::OutOfGas {
+                Trap::OutOfGas
+            } else if invocation.stop == Stop::HostFault
+                && host.fault == Failure::PermissionDenied {
+                Trap::PermissionDenied
+            } else {
+                return false;
+            };
+            if vm.pc < scalar.first {
+                return false;
+            }
+            journal.fault = transfer_input::CallFault {
+                kind: kind,
+                code: call.registered,
+                pc: vm.pc - scalar.first,
+            };
+        } else if invocation.stage != Stage::Returned || !vm.halted {
+            return false;
+        }
+        return contract_effects::capture(&mut journal, &host);
+    }
     if invocation.stage != Stage::Returned || !vm.halted {
         return false;
     }
     if receipt == ContractReceipt::State {
         if !baseline_host::observed_scalar(&host) {
             return false;
-        }
-        gas = call.gas - vm.gas;
-        if !report {
-            return true;
         }
         print_str("State ");
         print_uint(height);
@@ -898,7 +979,7 @@ fn registered(
     book: &ledger_originals::Book,
     directory: usize,
     report: bool,
-    gas: &mut u64,
+    journal: &mut contract_effects::Journal,
     nw: usize,
     chain: &ChainLabel,
     receipt: ContractReceipt,
@@ -1002,7 +1083,7 @@ fn registered(
         &book,
         directory,
         report,
-        &mut gas,
+        &mut journal,
         &chain,
         receipt,
         call,
@@ -1126,13 +1207,13 @@ pub fn run(receipt: ContractReceipt, wire: &mut [u8], world: &mut [u8], scratch:
             return 19;
         }
     };
-    let mut gas = 0u64;
+    let mut journal = contract_effects::empty();
     let empty = ledger_originals::empty();
     let ok = registered(
         &empty,
         3,
         true,
-        &mut gas,
+        &mut journal,
         nw,
         &chain,
         receipt,
@@ -1494,6 +1575,9 @@ pub fn measure(
     size: usize,
     root: [u8; 32],
     directory: usize,
+    parameters: &[u8],
+    params: usize,
+    journal: &mut contract_effects::Journal,
     book: &mut ledger_originals::Book,
 ) -> Option<transfer_input::MeasuredCall> {
     let outcome = measure_with(
@@ -1507,6 +1591,9 @@ pub fn measure(
         size,
         root,
         directory,
+        &parameters,
+        params,
+        &mut journal,
         &mut book,
     );
     outcome
@@ -1522,6 +1609,9 @@ fn measure_with(
     size: usize,
     root: [u8; 32],
     directory: usize,
+    parameters: &[u8],
+    params: usize,
+    journal: &mut contract_effects::Journal,
     book: &mut ledger_originals::Book,
 ) -> Option<transfer_input::MeasuredCall>
     uses io
@@ -1574,13 +1664,16 @@ fn measure_with(
         }
     };
 
-    let mut gas = 0u64;
+    let configured = contract_effects::configure(&mut journal, &parameters, params);
+    if !configured {
+        return None;
+    }
     let chain = ChainLabel { bytes: [0u8; 128], used: 0 };
     let ok = registered(
         &book,
         directory,
         false,
-        &mut gas,
+        &mut journal,
         size,
         &chain,
         ContractReceipt::State,
@@ -1620,7 +1713,7 @@ fn measure_with(
             }
         }
     }
-    Some(transfer_input::measured_read(source, gas))
+    Some(transfer_input::measured_invocation(source, journal.gas, journal.fault))
 }
 
 fn registered_part(
