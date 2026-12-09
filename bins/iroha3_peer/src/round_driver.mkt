@@ -1,0 +1,424 @@
+use round_machine::OutputKind;
+use round_machine::Output;
+
+pub fn send_action() -> u8 {
+    1
+}
+pub fn broadcast_action() -> u8 {
+    2
+}
+pub fn set_timer_action() -> u8 {
+    3
+}
+pub fn cancel_timer_action() -> u8 {
+    4
+}
+pub fn application_action(kind: OutputKind) -> u8 {
+    if kind == OutputKind::Persist {
+        10
+    } else if kind == OutputKind::Send {
+        11
+    } else if kind == OutputKind::Broadcast {
+        12
+    } else if kind == OutputKind::Execute {
+        13
+    } else if kind == OutputKind::Build {
+        14
+    } else if kind == OutputKind::Publish {
+        15
+    } else if kind == OutputKind::Commit {
+        16
+    } else if kind == OutputKind::Fetch {
+        17
+    } else if kind == OutputKind::Defect {
+        18
+    } else {
+        19
+    }
+}
+pub fn round_timer() -> u8 {
+    0
+}
+
+pub fn traffic_class(frame: &[u8], used: usize) -> u8 {
+    if used < 44 || used > frame.len() {
+        return 0;
+    }
+    let tag = frame[40] as u32
+        | (frame[41] as u32) << 8
+        | (frame[42] as u32) << 16
+        | (frame[43] as u32) << 24;
+    if tag == 0 || tag == 9 { 1 } else if tag == 7 || tag == 11 { 2 } else { 0 }
+}
+
+pub fn new_actions() -> Actions {
+    Actions {
+        count: 0,
+        kind: [0u8; 64],
+        seat: [0u8; 64],
+        class: [0u8; 64],
+        timer: [0u8; 64],
+        at: [0u64; 64],
+        start: [0usize; 64],
+        len: [0usize; 64],
+        height: [0u64; 64],
+        view: [0u64; 64],
+        block: [0u8; 2048],
+        outcome: [0u8; 2048],
+        bytes: [0u8; 32768],
+        used: 0,
+        publish_signature: [0u8; 96],
+        publish_has_justify: false,
+        publish_justify: qc_wire::empty_record().justify,
+        publish_has_parent: false,
+        publish_parent: qc_wire::empty_record().parent,
+        overflow: false,
+    }
+}
+
+// Append one action; its frame, when any, is fx.frames[slot * 2048 ..][.. frame_len[slot]].
+fn push(
+    out: &mut Actions,
+    kind: u8,
+    seat: u8,
+    o: &Output,
+    fx: &round_machine::Effects,
+    with_frame: bool,
+) -> usize {
+    if out.count >= 64 {
+        out.overflow = true;
+        return 64;
+    }
+    let i = out.count;
+    out.kind[i] = kind;
+    out.seat[i] = seat;
+    out.height[i] = o.height;
+    out.view[i] = o.view;
+    let mut j: usize = 0;
+    while j < 32
+        decreases 32 - j
+    {
+        out.block[i * 32 + j] = o.block[j];
+        out.outcome[i * 32 + j] = o.outcome[j];
+        j += 1;
+    }
+    out.start[i] = out.used;
+    out.len[i] = 0;
+    if with_frame {
+        let slot = o.index % 12;
+        let len = fx.frame_len[slot];
+        if len > 2048 || out.used + len > 32768 {
+            out.overflow = true;
+            return 64;
+        }
+        let mut k: usize = 0;
+        while k < len
+            decreases len - k
+        {
+            out.bytes[out.used + k] = fx.frames[slot * 2048 + k];
+            k += 1;
+        }
+        out.class[i] = frame_class(&fx.frames, slot * 2048, len);
+        out.len[i] = len;
+        out.used += len;
+    }
+    out.count += 1;
+    i
+}
+
+fn frame_class(frames: &[u8], start: usize, len: usize) -> u8 {
+    if len < 44 || start + 44 > frames.len() {
+        return 0;
+    }
+    let tag = frames[start + 40] as u32
+        | (frames[start + 41] as u32) << 8
+        | (frames[start + 42] as u32) << 16
+        | (frames[start + 43] as u32) << 24;
+    if tag == 0 || tag == 9 { 1 } else if tag == 7 || tag == 11 { 2 } else { 0 }
+}
+
+// The recipients are every committee seat but this one.
+fn everyone_else(o: &Output, seats: usize, own: u32) -> bool {
+    if seats == 0 || o.count + 1 != seats || seats > 31 {
+        return false;
+    }
+    let mut seen = [false; 31];
+    let mut i: usize = 0;
+    let mut ok = true;
+    while i < o.count && i < 31
+        decreases 31 - i
+    {
+        let s = o.to[i] as usize;
+        if s >= seats || s == own as usize || seen[s] {
+            ok = false;
+        } else {
+            seen[s] = true;
+        }
+        i += 1;
+    }
+    ok
+}
+
+fn timer(d: &mut Driver, fx: &round_machine::Effects, out: &mut Actions) {
+    let at = fx.deadline;
+    if at == d.timer_at || out.count >= 64 {
+        if out.count >= 64 {
+            out.overflow = true;
+        }
+        return;
+    }
+    let i = out.count;
+    out.kind[i] = if at == 18446744073709551615u64 {
+        cancel_timer_action()
+    } else {
+        set_timer_action()
+    };
+    out.timer[i] = round_timer();
+    out.at[i] = at;
+    out.start[i] = out.used;
+    out.len[i] = 0;
+    out.count += 1;
+    d.timer_at = at;
+}
+
+// Execute the machine's effects in order: persist through the custody, then the sends and
+// requests after it, then the signature (durable first) and the continuation it returns.
+fn run(d: &mut Driver, fx: &mut round_machine::Effects, now: u64, out: &mut Actions) -> bool
+    uses io
+{
+    let mut rounds: u32 = 0;
+    while rounds < 64
+        decreases 64 - rounds
+    {
+        if fx.overflow {
+            d.halted = true;
+            return false;
+        }
+        let mut i: usize = 0;
+        while i < fx.output_count && i < 32
+            decreases 32 - i
+        {
+            let o = round_machine::output(&fx, i);
+            if o.kind == OutputKind::Persist {
+                let record = round_machine::persisted(&fx, o.index);
+                if !round_custody::persist(&d.custody, &record) {
+                    d.halted = true;
+                    return false;
+                }
+            } else if o.kind == OutputKind::Send {
+                let seat = o.to[0];
+                let pushed = push(&mut out, send_action(), seat, &o, &fx, true);
+            } else if o.kind == OutputKind::Broadcast {
+                if everyone_else(&o, d.seats, d.own) {
+                    let pushed = push(&mut out, broadcast_action(), 0, &o, &fx, true);
+                } else {
+                    let mut k: usize = 0;
+                    while k < o.count && k < 31
+                        decreases 31 - k
+                    {
+                        let pushed = push(&mut out, send_action(), o.to[k], &o, &fx, true);
+                        k += 1;
+                    }
+                }
+            } else {
+                let frame = o.kind == OutputKind::Commit;
+                let pushed = push(&mut out, application_action(o.kind), 0, &o, &fx, frame);
+                if o.kind == OutputKind::Publish {
+                    out.publish_signature = fx.publish_signature;
+                    out.publish_has_justify = fx.publish_has_justify;
+                    out.publish_justify = fx.publish_justify;
+                    out.publish_has_parent = fx.publish_has_parent;
+                    out.publish_parent = fx.publish_parent;
+                }
+            }
+            i += 1;
+        }
+        if out.overflow {
+            d.halted = true;
+            return false;
+        }
+        if !fx.has_sign {
+            timer(&mut d, &fx, &mut out);
+            return !out.overflow;
+        }
+        let request = fx.sign;
+        let signed = round_custody::sign(&d.custody, &request);
+        if signed != None {
+            let sig = match signed {
+                Some(v) => v,
+                None => [0u8; 96],
+            };
+            round_machine::on_signed(&mut d.machine, now, &sig, &mut fx);
+        } else {
+            round_machine::on_sign_failed(&mut d.machine, now, &mut fx);
+        }
+        rounds += 1;
+    }
+    d.halted = true;
+    false
+}
+
+pub fn start(
+    committee: &Committee,
+    settings: &Settings,
+    roster: &AdmittedRoster,
+    custody: &Custody,
+    now: u64,
+    tip: &Tip,
+    headers: &Headers,
+    out: &mut Actions,
+) -> Driver {
+    let loaded = round_custody::load(&custody);
+    let mut fx = round_machine::new_effects();
+    let machine = round_machine::start(
+        &committee,
+        &settings,
+        true,
+        &roster,
+        now,
+        &tip,
+        loaded.ok,
+        &loaded.record,
+        &headers,
+        &mut fx,
+    );
+    let mut d = Driver {
+        machine: machine,
+        custody: custody,
+        halted: !loaded.ok,
+        seats: committee.seats,
+        own: committee.own,
+        timer_at: 18446744073709551615u64,
+    };
+    if !d.halted {
+        let started = run(&mut d, &mut fx, now, &mut out);
+    }
+    d
+}
+
+pub fn on_event(
+    d: &mut Driver,
+    now: u64,
+    event: u8,
+    seat: u8,
+    timer: u8,
+    message: &[u8],
+    used: usize,
+    out: &mut Actions,
+) -> bool {
+    if d.halted {
+        return false;
+    }
+    let mut fx = round_machine::new_effects();
+    if event == 1 {
+        if (seat as usize) >= d.seats || used > message.len() {
+            return true;
+        }
+        round_machine::on_message(&mut d.machine, now, seat as u32, &message, used, &mut fx);
+    } else if (event == 4 && timer == round_timer()) || (event == 0 && now >= d.timer_at) {
+        round_machine::on_timer(&mut d.machine, now, &mut fx);
+    } else {
+        return true;
+    }
+    run(&mut d, &mut fx, now, &mut out)
+}
+
+pub fn on_executed(
+    d: &mut Driver,
+    now: u64,
+    block: &[u8; 32],
+    valid: bool,
+    invalid: bool,
+    outcome: &[u8; 32],
+    out: &mut Actions,
+) -> bool {
+    if d.halted {
+        return false;
+    }
+    let mut fx = round_machine::new_effects();
+    round_machine::on_executed(&mut d.machine, now, &block, valid, invalid, &outcome, &mut fx);
+    run(&mut d, &mut fx, now, &mut out)
+}
+
+pub fn on_built(
+    d: &mut Driver,
+    now: u64,
+    height: u64,
+    view: u64,
+    payload: bool,
+    out: &mut Actions,
+) -> bool {
+    if d.halted {
+        return false;
+    }
+    let mut fx = round_machine::new_effects();
+    round_machine::on_built(&mut d.machine, now, height, view, payload, &mut fx);
+    run(&mut d, &mut fx, now, &mut out)
+}
+
+pub fn on_authored(
+    d: &mut Driver,
+    now: u64,
+    height: u64,
+    view: u64,
+    block: &[u8; 32],
+    out: &mut Actions,
+) -> bool {
+    if d.halted {
+        return false;
+    }
+    let mut fx = round_machine::new_effects();
+    round_machine::on_authored(&mut d.machine, now, height, view, &block, &mut fx);
+    run(&mut d, &mut fx, now, &mut out)
+}
+
+pub fn on_body(d: &mut Driver, now: u64, height: u64, block: &[u8; 32], out: &mut Actions) -> bool {
+    if d.halted {
+        return false;
+    }
+    let mut fx = round_machine::new_effects();
+    round_machine::on_body(&mut d.machine, now, height, &block, &mut fx);
+    run(&mut d, &mut fx, now, &mut out)
+}
+
+pub fn on_applied(
+    d: &mut Driver,
+    now: u64,
+    height: u64,
+    block: &[u8; 32],
+    skipped: u32,
+    listed: u32,
+    out: &mut Actions,
+) -> bool {
+    if d.halted {
+        return false;
+    }
+    let mut fx = round_machine::new_effects();
+    round_machine::on_applied(&mut d.machine, now, height, &block, skipped, listed, &mut fx);
+    run(&mut d, &mut fx, now, &mut out)
+}
+
+pub fn on_work(d: &mut Driver, now: u64, held: bool) {
+    round_machine::on_work(&mut d.machine, now, held);
+}
+
+pub fn summary(d: &Driver) -> round_machine::Summary {
+    round_machine::summary(&d.machine)
+}
+
+pub fn halted(d: &Driver) -> bool {
+    d.halted
+}
+
+#[test]
+fn frames_take_the_stock_traffic_class_of_their_tag() {
+    let mut frame = [0u8; 48];
+    frame[40] = 3;
+    let control = traffic_class(&frame, 48);
+    frame[40] = 9;
+    let proposal = traffic_class(&frame, 48);
+    frame[40] = 11;
+    let bulk = traffic_class(&frame, 48);
+    let short = traffic_class(&frame, 43);
+    assert control == 0 && proposal == 1 && bulk == 2 && short == 0;
+}
