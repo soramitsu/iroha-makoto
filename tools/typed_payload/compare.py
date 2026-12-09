@@ -65,7 +65,12 @@ def main():
     agree = Counter()
     disagreements = defaultdict(list)
     for record, (status, message), mine in zip(index, rust_verdicts, other):
-        expected = "1" if status == 1 else "0"
+        # Status 2 is a verify_signature failure after a successful decode. A CryptoError
+        # is the oracle's own key signing a payload that names another authority: the
+        # payload decoded, so the decode verdict is "admitted". InvalidFeePaymentIntent
+        # is an admission rule Makoto applies with the decode: "refused".
+        signer = status == 2 and message.startswith("CryptoError")
+        expected = "1" if status == 1 or signer else "0"
         label = record.get("mutation")
         if expected == mine:
             agree[expected] += 1
