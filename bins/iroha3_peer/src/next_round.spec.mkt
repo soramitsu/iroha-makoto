@@ -44,6 +44,7 @@ pub struct Loaded {
     /// The incumbent that certified the Iroha service parent, including at B+1.
     pub parent_roster: qc_wire::AdmittedRoster,
     pub identity: block_header::Identity,
+    pub roles: role_rows::Store,
     pub post_world: [u8; 32],
     pub state_inputs: execution_state::Inputs,
     pub state_len: usize,
@@ -62,6 +63,7 @@ pub struct Loaded {
 /// do not convey an authenticated state. Directory arguments use the same
 /// positions as open-next-round.
 pub fn load(
+    role_file: i64,
     genesis: [u8; 32],
     world: &mut [u8],
     schedule: &mut [u8],
@@ -80,6 +82,7 @@ pub fn load(
 /// the signed original with its timeout. Rank only previously verified skipped leaders.
 /// Every next state is read by its authenticated result digest. Refuse missing heights.
 pub fn load_at(
+    role_file: i64,
     target: u64,
     genesis: [u8; 32],
     world: &mut [u8],
@@ -104,6 +107,8 @@ pub fn command() -> u8
 /// Contiguous committed history from the independent genesis checkpoint.
 #[derive(Copy)]
 pub struct History {
+    initial_root: [u8; 32],
+    roles: role_rows::Store,
     world_root: [u8; 32],
     prior_roster: qc_wire::AdmittedRoster,
     genesis: checkpoint::Root,
@@ -116,6 +121,17 @@ pub struct History {
     delayed_len: u32,
 }
 
+/// A live connection keeps the verified cut immediately preceding the parent.
+/// Reopening the parent must reproduce its already accepted tip. Rounds that
+/// consume pulse history use the full archive path. The private index file
+/// belongs to the connection and must remain open for the lifetime of this cut.
+#[derive(Copy)]
+pub struct Recent {
+    prior: History,
+    expected: checkpoint::Tip,
+}
+pub fn recent(prior: &History, current: &History) -> Option<Recent>;
+
 /// One independently verified committed subject and its original voting authority.
 #[derive(Copy)]
 pub struct Committed {
@@ -125,6 +141,7 @@ pub struct Committed {
     pub leader: u32,
     pub identity: block_header::Identity,
     pub next: ordinary_topology::Initial,
+    pub roles: role_rows::Store,
     pub post_world: [u8; 32],
     pub state_inputs: execution_state::Inputs,
     pub state_len: usize,
@@ -138,6 +155,7 @@ pub struct Committed {
 /// Start a read-only history walk at the elected first ordinary round using the
 /// independently supplied genesis checkpoint and original World inputs.
 pub fn begin_history(
+    role_file: i64,
     genesis: [u8; 32],
     world: &mut [u8],
     schedule: &mut [u8],
@@ -169,6 +187,8 @@ pub fn history_checkpoint(h: &History) -> checkpoint::Root;
 
 /// Verify the supplied original received through transport against the complete retained chain.
 pub fn load_supplied(
+    recent: Option<Recent>,
+    role_file: i64,
     wanted: Option<u64>,
     message_len: usize,
     genesis: [u8; 32],
@@ -189,6 +209,7 @@ pub fn offered(history: &History, message: &[u8], used: usize) -> Option<sync_wi
 
 /// Start ordinary history from the already-opened original genesis World, its authentic lagged schedule and governed parameters.
 pub fn from_genesis(
+    role_file: i64,
     root: checkpoint::Root,
     genesis: [u8; 32],
     world: &[u8],

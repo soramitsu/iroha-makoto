@@ -1,29 +1,29 @@
--- @goal contract_effects::pack#s12.postcondition.1 sha256:adee207f89592a18f689419741030f99d74b0221904c465cdaccc91bcf22bcd2
+-- @goal contract_effects::pack#s12.postcondition.1 sha256:af3410320061c777be1c8ac9654af9e8ce002108effcb588e920429a3cceb941
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::pack#s13.overflow.1 sha256:7ae653f5ec22ccce75e7c1df9d42eb4e1a615c073cc8eb5b368b429e22b7b6a7
+-- @goal contract_effects::pack#s13.overflow.1 sha256:a77c55b4c1fc0b2b4f24acfdd9b02aca52a77dcd2d158ee0345f418a895870d6
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::pack#s20.postcondition.1 sha256:617f1a7855829a2a46b0c8b6a6b31542c05b659274c2ed0d7b76a21f5e58dabf
+-- @goal contract_effects::pack#s20.postcondition.1 sha256:83818f98681a290ba6e975d43f0965e314017636e5d48653abdd0ec049df85a5
 intros
 expose_names
 subst t11_0
 trivial
 
--- @goal contract_effects::pack#s24.overflow.1 sha256:6f60efad999eb64b472c0efd46158c65af5d4234f5ba388deb47864b9b35541c
+-- @goal contract_effects::pack#s24.overflow.1 sha256:920d074bcbe5b6c9e53f67797d9393210fe4cbe7c2edab2ce6c178759f5d053c
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::pack#s29.postcondition.1 sha256:0353470685d4ba7b0ed047fbd2a0d5ee7c5eb1ee428922621d37d582cb14bc09
+-- @goal contract_effects::pack#s29.postcondition.1 sha256:4a0757320e7865456696fbaf4e8219931683c5fe637d8cb73d63f19d95353527
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::pack#s30.overflow.1 sha256:bd8d4818cf1035982479548ab1ef9379ece3dc057c7b2ef2f2301924435bf867
+-- @goal contract_effects::pack#s30.overflow.1 sha256:445869cb258d6113dd38faffa33cc4e28d2179eb633b5acfc4f87d6161d441f4
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::pack#s32.postcondition.1 sha256:0ba224e9e1af8877527d817f1bc9a7f8341401f224cf5a09f48633b2e1b4577e
+-- @goal contract_effects::pack#s32.postcondition.1 sha256:ec59d04287084c02e832866221278023d9efda6fc74c82eb73aa8474b40387ac
 intros
 first | omega | (subst_vars; simp_all <;> omega)

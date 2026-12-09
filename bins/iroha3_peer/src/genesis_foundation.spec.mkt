@@ -1,6 +1,7 @@
 use payload::Span;
 
 /// Insert one complete typed World element into the unordered genesis census.
+pub fn plain_domain(genesis: &[u8], issuer: Span, buf: &mut [u8]) -> Option<Span>;
 pub fn row(
     names: &mut [u8],
     rows: &mut [u8],

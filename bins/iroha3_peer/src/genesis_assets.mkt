@@ -79,7 +79,9 @@ fn registration(
     registration: Span,
     issuer: Span,
     inventory: &mut Inventory,
-) -> bool {
+) -> bool
+    uses io
+{
     let tag = match payload::read_tag(
         &data,
         registration.start,
@@ -218,7 +220,9 @@ fn transfer_owner(data: &[u8], record: Span, inventory: &mut Inventory) -> bool 
     inventory.owners[k * 2 + 1] = to.end;
     true
 }
-fn apply(data: &[u8], op: Span, issuer: Span, inventory: &mut Inventory) -> bool {
+fn apply(data: &[u8], op: Span, issuer: Span, inventory: &mut Inventory) -> bool
+    uses io
+{
     let register = b"\x0eiroha.register";
     let register_type = b"iroha_data_model::isi::register::RegisterBox";
     match transfer_input::typed_box(&data, op, &register, &register_type) {
@@ -280,15 +284,17 @@ fn apply(data: &[u8], op: Span, issuer: Span, inventory: &mut Inventory) -> bool
         }
     }
 }
-pub fn replay(data: &[u8], program: &Program) -> Option<Inventory> {
+pub fn replay(role_file: i64, data: &[u8], program: &Program) -> Option<Inventory> {
     let signer = match account_id::ed25519_key_at(&data, program.issuer.start, program.issuer.end) {
         Some(v) => v,
         None => {
             return None;
         }
     };
+    let mut originals = ledger_originals::empty();
+    originals.roles = role_rows::empty(role_file);
     let mut inventory = Inventory {
-        roles: ledger_originals::empty(),
+        roles: originals,
         accounts: 1,
         keys: [0u8; 4096],
         definitions: 0,

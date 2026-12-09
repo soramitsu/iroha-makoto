@@ -71,6 +71,7 @@ fn input(dir: usize, name: &[u8], out: &mut [u8]) -> usize
 }
 
 pub fn load(
+    role_file: i64,
     genesis: [u8; 32],
     world: &mut [u8],
     schedule: &mut [u8],
@@ -83,6 +84,7 @@ pub fn load(
     stripe: &mut [u8],
 ) -> Option<Loaded> {
     let loaded = load_selected(
+        role_file,
         None,
         genesis,
         &mut world,
@@ -99,6 +101,7 @@ pub fn load(
 }
 
 pub fn load_at(
+    role_file: i64,
     target: u64,
     genesis: [u8; 32],
     world: &mut [u8],
@@ -112,6 +115,7 @@ pub fn load_at(
     stripe: &mut [u8],
 ) -> Option<Loaded> {
     let loaded = load_selected(
+        role_file,
         Some(target),
         genesis,
         &mut world,
@@ -128,6 +132,7 @@ pub fn load_at(
 }
 
 fn load_selected(
+    role_file: i64,
     wanted: Option<u64>,
     genesis: [u8; 32],
     world: &mut [u8],
@@ -145,6 +150,8 @@ fn load_selected(
     let message_name = b"proposal-message.nrt";
     let message_len = input(6, &message_name, &mut message);
     let checked = load_supplied(
+        None,
+        role_file,
         wanted,
         message_len,
         genesis,
@@ -161,7 +168,19 @@ fn load_selected(
     checked
 }
 
+pub fn recent(prior: &History, current: &History) -> Option<Recent> {
+    if prior.current.pulse_required
+        || current.current.pulse_required
+        || prior.current.context.height != current.parent.tip.height
+        || prior.genesis.network != current.genesis.network {
+        return None;
+    }
+    Some(Recent { prior: prior, expected: current.parent.tip })
+}
+
 pub fn load_supplied(
+    recent: Option<Recent>,
+    role_file: i64,
     wanted: Option<u64>,
     message_len: usize,
     genesis: [u8; 32],
@@ -192,7 +211,24 @@ pub fn load_supplied(
         },
         None => {}
     }
-    let first = begin_history(genesis, &mut world, &mut schedule, &mut parameters);
+    let first = match recent {
+        Some(v) => {
+            if v.prior.initial_root != genesis || v.expected.height != target - 1 {
+                return None;
+            }
+            Some(v.prior)
+        }
+        None => {
+            let opened = begin_history(
+                role_file,
+                genesis,
+                &mut world,
+                &mut schedule,
+                &mut parameters,
+            );
+            opened
+        }
+    };
     let mut history = match first {
         Some(v) => v,
         None => {
@@ -215,6 +251,14 @@ pub fn load_supplied(
         &mut scratch_bytes(16777216),
         &mut stripe,
     );
+    match recent {
+        Some(v) => {
+            if history.parent.tip != v.expected || history.current.pulse_required {
+                return None;
+            }
+        }
+        None => {}
+    }
     target_cut
 }
 
@@ -346,7 +390,7 @@ fn freeze_election(
     retained_election::freeze(
         &world,
         step.world_len,
-        step.post_world,
+        step.state_inputs.local_root,
         context,
         network,
         step.identity.hash,
@@ -531,7 +575,7 @@ fn controls(
         match epoch_pulse_world::admit(
             &world,
             step.world_len,
-            step.post_world,
+            step.state_inputs.local_root,
             network,
             step.next.context,
             &schedule,
@@ -728,6 +772,7 @@ fn walk_to(
         }
     };
     Some(Loaded {
+        roles: step.roles,
         control: bound.pulse,
         frozen: bound.frozen,
         genesis: history.genesis,
@@ -750,6 +795,7 @@ fn walk_to(
     })
 }
 pub fn begin_history(
+    role_file: i64,
     genesis: [u8; 32],
     world: &mut [u8],
     schedule: &mut [u8],
@@ -803,10 +849,11 @@ pub fn begin_history(
         s = built.schedule;
         p = built.parameters;
     }
-    from_genesis(root, genesis, &world, w, &schedule, s, &parameters, p)
+    from_genesis(role_file, root, genesis, &world, w, &schedule, s, &parameters, p)
 }
 
 pub fn from_genesis(
+    role_file: i64,
     root: checkpoint::Root,
     genesis: [u8; 32],
     world: &[u8],
@@ -842,6 +889,8 @@ pub fn from_genesis(
         }
     };
     Some(History {
+        initial_root: genesis,
+        roles: role_rows::empty(role_file),
         world_root: genesis,
         prior_roster: initial.admitted,
         genesis: root,
@@ -1009,7 +1058,35 @@ pub fn advance(
             return None;
         }
     };
-    let next = match ordinary_topology::after_epoch(
+    let mut roles = history.roles;
+    let roots = match execution_state::detached(fields) {
+        Some(count) => {
+            let checked = role_archive::reopen(
+                directory,
+                cut.tip.result_hash,
+                count,
+                &mut roles,
+                &world,
+                world_len,
+                fields.local_root,
+                post,
+            );
+            match checked {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            }
+        }
+        None => {
+            if roles.detached_root != [0u8; 32] {
+                return None;
+            }
+            world_snapshot::intact(post)
+        },
+    };
+    let next = match ordinary_topology::after_epoch_with_roles(
+        Some(roots),
         parent.iroha_block_hash,
         &current,
         demoted,
@@ -1040,6 +1117,7 @@ pub fn advance(
             return None;
         }
     }
+    history.roles = roles;
     history.world_root = post;
     history.prior_roster = current.admitted;
     history.parent.tip = cut.tip;
@@ -1049,6 +1127,7 @@ pub fn advance(
     history.delayed = archive.roles.skipped;
     history.delayed_len = archive.roles.skipped_len as u32;
     Some(Committed {
+        roles: roles,
         authority: current,
         tip: cut.tip,
         certificate: cut.certificate,
@@ -1067,6 +1146,17 @@ pub fn advance(
 }
 
 pub fn command() -> u8 {
+    let role_file = os_tempfile();
+    if role_file < 0 {
+        return 19;
+    }
+    let status = command_in(role_file);
+    let closed = os_close(role_file);
+    if closed == 0 { status } else { 19u8 }
+}
+fn command_in(role_file: i64) -> u8
+    uses io
+{
     let mut arg = [0u8; 1024];
     let extra = os_arg(8, &mut arg);
     if extra != -2 {
@@ -1093,6 +1183,7 @@ pub fn command() -> u8 {
         }
     };
     let loaded = load_selected(
+        role_file,
         height,
         root,
         &mut scratch_bytes(33554432),
@@ -1159,17 +1250,29 @@ pub fn offered(history: &History, message: &[u8], used: usize) -> Option<sync_wi
 
 pub fn form_pulse() -> u8 {
     let mut ignored: Option<PulseSource> = None;
-    let code = pulse_command(false, &mut ignored);
+    let code = pulse_with_roles(false, &mut ignored);
     code
 }
 
 pub fn signing_source() -> Option<PulseSource> {
     let mut source: Option<PulseSource> = None;
-    let code = pulse_command(true, &mut source);
+    let code = pulse_with_roles(true, &mut source);
     if code == 0 { source } else { None }
 }
 
-fn pulse_command(signing: bool, source: &mut Option<PulseSource>) -> u8
+fn pulse_with_roles(signing: bool, source: &mut Option<PulseSource>) -> u8
+    uses io
+{
+    let role_file = os_tempfile();
+    if role_file < 0 {
+        return 19;
+    }
+    let status = pulse_command(role_file, signing, &mut source);
+    let closed = os_close(role_file);
+    if closed == 0 { status } else { 19u8 }
+}
+
+fn pulse_command(role_file: i64, signing: bool, source: &mut Option<PulseSource>) -> u8
     uses io
 {
     let mut arg = [0u8; 20];
@@ -1190,6 +1293,7 @@ fn pulse_command(signing: bool, source: &mut Option<PulseSource>) -> u8
         }
     };
     let status = reduce_pulse(
+        role_file,
         signing,
         &mut source,
         root,
@@ -1202,6 +1306,7 @@ fn pulse_command(signing: bool, source: &mut Option<PulseSource>) -> u8
 }
 
 fn reduce_pulse(
+    role_file: i64,
     signing: bool,
     source: &mut Option<PulseSource>,
     root: [u8; 32],
@@ -1212,7 +1317,7 @@ fn reduce_pulse(
 ) -> u8
     uses io
 {
-    let seeded = begin_history(root, &mut world, &mut schedule, &mut parameters);
+    let seeded = begin_history(role_file, root, &mut world, &mut schedule, &mut parameters);
     let mut history = match seeded {
         Some(v) => v,
         None => {
@@ -1332,7 +1437,7 @@ fn reduce_pulse(
     let verified = epoch_pulse_world::admit(
         &world,
         step.world_len,
-        step.post_world,
+        step.state_inputs.local_root,
         network,
         step.next.context,
         &schedule,

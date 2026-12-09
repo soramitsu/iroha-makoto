@@ -12,6 +12,7 @@ pub struct Opening {
 /// Execute the deployed signed genesis for the ordinary cold ledger. Optional opening
 /// hints can select a subset of accounts; every supplied value is compared with execution.
 pub fn derive(
+    role_file: i64,
     genesis: &[u8],
     used: usize,
     network: [u8; 32],

@@ -1,0 +1,352 @@
+use hex::LetterCase;
+use payload::Span;
+use genesis_foundation::hash;
+
+fn suffix(id: [u8; 32]) -> [u8; 70] {
+    let mut name = [0u8; 70];
+    let mut digits = [0u8; 64];
+    let ok = hex::encode(&id, &mut digits, LetterCase::Lower);
+    let tail = b".roles";
+    let mut i: usize = 0;
+    while i < 70
+        decreases 70 - i
+    {
+        name[i] = if i < 64 { digits[i] } else { tail[i - 64] };
+        i += 1;
+    }
+    name
+}
+fn flush(dir: usize, directory: i64, id: [u8; 32], page: u64, bytes: &[u8], n: usize) -> bool
+    uses io
+{
+    let name = suffix(id);
+    let mut path = [0u8; 1024];
+    let found = evidence_io::named_input(dir, page, &name, &mut path);
+    let len = match found {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let ok = evidence_io::immutable(dir, directory, &path, len, &bytes, n);
+    ok
+}
+pub fn publish(dir: usize, directory: i64, result_id: [u8; 32], store: &role_rows::Store) -> bool {
+    // One continuation byte, a 37-byte header and one maximum compact role.
+    let ok = pages(dir, directory, result_id, &store, &mut scratch_bytes(66598));
+    ok
+}
+// Pages contain the net changes in (role digest, account key) order.
+// The all-zero account position sorts the role before its assignments.
+// Tags 3 and 6 retain the inline encoding. Tags 7 and 8 remove those rows.
+// The first byte is one if another immutable page follows.
+fn pages(
+    dir: usize,
+    directory: i64,
+    result_id: [u8; 32],
+    store: &role_rows::Store,
+    bytes: &mut [u8],
+) -> bool
+    uses io
+{
+    let mut cursor = role_rows::first([0u8; 32]);
+    let mut page: u64 = 1;
+    let mut pos: usize = 1;
+    let mut left = store.touched;
+    while left > 0
+        decreases left
+    {
+        let found = role_rows::next(store.fd, store.touched, &mut cursor);
+        let row = match found {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if row.value.end == 0 {
+            left = 0;
+        } else {
+            let key = hash(&row.key, 0);
+            let member = hash(&row.key, 32);
+            let mut part = Span { start: 0, end: 0 };
+            let mut tag: u8 = 0;
+            if member == [0u8; 32] {
+                let position = role_index::pair([0u8; 32], key);
+                let mut prior = store;
+                prior.hashes = store.prior_hashes;
+                let was = match role_rows::digest(&prior, position) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                let now = match role_rows::digest(&store, position) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                if was != now {
+                    tag = 7;
+                    if now != [0u8; 32] {
+                        part = match role_index::get(store.fd, store.roles, row.key) {
+                            Some(v) => v,
+                            None => {
+                                return false;
+                            }
+                        };
+                        if part.end <= part.start || part.end - part.start > 66560 {
+                            return false;
+                        }
+                        tag = 3;
+                    }
+                }
+            } else {
+                let was = match role_index::get(store.fd, store.prior_members, row.key) {
+                    Some(v) => v.end != 0,
+                    None => {
+                        return false;
+                    }
+                };
+                let now = match role_index::get(store.fd, store.members, row.key) {
+                    Some(v) => v.end != 0,
+                    None => {
+                        return false;
+                    }
+                };
+                if was != now {
+                    tag = if now { 6u8 } else { 8u8 };
+                }
+            }
+            if tag != 0 {
+                let n = if tag == 3 {
+                    37 + (part.end - part.start)
+                } else if tag == 7 {
+                    33usize
+                } else {
+                    65usize
+                };
+                if n > bytes.len() - pos {
+                    bytes[0] = 1;
+                    let saved = flush(dir, directory, result_id, page, &bytes, pos);
+                    if !saved || page == u64::MAX {
+                        return false;
+                    }
+                    page += 1;
+                    pos = 1;
+                }
+                if n > bytes.len() - pos {
+                    return false;
+                }
+                bytes[pos] = tag;
+                let mut i: usize = 0;
+                let width = if member == [0u8; 32] { 32usize } else { 64usize };
+                while i < width
+                    decreases width - i
+                {
+                    bytes[pos + 1 + i] = row.key[i];
+                    i += 1;
+                }
+                if tag == 3 {
+                    let end = payload::write_word(&mut bytes, pos + 33, 4, (n - 37) as u64);
+                    let loaded = role_index::load(store.fd, part, &mut bytes, pos + 37);
+                    if end != Some(pos + 37) || !loaded {
+                        return false;
+                    }
+                }
+                pos += n;
+            }
+            left -= 1;
+        }
+    }
+    bytes[0] = 0;
+    let ok = flush(dir, directory, result_id, page, &bytes, pos);
+    ok
+}
+pub fn join(
+    store: &role_rows::Store,
+    world: &[u8],
+    size: usize,
+    local: [u8; 32],
+) -> Option<world_snapshot::Roots> {
+    world_snapshot::join_roles(&world, size, asset_rows::baseline_schema(), local, &store.sum)
+}
+pub fn reopen(
+    dir: usize,
+    result_id: [u8; 32],
+    count: usize,
+    store: &mut role_rows::Store,
+    world: &[u8],
+    size: usize,
+    local: [u8; 32],
+    full: [u8; 32],
+) -> Option<world_snapshot::Roots> {
+    let mut staged = store;
+    let ok = read_pages(
+        dir,
+        result_id,
+        &mut staged,
+        &mut scratch_bytes(66598),
+        &mut scratch_bytes(66560),
+    );
+    if !ok || staged.rows != count || !role_rows::assignments_fit(&staged) {
+        return None;
+    }
+    let joined = join(&staged, &world, size, local);
+    let roots = match joined {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if world_snapshot::full(roots) != full {
+        return None;
+    }
+    staged.changed = 0;
+    staged.touched = 0;
+    staged.prior_hashes = staged.hashes;
+    staged.prior_members = staged.members;
+    staged.detached_root = full;
+    store = staged;
+    Some(roots)
+}
+fn removed_all(store: &role_rows::Store, deleted: [u8; 32]) -> bool
+    uses io
+{
+    if deleted == [0u8; 32] {
+        return true;
+    }
+    let mut cursor = role_rows::first(deleted);
+    let next = role_rows::member(&store, false, deleted, &mut cursor);
+    next == Some([0u8; 32])
+}
+fn read_pages(
+    dir: usize,
+    result_id: [u8; 32],
+    store: &mut role_rows::Store,
+    bytes: &mut [u8],
+    original: &mut [u8],
+) -> bool
+    uses io
+{
+    let prior = store;
+    let name = suffix(result_id);
+    let mut previous = [0u8; 64];
+    let mut deleted = [0u8; 32];
+    let mut page: u64 = 0;
+    let mut more = true;
+    let mut unused: usize = 0;
+    while more
+        decreases (u64::MAX as int) - (page as int) + 1
+    {
+        if page == u64::MAX {
+            return false;
+        }
+        page += 1;
+        let got = evidence_io::read_named(dir, page, &name, &mut bytes);
+        let used = match got {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if used == 0 || bytes[0] > 1 || (used == 1 && (page > 1 || bytes[0] != 0)) {
+            return false;
+        }
+        more = bytes[0] == 1;
+        let mut pos: usize = 1;
+        while pos < used
+            decreases used - pos
+        {
+            if used - pos < 33 {
+                return false;
+            }
+            let start = pos;
+            let tag = bytes[pos];
+            let key = hash(&bytes, pos + 1);
+            if key != hash(&previous, 0) {
+                let cleared = removed_all(&store, deleted);
+                if !cleared {
+                    return false;
+                }
+                deleted = [0u8; 32];
+            }
+            let mut account = [0u8; 32];
+            if tag == 3 {
+                if used - pos < 37 {
+                    return false;
+                }
+                let len = match compact_record::word(
+                    &bytes,
+                    Span { start: pos + 33, end: pos + 37 },
+                    4,
+                ) {
+                    Some(v) => v as usize,
+                    None => {
+                        return false;
+                    }
+                };
+                pos += 37;
+                if len > 66560 || len > used - pos {
+                    return false;
+                }
+                let role = Span { start: pos, end: pos + len };
+                let previous_digest = role_rows::digest(&store, role_index::pair([0u8; 32], key));
+                if previous_digest == world_snapshot::value_hash(&bytes, pos, pos + len) {
+                    return false;
+                }
+                let saved = role_rows::write(&mut store, key, &bytes, role, false);
+                if !saved {
+                    return false;
+                }
+                pos += len;
+            } else if tag == 7 {
+                let read = role_rows::original(&store, key, &mut original);
+                let role = match read {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                let removed = role_rows::write(&mut store, key, &original, role, true);
+                if !removed {
+                    return false;
+                }
+                deleted = key;
+                pos += 33;
+            } else if (tag == 6 || tag == 8) && used - pos >= 65 {
+                account = hash(&bytes, pos + 33);
+                let source = if tag == 8 { prior } else { store };
+                let read = role_rows::original(&source, key, &mut original);
+                let role = match read {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                let mut fields = compact_record::reader(&original, role);
+                let id = compact_record::field(&original, &mut fields);
+                if !fields.ok {
+                    return false;
+                }
+                let saved = role_rows::assign(&mut store, key, &original, id, account, tag == 8);
+                if !saved {
+                    return false;
+                }
+                pos += 65;
+            } else {
+                return false;
+            }
+            if start == 1 && page > 1 && pos - start <= unused {
+                return false;
+            }
+            let current = role_index::pair(key, account);
+            if !role_index::greater(current, previous) {
+                return false;
+            }
+            previous = current;
+        }
+        unused = bytes.len() - used;
+    }
+    removed_all(&store, deleted)
+}

@@ -1,15 +1,15 @@
--- @goal contract_effects::configure#s28.postcondition.1 sha256:dc7830658472274aa84cfc44402beec6e242f3e933d5eaa0f12c12a9e4223f33
+-- @goal contract_effects::configure#s28.postcondition.1 sha256:442d258b1210d6254c1303da2f3c269274c9a875269fad3a8aa52def01554985
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::configure#s33.postcondition.1 sha256:7c69abffa264c1e39df50973547f3963a8ad5a972d6a12e65fcddc053bbe1aac
+-- @goal contract_effects::configure#s33.postcondition.1 sha256:43f1254fecd74e63a4d0e89fb96ff935e2a340478366e7c5bd4a1478c0e2fd4b
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::configure#s51.postcondition.1 sha256:95e9074c4e8821596a57db017f1fc19daf0630b767d61abb96d1614efce822fb
+-- @goal contract_effects::configure#s51.postcondition.1 sha256:3450fabd885d7d87544cc91fd61f9e24847312a10d1178ede4cef96d10ceadf9
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::configure#s54.postcondition.1 sha256:6b2f9551cd473214648f6036866a3c91d384cb350977ea464612e212063e039b
+-- @goal contract_effects::configure#s54.postcondition.1 sha256:56776218b8ed48872ec096046f173aeb59b5db41b33d5532445ee9570bd4447f
 intros
 first | omega | (subst_vars; simp_all <;> omega)

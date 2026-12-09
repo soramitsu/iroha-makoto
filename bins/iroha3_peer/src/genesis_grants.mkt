@@ -13,7 +13,7 @@ fn token(w: &mut Writer, out: &mut [u8], name: &[u8]) {
     catalog_encoding::named(&mut w, &mut out, &name, Span { start: 0, end: name.len() });
     field(&mut w, &mut out, end);
 }
-fn seeded(out: &mut [u8]) -> Option<Span> {
+pub fn seeded(out: &mut [u8]) -> Option<Span> {
     let mut w = catalog_encoding::writer(out.len());
     let resolve = b"CanResolveAccountAlias";
     let manage = b"CanManageAccountAlias";

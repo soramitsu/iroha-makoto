@@ -1,0 +1,59 @@
+use payload::Span;
+use resource_lifecycle::Change;
+use ledger_originals::Book;
+/// Reconstruct the ordinary genesis Domain and verify both digests.
+/// An absent candidate leaves ownership undecided.
+pub fn domain_owner(
+    keys: &[u8],
+    accounts: usize,
+    key: [u8; 32],
+    value: [u8; 32],
+) -> Option<[u8; 32]>;
+pub fn authorized(
+    book: &Book,
+    data: &[u8],
+    op: Change,
+    signer: [u8; 32],
+    chain: u32,
+) -> Option<bool>
+    uses io;
+/// Authenticate every opening direct grant and the table count. The
+/// separately reconstructed genesis alias grants are independent of both
+/// resources. Teardown tests the live overlay, including earlier writes.
+pub fn complete_grants(
+    book: &Book,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    keys: &[u8],
+    accounts: usize,
+) -> bool;
+pub fn direct(
+    book: &mut Book,
+    prior: &Book,
+    data: &[u8],
+    op: Change,
+    key: [u8; 32],
+    start: Span,
+    chain: u32,
+) -> Option<bool>;
+/// Stream all roles to find references, retaining only the current bounded
+/// role and path copies. Remove matching raw permissions and their epochs.
+/// Account removal also silently detaches its assignment prefix.
+pub fn roles(book: &mut Book, data: &[u8], op: Change, chain: u32) -> bool
+    uses io;
+/// Initial execution with stock custody keys. Require the ordinary World
+/// table set. The caller opens each currency and its owner, and checks
+/// absence of target balances outside the active economic keys. Teardown of
+/// an active account retires the two active Global holdings in asset order.
+/// Domains require unscoped definitions. Alias, trigger and alternative
+/// custody registries need their own ownership and cleanup rules.
+pub fn plain_dependencies(
+    op_bytes: &[u8],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    keys: &[u8],
+    accounts: usize,
+    op: Change,
+) -> bool;

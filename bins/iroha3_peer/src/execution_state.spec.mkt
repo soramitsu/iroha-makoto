@@ -5,6 +5,9 @@ use transfer_effects::Ledger;
 /// satisfy the same typed World claims used during bootstrap.
 #[derive(Copy)]
 pub struct Inputs {
+    pub local_root: [u8; 32],
+    pub paged: bool,
+    pub role_count: usize,
     pub holdings: Span,
     pub definition: Span,
     pub fee_definition: Span,
@@ -33,7 +36,8 @@ pub fn copy(data: &[u8], s: Span, out: &mut [u8]) -> usize;
 pub fn encode(
     height: u64,
     network: [u8; 32],
-    root: [u8; 32],
+    roots: world_snapshot::Roots,
+    detached: bool,
     ledger: &Ledger,
     definition: &[u8],
     ds: usize,
@@ -60,4 +64,7 @@ pub fn encode(
     preimage_size: usize,
     output: &mut [u8],
     scratch: &mut [u8],
-) -> Option<usize>;
+) -> Option<usize>
+    uses io;
+
+pub fn detached(items: Inputs) -> Option<usize>;

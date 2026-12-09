@@ -28,6 +28,7 @@ pub struct Candidate {
 /// Return the original parent record separately when the candidate follows H2.
 /// The retained predecessor data refer to the caller's wire and State buffers.
 pub fn load(
+    role_file: i64,
     assemble: bool,
     genesis: [u8; 32],
     prior: &mut Option<next_round::Committed>,

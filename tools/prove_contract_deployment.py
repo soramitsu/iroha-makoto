@@ -41,6 +41,19 @@ def stage(package):
             shutil.copyfile(SOURCE / (module + extension), destination / (module + extension))
     copy_helper(destination, "wire_archive", "copy_span")
     copy_helper(destination, "account_authority", "permission_row")
+    # Keep the exact checkpoint type and its pure constructor. Archive
+    # restore/save are the only Book operations that access the role file.
+    roles = (SOURCE / "role_rows.spec.mkt").read_text()
+    store = roles[roles.index("#[derive(Copy)]"):].split("\n}", 1)[0] + "\n}\n"
+    constructor = (SOURCE / "role_rows.mkt").read_text().split("pub fn empty(", 1)[1]
+    (destination / "role_rows.spec.mkt").write_text(store + "pub fn empty(fd: i64) -> Store;\n")
+    (destination / "role_rows.mkt").write_text(
+        "pub fn empty(" + constructor.split("\n}", 1)[0] + "\n}\n")
+    for extension, following in ((".mkt", "pub fn copy("), (".spec.mkt", "/// Reclaim")):
+        book = destination / ("ledger_originals" + extension)
+        source = book.read_text()
+        start = source.index("pub fn restore(")
+        book.write_text(source[:start] + source[source.index(following, start):])
     manifest = """[package]
 name = "direct_deployment"
 version = "0.1.0"
@@ -50,7 +63,7 @@ edition = "2027"
 makoto = "0.1.0"
 
 [library]
-modules = ["deployment_wire", "contract_effects", "ledger_originals", "wire_archive", "account_authority"]
+modules = ["deployment_wire", "contract_effects", "ledger_originals", "role_rows", "wire_archive", "account_authority"]
 
 [dependencies]
 """

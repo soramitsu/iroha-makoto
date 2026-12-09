@@ -6,6 +6,7 @@ pub fn opening() -> Option<Opening> {
         }
     };
     let start = next_round::begin_history(
+        -1,
         root,
         &mut scratch_bytes(33554432),
         &mut scratch_bytes(1048576),

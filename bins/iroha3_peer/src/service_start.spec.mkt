@@ -1,5 +1,5 @@
 /// Execute signed H1, bind the configured network and initial result to this archive, and verify every continuous published parent before connecting.
-pub fn restore(root: &checkpoint::Root, store: usize) -> Option<next_round::History>
+pub fn restore(role_file: i64, root: &checkpoint::Root, store: usize) -> Option<next_round::History>
     uses io;
 
 /// Reopen the newly certified State and its block from disk before advancing the connection to the next height.

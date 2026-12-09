@@ -4,6 +4,25 @@ use catalog_encoding::number;
 use catalog_encoding::text;
 use catalog_encoding::raw;
 
+pub fn plain_domain(genesis: &[u8], issuer: Span, buf: &mut [u8]) -> Option<Span> {
+    let mut w = catalog_encoding::writer(buf.len());
+    let domain = b"genesis";
+    let space = b"universal";
+    text(&mut w, &mut buf, &genesis, issuer);
+    word(&mut w, &mut buf, 0, 8);
+    word(&mut w, &mut buf, 0, 1);
+    let before = w.at;
+    catalog_encoding::named(&mut w, &mut buf, &space, Span { start: 0, end: space.len() });
+    catalog_encoding::named(&mut w, &mut buf, &domain, Span { start: 0, end: domain.len() });
+
+    field(&mut w, &mut buf, before);
+    if !w.ok {
+        return None;
+    }
+
+    Some(Span { start: w.at, end: buf.len() })
+}
+
 pub fn hash(data: &[u8], at: usize) -> [u8; 32] {
     let mut v = [0u8; 32];
     if at > data.len() || 32 > data.len() - at {
@@ -317,30 +336,20 @@ pub fn base(
         Span { start: 0, end: schedule_size },
     );
     let mut w = catalog_encoding::writer(buf.len());
-    let domain = b"genesis";
-    let space = b"universal";
-    text(&mut w, &mut buf, &genesis, program.issuer);
-    word(&mut w, &mut buf, 0, 8);
-    word(&mut w, &mut buf, 0, 1);
-    let before = w.at;
-    catalog_encoding::named(&mut w, &mut buf, &space, Span { start: 0, end: space.len() });
-    catalog_encoding::named(&mut w, &mut buf, &domain, Span { start: 0, end: domain.len() });
-    let domain_id = Span { start: w.at, end: before };
-    field(&mut w, &mut buf, before);
-    if !w.ok {
+    let made = plain_domain(&genesis, program.issuer, &mut buf);
+    let original = match made {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let mut domain_fields = compact_record::reader(&buf, original);
+    let domain_id = compact_record::field(&buf, &mut domain_fields);
+    if !domain_fields.ok {
         return None;
     }
     let domains = b"world.domains";
-    i = typed(
-        &mut names,
-        &mut rows,
-        i,
-        &domains,
-        &buf,
-        Some(domain_id),
-        &buf,
-        Span { start: w.at, end: buf.len() },
-    );
+    i = typed(&mut names, &mut rows, i, &domains, &buf, Some(domain_id), &buf, original);
     let first = [8u8, 1, 0, 0, 0, 0, 0, 0, 0];
     w = catalog_encoding::writer(buf.len());
     word(&mut w, &mut buf, 1, 8);

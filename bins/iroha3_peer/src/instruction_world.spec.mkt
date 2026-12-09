@@ -160,6 +160,7 @@ pub fn manifest(owner: &VerifiedExecution, data: &[u8], used: usize) -> Option<M
 
 /// Execute the full signed proposal delivered by the remote service against the local availability body and retained World.
 pub fn verify_received(
+    recent: Option<next_round::Recent>,
     following: bool,
     message: &mut [u8],
     used: usize,
@@ -168,6 +169,7 @@ pub fn verify_received(
     uses io;
 /// Reexecute the durable received proposal and publish its complete local state and certified wire under the owned writer.
 pub fn publish_received(
+    recent: Option<next_round::Recent>,
     following: bool,
     cert: &qc_wire::Certificate,
     writer: &round_store::Writer,

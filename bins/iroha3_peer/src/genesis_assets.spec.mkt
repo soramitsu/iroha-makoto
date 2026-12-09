@@ -20,7 +20,8 @@ pub struct Inventory {
     holders: [usize; 512],
     currencies: [usize; 512],
 }
-pub fn replay(data: &[u8], program: &Program) -> Option<Inventory>;
+pub fn replay(role_file: i64, data: &[u8], program: &Program) -> Option<Inventory>
+    uses io;
 pub fn account(inventory: &Inventory, index: usize) -> Option<[u8; 32]>;
 pub fn asset(inventory: &Inventory, index: usize) -> Option<[u8; 16]>;
 pub fn index(inventory: &Inventory, id: [u8; 16]) -> Option<usize>;

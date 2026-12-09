@@ -1,0 +1,499 @@
+use role_index::pair;
+use genesis_foundation::hash;
+use compact_record::reader;
+use compact_record::field;
+
+pub fn empty(fd: i64) -> Store {
+    Store {
+        fd: fd,
+        sum: world_snapshot::empty_roles(),
+        touched: 0,
+        prior_hashes: 0,
+        prior_members: 0,
+        detached_root: [0u8; 32],
+        roles: 0,
+        members: 0,
+        inherited: 0,
+        hashes: 0,
+        changed: 0,
+        rows: 0,
+        projection: 0,
+        tokens: 0,
+        events: 0,
+        groups: 0,
+    }
+}
+pub fn first(prefix: [u8; 32]) -> Cursor {
+    Cursor { key: pair(prefix, [0u8; 32]), exclusive: false }
+}
+pub fn next(fd: i64, root: usize, cursor: &mut Cursor) -> Option<role_index::Row> {
+    let found = role_index::seek(fd, root, cursor.key, cursor.exclusive);
+    match found {
+        Some(row) => {
+            cursor.key = row.key;
+            cursor.exclusive = true;
+            Some(row)
+        }
+        None => None,
+    }
+}
+pub fn member(
+    store: &Store,
+    reverse: bool,
+    owner: [u8; 32],
+    cursor: &mut Cursor,
+) -> Option<[u8; 32]> {
+    let root = if reverse { store.inherited } else { store.members };
+    let found = next(store.fd, root, &mut cursor);
+    let row = match found {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if row.value.end == 0 || hash(&row.key, 0) != owner {
+        return Some([0u8; 32]);
+    }
+    Some(hash(&row.key, 32))
+}
+pub fn space(store: &Store, account: [u8; 32]) -> Option<bool> {
+    match held_count(&store, account) {
+        Some(n) => Some(grant_history::assignment_fits(n)),
+        None => None,
+    }
+}
+// Stop on the first excess assignment. A sorted archive delta may remove a
+// different role later in the same page, so check its final account prefixes.
+fn held_count(store: &Store, account: [u8; 32]) -> Option<usize>
+    uses io
+{
+    let mut cursor = first(account);
+    let mut held: usize = 0;
+    while held < 65
+        decreases 65 - held
+    {
+        let found = member(&store, true, account, &mut cursor);
+        let key = match found {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if key == [0u8; 32] {
+            return Some(held);
+        }
+        held += 1;
+    }
+    Some(held)
+}
+pub fn assignments_fit(store: &Store) -> bool {
+    let mut cursor = first([0u8; 32]);
+    let mut left = store.touched;
+    while left > 0
+        decreases left
+    {
+        let found = next(store.fd, store.touched, &mut cursor);
+        let row = match found {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if row.value.end == 0 {
+            return true;
+        }
+        let account = hash(&row.key, 32);
+        if account != [0u8; 32] {
+            let n = match held_count(&store, account) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            if n > 64 {
+                return false;
+            }
+        }
+        left -= 1;
+    }
+    true
+}
+pub fn original(store: &Store, key: [u8; 32], out: &mut [u8]) -> Option<Span> {
+    let part = match role_index::get(store.fd, store.roles, pair(key, [0u8; 32])) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let ok = role_index::load(store.fd, part, &mut out, 0);
+    if ok { Some(Span { start: 0, end: part.end - part.start }) } else { None }
+}
+pub fn digest(store: &Store, key: [u8; 64]) -> Option<[u8; 32]> {
+    let part = match role_index::get(store.fd, store.hashes, key) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut value = [0u8; 32];
+    if part.end == 0 {
+        return Some(value);
+    }
+    let ok = role_index::load(store.fd, part, &mut value, 0);
+    if ok && part.end - part.start == 32 { Some(value) } else { None }
+}
+fn update(fd: i64, root: &mut usize, key: [u8; 64], part: Span) -> bool
+    uses io
+{
+    let wrote = role_index::put(fd, root, key, part);
+    root = match wrote {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    true
+}
+fn publish(store: &mut Store, key: [u8; 64], value: [u8; 32], remove: bool) -> bool
+    uses io
+{
+    let previous = match role_index::get(store.fd, store.hashes, key) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if previous.end != 0 {
+        let previous_digest = match digest(&store, key) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let subtracted = world_snapshot::adjust_role(
+            &mut store.sum,
+            true,
+            key[0] == 1,
+            hash(&key, 32),
+            previous_digest,
+        );
+        if !subtracted {
+            return false;
+        }
+    }
+    if !remove {
+        let added = world_snapshot::adjust_role(
+            &mut store.sum,
+            false,
+            key[0] == 1,
+            hash(&key, 32),
+            value,
+        );
+        if !added {
+            return false;
+        }
+    }
+    let mut part = Span { start: 0, end: 0 };
+    if remove {
+        if previous.end == 0 || store.rows == 0 {
+            return false;
+        }
+        store.rows -= 1;
+    } else {
+        if previous.end == 0 {
+            store.rows += 1;
+        }
+        part = match role_index::append(store.fd, &value, Span { start: 0, end: 32 }) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+    }
+    let fd = store.fd;
+    let ok = update(fd, &mut store.hashes, key, part);
+    let marked = update(fd, &mut store.changed, key, Span { start: 0, end: 1 });
+    ok && marked
+}
+pub fn assign(
+    store: &mut Store,
+    key: [u8; 32],
+    data: &[u8],
+    id: Span,
+    account: [u8; 32],
+    remove: bool,
+) -> bool {
+    let forward = pair(key, account);
+    let previous = match role_index::get(store.fd, store.members, forward) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if (previous.end != 0) != remove || account == [0u8; 32] {
+        return false;
+    }
+    let world = match supply_authority::assignment_key(&data, id, account) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let unit = match world_snapshot::value_hash(&data, 0, 0) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let flag = Span { start: 0, end: if remove { 0usize } else { 1usize } };
+    let mut staged = store;
+    let a = update(store.fd, &mut staged.members, forward, flag);
+    let b = update(store.fd, &mut staged.inherited, pair(account, key), flag);
+    let marked = update(store.fd, &mut staged.touched, forward, Span { start: 0, end: 1 });
+    if !marked {
+        return false;
+    }
+    let c = publish(&mut staged, pair([1u8; 32], world), unit, remove);
+    if !a || !b || !c {
+        return false;
+    }
+    store = staged;
+    true
+}
+pub fn write(store: &mut Store, key: [u8; 32], data: &[u8], role: Span, remove: bool) -> bool {
+    let ok = replace(&mut store, key, &data, role, remove, &mut scratch_bytes(73728));
+    ok
+}
+fn replace(
+    store: &mut Store,
+    key: [u8; 32],
+    data: &[u8],
+    role: Span,
+    remove: bool,
+    entries: &mut [u8],
+) -> bool
+    uses io
+{
+    let mut fields = reader(&data, role);
+    let id = field(&data, &mut fields);
+    let set = field(&data, &mut fields);
+    if !fields.ok || world_snapshot::value_hash(&data, id.start, id.end) != Some(key) {
+        return false;
+    }
+    let units = match grant_history::permission_units(&data, set) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if units > 65536 {
+        return false;
+    }
+    let projected_entries = grant_history::role_entries(&data, role, &mut entries, 0);
+    let size = match projected_entries {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let bare = match iroha_hash::hash_range(&data, id.start, id.end - id.start) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let projected = pair(bare, [0u8; 32]);
+    let previous = match role_index::get(store.fd, store.projection, projected) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let count = (previous.end - previous.start) / 72;
+    if count > store.tokens {
+        return false;
+    }
+    let mut staged = store;
+    staged.tokens -= count;
+    let mut part = Span { start: 0, end: 0 };
+    let mut tuples = part;
+    if !remove {
+        part = match role_index::append(store.fd, &data, role) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if size > 0 {
+            tuples = match role_index::append(store.fd, &entries, Span { start: 0, end: size }) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            staged.tokens += size / 72;
+        }
+    }
+    let value = match world_snapshot::value_hash(&data, role.start, role.end) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let a = update(store.fd, &mut staged.roles, pair(key, [0u8; 32]), part);
+    let b = update(store.fd, &mut staged.projection, projected, tuples);
+    let marked = update(
+        store.fd,
+        &mut staged.touched,
+        pair(key, [0u8; 32]),
+        Span { start: 0, end: 1 },
+    );
+    if !marked {
+        return false;
+    }
+    let c = publish(&mut staged, pair([0u8; 32], key), value, remove);
+    if !a || !b || !c {
+        return false;
+    }
+    store = staged;
+    true
+}
+
+// Durable rows have independent keys. Roles carry a four-byte value length.
+// Assignments carry exactly the role digest and the account key.
+pub fn save(store: &Store, out: &mut [u8], at: usize) -> Option<usize> {
+    let mut pos = at;
+    let mut remaining = store.rows;
+    let mut assignments = false;
+    let mut cursor = first([0u8; 32]);
+    while remaining > 0
+        decreases remaining * 2 + if assignments { 0 } else { 1 }
+    {
+        let root = if assignments { store.members } else { store.roles };
+        let found = next(store.fd, root, &mut cursor);
+        let row = match found {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if row.value.end == 0 {
+            if assignments {
+                return None;
+            }
+            assignments = true;
+            cursor = first([0u8; 32]);
+        } else {
+            let n = if assignments { 64usize } else { 32usize };
+            if pos >= out.len() || n >= out.len() - pos {
+                return None;
+            }
+            out[pos] = if assignments { 6u8 } else { 3u8 };
+            pos += 1;
+            let mut i: usize = 0;
+            while i < n
+                decreases n - i
+            {
+                out[pos + i] = row.key[i];
+                i += 1;
+            }
+            pos += n;
+            if !assignments {
+                let len = row.value.end - row.value.start;
+                let end = payload::write_word(&mut out, pos, 4, len as u64);
+                pos = match end {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                let ok = role_index::load(store.fd, row.value, &mut out, pos);
+                if !ok {
+                    return None;
+                }
+                pos += len;
+            }
+            remaining -= 1;
+        }
+    }
+    Some(pos)
+}
+pub fn restore(store: &mut Store, data: &[u8], rows: Span) -> bool {
+    let ok = restore_rows(&mut store, &data, rows, &mut scratch_bytes(66560));
+    ok
+}
+fn restore_rows(store: &mut Store, data: &[u8], rows: Span, bytes: &mut [u8]) -> bool
+    uses io
+{
+    if rows.start > rows.end || rows.end > data.len() {
+        return false;
+    }
+    let mut staged = empty(store.fd);
+    let mut at = rows.start;
+    let mut previous = [0u8; 64];
+    let mut assignments = false;
+    while at < rows.end
+        decreases rows.end - at
+    {
+        if rows.end - at < 37 {
+            return false;
+        }
+        let key = hash(&data, at + 1);
+        if data[at] == 3 && !assignments {
+            let n = match compact_record::word(&data, Span { start: at + 33, end: at + 37 }, 4) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            at += 37;
+            if n == 0 || n > (rows.end - at) as u64 {
+                return false;
+            }
+            let role = Span { start: at, end: at + n as usize };
+            let current = pair(key, [0u8; 32]);
+            if !role_index::greater(current, previous) {
+                return false;
+            }
+            previous = current;
+            let ok = write(&mut staged, key, &data, role, false);
+            if !ok {
+                return false;
+            }
+            at = role.end;
+        } else if data[at] == 6 && rows.end - at >= 65 {
+            let account = hash(&data, at + 33);
+            let current = pair(key, account);
+            if assignments && !role_index::greater(current, previous) {
+                return false;
+            }
+            previous = current;
+            assignments = true;
+            if space(&staged, account) != Some(true) {
+                return false;
+            }
+            let read = original(&staged, key, &mut bytes);
+            let role = match read {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            let mut fields = reader(&bytes, role);
+            let id = field(&bytes, &mut fields);
+            if !fields.ok {
+                return false;
+            }
+            let ok = assign(&mut staged, key, &bytes, id, account, false);
+            if !ok {
+                return false;
+            }
+            at += 65;
+        } else {
+            return false;
+        }
+    }
+    staged.changed = 0;
+    store = staged;
+    true
+}

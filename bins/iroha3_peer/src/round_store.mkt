@@ -61,6 +61,7 @@ pub fn publish(
     dir_arg: usize,
     height: u64,
     execution: [u8; 32],
+    pages: Option<role_rows::Store>,
     state: &[u8],
     state_len: usize,
     wire: &[u8],
@@ -79,6 +80,7 @@ pub fn publish(
         &writer,
         height,
         execution,
+        pages,
         &state,
         state_len,
         &wire,
@@ -94,6 +96,7 @@ pub fn publish_locked(
     writer: &Writer,
     height: u64,
     execution: [u8; 32],
+    pages: Option<role_rows::Store>,
     state: &[u8],
     state_len: usize,
     wire: &[u8],
@@ -108,6 +111,15 @@ pub fn publish_locked(
     let directory = writer.directory;
     let mut path = [0u8; 1024];
     let mut published = false;
+    match pages {
+        Some(store) => {
+            let saved = role_archive::publish(dir_arg, directory, execution, &store);
+            if !saved {
+                return false;
+            }
+        }
+        None => {}
+    }
     let suffix = state_name(execution);
     let dst = evidence_io::named_input(dir_arg, 0, &suffix, &mut path);
     let state_saved = match dst {

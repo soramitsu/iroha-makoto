@@ -9,7 +9,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from check_separate_assets import compact, marked, permission_digest, role_projection
+from check_separate_assets import compact, fields, marked, permission_digest, role_projection
 
 
 def build(kamotsu, work):
@@ -46,12 +46,27 @@ def check(binary, fixtures, scratch):
     # withhold a possession verdict for that input.
     assert decisions["UnknownRoleToken"] == {0}
     assert decisions["CanRegisterDomain"] == {150}
-    assert decisions["CanTransferAsset"] == {0, 150}
+    assert decisions["CanTransferAsset"] == {0, 150, 169}
     assert decisions["CanManageSmartContractCode"] == {0, 166}
     assert decisions["CanGrantSmartContractCodeManagement"] == {0, 165}
     assert decisions["CanPrepareAmx"] == {167}
     assert len(decisions) >= 109
     print(f"{len(probes)} Initial decisions agree across {len(decisions) - 1} builtins and one unknown name.")
+    # Rust json_edges checks both JSON constructors. Exercise the same size
+    # and nesting boundaries directly at the Makoto decoder.
+    source, = [bytes.fromhex(line.split()[-1]) for line in probes if line.startswith("CanTransferAsset 150 ")]
+    ident, payload = fields(source, 0, len(source), 2)
+    text, = fields(payload, 0, len(payload), 1)
+    original, = fields(text, 0, len(text), 1)
+    prefix = original[:original.index(b'"extra":')] + b'"extra":'
+    for extra in (0, 1):
+        large = prefix + b'"' + b'x' * (1048576 + extra - len(prefix) - 3) + b'"}'
+        deep = prefix + b'[' * (31 + extra) + b'null' + b']' * (31 + extra) + b'}'
+        for document in (large, deep):
+            token.write_bytes(compact(ident, compact(compact(document))))
+            actual = subprocess.run([binary, "n", opening / "parameters.bare", token])
+            assert actual.returncode == (0 if extra else 150), (len(document), actual.returncode)
+    print("Rust Json byte and depth boundaries agree at equality and one beyond.")
     for label, count in (("sparse", 3), ("many", 512)):
         before, token, after, root = [fixtures / f"{label}-{part}.bare"
                                       for part in ("before", "token", "after", "root")]
@@ -60,11 +75,7 @@ def check(binary, fixtures, scratch):
         assert sum(epoch == bytes(8) for _, epoch in entries) == (1 if label == "sparse" else 511)
         assert permission_digest([marked(role) + marked(t) + h for t, h in entries]) == root.read_bytes()
         key = marked(b"iroha:world-net-delta:value:bare-v1\0" + role + len(role).to_bytes(8, "little"))
-        # Include the length and one member, just as a retained Book entry does.
-        prior, expected = scratch / "prior", scratch / "expected"
-        prior.write_bytes(compact(before.read_bytes()) + bytes([1]) * 32)
-        expected.write_bytes(compact(after.read_bytes()) + bytes([1]) * 32)
-        subprocess.run([binary, "h", prior, token, expected, root, key.hex()], check=True)
+        subprocess.run([binary, "h", before, token, after, root, key.hex()], check=True)
         print(f"{label} original, {count} permissions and root {root.read_bytes().hex()} agree.")
 
 

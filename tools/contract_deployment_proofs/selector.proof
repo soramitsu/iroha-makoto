@@ -1,7 +1,7 @@
--- @goal deployment_wire::selector#s3.termination.1 sha256:8b3c7de9a4841aa4f0390af6e544da4c517699b0db64a53001786b97e0075e5c
+-- @goal deployment_wire::selector#s3.termination.1 sha256:d5a9b8d76ced5bf15ee5c24b44f7a98e1c76d1421ab34984dd09a2660466d2c5
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal deployment_wire::selector#s8.overflow.1 sha256:2efe9a6023ed3fff432ef43abe7281c02ea4fbaa5bcd795de178e73cdda1cff7
+-- @goal deployment_wire::selector#s8.overflow.1 sha256:38544c0e3071d697971ba68f65f5c16b95b4d0ffb5c197949c02bc37b12e74ea
 intros
 first | omega | (subst_vars; simp_all <;> omega)

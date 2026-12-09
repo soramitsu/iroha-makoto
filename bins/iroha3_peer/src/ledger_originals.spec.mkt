@@ -3,22 +3,25 @@ use payload::Span;
 pub struct Book {
     pub size: usize,
     pub wire: [u8; 32768],
+    pub roles: role_rows::Store,
 }
 pub fn empty() -> Book;
+/// These spans index wire. Roles and memberships use separate keyed records.
 /// Keyed typed originals for AccountValue (zero), direct Permissions (one), an
-/// inactive Global currency (two), a Role and its ordered member keys (three),
+/// inactive Global currency (two),
 /// a direct contract registration (four) keyed by the address World digest, or
 /// a durable state original (five) keyed by its physical StatePath World digest.
 pub fn get(book: &Book, key: [u8; 32], kind: u8) -> Option<Span>;
-/// Store a new authenticated original. The payload limit is 16,384 bytes,
-/// including a role's compact length, bare Role and 32 bytes per member.
-/// All kinds share 32,768 bytes, including a 35-byte header per entry.
-/// A replacement that exceeds either inclusive bound leaves the book intact.
+/// Non-role
+/// originals share 32768 bytes with at most 16384 bytes per value. Every
+/// record has a 35-byte header. Failed replacements preserve the old record.
 pub fn set(book: &mut Book, key: [u8; 32], kind: u8, source: &[u8], original: Span) -> bool;
-pub fn restore(input: &[u8], span: Span) -> Option<Book>;
-pub fn save(book: &Book, out: &mut [u8], at: usize) -> Option<usize>;
+pub fn restore(fd: i64, input: &[u8], span: Span) -> Option<Book>
+    uses io;
+pub fn save(book: &Book, out: &mut [u8], at: usize) -> Option<usize>
+    uses io;
 
-/// Reclaim a revoked direct permission set or a deleted role and its members.
+/// Reclaim a revoked direct permission set.
 pub fn remove(book: &mut Book, key: [u8; 32], kind: u8) -> bool;
 
 /// Copy the exact bounded original into the caller’s buffer.

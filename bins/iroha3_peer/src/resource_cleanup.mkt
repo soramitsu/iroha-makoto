@@ -1,0 +1,612 @@
+use grant_history::Status;
+use resource_lifecycle::ResourceKind;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+use compact_record::count;
+use genesis_foundation::hash;
+
+pub fn domain_owner(
+    keys: &[u8],
+    accounts: usize,
+    key: [u8; 32],
+    value: [u8; 32],
+) -> Option<[u8; 32]> {
+    if accounts > keys.len() / 32 {
+        return None;
+    }
+    let mut account = [0u8; 79];
+    let mut wire = [0u8; 256];
+    let mut i: usize = 0;
+    while i < accounts
+        decreases accounts - i
+    {
+        let candidate = hash(&keys, i * 32);
+        let wrote = peer_id::write_ed25519(&mut account, 4, &candidate);
+        if wrote != Some(79usize) {
+            return None;
+        }
+        let made = genesis_foundation::plain_domain(
+            &account,
+            Span { start: 0, end: 79 },
+            &mut wire,
+        );
+        let row = match made {
+            Some(s) => s,
+            None => {
+                return None;
+            }
+        };
+        let mut r = reader(&wire, row);
+        let id = field(&wire, &mut r);
+        if !r.ok || world_snapshot::value_hash(&wire, id.start, id.end) != Some(key) {
+            return None;
+        }
+        if world_snapshot::value_hash(&wire, row.start, row.end) == Some(value) {
+            return Some(candidate);
+        }
+        i += 1;
+    }
+    None
+}
+
+// Find an exact permission for authorization, or the next associated
+// permission to remove. A raw token can have a noncanonical payload.
+fn matching(
+    data: &[u8],
+    op: Change,
+    chain: u32,
+    authority: bool,
+    bytes: &[u8],
+    set: Span,
+) -> Option<Span> {
+    let mut r = reader(&bytes, set);
+    let mut left = count(&bytes, &mut r);
+    if !r.ok || left > set.end - set.start {
+        return None;
+    }
+    while left > 0
+        decreases left
+    {
+        let token = field(&bytes, &mut r);
+        if !r.ok {
+            return None;
+        }
+        match resource_lifecycle::associated(&data, op, &bytes, token, chain, authority) {
+            Some(v) => {
+                if v {
+                    return Some(token);
+                }
+            }
+            None => {
+                return None;
+            }
+        }
+        left -= 1;
+    }
+    if done(&r) { Some(Span { start: 0, end: 0 }) } else { None }
+}
+
+pub fn authorized(
+    book: &Book,
+    data: &[u8],
+    op: Change,
+    signer: [u8; 32],
+    chain: u32,
+) -> Option<bool> {
+    match ledger_originals::get(&book, signer, 1) {
+        Some(s) => match matching(&data, op, chain, true, &book.wire, s) {
+            Some(t) => {
+                if t.end > 0 {
+                    return Some(true);
+                }
+            }
+            None => {
+                return None;
+            }
+        },
+        None => {}
+    }
+    let decision = inherited(&book, &data, op, signer, chain, &mut scratch_bytes(66560));
+    decision
+}
+fn inherited(
+    book: &Book,
+    data: &[u8],
+    op: Change,
+    signer: [u8; 32],
+    chain: u32,
+    bytes: &mut [u8],
+) -> Option<bool>
+    uses io
+{
+    let mut cursor = role_rows::first(signer);
+    let mut left: usize = 65;
+    while left > 0
+        decreases left
+    {
+        let found = ledger_roles::permissions(&book, signer, &mut cursor, &mut bytes);
+        let set = match found {
+            Some(s) => s,
+            None => {
+                return None;
+            }
+        };
+        if set.end == 0 {
+            return Some(false);
+        }
+        match matching(&data, op, chain, true, &bytes, set) {
+            Some(t) => {
+                if t.end > 0 {
+                    return Some(true);
+                }
+            }
+            None => {
+                return None;
+            }
+        }
+        left -= 1;
+    }
+    None
+}
+
+pub fn complete_grants(
+    book: &Book,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    keys: &[u8],
+    accounts: usize,
+) -> bool {
+    let mut at: usize = 0;
+    let mut n = 0u32;
+    while at < book.size
+        decreases book.size - at
+    {
+        let found = ledger_originals::next(&book, &mut at, 1);
+        match found {
+            Some(s) => {
+                if s.end - s.start <= 8
+                    || !account_authority::matches(
+                        &world,
+                        size,
+                        root,
+                        &book,
+                        hash(&book.wire, s.start - 34),
+                    ) {
+                    return false;
+                }
+                n += 1;
+            }
+            None => {
+                if at != book.size {
+                    return false;
+                }
+            }
+        }
+    }
+    let mut claim = [0u8; 96];
+    let name = b"world.account_permissions";
+    let made = world_snapshot::table_count(&mut claim, 0, &name, n);
+    let schema = asset_rows::baseline_schema();
+    if !made {
+        return false;
+    }
+    if world_snapshot::verify(&world, size, schema, root, &claim, 1) {
+        return true;
+    }
+    // Genesis implicitly grants exactly three dataspace alias permissions.
+    // None refer to an individual domain or account. An omitted set is safe
+    // only if its exact value and the complete census both authenticate.
+    let extra = world_snapshot::table_count(&mut claim, 0, &name, n + 1);
+    if !extra
+        || accounts > keys.len() / 32
+        || !world_snapshot::verify(&world, size, schema, root, &claim, 1) {
+        return false;
+    }
+    let mut bytes = [0u8; 512];
+    let made = genesis_grants::seeded(&mut bytes);
+    let seed = match made {
+        Some(s) => s,
+        None => {
+            return false;
+        }
+    };
+    let mut i: usize = 0;
+    while i < accounts
+        decreases accounts - i
+    {
+        let key = hash(&keys, i * 32);
+        if ledger_originals::get(&book, key, 1) == None {
+            let exact = supply_authority::permission_row(&mut claim, 0, key, &bytes, seed);
+            if exact && world_snapshot::verify(&world, size, schema, root, &claim, 1) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+pub fn direct(
+    book: &mut Book,
+    prior: &Book,
+    data: &[u8],
+    op: Change,
+    key: [u8; 32],
+    start: Span,
+    chain: u32,
+) -> Option<bool> {
+    if op.kind == ResourceKind::RemoveAccount && key == op.key {
+        let removed = ledger_originals::remove(&mut book, key, 1);
+        return if removed { Some(true) } else { None };
+    }
+    let mut current = [0u8; 16384];
+    let mut next = [0u8; 16384];
+    let n = ledger_originals::copy(&prior.wire, start, &mut current);
+    if n == 0 {
+        return None;
+    }
+    let mut size = n;
+    while size > 8
+        decreases size
+    {
+        let set = Span { start: 0, end: size };
+        let token = match matching(&data, op, chain, false, &current, set) {
+            Some(s) => s,
+            None => {
+                return None;
+            }
+        };
+        if token.end == 0 {
+            if size == n {
+                return Some(false);
+            }
+            let placed = ledger_originals::set(&mut book, key, 1, &current, set);
+            return if placed { Some(true) } else { None };
+        }
+        let changed = grant_history::update_permissions(
+            &current,
+            set,
+            &current,
+            token,
+            true,
+            &mut next,
+        );
+        let m = match changed {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if m.status != Status::Applied || m.size >= size {
+            return None;
+        }
+        size = ledger_originals::copy(&next, Span { start: 0, end: m.size }, &mut current);
+        if size < 8 {
+            return None;
+        }
+    }
+    let removed = ledger_originals::remove(&mut book, key, 1);
+    if removed { Some(true) } else { None }
+}
+
+pub fn roles(book: &mut Book, data: &[u8], op: Change, chain: u32) -> bool {
+    let ok = clean_roles(
+        &mut book.roles,
+        &data,
+        op,
+        chain,
+        &mut scratch_bytes(66560),
+        &mut scratch_bytes(66560),
+        &mut scratch_bytes(66560),
+    );
+    ok
+}
+// Account deletion silently drops the assignment prefix. Explicit role
+// deletion has different event semantics and walks the opposite index.
+fn detach(store: &mut role_rows::Store, account: [u8; 32], bytes: &mut [u8]) -> bool
+    uses io
+{
+    let initial = store;
+    let mut members = role_rows::first(account);
+    let mut left: usize = 65;
+    while left > 0
+        decreases left
+    {
+        let found = role_rows::member(&initial, true, account, &mut members);
+        let key = match found {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if key == [0u8; 32] {
+            return true;
+        }
+        let read = role_rows::original(&initial, key, &mut bytes);
+        let role = match read {
+            Some(s) => s,
+            None => {
+                return false;
+            }
+        };
+        let mut fields = reader(&bytes, role);
+        let id = field(&bytes, &mut fields);
+        if !fields.ok {
+            return false;
+        }
+        let removed = role_rows::assign(&mut store, key, &bytes, id, account, true);
+        if !removed {
+            return false;
+        }
+        left -= 1;
+    }
+    false
+}
+fn clean_roles(
+    store: &mut role_rows::Store,
+    data: &[u8],
+    op: Change,
+    chain: u32,
+    current: &mut [u8],
+    next: &mut [u8],
+    temp: &mut [u8],
+) -> bool
+    uses io
+{
+    if op.kind == ResourceKind::RemoveAccount {
+        let removed = detach(&mut store, op.key, &mut current);
+        if !removed {
+            return false;
+        }
+    }
+    let initial = store;
+    let mut cursor = role_rows::first([0u8; 32]);
+    let mut left = initial.rows + 1;
+    while left > 0
+        decreases left
+    {
+        let found = role_rows::next(initial.fd, initial.roles, &mut cursor);
+        let row = match found {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if row.value.end == 0 {
+            return true;
+        }
+        let key = hash(&row.key, 0);
+        let loaded = role_rows::original(&initial, key, &mut current);
+        let start = match loaded {
+            Some(s) => s,
+            None => {
+                return false;
+            }
+        };
+        let mut role = start;
+        let mut limit = start.end - start.start;
+        while limit > 0
+            decreases limit
+        {
+            let mut fields = reader(&current, role);
+            let id = field(&current, &mut fields);
+            let set = field(&current, &mut fields);
+            if !fields.ok {
+                return false;
+            }
+            let token = match matching(&data, op, chain, false, &current, set) {
+                Some(s) => s,
+                None => {
+                    return false;
+                }
+            };
+            if token.end == 0 {
+                if role != start {
+                    let written = role_rows::write(&mut store, key, &current, role, false);
+                    if !written {
+                        return false;
+                    }
+                }
+                limit = 0;
+            } else {
+                let changed = grant_history::rewrite_role(
+                    &current,
+                    token,
+                    1,
+                    true,
+                    &current,
+                    role,
+                    &mut next,
+                    &mut temp,
+                );
+                let size = match changed {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                if size == 0 || size >= limit {
+                    return false;
+                }
+                role = Span { start: 0, end: size };
+                let copied = ledger_originals::copy(&next, role, &mut current);
+                if copied != size {
+                    return false;
+                }
+                limit = size;
+            }
+        }
+        left -= 1;
+    }
+    false
+}
+
+pub fn plain_dependencies(
+    op_bytes: &[u8],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    keys: &[u8],
+    accounts: usize,
+    op: Change,
+) -> bool {
+    let account = op.kind == ResourceKind::RemoveAccount;
+    if account {
+        // Removing a sequenced account must also erase its sequence row.
+        // The ordinary path only writes account and permission changes.
+        let sequences = b"world.tx_sequences";
+        let key = match world_snapshot::value_hash(&op_bytes, op.id.start, op.id.end) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let mut absent = [0u8; 96];
+        let made = world_snapshot::claim(&mut absent, 0, &sequences, key, None);
+        if protected(op.key)
+            || !made
+            || !world_snapshot::verify(
+                &world,
+                size,
+                asset_rows::baseline_schema(),
+                root,
+                &absent,
+                1,
+            ) {
+            return false;
+        }
+    }
+    let mut remaining = match world_snapshot::authenticated_rows(
+        &world,
+        size,
+        asset_rows::baseline_schema(),
+        root,
+    ) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    while remaining.start < remaining.end
+        decreases remaining.end - remaining.start
+    {
+        let read = world_snapshot::next_row(&world, &mut remaining);
+        let row = match read {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if row.kind == 0 {
+            let domains = b"world.domains";
+            if named(&world, row.name, &domains) {
+                if account {
+                    match domain_owner(&keys, accounts, row.key, row.value) {
+                        Some(owner) => {
+                            if owner == op.key {
+                                return false;
+                            }
+                        }
+                        None => {
+                            return false;
+                        }
+                    }
+                }
+            } else if !independent(&world, row.name) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+// The ordinary profile uses the stock governance policy. Its three
+// custody positions share the same public key.
+fn protected(key: [u8; 32]) -> bool {
+    let escrow = [
+        206u8,
+        127u8,
+        164u8,
+        108u8,
+        157u8,
+        206u8,
+        126u8,
+        164u8,
+        177u8,
+        37u8,
+        226u8,
+        227u8,
+        107u8,
+        219u8,
+        99u8,
+        234u8,
+        51u8,
+        7u8,
+        62u8,
+        117u8,
+        144u8,
+        172u8,
+        146u8,
+        129u8,
+        106u8,
+        225u8,
+        232u8,
+        97u8,
+        183u8,
+        4u8,
+        139u8,
+        3u8,
+    ];
+    key == escrow
+}
+fn named(data: &[u8], s: Span, name: &[u8]) -> bool {
+    if s.start > s.end || s.end > data.len() || s.end - s.start != name.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < name.len()
+        decreases name.len() - i
+    {
+        if data[s.start + i] != name[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// Closed set of populated tables in the plain profile. In particular,
+// domain links, alias bindings, NFT, contract ownership, trigger and
+// custody records require their own teardown rules. Accounts and assets
+// are checked separately. The caller authenticates the ordinary custody
+// policy and every physical contract key.
+fn independent(data: &[u8], name: Span) -> bool {
+    let runtime_definitions = b"world.runtime_definitions";
+    let assets = b"world.assets";
+    let smart_contract_state = b"world.smart_contract_state";
+    let accounts = b"world.accounts";
+    let consensus_keys = b"world.consensus_keys";
+    let consensus_keys_by_pk = b"world.consensus_keys_by_pk";
+    let account_roles = b"world.account_roles";
+    let asset_definitions = b"world.asset_definitions";
+    let axt_asset_incarnations = b"world.axt_asset_incarnations";
+    let roles = b"world.roles";
+    let account_permissions = b"world.account_permissions";
+    let musubi_resolver_index_checkpoints = b"world.musubi_resolver_index_checkpoints";
+    let tx_sequences = b"world.tx_sequences";
+    named(&data, name, &runtime_definitions)
+        || named(&data, name, &assets)
+        || named(&data, name, &smart_contract_state)
+        || named(&data, name, &accounts)
+        || named(&data, name, &consensus_keys)
+        || named(&data, name, &consensus_keys_by_pk)
+        || named(&data, name, &account_roles)
+        || named(&data, name, &asset_definitions)
+        || named(&data, name, &axt_asset_incarnations)
+        || named(&data, name, &roles)
+        || named(&data, name, &account_permissions)
+        || named(&data, name, &musubi_resolver_index_checkpoints)
+        || named(&data, name, &tx_sequences)
+}
