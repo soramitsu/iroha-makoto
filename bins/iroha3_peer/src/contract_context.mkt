@@ -2457,11 +2457,8 @@ fn measured_batch(
             journal.refusal = Refusal::Unsupported;
             return false;
         }
-        if used == first.gas {
-            // Rust starts the next call with no gas left; that trap has no certified comparison.
-            journal.refusal = Refusal::Deferred;
-            return false;
-        }
+        // When the earlier calls used all the gas, Rust still starts this
+        // call with none left and commits its out-of-gas fault.
         call.gas = first.gas - used;
         step = contract_effects::empty();
         step.refusal = Refusal::Evidence;
@@ -3037,6 +3034,110 @@ fn a_state_call_after_contract_abort_is_unreachable() {
     assert a.supported && !a.found;
     assert b.supported && !b.found;
     assert c.supported && c.found && c.lowest == 0x51 && c.write;
+}
+
+pub fn artifact_gate() -> u8 {
+    let mut image = [0u8; 32768];
+    let mut frame = [0u8; 32768];
+    let mut selector = [0u8; 64];
+    let mut key = [0u8; 32];
+    let mut signature = [0u8; 64];
+    let mut hash = [0u8; 32];
+    let code_name = b"code";
+    let signing_name = b"signing";
+    let entry_name = b"entry";
+    let signer_name = b"signer";
+    let signature_name = b"signature";
+    let hash_name = b"hash";
+    let ni = evidence_io::read_named(2, 0, &code_name, &mut image);
+    let nf = evidence_io::read_named(2, 0, &signing_name, &mut frame);
+    let ns = evidence_io::read_named(2, 0, &entry_name, &mut selector);
+    let nk = evidence_io::read_named(2, 0, &signer_name, &mut key);
+    let nsig = evidence_io::read_named(2, 0, &signature_name, &mut signature);
+    let nh = evidence_io::read_named(2, 0, &hash_name, &mut hash);
+    if nk != Some(32)
+        || nsig != Some(64)
+        || nh != Some(32)
+        || ni == None
+        || nf == None
+        || ns == None {
+        print_str("inputs");
+        println();
+        return 2;
+    }
+    let ni = match ni {
+        Some(v) => v,
+        None => 0,
+    };
+    let nf = match nf {
+        Some(v) => v,
+        None => 0,
+    };
+    let ns = match ns {
+        Some(v) => v,
+        None => 0,
+    };
+    let mut selected = Selected { after_interface: 0, cycles: 0 };
+    let mut plain = contract_binding::select(
+        &image,
+        ni,
+        &frame,
+        nf,
+        &key,
+        &signature,
+        &hash,
+        &selector,
+        ns,
+        &mut selected,
+    );
+    if plain == Binding::Unsupported {
+        let mut args = Arguments { start: 0, end: 0, words: 0 };
+        let reviewed = contract_binding::select_arguments(
+            &image,
+            ni,
+            &frame,
+            nf,
+            &key,
+            &signature,
+            &hash,
+            &selector,
+            ns,
+            &mut selected,
+            &mut args,
+        );
+        plain = if reviewed == Binding::Accepted && args.words != 1 {
+            Binding::Unsupported
+        } else {
+            reviewed
+        };
+    }
+    if plain != Binding::Accepted {
+        if plain == Binding::Unsupported {
+            print_str("local unsupported");
+        } else {
+            print_str("local evidence");
+        }
+        println();
+        return 0;
+    }
+    let mut refusal = transfer_input::no_refusal();
+    let gate = deployment_gate(&image, ni, selected, Span { start: 0, end: ns }, &mut refusal);
+    if gate != Binding::Accepted {
+        print_str("local unsupported");
+    } else if refusal.kind == RefusalKind::Hints {
+        if refusal.write {
+            print_str("refused hints StateWrite ");
+        } else {
+            print_str("refused hints StateRead ");
+        }
+        print_uint(refusal.syscall as u64);
+    } else if refusal.kind == RefusalKind::Cycles {
+        print_str("refused cycles");
+    } else {
+        print_str("accepted");
+    }
+    println();
+    0
 }
 
 fn innermost(data: &[u8], span: Span, levels: usize) -> Option<Span> {

@@ -116,3 +116,11 @@ pub fn deployment(
     book: &ledger_originals::Book,
     refusal: &mut contract_effects::Refusal,
 ) -> Option<deployment_wire::Plan>;
+
+/// Admit one signed image offline, as a deployment would, and print the
+/// verdict: accepted, refused (hints or cycles) or a local refusal. Reads
+/// code, signing, entry, signer, signature and hash from the directory in
+/// argument 2. Used to compare the admission and the hint gate with Rust's
+/// verifier over generated images.
+pub fn artifact_gate() -> u8
+    uses io;
