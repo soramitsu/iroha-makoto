@@ -315,6 +315,7 @@ pub fn derive(
     kinds: &mut [u8],
     created: &mut [u8],
     capture: &mut Option<execution_journal::Capture>,
+    tape: &mut [u8],
     groups: &mut transfer_transcripts::Groups,
     transcript_slots: &mut [u8],
     closing: &mut Ledger,
@@ -335,6 +336,7 @@ pub fn derive(
         &mut kinds,
         &mut created,
         &mut candidate,
+        &mut tape,
         &mut groups,
         &mut transcript_slots,
         &mut registry,
@@ -472,13 +474,15 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
     let accounts = b"world.accounts";
     let permissions = b"world.account_permissions";
     let roles = b"world.account_roles";
-    let mut tables = [0u8; 480];
+    let definitions_of_roles = b"world.roles";
+    let mut tables = [0u8; 576];
     let a = world_snapshot::table_count(&mut tables, 0, &assets, 0);
     let d = world_snapshot::table_count(&mut tables, 1, &definitions, 0);
     let k = world_snapshot::table_count(&mut tables, 2, &accounts, 0);
     let g = world_snapshot::table_count(&mut tables, 3, &permissions, 0);
     let r = world_snapshot::table_count(&mut tables, 4, &roles, 0);
-    if !a || !d || !k || !g || !r {
+    let t = world_snapshot::table_count(&mut tables, 5, &definitions_of_roles, 0);
+    if !a || !d || !k || !g || !r || !t {
         return false;
     }
     let mut i: usize = 0;
@@ -490,6 +494,7 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
         let mut account = true;
         let mut permission = true;
         let mut membership = true;
+        let mut role = true;
         let mut j: usize = 0;
         while j < 32
             decreases 32 - j
@@ -499,6 +504,7 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
             account = account && before[i * 96 + j] == tables[192 + j];
             permission = permission && before[i * 96 + j] == tables[288 + j];
             membership = membership && before[i * 96 + j] == tables[384 + j];
+            role = role && before[i * 96 + j] == tables[480 + j];
             j += 1;
         }
         if asset {
@@ -513,6 +519,11 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
             }
         } else if account {
             let ok = world_snapshot::field_name(&mut names, i, &accounts);
+            if !ok {
+                return false;
+            }
+        } else if role {
+            let ok = world_snapshot::field_name(&mut names, i, &definitions_of_roles);
             if !ok {
                 return false;
             }

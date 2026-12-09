@@ -20,11 +20,21 @@ pub fn permissions(book: &Book, signer: [u8; 32], cursor: &mut usize) -> Option<
 pub fn change(
     book: &mut Book,
     data: &[u8],
-    op: grant_history::AccountGrant,
+    op: grant_history::Grant,
     signer: [u8; 32],
     chain: u32,
 ) -> Option<u8>;
-/// Emit membership insertions and deletions once each. A pair of opposite changes
+/// Update one authenticated role using the signer's pre-instruction membership
+/// and permission authority. Retain sorted memberships and all surviving epochs.
+pub fn amend(
+    book: &mut Book,
+    data: &[u8],
+    op: grant_history::Grant,
+    signer: [u8; 32],
+    allowed: bool,
+    height: u64,
+) -> Option<u8>;
+/// Emit changed role values and membership insertions and deletions once each. A pair of opposite changes
 /// still emits its two transaction events but has no net World contribution.
 pub fn changes(
     parent: &Book,
@@ -35,5 +45,5 @@ pub fn changes(
 ) -> Option<usize>;
 
 /// Project every authenticated role permission, including roles unrelated to any
-/// signer. Membership edits leave the projection unchanged throughout this profile.
+/// signer. Seal only after all transaction rollbacks and committed role edits.
 pub fn permission_root(book: &Book, entries: &mut [u8]) -> Option<[u8; 32]>;

@@ -1,3 +1,4 @@
+use grant_history::GrantKind;
 use compact_record::reader;
 use compact_record::field;
 use compact_record::done;
@@ -105,13 +106,13 @@ pub fn register(book: &mut Book, data: &[u8], registration: Span) -> Option<[u8;
 }
 
 pub fn assign(book: &mut Book, data: &[u8], op: Span) -> Option<[u8; 32]> {
-    let change = match grant_history::account_grant(&data, op) {
+    let change = match grant_history::grant(&data, op) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    if !change.role || change.remove {
+    if change.kind != GrantKind::Membership || change.remove {
         return None;
     }
     let member = change.target;
@@ -341,11 +342,11 @@ fn delegable(data: &[u8], role: Span, chain: u32) -> bool {
 pub fn change(
     book: &mut Book,
     data: &[u8],
-    op: grant_history::AccountGrant,
+    op: grant_history::Grant,
     signer: [u8; 32],
     chain: u32,
 ) -> Option<u8> {
-    if !op.role {
+    if op.kind != GrantKind::Membership {
         return None;
     }
     let key = match world_snapshot::value_hash(&data, op.token.start, op.token.end) {
@@ -406,8 +407,89 @@ pub fn change(
     if kept { Some(1u8) } else { None }
 }
 
-// Each direction finds keys present on only one side. Both books use the same
-// immutable role records. Compare their sorted member lists with a single merge.
+pub fn amend(
+    book: &mut Book,
+    data: &[u8],
+    op: grant_history::Grant,
+    signer: [u8; 32],
+    allowed: bool,
+    height: u64,
+) -> Option<u8> {
+    if op.kind != GrantKind::Amendment || height == 0 {
+        return None;
+    }
+    let prior = match ledger_originals::get(&book, op.target, 3) {
+        Some(v) => v,
+        None => {
+            return Some(grant_history::amendment_verdict(false, allowed, false, op.remove));
+        }
+    };
+    let mut r = reader(&book.wire, prior);
+    let role = field(&book.wire, &mut r);
+    if !r.ok || (r.end - r.at) % 32 != 0 {
+        return None;
+    }
+    let mut held = false;
+    let mut i = r.at;
+    while i < r.end
+        decreases r.end - i
+    {
+        if compare(&book.wire, i, signer) == 1 {
+            held = true;
+        }
+        i += 32;
+    }
+    let mut fields = reader(&book.wire, role);
+    let id = field(&book.wire, &mut fields);
+    let permissions = field(&book.wire, &mut fields);
+    if !fields.ok || world_snapshot::value_hash(&book.wire, id.start, id.end) != Some(op.target) {
+        return None;
+    }
+    let present = match grant_history::has_permission(&book.wire, permissions, &data, op.token) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let verdict = grant_history::amendment_verdict(held, allowed, present, op.remove);
+    if verdict != 1 {
+        return Some(verdict);
+    }
+    let mut rewritten = [0u8; 16384];
+    let mut bytes = [0u8; 16384];
+    let made = grant_history::rewrite_role(
+        &data,
+        op.token,
+        height,
+        op.remove,
+        &book.wire,
+        role,
+        &mut rewritten,
+        &mut bytes,
+    );
+    let n = match made {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut at = genesis_program::put_field(&rewritten, Span { start: 0, end: n }, &mut bytes, 0);
+    if at > bytes.len() || r.end - r.at > bytes.len() - at {
+        return None;
+    }
+    i = r.at;
+    while i < r.end
+        decreases r.end - i
+    {
+        bytes[at] = book.wire[i];
+        at += 1;
+        i += 1;
+    }
+    let kept = ledger_originals::set(&mut book, op.target, 3, &bytes, Span { start: 0, end: at });
+    if kept { Some(1u8) } else { None }
+}
+
+// Compare the role value independently of its sorted member list.
 pub fn changes(
     parent: &Book,
     current: &Book,
@@ -454,13 +536,23 @@ pub fn changes(
             }
         };
         let mut b = reader(&current.wire, next);
-        let same_role = field(&current.wire, &mut b);
-        if !b.ok
-            || (a.end - a.at) % 32 != 0
-            || (b.end - b.at) % 32 != 0
-            || world_snapshot::value_hash(&parent.wire, role.start, role.end)
-                != world_snapshot::value_hash(&current.wire, same_role.start, same_role.end) {
+        let updated = field(&current.wire, &mut b);
+        if !b.ok || (a.end - a.at) % 32 != 0 || (b.end - b.at) % 32 != 0 {
             return None;
+        }
+        let prior_hash = world_snapshot::value_hash(&parent.wire, role.start, role.end);
+        let closing_hash = world_snapshot::value_hash(&current.wire, updated.start, updated.end);
+        if prior_hash == None || closing_hash == None {
+            return None;
+        }
+        if prior_hash != closing_hash {
+            let table = b"world.roles";
+            let was = world_snapshot::claim(&mut before, count, &table, key, prior_hash);
+            let now = world_snapshot::claim(&mut after, count, &table, key, closing_hash);
+            if !was || !now {
+                return None;
+            }
+            count += 1;
         }
         let mut i = a.at;
         let mut j = b.at;

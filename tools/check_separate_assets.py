@@ -28,7 +28,8 @@ PROFILES = {
     "identity_transfers": ("self-partial", "self-exact", "self-overdraw", "self-missing", "self-zero"),
     "ledger_roles": ("role-scope", "role-overlap", "role-survives", "role-rollback",
                      "role-withdraw", "role-refusals", "role-restore", "role-self-withdraw", "role-net-zero",
-                     "role-issuer-grant", "role-issuer-revoke"),
+                     "role-issuer-grant", "role-issuer-revoke", "role-amend", "role-amend-rollback",
+                     "role-restamp", "role-strip", "role-amend-net-zero"),
     "supply_delegation": ("supply-owner", "supply-exact", "supply-regrant", "supply-wide",
                           "supply-revoke-rollback", "supply-final"),
     "mint_budget": ("remaining-budget", "budget-fee-rollback", "budget-rollback", "last-issuance", "closed-issuance"),
@@ -57,7 +58,7 @@ def role_records(book):
             yield start, at
 
 
-def check_permission_root(book, case):
+def check_permission_root(book, case, height):
     """Independently open the role projection in every stock FASTPQ statement."""
     def marked(data):
         digest = hashlib.blake2b(data, digest_size=32).digest()
@@ -72,12 +73,19 @@ def check_permission_root(book, case):
         assert world_key == book[start + 1:start + 33] and world_key != marked(role)
         count = int.from_bytes(permissions[:8], "little")
         tokens = list(fields(permissions, 8, len(permissions), count))
-        # Both roles in this chain are registered at H1. Later membership
-        # edits cannot alter the epoch of a permission inside the role.
-        epoch = (1).to_bytes(8, "little")
-        assert epochs == permissions[:8] + b"".join(compact(token, epoch) for token in tokens)
-        tuples.extend(marked(role) + marked(token) + epoch for token in tokens)
-    assert len(tuples) == 3
+        assert epochs[:8] == permissions[:8]
+        stamps = fields(epochs, 8, len(epochs), 2 * count)
+        assert stamps[::2] == tokens
+        for token, epoch in zip(tokens, stamps[1::2]):
+            # Only the metadata grant on operators changes. A failed double
+            # revoke at H14 preserves H13. Reissue at H15 replaces that stamp.
+            amended = b"operators" in role and b"CanModifyAccountMetadata" in token
+            if amended:
+                assert height in (13, 14, 15)
+            expected = (15 if height == 15 else 13) if amended else 1
+            assert epoch == expected.to_bytes(8, "little")
+            tuples.append(marked(role) + marked(token) + epoch)
+    assert len(tuples) == (4 if 13 <= height <= 15 else 3)
     root = marked(b"fastpq:v1:permission-table:blake2b-256" +
                   len(tuples).to_bytes(8, "little") + b"".join(sorted(tuples)))
     statements = list(case.glob("fastpq-statement-*.nrt"))
@@ -207,6 +215,23 @@ def check(peer, fixtures, work, profile, former_permissions=None):
             require_refusal(run("draft-round", *anchor, altered, app, draft), "altered transfer grant")
             assert not list(draft.iterdir())
 
+        if profile == "ledger_roles" and height == 16:
+            # H15 revoked and reissued the operators metadata grant. A fresh process
+            # must refuse the H13 stamp that the identical token carried before.
+            altered = work / "former-grant-epoch"
+            shutil.copytree(archive, altered)
+            original = archive / (previous_result + ".state")
+            parts = list(bank_fields(original))
+            book = parts[3]
+            start, end = next((s, e) for s, e in role_records(book) if b"operators" in book[s + 35:e])
+            current, former = (15).to_bytes(8, "little"), (13).to_bytes(8, "little")
+            assert book.count(current, start, end) == 1 and book.count(former, start, end) == 0
+            at = book.index(current, book.rindex(b"CanModifyAccountMetadata", start, end), end)
+            parts[3] = book[:at] + former + book[at + 8:]
+            (altered / original.name).write_bytes(reframe(original.read_bytes(), compact(*parts)))
+            require_refusal(run("draft-round", *anchor, altered, app, draft), "former grant epoch")
+            assert not list(draft.iterdir())
+
         if ((profile == "rotation" and height in (3, 5, 6, 7)) or
                 (profile == "multi_currency" and height >= 4)):
             # A fresh process must authenticate even an inactive currency retained several blocks ago.
@@ -260,7 +285,7 @@ def check(peer, fixtures, work, profile, former_permissions=None):
         state = bank_fields(archive / (previous_result + ".state"))
         assert state[9] == (case / "closing.nrt").read_bytes()
         if profile == "ledger_roles":
-            check_permission_root(state[3], case)
+            check_permission_root(state[3], case, height)
         business_inc = "fee-asset-incarnation.bare" if account_only else "asset-incarnation.bare"
         assert b"\x20" + state[14] == (case / business_inc).read_bytes()
         fee_inc = "fee-asset-incarnation.bare" if (case / "fee-asset-incarnation.bare").is_file() else "asset-incarnation.bare"
@@ -283,7 +308,7 @@ if __name__ == "__main__":
     parser.add_argument("--ordered", dest="profile", action="store_const", const="ordered", help="Compare transfers, permissions, metadata and logs in a single transaction")
     parser.add_argument("--identity-transfers", dest="profile", action="store_const", const="identity_transfers", help="Compare both transfer journal legs when they share one holding")
     parser.add_argument("--supply-delegation", dest="profile", action="store_const", const="supply_delegation", help="Compare mint and burn delegation by owners and exact token holders")
-    parser.add_argument("--ledger-roles", dest="profile", action="store_const", const="ledger_roles", help="Compare direct and inherited grants, scope and rollback")
+    parser.add_argument("--ledger-roles", dest="profile", action="store_const", const="ledger_roles", help="Compare direct grants, membership, role amendments, final epochs and rollback")
     parser.add_argument("--mint-budget", dest="profile", action="store_const", const="mint_budget", help="Compare finite issuance and its rollback through exhaustion")
     parser.add_argument("--multi-currency", dest="profile", action="store_const", const="multi_currency", help="Compare signed batches spanning multiple Global asset definitions")
     parser.add_argument("--transfer-delegation", dest="profile", action="store_const", const="transfer_delegation", help="Compare owner and delegated source transfers across revocation")

@@ -865,7 +865,7 @@ fn transaction(
                                 }
                             }
                         }
-                        None => match grant_history::account_grant(&data, wrapped) {
+                        None => match grant_history::grant(&data, wrapped) {
                             Some(change) => {
                                 tag = 8;
                                 price = 96;
@@ -895,10 +895,14 @@ fn transaction(
                                         }
                                         None => {}
                                     }
+                                    if ledger.parent_height == u64::MAX {
+                                        return None;
+                                    }
                                     let applied = account_changes::change_permission(
                                         &mut registrations,
                                         &data,
                                         change,
+                                        ledger.parent_height + 1,
                                         batch.authority,
                                         id,
                                         owner,
@@ -971,6 +975,7 @@ fn apply(
 ) -> Option<usize> {
     let mut unused = [0u8; 0];
     let mut slots = [0u8; 0];
+    let mut no_tape = [0u8; 0];
     let mut no_capture: Option<execution_journal::Capture> = None;
     let mut unavailable = account_changes::empty();
     let mut groups = transfer_transcripts::empty();
@@ -986,6 +991,7 @@ fn apply(
         &mut unused,
         false,
         &mut no_capture,
+        &mut no_tape,
         &mut groups,
         &mut slots,
         &mut unavailable,
@@ -1005,6 +1011,7 @@ pub fn apply_selected(
     kinds: &mut [u8],
     created: &mut [u8],
     capture: &mut Option<execution_journal::Capture>,
+    tape: &mut [u8],
     groups: &mut transfer_transcripts::Groups,
     transcript_slots: &mut [u8],
     registry: &mut account_changes::Overlay,
@@ -1024,6 +1031,7 @@ pub fn apply_selected(
         &mut created,
         true,
         &mut capture,
+        &mut tape,
         &mut groups,
         &mut transcript_slots,
         &mut registry,
@@ -1054,6 +1062,7 @@ fn apply_block(
     created: &mut [u8],
     selected_signers: bool,
     capture: &mut Option<execution_journal::Capture>,
+    tape: &mut [u8],
     groups: &mut transfer_transcripts::Groups,
     transcript_slots: &mut [u8],
     registry: &mut account_changes::Overlay,
@@ -1315,6 +1324,7 @@ fn apply_block(
                 }
                 let captured = execution_journal::record(
                     &mut next,
+                    &mut tape,
                     original,
                     code == 1,
                     input.authority,

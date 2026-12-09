@@ -77,6 +77,7 @@ pub fn apply_selected(
     kinds: &mut [u8],
     created: &mut [u8],
     capture: &mut Option<execution_journal::Capture>,
+    tape: &mut [u8],
     groups: &mut transfer_transcripts::Groups,
     transcript_slots: &mut [u8],
     registry: &mut account_changes::Overlay,

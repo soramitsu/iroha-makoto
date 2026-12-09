@@ -1,3 +1,4 @@
+use grant_history::GrantKind;
 use compact_record::reader;
 use compact_record::field;
 use compact_record::done;
@@ -553,8 +554,12 @@ pub fn currencies(
             };
             let requested = match asset_amount_isi::decode(&proposal, op) {
                 Some(v) => Some(v.asset.definition),
-                None => match grant_history::direct_instruction(&proposal, op) {
-                    Some(change) => supply_permission::owner_definition(&proposal, change.token),
+                None => match grant_history::grant(&proposal, op) {
+                    Some(change) => if change.kind == GrantKind::Membership {
+                        None
+                    } else {
+                        supply_permission::owner_definition(&proposal, change.token)
+                    },
                     None => None,
                 },
             };

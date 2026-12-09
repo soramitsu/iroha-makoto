@@ -481,6 +481,7 @@ fn execute(
     parameters: &mut [u8],
     keys: &mut [u8],
     creation_bits: &mut [u8],
+    tape: &mut [u8],
 ) -> u8
     uses io
 {
@@ -1148,13 +1149,6 @@ fn execute(
         ) {
             return 19;
         }
-        let projected = ledger_roles::permission_root(&ledger.originals, &mut scratch_bytes(73728));
-        let permission_root = match projected {
-            Some(v) => v,
-            None => {
-                return 19;
-            }
-        };
         capture = execution_journal::start(
             &proposal,
             used,
@@ -1164,7 +1158,6 @@ fn execute(
             lane,
             asset_inc,
             fee_inc,
-            permission_root,
         );
         match capture {
             Some(v) => {},
@@ -1231,6 +1224,7 @@ fn execute(
         &mut kinds,
         &mut creation_bits,
         &mut capture,
+        &mut tape,
         &mut groups,
         &mut successor,
         &mut ledger,
@@ -1663,7 +1657,17 @@ fn execute(
                 }
             };
             let mut d7 = [0u8; 1024];
-            let finished = execution_journal::finish(journal, &mut d7);
+            let projected = ledger_roles::permission_root(
+                &ledger.originals,
+                &mut scratch_bytes(73728),
+            );
+            let permission_root = match projected {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            let finished = execution_journal::finish(journal, &tape, permission_root, &mut d7);
             let length = match finished {
                 Some(v) => v,
                 None => {
@@ -2364,6 +2368,7 @@ fn dispatch(
         &mut scratch_bytes(1048576),
         &mut scratch_bytes(1048576),
         &mut scratch_bytes(2097152),
+        &mut scratch_bytes(278528),
     );
     status
 }
