@@ -91,7 +91,7 @@ def proposal(peer, fixture, work, height):
 
     def refused(reason):
         rejected = execute()
-        assert rejected.returncode in (12, 18, 19) and not rejected.stdout, (reason, rejected)
+        assert rejected.returncode in (12, 18, 19, 41) and not rejected.stdout, (reason, rejected)
         assert not saved.exists(), reason
 
     result = execute()
@@ -137,7 +137,25 @@ def records(book):
         at = end
 
 
-def deployment(peer, fixture, work, denied=False, mutations=None):
+def cold_case(fixture, source, seeded, work):
+    cold = work / "sync"
+    cold.mkdir()
+    for name in (*INPUTS, "parent.wire", "consensus-schedule.bare", "asset-incarnation.bare"):
+        shutil.copyfile(source / name, cold / name)
+    for name in ("genesis.wire", "genesis-amx.bare", "2.artifact.bare", "2.code.bare",
+                 "2.manifest.bare", "2.owner-account.bare", "2.signing.nrt", "2.subject-binding.bare"):
+        shutil.copyfile(fixture / name, cold / name)
+    original_files = []
+    for key, value in seeded.items():
+        path = cold / f"2.state-{key.hex()}.bare"
+        path.write_bytes(value)
+        original_files.append(path)
+    synced = work / "synced"
+    synced.mkdir()
+    return cold, synced, original_files
+
+
+def deployment(peer, fixture, work, denied=False, mutations=None, refusal=None):
     # Only the signed genesis and proposal originals are supplied. Rust outputs
     # stay outside each input directory and serve solely as comparison oracles.
     inputs = work / "deployment"
@@ -168,6 +186,11 @@ def deployment(peer, fixture, work, denied=False, mutations=None):
 
     first = run(peer, inputs, case, output, mode="execute-block")
     saved = output / "ordinary-state.nrt"
+    if refusal and refusal[0] == 2:
+        assert first.returncode == refusal[1] and not first.stdout, first
+        assert not list(output.iterdir())
+        print(f"{fixture.name} H2 refused with exit {first.returncode} without publication.")
+        return
     parent = compare(first, fixture, 2, saved)
     # Check the real authenticated proposal envelope on the same initial inputs.
     command = [peer, "execute-round", inputs, checkpoint, case["opening_root"]]
@@ -193,9 +216,11 @@ def deployment(peer, fixture, work, denied=False, mutations=None):
     for height, (decision, gas) in enumerate(expected_calls, 3):
         source = fixture / f"fresh-height-{height}"
         case = json.loads((source / "manifest.json").read_text())
-        assert case["decisions"] == [decision] and case["event_count"] == 3
+        decisions = decision if isinstance(decision, list) else [decision]
+        assert case["decisions"] == decisions and case["event_count"] == 1 + 2 * len(decisions)
+        charged = [int((source / f"gas-{i}.txt").read_text()) for i in range(len(decisions))]
         if gas is not None:
-            assert int((source / "gas-0.txt").read_text()) == gas
+            assert charged == (gas if isinstance(gas, list) else [gas])
 
         # Every invocation starts a new peer with just the proposal, the
         # certified parent wire and the local predecessor bank plus membership.
@@ -211,7 +236,7 @@ def deployment(peer, fixture, work, denied=False, mutations=None):
             return run(peer, follow, case, successor, mode="execute-block",
                        parent_state=previous, membership=parent)
 
-        def refuse(book, label, keys=None):
+        def refuse(book, label, keys=None, exit_codes=(41,)):
             fields = bank_fields(saved)
             fields[3] = book
             if keys is not None:
@@ -219,8 +244,31 @@ def deployment(peer, fixture, work, denied=False, mutations=None):
             altered = output / "changed.nrt"
             altered.write_bytes(reframe(saved.read_bytes(), compact(*fields)))
             rejected = call(altered)
-            assert rejected.returncode in (12, 18, 19) and not rejected.stdout, (label, rejected)
+            assert rejected.returncode in exit_codes and not rejected.stdout, (label, rejected)
             assert not list(successor.iterdir()), label
+
+        if refusal and refusal[0] == height:
+            rejected = call(saved)
+            assert rejected.returncode == refusal[1] and not rejected.stdout, rejected
+            assert not list(successor.iterdir())
+            if height == 3 and (source / "closing-keys.bare").exists():
+                cold, synced, originals = cold_case(fixture, source, seeded, work)
+                result = run(peer, cold, case, synced, mode="execute-block")
+                assert result.returncode == refusal[1] and not result.stdout, result
+                assert not list(synced.iterdir())
+                for path in ([] if refusal[1] == 40 else [cold / "2.code.bare", *originals]):
+                    value = path.read_bytes()
+                    path.unlink()
+                    missing = run(peer, cold, case, synced, mode="execute-block")
+                    assert missing.returncode == 41 and not missing.stdout, (path, missing)
+                    assert not list(synced.iterdir())
+                    path.write_bytes(value[:-1] + bytes([value[-1] ^ 1]))
+                    changed = run(peer, cold, case, synced, mode="execute-block")
+                    assert changed.returncode == 41 and not changed.stdout, (path, changed)
+                    assert not list(synced.iterdir())
+                    path.write_bytes(value)
+            print(f"{fixture.name} H{height} refused with exit {rejected.returncode} without publication.")
+            return
 
         opening = bank_fields(saved)
         assert opening[7] == (source / "contract-keys.bare").read_bytes()
@@ -230,7 +278,7 @@ def deployment(peer, fixture, work, denied=False, mutations=None):
                 original = (fixture / f"2.{suffix}").read_bytes()
                 assert book.count(original) == 1, suffix
                 changed = original[:-1] + bytes([original[-1] ^ 1])
-                refuse(book.replace(original, changed), suffix)
+                refuse(book.replace(original, changed), suffix, exit_codes=(41,))
         # Preserve valid Compact lengths and ordering while withholding a key.
         count = int.from_bytes(opening[7][:8], "little")
         if count:
@@ -253,25 +301,30 @@ def deployment(peer, fixture, work, denied=False, mutations=None):
                 assert stale != value and len(stale) == len(value)
                 refuse(book[:end - len(value)] + stale + book[end:], "stale scalar")
 
+        stock_rows = {
+            bytes.fromhex(path.stem.removeprefix("closing-state-")): path.read_bytes()
+            for path in source.glob("closing-state-*.bare")
+        }
+        opened_rows = {key: value for kind, key, value, _, _ in records(book) if kind == 5}
+        for key, value in stock_rows.items():
+            if key not in opened_rows:
+                # A complete genuine value for an absent slot is still the
+                # wrong pre-state. Keep the authenticated key vector the same.
+                bogus = bytes((5,)) + key + len(value).to_bytes(2, "little") + value
+                refuse(book + bogus, "retained original for proved absence")
+        for kind, key, value, start, end in records(book):
+            if kind == 5:
+                sibling = next((v for other, v in opened_rows.items() if other != key and v != value), None)
+                if sibling is not None:
+                    refuse(book[:start + 33] + len(sibling).to_bytes(2, "little")
+                           + sibling + book[end:], "canonical original from a sibling slot")
+
         previous_membership = parent
         parent = compare(call(saved), source, height, next_state)
         if height == 3 and (source / "closing-keys.bare").exists():
             # Start from the signed parent and authenticated World instead of
             # the local deployment bank, then replay the next call from that cut.
-            cold = work / "sync"
-            cold.mkdir()
-            for name in (*INPUTS, "parent.wire", "consensus-schedule.bare", "asset-incarnation.bare"):
-                shutil.copyfile(source / name, cold / name)
-            for name in ("genesis.wire", "genesis-amx.bare", "2.artifact.bare", "2.code.bare",
-                         "2.manifest.bare", "2.owner-account.bare", "2.signing.nrt", "2.subject-binding.bare"):
-                shutil.copyfile(fixture / name, cold / name)
-            original_files = []
-            for key, value in seeded.items():
-                path = cold / f"2.state-{key.hex()}.bare"
-                path.write_bytes(value)
-                original_files.append(path)
-            synced = work / "synced"
-            synced.mkdir()
+            cold, synced, original_files = cold_case(fixture, source, seeded, work)
             for path in original_files:
                 value = path.read_bytes()
                 path.unlink()
@@ -284,7 +337,7 @@ def deployment(peer, fixture, work, denied=False, mutations=None):
                     if altered is not None:
                         path.write_bytes(altered)
                     rejected = run(peer, cold, case, synced, mode="execute-block")
-                    assert rejected.returncode in (12, 18, 19) and not rejected.stdout, rejected
+                    assert rejected.returncode == 41 and not rejected.stdout, rejected
                     assert not list(synced.iterdir())
                 path.write_bytes(value)
             synchronized = synced / "ordinary-state.nrt"
@@ -298,17 +351,23 @@ def deployment(peer, fixture, work, denied=False, mutations=None):
             assert compare(result, source, height, replay / "ordinary-state.nrt") == parent
         retained = [(key, value) for kind, key, value, _, _ in records(bank_fields(next_state)[3])
                     if kind == 5]
-        original = source / "closing-state.bare"
-        if original.exists():
+        scalar_original = source / "closing-state.bare"
+        if scalar_original.exists():
             changes = json.loads((fixture / "fresh-height-3/manifest.json").read_text())["execution_changes"]
             key, = (row["key"] for row in changes if row["field"] == "world.smart_contract_state")
-            assert retained == [(bytes.fromhex(key), original.read_bytes())]
+            assert retained == [(bytes.fromhex(key), scalar_original.read_bytes())]
         else:
-            expected = dict(seeded)
+            expected = opened_rows.copy()
             for row in case["execution_changes"]:
-                if row["field"] == "world.smart_contract_state" and row["after"] is None:
-                    expected.pop(bytes.fromhex(row["key"]))
+                if row["field"] != "world.smart_contract_state":
+                    continue
+                key = bytes.fromhex(row["key"])
+                if row["after"] is None:
+                    del expected[key]
+                else:
+                    expected[key] = stock_rows[key]
             assert dict(retained) == expected
+            assert all(expected[key] == value for key, value in stock_rows.items())
         following = fixture / f"fresh-height-{height + 1}/contract-keys.bare"
         expected_keys = following.read_bytes() if following.exists() else opening[7]
         closing_keys = source / "closing-keys.bare"
@@ -316,8 +375,8 @@ def deployment(peer, fixture, work, denied=False, mutations=None):
             expected_keys = closing_keys.read_bytes()
         assert bank_fields(next_state)[7] == expected_keys
         saved = next_state
-        charged = int((source / "gas-0.txt").read_text())
-        print(f"{fixture.name} H{height} decision {decision} gas {charged} matched World, "
+        amount = charged[0] if len(charged) == 1 else charged
+        print(f"{fixture.name} H{height} decision {decision} gas {amount} matched World, "
               "executed wire, certified preimage and retained originals after restart.")
 
 
@@ -339,19 +398,43 @@ iroha_core = {{path = "{os.path.relpath(core, package.resolve())}"}}
     def array(data):
         return "[" + ", ".join(f"{byte}u8" for byte in data) + "]"
 
+    def keys(vector):
+        return set(compact_fields(vector, 8, len(vector), int.from_bytes(vector[:8], "little")))
+
+    def text(path):
+        end = next(i + 1 for i, byte in enumerate(path) if byte < 128)
+        return path[end:]
+
+    def vector(paths):
+        ordered = sorted(paths, key=text)
+        return len(ordered).to_bytes(8, "little") + compact(*ordered)
+
+
     edits = set()
     for fixture in fixtures:
-        first = fixture / "fresh-height-3"
-        opening = (first / "contract-keys.bare").read_bytes()
-        after = first / "closing-keys.bare"
-        if not after.exists():
-            after = fixture / "fresh-height-4/contract-keys.bare"
-        closing = after.read_bytes()
-        if opening == closing:
-            continue
-        path = (fixture / "state-path.bare").read_bytes()
-        smaller, larger = sorted((opening, closing), key=len)
-        edits.add((smaller, larger, path))
+        for block in sorted(fixture.glob("fresh-height-*")):
+            opening = (block / "contract-keys.bare").read_bytes()
+            path = block / "closing-keys.bare"
+            if not path.is_file():
+                height = int(block.name.removeprefix("fresh-height-"))
+                path = fixture / f"fresh-height-{height + 1}" / "contract-keys.bare"
+            if not path.is_file():
+                # The original legacy mutation export retained only successor openings.
+                continue
+            closing = path.read_bytes()
+            if opening == closing:
+                continue
+            before, after = keys(opening), keys(closing)
+            paths = before.copy()
+            assert vector(paths) == opening and vector(after) == closing
+            for path in sorted(before - after):
+                larger = vector(paths)
+                paths.remove(path)
+                edits.add((vector(paths), larger, path))
+            for path in sorted(after - before):
+                smaller = vector(paths)
+                paths.add(path)
+                edits.add((smaller, vector(paths), path))
     assert edits
     checks = []
     for i, (opening, closing, path) in enumerate(sorted(edits)):
@@ -378,6 +461,37 @@ iroha_core = {{path = "{os.path.relpath(core, package.resolve())}"}}
           "Duplicate, absent and undersized changes were refused.")
 
 
+def general_state_corpus(root):
+    """Require the stock multi-slot, admission and rollback boundary captures."""
+    refused = {"slots-9": (2, 40), "large-open": (3, 42), "large-set": (3, 42),
+               "malformed-open": (3, 43), "map-write": (2, 40),
+               "batch-1": (3, 40), "batch-2": (3, 40)}
+    required = {f"slots-{n}" for n in range(2, 9)}
+    required.update(f"slots-{kind}" for kind in
+                    ("int", "decimal", "quantity", "string", "bytes", "name", "unit"))
+    required.update({"delete-2", "delete-8", "foreign", "cycle", "contract-abort",
+                     "fee-read", "hints-gas", "narrow-hints", "argument", *refused})
+    # These are stock charges per signed transaction, including the paid
+    # middle failure and the first call after reopening the published H3.
+    anchors = {
+        "items-1": [[483], [483]], "items-2": [[499], [675]], "items-3": [[499], [675]],
+        "block-calls": [[499, 498, 675], [675]],
+        "block-rollback": [[569, 252, 745], [745]],
+        "batch-1": [[483]], "batch-2": [[1174]], "argument": [[248], [248]],
+    }
+    for name in sorted(required | anchors.keys()):
+        if not (root / name / "fresh-height-3" / "manifest.json").is_file():
+            raise ValueError(f"missing certified general State capture {name}")
+    for name, blocks in anchors.items():
+        for height, expected in enumerate(blocks, 3):
+            case = root / name / f"fresh-height-{height}"
+            decisions = json.loads((case / "manifest.json").read_text())["decisions"]
+            amounts = [int((case / f"gas-{index}.txt").read_text())
+                       for index in range(len(decisions))]
+            assert amounts == expected, (name, height, amounts, expected)
+    return [(root / name, height, status) for name, (height, status) in refused.items()]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("peer", type=Path)
@@ -390,7 +504,18 @@ def main():
                         help="directory of certified short, exact and above output-limit captures")
     parser.add_argument("--typed", type=Path,
                         help="directory of makoto_certified_world_execution --contract-typed captures")
+    parser.add_argument("--refusal", nargs=3, metavar=("FIXTURE", "HEIGHT", "EXIT"),
+                        action="append", default=[], help="stock-accepted case the peer must refuse")
+    parser.add_argument("--general-state", action="store_true",
+                        help="require the multi-slot corpus under --typed and its exact refusal codes")
     args = parser.parse_args()
+    if args.general_state:
+        if not args.typed:
+            parser.error("--general-state requires --typed")
+        try:
+            args.refusal.extend(general_state_corpus(args.typed.resolve()))
+        except ValueError as error:
+            parser.error(str(error))
     if args.kamotsu and not (args.mutations or args.typed):
         parser.error("--kamotsu requires --mutations or --typed")
     with tempfile.TemporaryDirectory() as work:
@@ -402,7 +527,9 @@ def main():
             deployment(peer, args.denied.resolve(), denied, True)
         roots = []
         if args.typed:
-            roots = sorted(path for path in args.typed.resolve().iterdir() if path.is_dir())
+            refused = {Path(case).resolve() for case, _, _ in args.refusal}
+            roots = sorted(path for path in args.typed.resolve().iterdir()
+                           if path.is_dir() and path.resolve() not in refused)
             if not roots:
                 parser.error("--typed requires at least one certified capture")
             for fixture in roots:
@@ -412,11 +539,21 @@ def main():
                 target.mkdir()
                 calls = []
                 for source in sorted(fixture.glob("fresh-height-*")):
-                    decision, = json.loads((source / "manifest.json").read_text())["decisions"]
-                    assert (source / "fault.bare").exists() == (decision != 1)
-                    calls.append((decision, int((source / "gas-0.txt").read_text())))
+                    decisions = json.loads((source / "manifest.json").read_text())["decisions"]
+                    assert (source / "fault.bare").exists() == any(value != 1 for value in decisions)
+                    amounts = [int((source / f"gas-{i}.txt").read_text()) for i in range(len(decisions))]
+                    calls.append((decisions[0], amounts[0]) if len(decisions) == 1 else (decisions, amounts))
                 assert calls
                 deployment(peer, fixture, target, mutations=calls)
+        for case, height, code in args.refusal:
+            fixture = Path(case).resolve()
+            target = Path(work) / f"refused-{fixture.name}"
+            target.mkdir()
+            calls = [
+                (json.loads((source / "manifest.json").read_text())["decisions"], None)
+                for source in sorted(fixture.glob("fresh-height-*"))
+            ]
+            deployment(peer, fixture, target, mutations=calls, refusal=(int(height), int(code)))
         if args.mutations:
             roots.append(args.mutations / "write")
             cases = {

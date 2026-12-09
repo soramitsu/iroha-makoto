@@ -938,6 +938,7 @@ pub fn stage(
         nonce: incremented,
     };
     let receipt = transfer_input::MeasuredCall {
+        additional: transfer_input::empty_payments(),
         source: source,
         gas: transfer_input::deployment_gas(),
         completion: Completion::Deployed,

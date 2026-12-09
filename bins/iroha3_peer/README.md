@@ -126,16 +126,23 @@ supplies the trusted parent header and World hashes. The peer reconstructs
 transaction membership along that header chain. Normal voting also checks the
 stored cursor, node arena and certified history.
 
-The ordinary execution profile admits one signed, zero-argument call per
-block to a registered Unit entry. The guest may use the baseline Int and
-Decimal operations and one declared durable scalar (Int, Decimal, Quantity,
-Bool, String, Bytes, Name or Unit). The peer stages its final value or deletion
-until protected return and fee settlement. A read-only Boolean-key map can
-hold the same value types. COUNT and SCAN use the scoped physical ordering,
-including lexical neighbours examined during traversal. A paid trap discards
-the staged mutation and commits the fault site, typed reason and fee. A cycle
-limit, an ABORT assertion or a disallowed ABI type defers locally until each
-has its own certified Rust comparison.
+The ordinary execution profile admits signed calls to registered Unit entries.
+A block can contain up to 128 independently signed calls to the same two-
+through eight-slot contract. Each call reopens the preceding transaction's
+state and uses its own gas and output budget. A paid failure rolls back
+that call's writes before the next call runs. Single-slot contracts and
+mixed instruction/contract blocks require a separate execution path for
+multiple calls. Guests can use baseline Int and Decimal
+operations and declare one to eight durable scalars of type Int, Decimal,
+Quantity, Bool, String, Bytes, Name or Unit. A contract with two to eight
+scalar declarations can GET, SET and DEL each one. The peer authenticates
+their original values or absence in the current World and publishes the
+final changes after protected return and fee settlement. One-slot entries
+also support HAS, LEN and prefix enumeration. A read-only Boolean-key map
+can hold the same value types. COUNT and SCAN use the scoped physical
+ordering, including lexical neighbours examined during traversal. A paid
+trap discards all staged mutations and commits the fault site, typed
+reason and fee.
 
 Cold execution needs each scoped row original as
 `<parent>.state-<lowercase physical key digest>.bare`, including the original
@@ -147,20 +154,69 @@ books and calls outside the admitted instruction and workspace bounds.
 
 Writable entries install the item and byte ceilings from the authenticated
 parent parameters. Each syscall reserves the retained effect before staging
-its mutation. A byte-limit violation produces a paid fault and rolls back the
+its mutation. A limit violation produces a paid fault and rolls back the
 invocation. Pass `--output-limits DIRECTORY` to compare the certified
-226-, 227- and 228-byte cases. The current single-slot profile can retain
-one item. The stock two-slot item-limit fixtures require multi-slot admission
-and publication.
+226-, 227- and 228-byte cases. The two-slot GET/SET fixture uses
+`--contract-typed bool items-get N` for item caps of 1, 2 or 3.
+The older `items` guest uses multi-slot HAS, which the general host
+does not admit. The certified multi-state modes are `multi-slots N` and
+`multi-delete N` (two through eight), `multi-hints`, `multi-foreign-get`,
+`multi-cycle`, and `multi-contract-abort`. Run the comparison with
+`--typed CAPTURES --kamotsu KAMOTSU`. A capture listed with
+`--refusal CAPTURE HEIGHT EXIT` is checked for that specific local status
+and an empty publication directory. The nine-state deployment refuses at
+height two (40), an oversized opening or record at height three (42),
+and a malformed original authenticated by the World at height three (43).
+Changed or missing evidence for the same cold execution refuses with 41.
 
 The peer publishes cycle exhaustion, ABORT, invalid and missing Unit results,
-scalar arithmetic traps and the certified staged numeric faults. A baseline
-guest cannot produce AbiTypeNotAllowed because all production pointer types
-are allowed in its profile. Invalid Unit results trap at the return opcode
-inside the VM. The post-run ReturnValidation path requires a broader return
-schema or host effects outside this profile. Unclassified VM stops still
-defer. Argument-bearing entries, non-Unit returns, several invocations per
-block, records above 1024 bytes and map mutations also defer.
+scalar arithmetic traps and the certified staged numeric faults. The
+undeclared CONTRACT_ABORT descriptor produces a metered NoritoInvalid
+fault. Baseline ABI v1 allows all production pointer types. Invalid Unit
+results trap at the return opcode inside the VM. The post-run
+ReturnValidation path requires a broader result schema or host effects.
+A single Boolean argument with its signed address, code hash, selector and
+payload review is admitted for an entry returning Unit without retained
+effects. The peer checks the registered schema, parameter name and value
+against the original argument record. Run
+`tools/check_contract_state.py PEER STATE_READS --typed CAPTURES --general-state --kamotsu KAMOTSU`
+to require the full multi-slot fixture set, its exact gas boundaries and its
+local refusal classes. Produce each capture with the stock dev-tools example
+`makoto_certified_world_execution CAPTURES/NAME --contract-typed TYPE MODE [N]`.
+For `slots-N` use `bool multi-slots N` (2–9), for `slots-TYPE` use
+`TYPE multi-slots 2`, and for `delete-N` use `bool multi-delete N` (2 and 8).
+For `items-N` use `bool items-get N` (1–3) and for `batch-N` use
+`bool batch-items N` (1–2). The remaining modes use Bool except
+`large-open` and `large-set`, which use Bytes. Prefix the mode with `multi-`
+for `fee-read`, `hints-gas`, `malformed-open`, `large-open`, `large-set`,
+`cycle` and `contract-abort`. Use `multi-hints` for `narrow-hints`,
+`multi-foreign-get` for `foreign` and the capture name itself for
+`argument`, `map-write`, `block-calls` and `block-rollback`.
+
+The certified `block-calls` and `block-rollback` guests exercise three
+signed transactions in proposal order. Other argument lists, non-Unit
+returns, records above 1024 bytes and map mutations remain outside the
+profile. The peer refuses a single signed atomic contract batch. Stock
+Rust resets the governed output ceilings per invocation and shares only
+gas within such a batch; a shared transaction output ceiling can therefore
+produce a different commitment.
+
+The contract worker returns exit 40 for a verified unsupported shape,
+41 when contract evidence fails authentication, 42 for a local deferral,
+and 43 for a detected binding or publication invariant failure. Existing
+structural and certificate checks keep their command status codes.
+
+`SliceComplete` continues the guest instruction loop. The admitted body
+ends in a protected return. Missing halt, fetch, invalid opcode, external
+instruction and unknown syscall stops need a signed program that both
+passes entry admission and reaches that stop in the stock Worker.
+Generic-syscall policy and vector-mode or vector-length stops require their
+corresponding instruction families. A memory fault, invalid register index
+or a different protected return-integrity failure requires a certified
+guest that reaches that operation, with the stock position and gas.
+Workspace exhaustion and refused or omitted State openings are local
+failures. The peer has no certified post-run `ReturnValidation` result for
+a non-Unit schema or for rejected queued effects.
 
 Generate the stock write, clear and
 reserved fixtures under one directory with the corresponding

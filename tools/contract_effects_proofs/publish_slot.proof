@@ -1,0 +1,76 @@
+-- @goal contract_effects::publish_slot#s12.postcondition.1 sha256:633923878b598265e0f041898260089dfd9544635364d7fbf32b590087ac5e09
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::publish_slot#s23.div_zero.1 sha256:8dff59312b3f442a08734c9e76488c4fa43a11c365e0169a0081e8522723a697
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::publish_slot#s29.div_zero.1 sha256:eb2a17ebbf9681a497ee77b1e02315809bf4a48042b4686c0e8c007521703575
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::publish_slot#s34.postcondition.1 sha256:336dd5bfed1f9707a72d71994888e9c0c063324c381b78e047bc8bd59ab40024
+intros
+expose_names
+have length_h1 := h1.1
+have length_h2 := h2.1
+have length_h11 := h11.1
+clear h1 h2 h3 h7 h8 h9 h11
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::publish_slot#s47.postcondition.1 sha256:cacc19c707935dce11b9404be1cc9feccba3ced6ffe8f4ac0fc10cd2dd691841
+intros
+expose_names
+have length_h1 := h1.1
+have length_h2 := h2.1
+have length_h11 := h11.1
+have length_h66 := h66.1
+clear h1 h2 h3 h7 h8 h9 h11 h66 h67 h72
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::publish_slot#s49.overflow.1 sha256:a8b868107b6ec780093cd5e0feb9320f9890de5d4722132131bf0ff048a166a4
+intros
+expose_names
+have length_h1 := h1.1
+have length_h2 := h2.1
+have length_h11 := h11.1
+have length_h66 := h66.1
+clear h1 h2 h3 h7 h8 h9 h11 h66 h67 h72
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::publish_slot#s59.postcondition.1 sha256:c8faa33c93c03a4b1ac8594c90df603a50d9dce6a3a9672e7e95dfc1372fb3f3
+intros
+expose_names
+have length_h1 := h1.1
+have length_h2 := h2.1
+have length_h11 := h11.1
+clear h1 h2 h3 h7 h8 h9 h11 h101
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::publish_slot#s69.postcondition.1 sha256:68829f290ee73781905d34c0d267d2cbb86bc0572f43e774496797a4b7eda441
+intros
+expose_names
+subst t37_0
+trivial
+
+-- @goal contract_effects::publish_slot#s71.postcondition.1 sha256:482458465dc69055af877876e8cef57a90898108396c2d053b68ada8a7f44827
+intros
+expose_names
+subst t38_0
+change x2_end = x0_at ∨ (x0_verdict = 1 ∧ x2_end = x0_at + 1)
+cases c : t8_0
+· exact Or.inl ((h96 c).trans h39)
+· have e10 : t10_2 = false := by
+    cases k : t10_2
+    · rfl
+    · exact Bool.noConfusion ((h64 c).symm.trans ((h62 c k).trans (h55 c k)))
+  have e9 : t9_0 = false := by
+    cases k : t9_0
+    · rfl
+    · exact Bool.noConfusion (e10.symm.trans ((h52 c k).trans (h45 c k)))
+  have ok := of_decide_eq_false ((h43 c).symm.trans e9)
+  right
+  constructor
+  · omega
+  · rw [h95 c, h89 c, h87 c, h85 c, h39]

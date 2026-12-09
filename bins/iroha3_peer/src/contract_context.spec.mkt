@@ -18,6 +18,9 @@ pub fn run(receipt: ContractReceipt, wire: &mut [u8], world: &mut [u8], scratch:
 /// Retain its provisional value, charged gas and deterministic trap until fee
 /// settlement. Only a protected return permits a changed World position.
 /// The caller separately verifies the account original, admission and governed fee.
+/// A reviewed Boolean argument is bound to the signed source, registered ABI
+/// and current subject. Publish its Unit return or certified invalid result
+/// only when the host retained no output effects.
 pub fn measure(
     proposal: &[u8],
     used: usize,
@@ -51,4 +54,5 @@ pub fn deployment(
     size: usize,
     root: [u8; 32],
     book: &ledger_originals::Book,
+    refusal: &mut contract_effects::Refusal,
 ) -> Option<deployment_wire::Plan>;

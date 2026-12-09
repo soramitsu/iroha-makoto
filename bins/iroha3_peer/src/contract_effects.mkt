@@ -1,11 +1,82 @@
+use payload::Layout;
+
 use contract_binding::BoolAccess;
 use compact_record::reader;
 use compact_record::field;
 use compact_record::word;
 use transfer_input::Trap;
+use baseline_host::Written;
+use byteorder::Endian;
+
+fn empty_slot() -> Slot {
+    Slot {
+        name: Span { start: 0, end: 0 },
+        key: [0u8; 32],
+        prior: [0u8; 32],
+        touched: false,
+        value: [0u8; 1032],
+        size: 0,
+    }
+}
+
+fn read_slot(journal: &Journal, index: usize) -> Slot {
+    match index {
+        0 => journal.slot0,
+        1 => journal.slot1,
+        2 => journal.slot2,
+        3 => journal.slot3,
+        4 => journal.slot4,
+        5 => journal.slot5,
+        6 => journal.slot6,
+        7 => journal.slot7,
+        _ => empty_slot(),
+    }
+}
+
+fn write_slot(journal: &mut Journal, index: usize, value: Slot) {
+    match index {
+        0 => {
+            journal.slot0 = value;
+        },
+        1 => {
+            journal.slot1 = value;
+        },
+        2 => {
+            journal.slot2 = value;
+        },
+        3 => {
+            journal.slot3 = value;
+        },
+        4 => {
+            journal.slot4 = value;
+        },
+        5 => {
+            journal.slot5 = value;
+        },
+        6 => {
+            journal.slot6 = value;
+        },
+        7 => {
+            journal.slot7 = value;
+        },
+        _ => {},
+    }
+}
+
+pub fn refusal_code(reason: Refusal) -> u8 {
+    match reason {
+        Refusal::Clear => 0,
+        Refusal::Unsupported => 40,
+        Refusal::Evidence => 41,
+        Refusal::Deferred => 42,
+        Refusal::Invariant => 43,
+    }
+}
 
 pub fn empty() -> Journal {
+    let slot = empty_slot();
     Journal {
+        refusal: Refusal::Clear,
         gas: 0,
         fault: transfer_input::no_fault(),
         max_items: 0,
@@ -20,6 +91,17 @@ pub fn empty() -> Journal {
         size: 0,
         rows: [0u8; 65535],
         used: 0,
+        slot_names: [0u8; 16384],
+        slot0: slot,
+        slot1: slot,
+        slot2: slot,
+        slot3: slot,
+        slot4: slot,
+        slot5: slot,
+        slot6: slot,
+        slot7: slot,
+        slot_count: 0,
+        scope: [0u8; 32],
     }
 }
 
@@ -186,7 +268,297 @@ pub fn pack(record: &[u8], n: usize, out: &mut [u8; 1032]) -> Option<usize> {
     Some(n + 8)
 }
 
+// The declared index belongs to the image. Sort its original name ranges
+// before assigning the host index or recording a physical claim.
+fn ordered(
+    image: &[u8],
+    after: usize,
+    starts: &mut [usize; 8],
+    ends: &mut [usize; 8],
+    tags: &mut [u8; 8],
+) -> usize {
+    let count = contract_binding::declared_count(&image, after);
+    let mut i = 0usize;
+    while i < count
+        decreases count - i
+    {
+        let row = match contract_binding::declared(&image, after, i) {
+            Some(v) => v,
+            None => {
+                return 0;
+            }
+        };
+        let mut at = i;
+        while at > 0
+            && !state_slots::before(
+                &image,
+                starts[at - 1],
+                ends[at - 1],
+                &image,
+                row.name.start,
+                row.name.end,
+            )
+            invariant at <= i
+            decreases at
+        {
+            starts[at] = starts[at - 1];
+            ends[at] = ends[at - 1];
+            tags[at] = tags[at - 1];
+            at -= 1;
+        }
+        starts[at] = row.name.start;
+        ends[at] = row.name.end;
+        tags[at] = row.tag;
+        i += 1;
+    }
+    count
+}
+
+fn original(prior: [u8; 32], key: [u8; 32], book: &ledger_originals::Book) -> Option<Span>
+    ensures match result {
+        Some(s) => s.start <= s.end && ((s.start == s.end) == (prior == [0u8; 32])),
+        None => true,
+    }
+{
+    match ledger_originals::get(&book, key, 5) {
+        Some(s) => {
+            if s.start > s.end || prior == [0u8; 32] || s.end - s.start <= 8 {
+                return None;
+            }
+            let length = s.end - s.start - 8;
+            let size = word(&book.wire, Span { start: s.start, end: s.start + 8 }, 8);
+            if size != Some(length as u64)
+                || world_snapshot::value_hash(&book.wire, s.start, s.end) != Some(prior) {
+                return None;
+            }
+            Some(Span { start: s.start + 8, end: s.end })
+        }
+        None => { if prior == [0u8; 32] { Some(Span { start: 0, end: 0 }) } else { None } }
+    }
+}
+
+fn append_opening(
+    wire: &mut [u8],
+    at: usize,
+    names: &[u8],
+    name: Span,
+    tag: u8,
+    book: &ledger_originals::Book,
+    value: Span,
+) -> Option<usize> {
+    let capacity = wire.len();
+    if name.start >= name.end || value.start > value.end || at > capacity || capacity - at < 2 {
+        return None;
+    }
+    let length = name.end - name.start;
+    let header = byteorder::write_uint(&mut wire, at, capacity, 2, Endian::Big, length as u64);
+    if !header {
+        return None;
+    }
+    let written = world_snapshot::append_span(&mut wire, at + 2, &names, name);
+    let end = match written {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if end > capacity || capacity - end < 5 {
+        return None;
+    }
+    wire[end] = tag;
+    let length = value.end - value.start;
+    let bounded = byteorder::write_uint(
+        &mut wire,
+        end + 1,
+        capacity,
+        4,
+        Endian::Big,
+        length as u64,
+    );
+    if !bounded {
+        return None;
+    }
+    world_snapshot::append_span(&mut wire, end + 5, &book.wire, value)
+}
+
+pub fn open_states(
+    journal: &mut Journal,
+    host: &mut State,
+    scope: [u8; 32],
+    image: &[u8],
+    after: usize,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    book: &ledger_originals::Book,
+) -> bool {
+    let mut starts = [0usize; 8];
+    let mut ends = [0usize; 8];
+    let mut tags = [0u8; 8];
+    let count = ordered(&image, after, &mut starts, &mut ends, &mut tags);
+    if count < 2 || count > 8 || journal.slot_count != 0 {
+        return false;
+    }
+    let mut claims = [0u8; 768];
+    let table = b"world.smart_contract_state";
+    let mut offset = 0usize;
+    let mut i = 0usize;
+    while i < count
+        decreases count - i
+    {
+        let label = Span { start: starts[i], end: ends[i] };
+        let key = match contract_state_rows::key(scope, &image, label.start, label.end) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let end = world_snapshot::append_span(&mut journal.slot_names, offset, &image, label);
+        let next = match end {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let present = world_snapshot::present(&mut claims, i, &table, key);
+        if !present {
+            return false;
+        }
+        let mut slot = empty_slot();
+        slot.name = Span { start: offset, end: next };
+        slot.key = key;
+        write_slot(&mut journal, i, slot);
+        offset = next;
+        i += 1;
+    }
+    let mut values = [0u8; 256];
+    let opened = world_snapshot::read_table_values(
+        &world,
+        size,
+        asset_rows::baseline_schema(),
+        root,
+        &claims,
+        count,
+        &mut values,
+    );
+    if !opened {
+        return false;
+    }
+    let mut rows = [0u8; 24632];
+    let mut used = 0usize;
+    i = 0;
+    while i < count
+        decreases count - i
+    {
+        let pos = i * 32;
+        let mut prior = [0u8; 32];
+        let read = payload::read_array(&values, pos, pos + 32, Layout::Dense, &mut prior);
+        if read != Some(pos + 32) {
+            return false;
+        }
+        let mut slot = read_slot(&journal, i);
+        let retained = match original(prior, slot.key, &book) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if retained.end - retained.start > 1024 {
+            journal.refusal = Refusal::Deferred;
+            return false;
+        }
+        let row = append_opening(
+            &mut rows,
+            used,
+            &journal.slot_names,
+            slot.name,
+            tags[i],
+            &book,
+            retained,
+        );
+        used = match row {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        slot.prior = prior;
+        write_slot(&mut journal, i, slot);
+        i += 1;
+    }
+    let bound = baseline_host::bind_states(&mut host, scope, &rows, used);
+    if !bound {
+        journal.refusal = Refusal::Invariant;
+        return false;
+    }
+    journal.scope = scope;
+    journal.slot_count = count;
+    true
+}
+
+fn capture_slots(journal: &mut Journal, host: &State) -> bool {
+    let count = journal.slot_count;
+    if count > 8
+        || baseline_host::opening_refused(&host)
+        || baseline_host::general_count(&host) != count {
+        return false;
+    }
+    let returned = journal.fault.kind == Trap::Clear;
+    let mut i = 0usize;
+    while i < count
+        decreases count - i
+    {
+        let mut value = [0u8; 1024];
+        let publication = baseline_host::write_general(&host, i, &mut value);
+        let changed = baseline_host::general_changed(&host, i);
+        match publication.written {
+            Written::Unpublished => {
+                if changed || returned {
+                    return false;
+                }
+            }
+            Written::Unchanged => {
+                if changed || !returned {
+                    return false;
+                }
+            }
+            Written::Short => {
+                return false;
+            }
+            Written::Tombstone => {
+                if publication.size != 0 || !changed || !returned {
+                    return false;
+                }
+                let mut slot = read_slot(&journal, i);
+                slot.touched = true;
+                slot.size = 0;
+                write_slot(&mut journal, i, slot);
+            }
+            Written::Record => {
+                if !changed || !returned {
+                    return false;
+                }
+                let mut slot = read_slot(&journal, i);
+                let copied = pack(&value, publication.size, &mut slot.value);
+                slot.size = match copied {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                slot.touched = true;
+                write_slot(&mut journal, i, slot);
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
 pub fn capture(journal: &mut Journal, host: &State) -> bool {
+    if journal.slot_count != 0 {
+        return capture_slots(&mut journal, &host);
+    }
     if !journal.active {
         return true;
     }
@@ -225,12 +597,82 @@ pub fn publish(
     if transfer_input::invocation_verdict(journal.fault) != Some(verdict) {
         return None;
     }
-    if !journal.active {
-        return Some(at);
+    let count = journal.slot_count;
+    if count > 8 {
+        return None;
     }
-    let prior = if journal.prior == [0u8; 32] { None } else { Some(journal.prior) };
-    let next: Option<[u8; 32]> = if journal.present {
-        match world_snapshot::value_hash(&journal.value, 0, journal.size) {
+    if journal.active {
+        if count != 0 {
+            return None;
+        }
+        let size = if journal.present { journal.size } else { 0usize };
+        return publish_slot(
+            journal.key,
+            journal.prior,
+            &journal.value,
+            size,
+            verdict,
+            at,
+            &mut before,
+            &mut after,
+            &mut book,
+        );
+    }
+    let mut end = at;
+    let mut i = 0usize;
+    while i < count
+        decreases count - i
+    {
+        let cell = read_slot(&journal, i);
+        if cell.touched {
+            if verdict != 1 {
+                return None;
+            }
+            let update = publish_slot(
+                cell.key,
+                cell.prior,
+                &cell.value,
+                cell.size,
+                verdict,
+                end,
+                &mut before,
+                &mut after,
+                &mut book,
+            );
+            end = match update {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+        }
+        i += 1;
+    }
+    if end < at || end - at > 8 || (end != at && verdict != 1) {
+        return None;
+    }
+    Some(end)
+}
+
+fn publish_slot(
+    key: [u8; 32],
+    before_hash: [u8; 32],
+    value: &[u8],
+    size: usize,
+    verdict: u8,
+    at: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+    book: &mut ledger_originals::Book,
+) -> Option<usize>
+    ensures match result {
+        Some(end) => end == at || (verdict == 1 && end as int == at as int + 1),
+        None => true,
+    }
+{
+    let prior = if before_hash == [0u8; 32] { None } else { Some(before_hash) };
+    let next: Option<[u8; 32]> = if size > 0 {
+        match world_snapshot::value_hash(&value, 0, size) {
             Some(v) => Some(v),
             None => {
                 return None;
@@ -245,26 +687,20 @@ pub fn publish(
             return None;
         }
         let name = b"world.smart_contract_state";
-        let a = world_snapshot::claim(&mut before, at, &name, journal.key, prior);
-        let b = world_snapshot::claim(&mut after, at, &name, journal.key, next);
+        let a = world_snapshot::claim(&mut before, at, &name, key, prior);
+        let b = world_snapshot::claim(&mut after, at, &name, key, next);
         if !a || !b {
             return None;
         }
         end += 1;
     }
-    if journal.present {
-        let saved = ledger_originals::set(
-            &mut book,
-            journal.key,
-            5,
-            &journal.value,
-            Span { start: 0, end: journal.size },
-        );
+    if size > 0 {
+        let saved = ledger_originals::set(&mut book, key, 5, &value, Span { start: 0, end: size });
         if !saved {
             return None;
         }
-    } else if ledger_originals::get(&book, journal.key, 5) != None {
-        let cleared = ledger_originals::remove(&mut book, journal.key, 5);
+    } else if ledger_originals::get(&book, key, 5) != None {
+        let cleared = ledger_originals::remove(&mut book, key, 5);
         if !cleared {
             return None;
         }
@@ -281,6 +717,68 @@ pub fn advance_keys(
     root: [u8; 32],
     scratch: &mut [u8],
 ) -> Option<usize> {
+    if journal.slot_count != 0 {
+        let count = journal.slot_count;
+        if count > 8 {
+            return None;
+        }
+        let mut used = used;
+        let mut i = 0usize;
+        while i < count
+            decreases count - i
+        {
+            let cell = read_slot(&journal, i);
+            let present = cell.size > 0;
+            if cell.touched && present != (cell.prior != [0u8; 32]) {
+                let mut path = [0u8; 16387];
+                let bare = contract_state_rows::path(
+                    journal.scope,
+                    &journal.slot_names,
+                    cell.name.start,
+                    cell.name.end,
+                    &mut path,
+                );
+                let length = match bare {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                let edited = supply_custody::update_keys(
+                    &keys,
+                    used,
+                    &path,
+                    length,
+                    present,
+                    &mut scratch,
+                );
+                let end = match edited {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                let copied = world_snapshot::append_span(
+                    &mut keys,
+                    0,
+                    &scratch,
+                    Span { start: 0, end: end },
+                );
+                used = match copied {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+            }
+            i += 1;
+        }
+        return if supply_custody::keys_proven(&world, size, root, &keys, used) {
+            Some(used)
+        } else {
+            None
+        };
+    }
     if !journal.active || journal.present == (journal.prior != [0u8; 32]) {
         return Some(used);
     }
@@ -302,4 +800,40 @@ pub fn advance_keys(
         return None;
     }
     world_snapshot::append_span(&mut keys, 0, &scratch, Span { start: 0, end: n })
+}
+
+pub fn compose(block: &mut Journal, next: &Journal) -> bool {
+    let count = block.slot_count;
+    if count < 2 || count > 8 || count != next.slot_count || block.scope != next.scope {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < count
+        decreases count - i
+    {
+        let mut prior = read_slot(&block, i);
+        let row = read_slot(&next, i);
+        let current = if !prior.touched {
+            Some(prior.prior)
+        } else if prior.size == 0 {
+            Some([0u8; 32])
+        } else {
+            world_snapshot::value_hash(&prior.value, 0, prior.size)
+        };
+        if prior.key != row.key || current != Some(row.prior) {
+            return false;
+        }
+        if row.touched {
+            if next.fault.kind != Trap::Clear {
+                return false;
+            }
+            prior.touched = true;
+            prior.value = row.value;
+            prior.size = row.size;
+            write_slot(&mut block, i, prior);
+        }
+        i += 1;
+    }
+    block.fault = transfer_input::no_fault();
+    true
 }

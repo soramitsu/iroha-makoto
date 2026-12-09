@@ -1,10 +1,32 @@
 use payload::Span;
 use baseline_host::State;
 
+#[derive(Copy)]
+struct Slot {
+    name: Span,
+    key: [u8; 32],
+    prior: [u8; 32],
+    touched: bool,
+    value: [u8; 1032],
+    size: usize,
+}
+
+/// Contract worker refusal categories. These remain local command statuses.
+pub enum Refusal {
+    Clear,
+    Unsupported,
+    Evidence,
+    Deferred,
+    Invariant,
+}
+
+pub fn refusal_code(reason: Refusal) -> u8;
+
 /// Retained record kind five is keyed by the physical StatePath World digest.
 /// Only a complete, authenticated typed record is retained for the next call.
 #[derive(Copy)]
 pub struct Journal {
+    pub refusal: Refusal,
     pub gas: u64,
     pub fault: transfer_input::CallFault,
     max_items: u64,
@@ -19,6 +41,17 @@ pub struct Journal {
     size: usize,
     pub rows: [u8; 65535],
     pub used: usize,
+    slot_names: [u8; 16384],
+    slot0: Slot,
+    slot1: Slot,
+    slot2: Slot,
+    slot3: Slot,
+    slot4: Slot,
+    slot5: Slot,
+    slot6: Slot,
+    slot7: Slot,
+    slot_count: usize,
+    scope: [u8; 32],
 }
 pub fn empty() -> Journal;
 
@@ -69,12 +102,28 @@ pub fn pack(record: &[u8], n: usize, out: &mut [u8; 1032]) -> Option<usize>
         None => true,
     };
 
+/// Open every selected declaration in ascending physical path order. The
+/// pre-state snapshot and original book must agree at each probed key. The
+/// authenticated absent digest and a missing original create the only absent row.
+pub fn open_states(
+    journal: &mut Journal,
+    host: &mut State,
+    scope: [u8; 32],
+    image: &[u8],
+    after: usize,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    book: &ledger_originals::Book,
+) -> bool
+    ensures !result || (journal.slot_count >= 2 && journal.slot_count <= 8);
+
 /// Capture the retained typed record after contract_run closes its protected frame.
 /// A failed call must expose the original value and no staged mutation.
 pub fn capture(journal: &mut Journal, host: &State) -> bool;
 
-/// After fee settlement, append at most one before/after claim and replace or
-/// remove its original. Unchanged and rolled-back cells add no World claim.
+/// After fee settlement, append a claim for each changed slot in physical path
+/// order and update its original. Unchanged and rolled-back cells add no claim.
 pub fn publish(
     journal: &Journal,
     verdict: u8,
@@ -84,7 +133,8 @@ pub fn publish(
     book: &mut ledger_originals::Book,
 ) -> Option<usize>
     ensures match result {
-        Some(end) => end == at || (verdict == 1 && end as int == at as int + 1),
+        Some(end) => end == at
+            || (verdict == 1 && end as int > at as int && end as int <= at as int + 8),
         None => true,
     };
 
@@ -99,3 +149,8 @@ pub fn advance_keys(
     root: [u8; 32],
     scratch: &mut [u8],
 ) -> Option<usize>;
+
+/// Compose sequential protected returns on the same registered multi-slot
+/// contract. Each later opening must match the last published record.
+/// The accumulated journal always keeps the original block predecessor.
+pub fn compose(block: &mut Journal, next: &Journal) -> bool;

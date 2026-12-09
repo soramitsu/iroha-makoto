@@ -1,15 +1,34 @@
--- @goal contract_effects::configure#s28.postcondition.1 sha256:dc7830658472274aa84cfc44402beec6e242f3e933d5eaa0f12c12a9e4223f33
+-- @goal contract_effects::configure#s28.postcondition.1 sha256:134880f4926224a49e490113b52d381ccf8d07a2c82dff8db725e2cb3d9ecab9
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::configure#s33.postcondition.1 sha256:7c69abffa264c1e39df50973547f3963a8ad5a972d6a12e65fcddc053bbe1aac
+-- @goal contract_effects::configure#s33.postcondition.1 sha256:ab6e60697558f84e77459e4bc8e58a38da9774ead0fca7487042cbc66aa19632
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::configure#s51.postcondition.1 sha256:95e9074c4e8821596a57db017f1fc19daf0630b767d61abb96d1614efce822fb
+-- @goal contract_effects::configure#s51.postcondition.1 sha256:b91d414d88aca530b449bacd3c1720a6146f40450053a7ada80fe01ccd58626e
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::configure#s54.postcondition.1 sha256:6b2f9551cd473214648f6036866a3c91d384cb350977ea464612e212063e039b
-intros
-first | omega | (subst_vars; simp_all <;> omega)
+-- @goal contract_effects::configure#s54.postcondition.1 sha256:2c9cf0cdd3dee22987f5aa33528b12f32c09ebefda35f6e96d2076a4332272a5
+intro x0_journal x0_parameters x0_used t0_0 cr1 t1_0 x0_all cr3 cw3_0 x1_all t2_0 x0_consensus cr5 cw5_0 x2_all t3_0 x0_block cr7 cw7_0 x3_all t4_0 x0_transaction cr9 cw9_0 x4_all t5_0 x0_executor cr11 cw11_0 x5_all t6_0 x0_smart cr13 t7_0 x0_settings cr15 cw15_0 x1_settings t8_0 x0_fuel cr17 cw17_0 x2_settings t9_0 x0_memory cr19 cw19_0 x3_settings t10_0 x0_depth cr21 cw21_0 x4_settings t11_0 x0_items cr23 cw23_0 x5_settings t12_0 x0_bytes cr25 t13_0 x0_v t14_0 x0_count cr30 t15_0 x0s1_v t16_0 x0_capacity t17_0 t18_0 t19_0 cr39 t20_0 t21_0 t19_1 t19_2 t22_0 t23_0 t22_1 t22_2 t24_0 t25_0 t24_1 t24_2 x1_journal x2_journal h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h62 h63 h64 h65 h66 h67 h68 h69 h70 h71 h72 h73 h74 h75 h76 h77 h78 h79 h80 h81 h82 h83 h84 h85 h86 h87 h88 h89 h90 h91 h92 h93 h94 h95 h96 h97 h98 h99 h100 h101 h102 h103 h104 h105 h106 h107 h108 h109 h110 h111 h112 h113 h114 h115 h116 h117
+have e22 : t22_2 = false := by
+  cases h : t22_2
+  · rfl
+  · rw [h111 h, h108 h] at h113
+    contradiction
+have e19 : t19_2 = false := by
+  cases h : t19_2
+  · rfl
+  · rw [h105 h, h102 h] at e22
+    contradiction
+have nc : x0_count ≠ 0 := by
+  rw [h106 e19, h104 e19, h103 e19] at e22
+  exact of_decide_eq_false e22
+have nb : x0_capacity ≠ 0 := by
+  rw [h112 e22, h110 e22, h109 e22] at h113
+  exact of_decide_eq_false h113
+rw [h116, h114]
+right
+change 0 < x0_count ∧ 0 < x0_capacity
+omega

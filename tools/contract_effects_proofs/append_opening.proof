@@ -1,0 +1,59 @@
+-- @goal contract_effects::append_opening#s16.overflow.1 sha256:6b1738c5ce7f00268b89aca5950bad74fcff9423eeb2aee5122e0c555089c3c8
+intros
+expose_names
+clear h1 h3 h6
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::append_opening#s24.overflow.1 sha256:ed1cfb2e8e2c4506d7f16900de0b3cd890fbfdeacd3a45cfb97dd7cba3c8cc06
+intros
+expose_names
+clear h1 h3 h6
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::append_opening#s26.overflow.1 sha256:3b9987a6c236006a9be68fdfd020fdd8001d49cecb11900b12519999eedc44cd
+intros
+expose_names
+clear h1 h3 h6
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::append_opening#s33.overflow.1 sha256:70d95eb040df1d6a71b44c5610ab61853d54d530cfb7aaeccd66032884d62925
+intros
+expose_names
+clear h1 h3 h6 h49
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::append_opening#s44.overflow.1 sha256:db97a2c20e72ebd43273acbd5b526fdf066069992f9ed28846f0cb15b9c5d80b
+intros
+expose_names
+clear h1 h3 h6 h49 h62
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::append_opening#s50.bounds.1 sha256:0dd2481f3984eb24e0f38561857d8d6756800b781f5ef393dc9ec29b6a372ab8
+intros
+expose_names
+clear h1 h3 h6 h49 h62
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::append_opening#s54.overflow.1 sha256:66a934a93420845d5c4b60e1489299776da56d73f64179269637866d5893e211
+intros
+expose_names
+clear h1 h3 h6 h49 h62 h90
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::append_opening#s55.overflow.1 sha256:6488608e7534cfbb88c8805f0b312bb48476ebacb9c0f67fb937e3ecb63834f9
+intros
+expose_names
+clear h1 h3 h6 h49 h62 h90
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::append_opening#s57.overflow.1 sha256:4794de1ae19dd0381e4bb0a33d71b641feabda18d4bbf345e6b16d2a232212a8
+intros
+expose_names
+clear h1 h3 h6 h49 h62 h90
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::append_opening#s64.overflow.1 sha256:19b00275c3ec2bcc63a6ac747a7de0ab7f8e18bc2b91be29e5cbcb3743c70e4e
+intros
+expose_names
+clear h1 h3 h6 h49 h62 h90 h102
+first | omega | (subst_vars; simp_all <;> omega) | grind

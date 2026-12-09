@@ -1,8 +1,15 @@
--- @goal contract_effects::bind_range#s13.overflow.1 sha256:0507e2d0a847d933d0714eb70f6b69e566f846574b81f7ff8699ae2d99ea32bd
+-- @goal contract_effects::bind_range#s13.overflow.1 sha256:3c9bb7ac16a114c0fe4afc3ee129d0f5d6923fe197f6aaa977ba70d925fa3f13
 intros
-first | omega | (subst_vars; simp_all <;> omega)
+expose_names
+have d : t2_0 = false := by
+  cases e : t2_0
+  · rfl
+  · exact Bool.noConfusion (h21.symm.trans ((h19 e).trans (h12 e)))
+rw [h10] at d
+have lt : ¬ t0_0 ≥ t1_0 := of_decide_eq_false d
+omega
 
--- @goal contract_effects::bind_range#s27.overflow.1 sha256:93f0b3d46fc254244c8e6367581fbdd49bce2713b420f448e6c432b2ec4cddef
+-- @goal contract_effects::bind_range#s27.overflow.1 sha256:46f361fb2c248a1c05bf0baef2618315e70ab4986bfea54bcf652c300ecddbf1
 intros
 expose_names
 have a : t7_2 = false := by
@@ -21,7 +28,7 @@ rw [h10] at c
 simp at c
 omega
 
--- @goal contract_effects::bind_range#s37.termination.1 sha256:389e78e83ec055a9d0e14dc30b595b588d4b2d88ccd66afd2483bfe0cdd179b4
+-- @goal contract_effects::bind_range#s37.termination.1 sha256:6b83750254712159244b71179d11c83809e9eecdbc27d5184345e2470154ab8e
 intros
 expose_names
 have d : t29_2 = false := by
@@ -38,7 +45,7 @@ rw [h75] at h76
 simp at h76
 omega
 
--- @goal contract_effects::bind_range#s63.termination.1 sha256:4ad005848851c1239257d634a5b3d396b94efad16f4988620e2544d77ad04bf8
+-- @goal contract_effects::bind_range#s63.termination.1 sha256:2c21facf96fe8026d469286103c8e725e3c867462b8d32bbf077587033bd6223
 intros
 expose_names
 have h128 : t37_2 = true := by
@@ -53,7 +60,7 @@ rw [h115] at k
 simp at k
 omega
 
--- @goal contract_effects::bind_range#s68.overflow.1 sha256:228eae8421e4ddb1dfbc7a1b465271a5fea0bfd1e357b355ed35d66e48ed96c4
+-- @goal contract_effects::bind_range#s68.overflow.1 sha256:260e5e46a0d9a853c2e2d41c9b0463c9ba1b2b9dc2a9d2013b056f8f629c9522
 intros
 expose_names
 have d : t29_2 = false := by
@@ -68,7 +75,7 @@ rw [h92] at f
 simp at f
 omega
 
--- @goal contract_effects::bind_range#s74.overflow.1 sha256:7d92b7f40b6692bd526cff25a7eb7e9908b783b37a731fd5f9e5aac036140733
+-- @goal contract_effects::bind_range#s74.overflow.1 sha256:a6413074d21ba835aaf2ec64bcca637b5c265e6031deff71c110a90f22a3e79a
 intros
 expose_names
 have d : t29_2 = false := by
@@ -89,7 +96,7 @@ have inside:=(((h102 f).trans (h100 f)).trans (h99 f)).symm.trans d
 simp [h95 f,h97 f] at inside
 omega
 
--- @goal contract_effects::bind_range#s75.bounds.1 sha256:71414acb1fc4bb08304195449d45c684abdd3b234696fadbc2ebf9125b86a723
+-- @goal contract_effects::bind_range#s75.bounds.1 sha256:8b966bfd2e212864cd205ab847861109d3691d0fedec55312c12ad95f99e2106
 intros
 expose_names
 have a : t7_2 = false := by
@@ -127,7 +134,7 @@ simp [h35 a] at capacity
 have size:=h37 a
 omega
 
--- @goal contract_effects::bind_range#s77.bounds.1 sha256:0f1744461d580415969e554058cfe97e28ecfadcdcb17ce612e9a6852eb387c9
+-- @goal contract_effects::bind_range#s77.bounds.1 sha256:9322322b9dc3a905af88b53f3eaa5a4eda31c6961b0ff603f76aac4e92ffa362
 intros
 expose_names
 have a : t7_2 = false := by
@@ -155,7 +162,7 @@ simp [h27 b,h23 b,h25 b] at bounded
 rw [h56, h54, h45.1]
 omega
 
--- @goal contract_effects::bind_range#s83.overflow.1 sha256:f095c7b4b3fcb31fc3b380e1589a26762505dbd6686590a369946bbffbe5173c
+-- @goal contract_effects::bind_range#s83.overflow.1 sha256:bd8a5816cc624c7b4be445e9467141bcbd9d8b92921a99431c389e1fdfc4a195
 intros
 expose_names
 have h128 : t37_2 = true := by
