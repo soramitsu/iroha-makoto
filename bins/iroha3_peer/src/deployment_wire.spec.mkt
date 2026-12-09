@@ -5,6 +5,7 @@ use transfer_input::Deployment;
 /// lifecycle writes remain private until instruction execution and payment succeed.
 #[derive(Copy)]
 pub struct Plan {
+    pub scope: [u8; 32],
     pub before: [u8; 672],
     pub after: [u8; 672],
     owner: [u8; 32],

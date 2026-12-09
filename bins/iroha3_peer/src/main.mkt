@@ -20,6 +20,7 @@ mod proof_check;
 mod proof_authority;
 mod proof_receipt;
 mod contract_context;
+mod contract_inventory;
 mod deployment_wire;
 mod contract_effects;
 mod contract_review;

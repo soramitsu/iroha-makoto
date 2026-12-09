@@ -1,57 +1,57 @@
--- @goal contract_effects::publish#s9.postcondition.1 sha256:67e9e1f1934ef51da06435ced3036d7b855a26ab32319445350fe2db3537a481
+-- @goal contract_effects::publish#s6.postcondition.1 sha256:87c055f4defbae541694e1630dc4b392e6f0d3411ecae1b13c10e52044541b58
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::publish#s14.postcondition.1 sha256:1f5cbe297d0514093c3bedd537b3b804180f20313e21e8ead300f2a84076dee2
+-- @goal contract_effects::publish#s11.postcondition.1 sha256:d8be51f0afb8ab5a69e7afead5380af7ac2823a30d05a83f8bf6cd0b60849961
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::publish#s29.postcondition.1 sha256:b6bcfa83b3dd3a39a3203f9d276d245c0c16acb21b1bf6ba90c3bb444a105658
+-- @goal contract_effects::publish#s27.postcondition.1 sha256:6c44e5293a6375fcdd4d4f808ba82dba9db5bb46aa7f82f3214d69913952c003
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::publish#s40.div_zero.1 sha256:dade9127116cbb53c5345465ad3e2242bba6e23ea643cce6e8212cddca9c6aa5
+-- @goal contract_effects::publish#s38.div_zero.1 sha256:4ac10946f2d4c8140e4ee29aa76f45f6d0828913547efc1ffdee0079089e020c
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::publish#s46.div_zero.1 sha256:6c1b415a035e63e851a0d3c6eea0953ea77c01d263c686cf2c17d72d951b7285
+-- @goal contract_effects::publish#s44.div_zero.1 sha256:3c1c8df11c279ab0640280fa32126d7ce4bc0011d3c75a0db707722b5843008e
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::publish#s51.postcondition.1 sha256:b7eac5aa03d08bf06b102d7153b246dcf102126b066e8c6f7cd38e5755d69eac
+-- @goal contract_effects::publish#s49.postcondition.1 sha256:13d030bdd5f2fdf8d13bcd191faeb339c37b108d1dbe70055657417a9906800b
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::publish#s66.postcondition.1 sha256:d11836432572711cbdaea6bdb0f77ec2cec6a3bea3587e3ead1312a89ca3c0ff
+-- @goal contract_effects::publish#s64.postcondition.1 sha256:9d76df4aa496610e7952c79fb4c34f38a94d09a17487c55c52e54f27025f66d9
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::publish#s68.overflow.1 sha256:574ccaab143df256976d991a544cd1284a25f85dff2282cb3e72291a19142e9b
+-- @goal contract_effects::publish#s66.overflow.1 sha256:3e2d0ea8c2ce836f1d3773e3a8f109fefc2961d8344b91af507236a7c4dbc46d
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::publish#s79.postcondition.1 sha256:10da4bd2c4169338f63afca4e90ec70a2d41d4ceda504e750df43d939411e257
+-- @goal contract_effects::publish#s78.postcondition.1 sha256:572a7ba839b9d617783a0866d9b9144f71ee88e0070c66605b4a06146255f51b
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::publish#s91.postcondition.1 sha256:4500f1bb909e853fecb32afa49ebe222d3860b6d4d092fac8f5f30ab50dd88aa
+-- @goal contract_effects::publish#s90.postcondition.1 sha256:63ebd0e1957c7289b298ca862a859a9b64dd23a5e77698ff1f42cd006aaa5685
 intros
 expose_names
-subst t51_0
+subst t54_0
 trivial
 
--- @goal contract_effects::publish#s93.postcondition.1 sha256:fcd0687248c3a9e835e5cdfbd75256546c50daf89535f6748dee16d1d74bc733
+-- @goal contract_effects::publish#s92.postcondition.1 sha256:f729399810cd0c85adf6f9f914f87eccf0bde2dad61b893b93cf77e21e1f187e
 intros
 expose_names
-subst t52_0
-rcases h61 with c | c
-· have e : t18_0 = false := by
-    rcases h63 c with a | a
-    · have b := (h71 c a).trans (h64 c a)
-      have d := (h81 c b).trans (h74 c b)
-      exact Bool.noConfusion ((h83 c).symm.trans d)
+subst t55_0
+rcases h57 with c | c
+· have e : t20_0 = false := by
+    rcases h59 c with a | a
+    · have b := (h67 c a).trans (h60 c a)
+      have d := (h77 c b).trans (h70 c b)
+      exact Bool.noConfusion ((h79 c).symm.trans d)
     · exact a
-  have h := (h62 c).symm.trans e
+  have h := (h58 c).symm.trans e
   simp at h
-  exact Or.inr ⟨h, by rw [h118 c, h112 c, h110 c, h108 c, h58]⟩
-· exact Or.inl ((h119 c).trans h58)
+  exact Or.inr ⟨h, by rw [h114 c, h108 c, h106 c, h104 c, h54]⟩
+· exact Or.inl ((h115 c).trans h54)

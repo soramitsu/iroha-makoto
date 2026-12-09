@@ -1,3 +1,4 @@
+use contract_binding::BoolAccess;
 use compact_record::reader;
 use compact_record::field;
 use compact_record::word;
@@ -14,7 +15,10 @@ pub fn empty() -> Journal {
         key: [0u8; 32],
         prior: [0u8; 32],
         present: false,
-        value: [0u8; 96],
+        value: [0u8; 1032],
+        size: 0,
+        rows: [0u8; 65535],
+        used: 0,
     }
 }
 
@@ -50,12 +54,89 @@ pub fn configure(journal: &mut Journal, parameters: &[u8], used: usize) -> bool 
     true
 }
 
-pub fn fits(logical: usize, stores: bool, bytes: u64) -> bool {
-    if logical > 16316 {
+pub fn fits(logical: usize, payload: usize, bytes: u64) -> bool {
+    if logical > 16316 || payload > 1024 {
         return false;
     }
-    let payload = if stores { 88u64 } else { 0u64 };
-    logical as u64 + 132 + payload <= bytes
+    logical as u64 + 132 + payload as u64 <= bytes
+}
+
+pub fn scalar_tag(image: &[u8], after: usize) -> Option<u8> {
+    let mut tag = 0u8;
+    while tag <= 20
+        decreases 21 - tag
+    {
+        if contract_binding::record_type(tag)
+            && contract_binding::record_access(&image, after, tag) != BoolAccess::Unavailable {
+            return Some(tag);
+        }
+        tag += 1;
+    }
+    None
+}
+
+pub fn bind_range(
+    journal: &Journal,
+    host: &mut State,
+    scope: [u8; 32],
+    image: &[u8],
+    name: Span,
+    map: bool,
+) -> bool {
+    if name.start >= name.end
+        || name.end > image.len()
+        || name.end - name.start > 16316
+        || journal.used > journal.rows.len() {
+        return false;
+    }
+    let mut label = [0u8; 16316];
+    let n = name.end - name.start;
+    let copied = world_snapshot::append_span(&mut label, 0, &image, name);
+    if copied != Some(n) {
+        return false;
+    }
+    let mut selected = [0u8; 65535];
+    let mut got = 0usize;
+    let mut at = 0usize;
+    while at < journal.used
+        decreases journal.used - at
+    {
+        let row = match state_candidates::row(&journal.rows, at, journal.used) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if row.start > row.end || row.end > journal.used || row.end <= at {
+            return false;
+        }
+        let mut i = 0usize;
+        while i < n && i < row.end - row.start && journal.rows[row.start + i] == label[i]
+            decreases n - i
+        {
+            i += 1;
+        }
+        if i == n {
+            let added = world_snapshot::append_span(
+                &mut selected,
+                got,
+                &journal.rows,
+                Span { start: at, end: row.end },
+            );
+            got = match added {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+        }
+        at = row.end;
+    }
+    if map {
+        baseline_host::bind_bool_map(&mut host, scope, &label, n, &selected, got)
+    } else {
+        baseline_host::bind_scalar_prefix(&mut host, scope, &label, n, &selected, got)
+    }
 }
 
 // contract_run admits a single straight-line body. Only when a delete fits
@@ -122,15 +203,19 @@ pub fn bind(
     used: usize,
     segment: Segment,
     writable: bool,
+    tag: u8,
     logical: Span,
 ) -> bool {
     if logical.start >= logical.end || logical.end > used || used > image.len() {
         return false;
     }
     let n = logical.end - logical.start;
+    // The fixed Bool and Unit widths are exact. Variable-size SET requires
+    // the complete admitted record workspace until the host meters each write.
+    let peak = if tag == 3 { 88usize } else if tag == 20 { 87usize } else { 1024usize };
     if writable
-        && !fits(n, true, journal.budget)
-        && (!fits(n, false, journal.budget) || !deletion_only(&image, used, segment)) {
+        && !fits(n, peak, journal.budget)
+        && (!fits(n, 0, journal.budget) || !deletion_only(&image, used, segment)) {
         return false;
     }
     journal.prior = prior;
@@ -138,28 +223,45 @@ pub fn bind(
     true
 }
 
+pub fn pack(record: &[u8], n: usize, out: &mut [u8; 1032]) -> Option<usize> {
+    if n == 0 || n > record.len() || n > 1024 {
+        return None;
+    }
+    let length = payload::write_word(&mut out, 0, 8, n as u64);
+    if length != Some(8usize) {
+        return None;
+    }
+    let copied = world_snapshot::append_span(&mut out, 8, &record, Span { start: 0, end: n });
+    if copied != Some(n + 8) {
+        return None;
+    }
+    Some(n + 8)
+}
+
 pub fn capture(journal: &mut Journal, host: &State) -> bool {
     if !journal.active {
-        return journal.fault.kind != Trap::Clear || baseline_host::observed_scalar(&host);
+        return true;
     }
     if journal.fault.kind != Trap::Clear && baseline_host::scalar_changed(&host) {
         return false;
     }
     journal.present = baseline_host::scalar_present(&host);
     if journal.present {
-        let mut value = [0u8; 88];
-        let n = baseline_host::write_bool_record(&host, &mut value);
-        if n != Some(88usize) {
-            return false;
-        }
-        journal.value[0] = 88;
-        let mut i: usize = 0;
-        while i < 88
-            decreases 88 - i
-        {
-            journal.value[8 + i] = value[i];
-            i += 1;
-        }
+        let mut value = [0u8; 1024];
+        let wrote = baseline_host::write_record(&host, &mut value);
+        let n = match wrote {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let copied = pack(&value, n, &mut journal.value);
+        journal.size = match copied {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
     }
     true
 }
@@ -172,12 +274,7 @@ pub fn publish(
     after: &mut [u8],
     book: &mut ledger_originals::Book,
 ) -> Option<usize> {
-    let expected = match journal.fault.kind {
-        Trap::Clear => 1u8,
-        Trap::OutOfGas => 180u8,
-        Trap::PermissionDenied => 182u8,
-    };
-    if verdict != expected {
+    if transfer_input::invocation_verdict(journal.fault) != Some(verdict) {
         return None;
     }
     if !journal.active {
@@ -185,7 +282,7 @@ pub fn publish(
     }
     let prior = if journal.prior == [0u8; 32] { None } else { Some(journal.prior) };
     let next: Option<[u8; 32]> = if journal.present {
-        match world_snapshot::value_hash(&journal.value, 0, 96) {
+        match world_snapshot::value_hash(&journal.value, 0, journal.size) {
             Some(v) => Some(v),
             None => {
                 return None;
@@ -213,7 +310,7 @@ pub fn publish(
             journal.key,
             5,
             &journal.value,
-            Span { start: 0, end: 96 },
+            Span { start: 0, end: journal.size },
         );
         if !saved {
             return None;
@@ -229,10 +326,10 @@ pub fn publish(
 
 #[test]
 fn scalar_output_counts_the_peak_scoped_entry() {
-    let full = fits(7, true, 227);
-    let short = fits(7, true, 226);
-    let deletion = fits(7, false, 139);
-    let truncated = fits(7, false, 138);
+    let full = fits(7, 88, 227);
+    let short = fits(7, 88, 226);
+    let deletion = fits(7, 0, 139);
+    let truncated = fits(7, 0, 138);
     assert full && !short && deletion && !truncated;
 }
 

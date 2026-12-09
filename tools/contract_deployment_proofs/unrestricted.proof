@@ -1,11 +1,11 @@
--- @goal deployment_wire::unrestricted#s4.termination.1 sha256:d47c1f34ee077fe8af83e080f6162f20a371763c8c4b26e97c76aec9e57983a4
+-- @goal deployment_wire::unrestricted#s4.termination.1 sha256:0ebacd7f1417607a19f49a16b989a79d674ae5ecb0fa0e3cf81e8b5ce705562f
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal deployment_wire::unrestricted#s9.overflow.1 sha256:fa9c81ad20e0d9bcb90d86cd955fcb51f1a75a07d8a5f112522bf78578fe20a2
+-- @goal deployment_wire::unrestricted#s9.overflow.1 sha256:92f8550605beec2f530cd8b96bb8e16badbc0d0188bb168d74b668fad628ba0a
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal deployment_wire::unrestricted#s26.termination.1 sha256:456b8cfa6510a13bd954715c61e47cdb8a75c04c63466ab6c06735c8c0e834ba
+-- @goal deployment_wire::unrestricted#s26.termination.1 sha256:b9d06d63d5b4b36845c5510d3155ef8ec35b4c9e95b92d1d1e07e6f059a3db8f
 intros
 first | omega | (subst_vars; simp_all <;> omega)

@@ -1,0 +1,258 @@
+use payload::Span;
+use payload::Layout;
+
+fn suffix(key: [u8; 32]) -> [u8; 76] {
+    let mut bytes = [0u8; 76];
+    let start = b".state-";
+    let end = b".bare";
+    let digits = b"0123456789abcdef";
+    let mut i = 0usize;
+    while i < 7
+        decreases 7 - i
+    {
+        bytes[i] = start[i];
+        i += 1;
+    }
+    i = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        bytes[7 + 2 * i] = digits[(key[i] >> 4) as usize];
+        bytes[8 + 2 * i] = digits[(key[i] & 15) as usize];
+        i += 1;
+    }
+    i = 0;
+    while i < 5
+        decreases 5 - i
+    {
+        bytes[71 + i] = end[i];
+        i += 1;
+    }
+    bytes
+}
+
+fn original(
+    key: [u8; 32],
+    directory: usize,
+    parent: u64,
+    cold: bool,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    book: &mut ledger_originals::Book,
+) -> bool
+    uses io
+{
+    let position = match contract_state_rows::read_key(&world, size, root, key) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut value = [0u8; 16384];
+    let n = match ledger_originals::get(&book, key, 5) {
+        Some(s) => ledger_originals::copy(&book.wire, s, &mut value),
+        None => {
+            if !cold {
+                return false;
+            }
+            let file = suffix(key);
+            let read = evidence_io::read_named(directory, parent, &file, &mut value);
+            match read {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            }
+        }
+    };
+    if contract_state_rows::open_value(&position, &value, n) == None {
+        return false;
+    }
+    if !cold {
+        return true;
+    }
+    ledger_originals::set(&mut book, key, 5, &value, Span { start: 0, end: n })
+}
+
+pub fn hydrate(
+    scope: [u8; 32],
+    directory: usize,
+    parent: u64,
+    cold: bool,
+    keys: &[u8],
+    used: usize,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    journal: &mut contract_effects::Journal,
+    book: &mut ledger_originals::Book,
+) -> bool {
+    if used > keys.len() {
+        return false;
+    }
+    // Reuse the World path encoder to obtain the exact sc/<scope>/ bytes.
+    let sample = b"x";
+    let mut path = [0u8; 16387];
+    let encoded = contract_state_rows::path(scope, &sample, 0, 1, &mut path);
+    let n = match encoded {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let name = match payload::read_string(&path, 0, n, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if name.end - name.start != 69 {
+        return false;
+    }
+    let prefix = Span { start: name.start, end: name.end - 1 };
+    let mut r = compact_record::reader(&keys, Span { start: 0, end: used });
+    let mut left = compact_record::count(&keys, &mut r);
+    journal.used = 0;
+    while left > 0
+        decreases left
+    {
+        let entry = compact_record::field(&keys, &mut r);
+        if !r.ok {
+            return false;
+        }
+        let full = match payload::read_string(&keys, entry.start, entry.end, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if full.end != entry.end || full.start > full.end {
+            return false;
+        }
+        if full.end - full.start > 68
+            && round_block::same_bytes(
+                &path,
+                prefix,
+                &keys,
+                Span { start: full.start, end: full.start + 68 },
+            ) {
+            let key = match world_snapshot::value_hash(&keys, entry.start, entry.end) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            let checked = original(key, directory, parent, cold, &world, size, root, &mut book);
+            if !checked {
+                return false;
+            }
+            let relative = Span { start: full.start + 68, end: full.end };
+            let length = relative.end - relative.start;
+            let at = journal.used;
+            if length > 16316 || at > journal.rows.len() || journal.rows.len() - at < 3 {
+                return false;
+            }
+            journal.rows[at] = 1;
+            journal.rows[at + 1] = (length / 256) as u8;
+            journal.rows[at + 2] = (length % 256) as u8;
+            let copied = world_snapshot::append_span(&mut journal.rows, at + 3, &keys, relative);
+            journal.used = match copied {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+        }
+        left -= 1;
+    }
+    compact_record::done(&r)
+}
+
+fn part(
+    directory: usize,
+    parent: u64,
+    file: &[u8],
+    manifest: bool,
+    packed: &mut [u8],
+    at: usize,
+) -> Option<usize>
+    uses io
+{
+    let mut data = [0u8; 16384];
+    let read = evidence_io::read_named(directory, parent, &file, &mut data);
+    let n = match read {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let body = Span { start: 0, end: n };
+    if manifest {
+        let mut expected = [0u8; 65535];
+        let mut actual = [0u8; 65535];
+        let signed = deployment_wire::signing(&data, body, &mut expected);
+        let label = b".signing.nrt";
+        let supplied = evidence_io::read_named(directory, parent, &label, &mut actual);
+        let size = match signed {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let s = Span { start: 0, end: size };
+        if supplied != signed || !round_block::same_bytes(&expected, s, &actual, s) {
+            return None;
+        }
+    }
+    let written = payload::write_length(&mut packed, at, Layout::Compact, n as u64);
+    let next = match written {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    world_snapshot::append_span(&mut packed, next, &data, body)
+}
+
+pub fn registration(
+    address: [u8; 32],
+    directory: usize,
+    parent: u64,
+    book: &mut ledger_originals::Book,
+) -> bool {
+    let mut packed = [0u8; 16384];
+    let artifact = b".artifact.bare";
+    let code = b".code.bare";
+    let manifest = b".manifest.bare";
+    let subject = b".subject-binding.bare";
+    let a = part(directory, parent, &artifact, false, &mut packed, 0);
+    let one = match a {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let b = part(directory, parent, &code, false, &mut packed, one);
+    let two = match b {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let c = part(directory, parent, &manifest, true, &mut packed, two);
+    let three = match c {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let d = part(directory, parent, &subject, false, &mut packed, three);
+    let end = match d {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    ledger_originals::set(&mut book, address, 4, &packed, Span { start: 0, end: end })
+}

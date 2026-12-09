@@ -932,7 +932,27 @@ fn execute(
     };
     let mut journal = contract_effects::empty();
     let measured = match deployment {
-        Some(plan) => Some(plan.measurement),
+        Some(plan) => {
+            if plan.measurement.completion == Completion::Deployed {
+                let loaded = contract_inventory::hydrate(
+                    plan.scope,
+                    read_directory,
+                    height - 1,
+                    !resuming,
+                    &keys,
+                    keys_size,
+                    &world,
+                    world_size,
+                    expected_world,
+                    &mut journal,
+                    &mut ledger.originals,
+                );
+                if !loaded {
+                    return 19;
+                }
+            }
+            Some(plan.measurement)
+        }
         None => {
             let read = contract_context::measure(
                 &proposal,
@@ -943,6 +963,9 @@ fn execute(
                 &world,
                 world_size,
                 expected_world,
+                &keys,
+                keys_size,
+                !resuming,
                 read_directory,
                 &parameters,
                 parameters_size,
