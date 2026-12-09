@@ -7,6 +7,7 @@ edition = "2027"
 makoto = "0.1.0"
 
 [dependencies]
+blst_signing = { path = "../../libraries/blst/signing" }
 ivm = { path = "../../libraries/ivm" }
 bech32 = { path = "../../libraries/bech32" }
 tempfile = { path = "../../libraries/tempfile" }

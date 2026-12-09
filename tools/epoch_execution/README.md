@@ -85,3 +85,36 @@ checks the resulting proposal header and execution result. An authenticated
 duplicate counts once. A changed signer index or response invalidates that
 input. Add `--form-pulse` to the full author comparison above to generate
 each mandatory pulse from two public shares.
+
+## Sign both pulses locally
+
+Build the checked peer with the private blst host operations. The Rust
+example requires both `dev-tools` and `iroha-core-tests`. Use a fresh
+private scratch directory for this synthetic chain. The explicit fixture
+mode consumes its four test providers after H21 and writes owner-only
+component files. These test credentials belong solely to that fixture.
+
+```sh
+(cd "$RUST_CHECKOUT" && cargo run --offline -j2 -p iroha_core \
+    --features dev-tools,iroha-core-tests --example makoto_epoch_execution \
+    -- "$CAPTURE" --fixture-shares)
+python3 tools/epoch_execution/author.py "$PEER" "$CAPTURE" \
+    --iroha "$RUST_CHECKOUT" --core "$CORE_RLIB" --sign-pulses "$EPOCH_EXPORTER"
+```
+
+Set `EPOCH_EXPORTER` to that example executable. For staged packages pass
+`--libraries` and `--package` as above. The test provisions the four owners
+from the H8 public session, calls the normal signing command and gives only
+local partials to the pulse reducer. It simulates interruption at the
+reservation and after durable signing, checks replay with both keys offline,
+and exercises a busy writer, missing journal, mismatched opening, public
+permissions, wrong seat, different statement, altered proof and height
+regression. The stock Rust aggregator verifies all eight partials, compares
+the deterministic G1 signature shares and reconstructs both exact pulses
+from every pair. Proof commitments and responses carry fresh randomness.
+
+The ordinary Rust signer draws three independent nonzero scalars from the
+OS for its proof. Makoto uses a fresh OS salt per reservation and expands
+three masks with the private triple so recovery can reproduce the proof
+without persisting raw masks. Both implementations hash the full typed
+message for H0 and prefix that message with the Global role byte for H1.
