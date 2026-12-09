@@ -7,6 +7,7 @@ use transfer_input::FaultPosition;
 use contract_binding::Arguments;
 use contract_binding::Selected;
 use contract_binding::Binding;
+use contract_binding::BoolAccess;
 use contract_review::BooleanReview;
 use pointer_abi::Kind;
 use bech32_checksum::Variant;
@@ -2762,10 +2763,223 @@ fn registered_part(
         }
     }
 }
+// Syscalls Rust classifies as touching no State or ledger key
+// (ivm_abi::syscalls::registered_syscall_access, SyscallAccess::None),
+// besides the Numeric v1 ranges. Sorted for binary search.
+const NO_ACCESS: [u32; 75] = [
+    0x000000,
+    0x000001,
+    0x000002,
+    0x000003,
+    0x000004,
+    0x000056,
+    0x000057,
+    0x000058,
+    0x000059,
+    0x00005a,
+    0x00005b,
+    0x00005c,
+    0x00005d,
+    0x00005e,
+    0x00005f,
+    0x000066,
+    0x000067,
+    0x000077,
+    0x000079,
+    0x00007a,
+    0x00007b,
+    0x00007c,
+    0x00007d,
+    0x000080,
+    0x000081,
+    0x000082,
+    0x000083,
+    0x000090,
+    0x000091,
+    0x000092,
+    0x000093,
+    0x000094,
+    0x000095,
+    0x000096,
+    0x000097,
+    0x000098,
+    0x000099,
+    0x00009a,
+    0x0000a4,
+    0x0000a8,
+    0x0000e0,
+    0x0000f0,
+    0x0000f1,
+    0x0000f4,
+    0x0000f5,
+    0x0000f6,
+    0x0000f7,
+    0x0000f8,
+    0x0000fa,
+    0x0000fc,
+    0x0000fd,
+    0x0000ff,
+    0x010020,
+    0x010021,
+    0x010022,
+    0x010023,
+    0x010024,
+    0x010025,
+    0x010026,
+    0x010027,
+    0x010028,
+    0x010034,
+    0x010035,
+    0x010036,
+    0x010037,
+    0x01004e,
+    0x010050,
+    0x010051,
+    0x010052,
+    0x010053,
+    0x010160,
+    0x010161,
+    0x010162,
+    0x010166,
+    0x010167,
+];
+
+// 0: no access, 1: StateRead, 2: StateWrite, 3: a ledger, dynamic or
+// unregistered class that a state-only entry cannot cover.
+fn access_class(n: u32) -> u8 {
+    if n == baseline_host::STATE_GET
+        || n == baseline_host::STATE_HAS
+        || n == baseline_host::STATE_LEN
+        || n == baseline_host::STATE_COUNT
+        || n == baseline_host::STATE_SCAN {
+        return 1;
+    }
+    if n == baseline_host::STATE_SET || n == baseline_host::STATE_DEL {
+        return 2;
+    }
+    if (n >= 0x010100 && n <= 0x01011a)
+        || (n >= 0x010120 && n <= 0x010130)
+        || (n >= 0x010140 && n <= 0x010150) {
+        return 0;
+    }
+    let mut lo: usize = 0;
+    let mut hi = NO_ACCESS.len();
+    while lo < hi
+        decreases hi - lo
+    {
+        let mid = lo + (hi - lo) / 2;
+        if NO_ACCESS[mid] == n {
+            return 0;
+        }
+        if NO_ACCESS[mid] < n {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    3
+}
+
+#[test]
+fn deployment_hints_cover_syscalls_by_rust_access_class() {
+    let get = access_class(baseline_host::STATE_GET);
+    let has = access_class(baseline_host::STATE_HAS);
+    let set = access_class(baseline_host::STATE_SET);
+    let del = access_class(baseline_host::STATE_DEL);
+    let abort = access_class(2);
+    let path = access_class(0x010037);
+    let numeric = access_class(0x010105);
+    let json = access_class(0x01004e);
+    let balance = access_class(balance_read::GET_ACCOUNT_BALANCE);
+    let commit = access_class(0xfe);
+    let unregistered = access_class(0x01004f);
+    assert get == 1 && has == 1 && set == 2 && del == 2;
+    assert abort == 0 && path == 0 && numeric == 0 && json == 0;
+    assert balance == 3 && commit == 3 && unregistered == 3;
+}
+
+// Rust verifies the deployed image when RegisterSmartContractBytes executes.
+// For an entry with complete hints it refuses the lowest reachable syscall
+// that the hints leave uncovered (see transfer_input::ArtifactRefusal). This
+// peer admits only state hints, so a State read needs entry access and a
+// State write needs Write. In a straight-line image ending in the protected
+// return every syscall word is reachable from the entry. Any other image, a
+// literal stage Makoto cannot check, or a syscall of another access class is
+// a local refusal, since the peer cannot name Rust's verdict for it.
+fn deployment_gate(
+    image: &[u8],
+    used: usize,
+    selected: Selected,
+    entry: Span,
+    refusal: &mut transfer_input::ArtifactRefusal,
+) -> Binding {
+    let mut view = baseline_image::raw(0);
+    let checked = baseline_image::contract(
+        &image,
+        used,
+        selected.after_interface,
+        selected.cycles,
+        &mut view,
+    );
+    if checked != LiteralStatus::Checked || used > image.len() {
+        return Binding::Unsupported;
+    }
+    let segment = baseline_image::segment(&view);
+    let access = contract_binding::entry_access(&image, selected.after_interface);
+    let mut at = segment.header + segment.first;
+    if at >= used || (used - at) % 4 != 0 {
+        return Binding::Unsupported;
+    }
+    let mut found = false;
+    let mut lowest: u32 = 0;
+    let mut write = false;
+    while at < used
+        decreases used - at
+    {
+        let word = image[at] as u32
+            | (image[at + 1] as u32) << 8
+            | (image[at + 2] as u32) << 16
+            | (image[at + 3] as u32) << 24;
+        let op = word >> 24;
+        if at + 4 == used {
+            if word != 0x48000100 {
+                return Binding::Unsupported;
+            }
+        } else if op == 0x60 || op == 0x62 {
+            let n = if op == 0x60 { word & 255 } else { word & 0xffffff };
+            let class = access_class(n);
+            if class == 3 {
+                return Binding::Unsupported;
+            }
+            let covered = class == 0
+                || (class == 1 && access != BoolAccess::Unavailable)
+                || (class == 2 && access == BoolAccess::Write);
+            if !covered && (!found || n < lowest) {
+                found = true;
+                lowest = n;
+                write = class == 2;
+            }
+        } else if !(op == 0x30
+            || op == 0x31
+            || (op >= 1 && op <= 42)
+            || op == 0x34
+            || op == 0x35
+            || signature_syscall::instruction_scheme(op as u8) != 0) {
+            return Binding::Unsupported;
+        }
+        at += 4;
+    }
+    if found {
+        refusal = transfer_input::ArtifactRefusal { entry: entry, syscall: lowest, write: write };
+    }
+    Binding::Accepted
+}
+
 fn accepted_registration(
     data: &[u8],
     item: transfer_input::Deployment,
     owner: [u8; 32],
+    refusal: &mut transfer_input::ArtifactRefusal,
 ) -> Binding {
     let mut hash = [0u8; 32];
     let copied = wire_archive::copy_span(&data, item.hash, &mut hash);
@@ -2841,6 +3055,10 @@ fn accepted_registration(
         ns,
         &mut selected,
     );
+    if plain == Binding::Accepted {
+        let gate = deployment_gate(&image, ni, selected, name, &mut refusal);
+        return gate;
+    }
     if plain != Binding::Unsupported {
         return plain;
     }
@@ -2858,7 +3076,11 @@ fn accepted_registration(
         &mut selected,
         &mut args,
     );
-    if reviewed == Binding::Accepted && args.words != 1 { Binding::Unsupported } else { reviewed }
+    if reviewed != Binding::Accepted || args.words != 1 {
+        return if reviewed == Binding::Accepted { Binding::Unsupported } else { reviewed };
+    }
+    let gate = deployment_gate(&image, ni, selected, name, &mut refusal);
+    gate
 }
 pub fn deployment(
     proposal: &[u8],
@@ -2903,7 +3125,8 @@ pub fn deployment(
             return None;
         }
     };
-    let binding = accepted_registration(&proposal, item, batch.authority);
+    let mut artifact = transfer_input::no_refusal();
+    let binding = accepted_registration(&proposal, item, batch.authority, &mut artifact);
     if binding != Binding::Accepted {
         refusal = if binding == Binding::Unsupported {
             Refusal::Unsupported
@@ -2925,7 +3148,7 @@ pub fn deployment(
             return None;
         }
     };
-    deployment_wire::stage(
+    let staged = deployment_wire::stage(
         &proposal,
         item,
         network,
@@ -2938,5 +3161,15 @@ pub fn deployment(
         size,
         root,
         &book,
-    )
+    );
+    match staged {
+        Some(plan) => {
+            if artifact.entry.start < artifact.entry.end {
+                Some(deployment_wire::refused(plan, artifact))
+            } else {
+                Some(plan)
+            }
+        }
+        None => None,
+    }
 }

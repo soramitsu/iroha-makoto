@@ -113,7 +113,22 @@ the third instruction fails. The peer charges 576 gas across the three instructi
 and discards registration writes and events. It declines unresolved permission
 scopes. Generate a second stock capture with `DENIED --contract-no-grant` and pass
 `--denied DENIED` to the comparison. The positive test also supports
-`--contract-pointer-state`. Replay the pure deployment obligations with
+`--contract-pointer-state`.
+
+Before the alias check, stock Rust verifies the deployed image when the
+first instruction runs. An entry that marks its hints complete must cover
+every reachable syscall: a State read needs a `state:` key or the wildcard
+in either list, a State write one in the write list, whatever name follows
+`state:`. Otherwise the transaction is committed as rejected with
+`InvalidParameter(SmartContract)` naming the lowest uncovered syscall, and
+pays the same 576 gas. The peer scans the straight-line image of an
+admitted deployment and commits that rejection. An image with any other
+control flow, an unchecked literal stage or a syscall of a ledger, dynamic
+or unregistered access class is refused locally (exit 40), because the
+peer cannot name Rust's verdict for it. Capture
+`HINTS/{empty,read-only,decoy}` with `--contract-hints KIND` and pass
+`--hints HINTS` to compare both refusals and the deployment and calls of
+the `decoy` hint. Replay the pure deployment obligations with
 `python3 tools/prove_contract_deployment.py --kamotsu PATH`. That command
 elaborates every goal of the staged program first, about 19,700 goals.
 `--stage DIRECTORY` writes the same package for a prover that elaborates
@@ -180,8 +195,8 @@ limits are optional. The single-slot modes are `write`, `clear`,
 `arith-divu`, `arith-rem`, `arith-remu`, `arith-divceil`, `arith-abs`,
 `arith-divmin` and `arith-remmin`. The two-slot GET/SET fixture uses
 `--contract-typed bool items-get N` for item caps of 1, 2 or 3.
-The older `items` guest uses multi-slot HAS, which the general host
-does not admit. The certified multi-state modes are `multi-slots N` and
+The older `items` guest uses multi-slot HAS; with ivm fc2db52 the general
+host runs it, so compare those captures with `--typed`. The certified multi-state modes are `multi-slots N` and
 `multi-delete N` (two through eight), `multi-hints`, `multi-foreign-get`,
 `multi-cycle`, and `multi-contract-abort`. Run the comparison with
 `--typed CAPTURES --kamotsu KAMOTSU`. A capture listed with

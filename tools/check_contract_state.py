@@ -156,13 +156,15 @@ def cold_case(fixture, source, seeded, work):
     return cold, synced, original_files
 
 
-def deployment(peer, fixture, work, denied=False, mutations=None, refusal=None):
+def deployment(peer, fixture, work, denied=None, mutations=None, refusal=None):
     # Only the signed genesis and proposal originals are supplied. Rust outputs
     # stay outside each input directory and serve solely as comparison oracles.
     inputs = work / "deployment"
     checkpoint = work / "genesis.json"
     case, _ = bootstrap(fixture, inputs, checkpoint)
-    assert case["decisions"] == ([181] if denied else [1])
+    # A denied deployment is the missing alias grant (181) or Rust's artifact
+    # verifier refusing entry hints that under-report a State call (186).
+    assert case["decisions"] == [denied or 1]
     assert case["event_count"] == (3 if denied else 7)
     assert int((fixture / "gas-0.txt").read_text()) == 576
     output = work / "registered"
@@ -208,8 +210,13 @@ def deployment(peer, fixture, work, denied=False, mutations=None, refusal=None):
     shutil.copyfile(fixture / "fresh-proposal" / "bad-signature.nrt", message)
     rejected = subprocess.run(command, capture_output=True, text=True, timeout=300)
     assert rejected.returncode != 0 and not rejected.stdout, rejected
-    if denied:
+    if denied == 181:
         print("Missing alias grant matched stock rejection, rollback, fees and complete publication.")
+        return
+    if denied:
+        reason = (fixture / "2.refusal.txt").read_text()
+        print(f"{fixture.name} artifact refusal matched stock rejection, rollback, fees and "
+              f"complete publication: {reason}")
         return
 
     expected_calls = mutations or [(1, None)]
@@ -635,6 +642,8 @@ def main():
                         action="append", default=[], help="stock-accepted case the peer must refuse")
     parser.add_argument("--general-state", action="store_true",
                         help="require the multi-slot corpus under --typed and its exact refusal codes")
+    parser.add_argument("--hints", type=Path,
+                        help="directory with the empty, read-only and decoy entry-hint deployments")
     parser.add_argument("--boundary", type=Path,
                         help="directory of the certified byte, deletion, gas and arithmetic boundary captures")
     args = parser.parse_args()
@@ -659,7 +668,7 @@ def main():
         if args.denied:
             denied = Path(work) / "denied"
             denied.mkdir()
-            deployment(peer, args.denied.resolve(), denied, True)
+            deployment(peer, args.denied.resolve(), denied, 181)
         roots = []
         if args.typed:
             refused = {Path(case).resolve() for case, _, _ in args.refusal}
@@ -671,6 +680,18 @@ def main():
                 if not (fixture / "manifest.json").is_file():
                     parser.error(f"incomplete typed capture at {fixture}")
                 compare_typed(peer, fixture, Path(work))
+        if args.hints:
+            # Rust's artifact verifier refuses complete hints that under-report a
+            # State call when the deployment executes. A state: hint naming no
+            # declared state covers every State read, so decoy deploys and runs.
+            for name in ("empty", "read-only"):
+                target = Path(work) / f"hints-{name}"
+                target.mkdir()
+                deployment(peer, args.hints.resolve() / name, target, denied=186)
+            target = Path(work) / "hints-decoy"
+            target.mkdir()
+            deployment(peer, args.hints.resolve() / "decoy", target,
+                       mutations=[(1, 168), (180, 86)])
         if args.boundary:
             for fixture in boundary:
                 compare_typed(peer, fixture, Path(work))

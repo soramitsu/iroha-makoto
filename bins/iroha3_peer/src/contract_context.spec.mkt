@@ -61,6 +61,19 @@ pub fn measure(
 
 /// Admit a complete signed initial contract registration. Account authorization,
 /// alias policy and all ledger preconditions are authenticated before publication.
+///
+/// Rust settled rule (ivm_artifact_admission policy.rs,
+/// validate_entrypoint_access_claims and entrypoint_claim_covers_access, with
+/// ivm_abi::syscalls::syscall_access; reached from RegisterSmartContractBytes
+/// in iroha_core world.rs): for an entry whose hints are complete, every
+/// reachable syscall must be covered, a State read by the wildcard or any
+/// state: key in either list, a State write by the wildcard or a state: key in
+/// the write list; the lowest uncovered number is reported. The admitted
+/// deployment is then committed as rejected (transfer_input::ArtifactRefusal,
+/// verdict 186) before the alias check. A state: key naming no declared state
+/// still covers. A deployment whose image is not straight-line, whose literal
+/// stage is not checked, or that reaches a syscall of another access class is
+/// refused locally (Unsupported) rather than certified.
 pub fn deployment(
     proposal: &[u8],
     used: usize,

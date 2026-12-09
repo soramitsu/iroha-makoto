@@ -1333,19 +1333,26 @@ fn execute(
         Some(plan) => {
             let expected = if plan.measurement.completion == Completion::AliasDenied {
                 181u8
+            } else if plan.measurement.completion == Completion::ArtifactRefused {
+                186u8
             } else {
                 1u8
             };
             if executed.transactions != 1 || outcomes[0] != expected {
                 return 18;
             }
-            let published = deployment_wire::publish(
-                &plan,
-                executed.writes,
-                &mut before,
-                &mut after,
-                &mut ledger.originals,
-            );
+            // A refused artifact, like a missing alias grant, adds no claim.
+            let published = if plan.measurement.completion == Completion::ArtifactRefused {
+                Some(executed.writes)
+            } else {
+                deployment_wire::publish(
+                    &plan,
+                    executed.writes,
+                    &mut before,
+                    &mut after,
+                    &mut ledger.originals,
+                )
+            };
             match published {
                 Some(n) => n,
                 None => {
