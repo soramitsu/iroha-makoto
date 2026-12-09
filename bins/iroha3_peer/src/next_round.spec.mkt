@@ -242,3 +242,16 @@ pub fn optional_original(source: usize, name: &[u8], out: &mut [u8]) -> Option<u
 /// and complete framed GlobalThresholdBeaconPartialSignatureV1 originals.
 pub fn form_pulse() -> u8
     uses io;
+
+/// Open the mandatory pulse only after restoring every committed parent,
+/// checking the active session and cursor against its World and deriving
+/// the unique statement from the exact scheduled epoch and parent hashes.
+#[derive(Copy)]
+pub struct PulseSource {
+    pub reducer: beacon_partial::Reducer,
+    pub context: sumeragi::Context,
+    pub roster: qc_wire::AdmittedRoster,
+    pub parent: qc_wire::Certificate,
+}
+pub fn signing_source() -> Option<PulseSource>
+    uses io;

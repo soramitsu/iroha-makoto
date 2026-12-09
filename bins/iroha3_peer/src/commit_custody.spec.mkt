@@ -109,3 +109,10 @@ pub fn retain_received(
     store_id: &[u8; 16],
 ) -> bool
     uses io;
+
+/// Shared by the pulse journal while holding the same exclusive signer.lock.
+/// Exchange only with an existing installed record and sync its directory.
+pub fn install_record(path: &custody_records::RecordPath, bytes: &[u8], used: usize) -> bool
+    uses io;
+pub fn owns_key(secret: &[u8; 32], key: &[u8; 48]) -> bool
+    uses io;

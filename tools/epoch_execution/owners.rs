@@ -91,6 +91,7 @@ fn main() {
         let base = out.join(seat.to_string());
         let dir = base.join("records");
         fs::create_dir_all(&dir).unwrap();
+        fs::write(base.join("validator.pub"), key.as_bytes()).unwrap();
         let store = FileRecordStore::open(&dir, base.join("installation.log")).unwrap();
         register_generated_key(&store, key).unwrap();
         install(

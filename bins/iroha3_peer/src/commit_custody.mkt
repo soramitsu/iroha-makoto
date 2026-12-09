@@ -41,9 +41,7 @@ fn write_stage(path: &[u8], n: usize, bytes: &[u8], used: usize) -> bool
     ok && synced == 0 && closed == 0
 }
 
-fn install_record(path: &RecordPath, bytes: &[u8], used: usize) -> bool
-    uses io
-{
+pub fn install_record(path: &RecordPath, bytes: &[u8], used: usize) -> bool {
     let mut stage = [0u8; 1024];
     let temp = b".makoto-prepare-stage";
     let n = child_path(&path.dir, path.dir_size, &temp, &mut stage);
@@ -866,9 +864,7 @@ pub fn commit(
     dispatch(&owner, &roster, seat, &directory, used, &store_id, false, Some(certificate))
 }
 
-fn owns_key(secret: &[u8; 32], key: &[u8; 48]) -> bool
-    uses io
-{
+pub fn owns_key(secret: &[u8; 32], key: &[u8; 48]) -> bool {
     let empty = b"";
     let domain = b"BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
     let mut possession = [0u8; 96];
