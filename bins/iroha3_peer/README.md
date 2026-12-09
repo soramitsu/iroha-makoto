@@ -129,7 +129,21 @@ or unregistered access class is refused locally (exit 40), because the
 peer cannot name Rust's verdict for it. Capture
 `HINTS/{empty,read-only,decoy}` with `--contract-hints KIND` and pass
 `--hints HINTS` to compare both refusals and the deployment and calls of
-the `decoy` hint. A `HINTS/abort-tail` capture, when present, is compared as a
+the `decoy` hint.
+
+Rust compares the code length with the custom parameter
+`max_contract_code_bytes` before it verifies the image and checks
+`max_cycles` against 1,000,000 after it; the peer commits both rejections.
+`--contract-artifact KIND` captures every other artifact shape Rust's
+verifier refuses or admits (code cap, cycle bound, literal tables, opcodes,
+control flow, callables, fingerprints, DBG1, truncated and oversized images,
+entry names, call inputs). `python3 tools/check_contract_artifacts.py PEER
+ARTIFACTS WORK` classifies each capture as matched, a differing field, a local
+refusal or a trap; the specification of `contract_context::deployment` lists
+the shapes refused locally. `iroha3_peer artifact-gate DIR` admits one signed
+image offline, and `python3 tools/compare_artifact_gate.py PEER IMAGES WORK`
+compares it with Rust's verdicts for the images `--grammar-images OUT`
+writes. A `HINTS/abort-tail` capture, when present, is compared as a
 deployment only: its uncovered SET follows a `CONTRACT_ABORT`, so Rust
 deploys it. Replay the pure deployment obligations with
 `python3 tools/prove_contract_deployment.py --kamotsu PATH`. That command
