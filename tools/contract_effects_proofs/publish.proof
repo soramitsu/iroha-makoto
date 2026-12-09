@@ -1,0 +1,57 @@
+-- @goal contract_effects::publish#s9.postcondition.1 sha256:67e9e1f1934ef51da06435ced3036d7b855a26ab32319445350fe2db3537a481
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::publish#s14.postcondition.1 sha256:1f5cbe297d0514093c3bedd537b3b804180f20313e21e8ead300f2a84076dee2
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::publish#s29.postcondition.1 sha256:b6bcfa83b3dd3a39a3203f9d276d245c0c16acb21b1bf6ba90c3bb444a105658
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::publish#s40.div_zero.1 sha256:dade9127116cbb53c5345465ad3e2242bba6e23ea643cce6e8212cddca9c6aa5
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::publish#s46.div_zero.1 sha256:6c1b415a035e63e851a0d3c6eea0953ea77c01d263c686cf2c17d72d951b7285
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::publish#s51.postcondition.1 sha256:b7eac5aa03d08bf06b102d7153b246dcf102126b066e8c6f7cd38e5755d69eac
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::publish#s66.postcondition.1 sha256:d11836432572711cbdaea6bdb0f77ec2cec6a3bea3587e3ead1312a89ca3c0ff
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::publish#s68.overflow.1 sha256:574ccaab143df256976d991a544cd1284a25f85dff2282cb3e72291a19142e9b
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::publish#s79.postcondition.1 sha256:10da4bd2c4169338f63afca4e90ec70a2d41d4ceda504e750df43d939411e257
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::publish#s91.postcondition.1 sha256:4500f1bb909e853fecb32afa49ebe222d3860b6d4d092fac8f5f30ab50dd88aa
+intros
+expose_names
+subst t51_0
+trivial
+
+-- @goal contract_effects::publish#s93.postcondition.1 sha256:fcd0687248c3a9e835e5cdfbd75256546c50daf89535f6748dee16d1d74bc733
+intros
+expose_names
+subst t52_0
+rcases h61 with c | c
+· have e : t18_0 = false := by
+    rcases h63 c with a | a
+    · have b := (h71 c a).trans (h64 c a)
+      have d := (h81 c b).trans (h74 c b)
+      exact Bool.noConfusion ((h83 c).symm.trans d)
+    · exact a
+  have h := (h62 c).symm.trans e
+  simp at h
+  exact Or.inr ⟨h, by rw [h118 c, h112 c, h110 c, h108 c, h58]⟩
+· exact Or.inl ((h119 c).trans h58)

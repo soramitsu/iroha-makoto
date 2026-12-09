@@ -1,0 +1,85 @@
+use payload::Span;
+use baseline_host::State;
+use baseline_image::Segment;
+
+/// Retained record kind five is keyed by the physical StatePath World digest.
+/// Only a complete, authenticated Boolean record is retained for the next call.
+#[derive(Copy)]
+pub struct Journal {
+    pub gas: u64,
+    pub fault: transfer_input::CallFault,
+    budget: u64,
+    active: bool,
+    path: [u8; 16387],
+    length: usize,
+    key: [u8; 32],
+    prior: [u8; 32],
+    present: bool,
+    value: [u8; 96],
+}
+pub fn empty() -> Journal;
+
+/// Read the authenticated smart_contract output limits before running a writer.
+/// A single physical slot consumes one retained item. Replacing the value or
+/// staging its deletion resizes that item. The key includes the 68-byte scope.
+pub fn configure(journal: &mut Journal, parameters: &[u8], used: usize) -> bool;
+
+/// The ordinary Worker retains a 64-byte entry header, physical path and
+/// unframed KRV1 payload. A deletion retains the key and header with no value.
+/// Check the peak, including a provisional SET followed by DEL or rollback.
+pub fn fits(logical: usize, stores: bool, bytes: u64) -> bool
+    ensures result
+        == (logical as int <= 16316
+            && logical as int + 132 + (if stores { 88 } else { 0 }) <= bytes as int);
+
+/// Form the canonical physical path once. Use this same key for value
+/// authentication, retained originals and any successor World claim.
+pub fn locate(
+    journal: &mut Journal,
+    scope: [u8; 32],
+    image: &[u8],
+    logical: Span,
+) -> Option<[u8; 32]>;
+
+/// Bind one authenticated opening. Reads always use the exact predecessor.
+/// A writable image outside the proven single-slot budget defers locally.
+pub fn bind(
+    journal: &mut Journal,
+    prior: [u8; 32],
+    image: &[u8],
+    used: usize,
+    segment: Segment,
+    writable: bool,
+    logical: Span,
+) -> bool;
+
+/// Capture the retained Boolean after contract_run closes its protected frame.
+/// A failed call must expose the original value and no staged mutation.
+pub fn capture(journal: &mut Journal, host: &State) -> bool;
+
+/// After fee settlement, append at most one before/after claim and replace or
+/// remove its original. Unchanged and rolled-back cells add no World claim.
+pub fn publish(
+    journal: &Journal,
+    verdict: u8,
+    at: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+    book: &mut ledger_originals::Book,
+) -> Option<usize>
+    ensures match result {
+        Some(end) => end == at || (verdict == 1 && end as int == at as int + 1),
+        None => true,
+    };
+
+/// After all parent checks, splice the new physical name only when slot
+/// membership changes. Authenticate the result under the same successor.
+pub fn advance_keys(
+    journal: &Journal,
+    keys: &mut [u8],
+    used: usize,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    scratch: &mut [u8],
+) -> Option<usize>;

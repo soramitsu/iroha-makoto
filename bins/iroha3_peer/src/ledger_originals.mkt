@@ -51,7 +51,7 @@ pub fn remove(book: &mut Book, key: [u8; 32], kind: u8) -> bool {
     true
 }
 pub fn set(book: &mut Book, key: [u8; 32], kind: u8, source: &[u8], original: Span) -> bool {
-    if kind > 4
+    if kind > 5
         || original.start >= original.end
         || original.end > source.len()
         || original.end - original.start > 16384
@@ -191,4 +191,22 @@ pub fn next(book: &Book, at: &mut usize, kind: u8) -> Option<Span> {
         }
     }
     None
+}
+
+#[test]
+fn inclusive_original_and_book_limits_are_atomic() {
+    let mut book = empty();
+    let bytes = [7u8; 16385];
+    let first = [1u8; 32];
+    let second = [2u8; 32];
+    let stored = set(&mut book, first, 3, &bytes, Span { start: 0, end: 16384 });
+    assert stored && book.size == 16419;
+    let prior = book;
+    let oversized = set(&mut book, first, 3, &bytes, Span { start: 0, end: 16385 });
+    assert !oversized && book.size == prior.size && book.wire == prior.wire;
+    let filled = set(&mut book, second, 2, &bytes, Span { start: 0, end: 16314 });
+    assert filled && book.size == 32768;
+    let full = book;
+    let overflow = set(&mut book, second, 2, &bytes, Span { start: 0, end: 16315 });
+    assert !overflow && book.size == full.size && book.wire == full.wire;
 }

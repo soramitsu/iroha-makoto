@@ -24,6 +24,8 @@ pub fn change(
     signer: [u8; 32],
     chain: u32,
 ) -> Option<u8>;
+/// Look up membership in the staged, previously verified role book.
+pub fn holds(book: &Book, target: [u8; 32], signer: [u8; 32]) -> bool;
 /// Update one authenticated role using the signer's pre-instruction membership
 /// and permission authority. Retain sorted memberships and all surviving epochs.
 pub fn amend(
@@ -58,5 +60,5 @@ pub fn changes(
 ) -> Option<usize>;
 
 /// Project every authenticated role permission, including roles unrelated to any
-/// signer. Seal only after all transaction rollbacks and committed role edits.
+/// signer. The projection holds 1,024 entries of 72 bytes each. Seal only after all transaction rollbacks and committed role edits.
 pub fn permission_root(book: &Book, entries: &mut [u8]) -> Option<[u8; 32]>;

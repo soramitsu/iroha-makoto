@@ -1,0 +1,3 @@
+-- @goal contract_effects::bind#s17.overflow.1 sha256:94c54f41f9ad489ca3a0dd0f63087ba756282257fb2e8a5f66519b46beafa9f4
+intros
+first | omega | (subst_vars; simp_all <;> omega)

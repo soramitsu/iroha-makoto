@@ -1,0 +1,269 @@
+use compact_record::reader;
+use compact_record::field;
+use compact_record::word;
+use transfer_input::Trap;
+
+pub fn empty() -> Journal {
+    Journal {
+        gas: 0,
+        fault: transfer_input::no_fault(),
+        budget: 0,
+        active: false,
+        path: [0u8; 16387],
+        length: 0,
+        key: [0u8; 32],
+        prior: [0u8; 32],
+        present: false,
+        value: [0u8; 96],
+    }
+}
+
+pub fn configure(journal: &mut Journal, parameters: &[u8], used: usize) -> bool {
+    let mut all = reader(&parameters, Span { start: 0, end: used });
+    let consensus = field(&parameters, &mut all);
+    let block = field(&parameters, &mut all);
+    let transaction = field(&parameters, &mut all);
+    let executor = field(&parameters, &mut all);
+    let smart = field(&parameters, &mut all);
+    let mut settings = reader(&parameters, smart);
+    let fuel = field(&parameters, &mut settings);
+    let memory = field(&parameters, &mut settings);
+    let depth = field(&parameters, &mut settings);
+    let items = field(&parameters, &mut settings);
+    let bytes = field(&parameters, &mut settings);
+    let count = match word(&parameters, items, 8) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let capacity = match word(&parameters, bytes, 8) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if !all.ok || !compact_record::done(&settings) || count == 0 || capacity == 0 {
+        return false;
+    }
+    journal.budget = capacity;
+    true
+}
+
+pub fn fits(logical: usize, stores: bool, bytes: u64) -> bool {
+    if logical > 16316 {
+        return false;
+    }
+    let payload = if stores { 88u64 } else { 0u64 };
+    logical as u64 + 132 + payload <= bytes
+}
+
+// contract_run admits a single straight-line body. Only when a delete fits
+// but a SET would exceed the ceiling do we need to distinguish these images.
+fn deletion_only(image: &[u8], used: usize, segment: Segment) -> bool {
+    if segment.header > used || segment.first > used - segment.header {
+        return false;
+    }
+    let mut at = segment.header + segment.first;
+    while at < used
+        decreases used - at
+    {
+        if used - at < 4 {
+            return false;
+        }
+        let instruction = match payload::read_word(&image, at, used, 4) {
+            Some(v) => v.value,
+            None => {
+                return false;
+            }
+        };
+        let opcode = instruction >> 24;
+        if (opcode == 0x60 && (instruction & 255) == baseline_host::STATE_SET as u64)
+            || (opcode == 0x62 && (instruction & 0xffffff) == baseline_host::STATE_SET as u64) {
+            return false;
+        }
+        at += 4;
+    }
+    true
+}
+
+pub fn locate(
+    journal: &mut Journal,
+    scope: [u8; 32],
+    image: &[u8],
+    logical: Span,
+) -> Option<[u8; 32]> {
+    let encoded = contract_state_rows::path(
+        scope,
+        &image,
+        logical.start,
+        logical.end,
+        &mut journal.path,
+    );
+    journal.length = match encoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    journal.key = match world_snapshot::value_hash(&journal.path, 0, journal.length) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(journal.key)
+}
+
+pub fn bind(
+    journal: &mut Journal,
+    prior: [u8; 32],
+    image: &[u8],
+    used: usize,
+    segment: Segment,
+    writable: bool,
+    logical: Span,
+) -> bool {
+    if logical.start >= logical.end || logical.end > used || used > image.len() {
+        return false;
+    }
+    let n = logical.end - logical.start;
+    if writable
+        && !fits(n, true, journal.budget)
+        && (!fits(n, false, journal.budget) || !deletion_only(&image, used, segment)) {
+        return false;
+    }
+    journal.prior = prior;
+    journal.active = true;
+    true
+}
+
+pub fn capture(journal: &mut Journal, host: &State) -> bool {
+    if !journal.active {
+        return journal.fault.kind != Trap::Clear || baseline_host::observed_scalar(&host);
+    }
+    if journal.fault.kind != Trap::Clear && baseline_host::scalar_changed(&host) {
+        return false;
+    }
+    journal.present = baseline_host::scalar_present(&host);
+    if journal.present {
+        let mut value = [0u8; 88];
+        let n = baseline_host::write_bool_record(&host, &mut value);
+        if n != Some(88usize) {
+            return false;
+        }
+        journal.value[0] = 88;
+        let mut i: usize = 0;
+        while i < 88
+            decreases 88 - i
+        {
+            journal.value[8 + i] = value[i];
+            i += 1;
+        }
+    }
+    true
+}
+
+pub fn publish(
+    journal: &Journal,
+    verdict: u8,
+    at: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+    book: &mut ledger_originals::Book,
+) -> Option<usize> {
+    let expected = match journal.fault.kind {
+        Trap::Clear => 1u8,
+        Trap::OutOfGas => 180u8,
+        Trap::PermissionDenied => 182u8,
+    };
+    if verdict != expected {
+        return None;
+    }
+    if !journal.active {
+        return Some(at);
+    }
+    let prior = if journal.prior == [0u8; 32] { None } else { Some(journal.prior) };
+    let next: Option<[u8; 32]> = if journal.present {
+        match world_snapshot::value_hash(&journal.value, 0, 96) {
+            Some(v) => Some(v),
+            None => {
+                return None;
+            }
+        }
+    } else {
+        None
+    };
+    let mut end = at;
+    if prior != next {
+        if verdict != 1 || at >= before.len() / 96 || at >= after.len() / 96 {
+            return None;
+        }
+        let name = b"world.smart_contract_state";
+        let a = world_snapshot::claim(&mut before, at, &name, journal.key, prior);
+        let b = world_snapshot::claim(&mut after, at, &name, journal.key, next);
+        if !a || !b {
+            return None;
+        }
+        end += 1;
+    }
+    if journal.present {
+        let saved = ledger_originals::set(
+            &mut book,
+            journal.key,
+            5,
+            &journal.value,
+            Span { start: 0, end: 96 },
+        );
+        if !saved {
+            return None;
+        }
+    } else if ledger_originals::get(&book, journal.key, 5) != None {
+        let cleared = ledger_originals::remove(&mut book, journal.key, 5);
+        if !cleared {
+            return None;
+        }
+    }
+    Some(end)
+}
+
+#[test]
+fn scalar_output_counts_the_peak_scoped_entry() {
+    let full = fits(7, true, 227);
+    let short = fits(7, true, 226);
+    let deletion = fits(7, false, 139);
+    let truncated = fits(7, false, 138);
+    assert full && !short && deletion && !truncated;
+}
+
+pub fn advance_keys(
+    journal: &Journal,
+    keys: &mut [u8],
+    used: usize,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    scratch: &mut [u8],
+) -> Option<usize> {
+    if !journal.active || journal.present == (journal.prior != [0u8; 32]) {
+        return Some(used);
+    }
+    let updated = supply_custody::update_keys(
+        &keys,
+        used,
+        &journal.path,
+        journal.length,
+        journal.present,
+        &mut scratch,
+    );
+    let n = match updated {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !supply_custody::keys_proven(&world, size, root, &scratch, n) {
+        return None;
+    }
+    world_snapshot::append_span(&mut keys, 0, &scratch, Span { start: 0, end: n })
+}
