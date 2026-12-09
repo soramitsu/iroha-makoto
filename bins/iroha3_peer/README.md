@@ -133,7 +133,9 @@ Bool, String, Bytes, Name or Unit). The peer stages its final value or deletion
 until protected return and fee settlement. A read-only Boolean-key map can
 hold the same value types. COUNT and SCAN use the scoped physical ordering,
 including lexical neighbours examined during traversal. A paid trap discards
-the staged mutation and commits the fault site, typed reason and fee.
+the staged mutation and commits the fault site, typed reason and fee. A cycle
+limit, an ABORT assertion or a disallowed ABI type defers locally until each
+has its own certified Rust comparison.
 
 Cold execution needs each scoped row original as
 `<parent>.state-<lowercase physical key digest>.bare`, including the original

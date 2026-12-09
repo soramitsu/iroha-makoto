@@ -870,18 +870,16 @@ fn execute(
         }
         journal.gas = call.gas - vm.gas;
         if invocation.stage == Stage::Execution {
+            // Commit only trap kinds whose certified stock fault site has been
+            // compared. A cycle limit, ABORT assertion or disallowed ABI type
+            // defers locally until its own Rust comparison exists.
             let kind = if invocation.stop == Stop::OutOfGas {
                 Trap::OutOfGas
-            } else if invocation.stop == Stop::CycleLimit {
-                Trap::CycleLimit
-            } else if invocation.stop == Stop::AssertionFailed {
-                Trap::Assertion
             } else if invocation.stop == Stop::HostFault {
                 match host.fault {
                     Failure::PermissionDenied => Trap::PermissionDenied,
                     Failure::NoritoInvalid => Trap::NoritoInvalid,
                     Failure::DecodeError => Trap::DecodeError,
-                    Failure::AbiTypeNotAllowed => Trap::AbiTypeNotAllowed,
                     Failure::NumericFault => Trap::Numeric,
                     Failure::PointerAbiFault => Trap::Pointer,
                     Failure::StagedOutOfGas => Trap::OutOfGas,
