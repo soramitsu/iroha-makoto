@@ -386,6 +386,8 @@ def main():
     parser.add_argument("--mutations", type=Path,
                         help="directory with write, clear and reserved certified fixture directories")
     parser.add_argument("--kamotsu", type=Path, help="also verify the inverse physical key edit")
+    parser.add_argument("--output-limits", type=Path,
+                        help="directory of certified short, exact and above output-limit captures")
     parser.add_argument("--typed", type=Path,
                         help="directory of makoto_certified_world_execution --contract-typed captures")
     args = parser.parse_args()
@@ -426,6 +428,16 @@ def main():
                 target = Path(work) / name
                 target.mkdir()
                 deployment(peer, args.mutations.resolve() / name, target, mutations=calls)
+        if args.output_limits:
+            limits = {
+                "short": [(184, 314)],
+                "exact": [(1, 632), (1, 632), (180, 162)],
+                "above": [(1, 632), (1, 632), (180, 162)],
+            }
+            for name, calls in limits.items():
+                target = Path(work) / f"output-{name}"
+                target.mkdir()
+                deployment(peer, args.output_limits.resolve() / name, target, mutations=calls)
         if args.kamotsu:
             check_physical_keys(args.kamotsu.resolve(), roots, Path(work))
         check(peer, args.fixture.resolve(), Path(work))

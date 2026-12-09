@@ -8,7 +8,8 @@ pub fn empty() -> Journal {
     Journal {
         gas: 0,
         fault: transfer_input::no_fault(),
-        budget: 0,
+        max_items: 0,
+        max_bytes: 0,
         active: false,
         path: [0u8; 16387],
         length: 0,
@@ -50,15 +51,13 @@ pub fn configure(journal: &mut Journal, parameters: &[u8], used: usize) -> bool 
     if !all.ok || !compact_record::done(&settings) || count == 0 || capacity == 0 {
         return false;
     }
-    journal.budget = capacity;
+    journal.max_items = count;
+    journal.max_bytes = capacity;
     true
 }
 
-pub fn fits(logical: usize, payload: usize, bytes: u64) -> bool {
-    if logical > 16316 || payload > 1024 {
-        return false;
-    }
-    logical as u64 + 132 + payload as u64 <= bytes
+pub fn install_limits(journal: &Journal, host: &mut State) {
+    baseline_host::set_output_limits(&mut host, journal.max_items, journal.max_bytes);
 }
 
 pub fn scalar_tag(image: &[u8], after: usize) -> Option<u8> {
@@ -139,35 +138,6 @@ pub fn bind_range(
     }
 }
 
-// contract_run admits a single straight-line body. Only when a delete fits
-// but a SET would exceed the ceiling do we need to distinguish these images.
-fn deletion_only(image: &[u8], used: usize, segment: Segment) -> bool {
-    if segment.header > used || segment.first > used - segment.header {
-        return false;
-    }
-    let mut at = segment.header + segment.first;
-    while at < used
-        decreases used - at
-    {
-        if used - at < 4 {
-            return false;
-        }
-        let instruction = match payload::read_word(&image, at, used, 4) {
-            Some(v) => v.value,
-            None => {
-                return false;
-            }
-        };
-        let opcode = instruction >> 24;
-        if (opcode == 0x60 && (instruction & 255) == baseline_host::STATE_SET as u64)
-            || (opcode == 0x62 && (instruction & 0xffffff) == baseline_host::STATE_SET as u64) {
-            return false;
-        }
-        at += 4;
-    }
-    true
-}
-
 pub fn locate(
     journal: &mut Journal,
     scope: [u8; 32],
@@ -196,31 +166,9 @@ pub fn locate(
     Some(journal.key)
 }
 
-pub fn bind(
-    journal: &mut Journal,
-    prior: [u8; 32],
-    image: &[u8],
-    used: usize,
-    segment: Segment,
-    writable: bool,
-    tag: u8,
-    logical: Span,
-) -> bool {
-    if logical.start >= logical.end || logical.end > used || used > image.len() {
-        return false;
-    }
-    let n = logical.end - logical.start;
-    // The fixed Bool and Unit widths are exact. Variable-size SET requires
-    // the complete admitted record workspace until the host meters each write.
-    let peak = if tag == 3 { 88usize } else if tag == 20 { 87usize } else { 1024usize };
-    if writable
-        && !fits(n, peak, journal.budget)
-        && (!fits(n, 0, journal.budget) || !deletion_only(&image, used, segment)) {
-        return false;
-    }
+pub fn bind(journal: &mut Journal, prior: [u8; 32]) {
     journal.prior = prior;
     journal.active = true;
-    true
 }
 
 pub fn pack(record: &[u8], n: usize, out: &mut [u8; 1032]) -> Option<usize> {
@@ -322,15 +270,6 @@ pub fn publish(
         }
     }
     Some(end)
-}
-
-#[test]
-fn scalar_output_counts_the_peak_scoped_entry() {
-    let full = fits(7, 88, 227);
-    let short = fits(7, 88, 226);
-    let deletion = fits(7, 0, 139);
-    let truncated = fits(7, 0, 138);
-    assert full && !short && deletion && !truncated;
 }
 
 pub fn advance_keys(
