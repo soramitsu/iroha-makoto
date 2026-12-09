@@ -105,16 +105,16 @@ python3 tools/epoch_execution/author.py "$PEER" "$CAPTURE" \
 Set `EPOCH_EXPORTER` to that example executable. For staged packages pass
 `--libraries` and `--package` as above. The test provisions the four owners
 from the H8 public session, calls the normal signing command and gives only
-local partials to the pulse reducer. It simulates interruption at the
-reservation and after durable signing, checks replay with both keys offline,
+local partials to the pulse reducer. It simulates interruption during staging,
+after exchange and before publication, checks replay with both keys offline,
 and exercises a busy writer, missing journal, mismatched opening, public
 permissions, wrong seat, different statement, altered proof and height
-regression. Seat four retains an interrupted H9 reservation while seats one and three form the pulse. It advances directly to H19. The stock Rust aggregator verifies two salts per seat at each height, rejects a reordered committee and a different parent at the same height, compares
+regression. Seat four retains an unpublished H9 staging file while seats one and three form the pulse. It advances directly to H19. The stock Rust aggregator verifies two salts per seat at each height, rejects a reordered committee and a different parent at the same height, compares
 the deterministic G1 signature shares and reconstructs both exact pulses
 from every pair. Proof commitments and responses carry fresh randomness.
 
 The ordinary Rust signer draws three independent nonzero scalars from the
-OS for its proof. Makoto uses a fresh OS salt per reservation and expands
-three masks with the private triple and complete statement so recovery can reproduce the proof
-without persisting raw masks. Both implementations hash the full typed
+OS for its proof. Makoto uses a fresh OS salt per signing and expands
+three masks with the private triple and complete statement. Recovery
+replays the durably installed public proof. Both implementations hash the full typed
 message for H0 and prefix that message with the Global role byte for H1.
