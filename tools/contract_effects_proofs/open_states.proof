@@ -1,0 +1,452 @@
+-- @goal contract_effects::open_states#s16.postcondition.1 sha256:4e1d861fc56a20e020908a9e215cfeea1a936e1cb63ba15d454c33d09a6466d6
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::open_states#s21.termination.1 sha256:b7fdc03e8f7577505614ca3ad6d06857cfa2b50f5f0e9b836e9ecf54f5024407
+intros
+expose_names
+have length_h3 := h3.1
+have length_h8 := h8.1
+have length_h11 := h11.1
+have length_h13 := h13.1
+have length_h15 := h15.1
+have length_h17 := h17.1
+have length_h19 := h19.1
+have length_h21 := h21.1
+have length_h46 := h46.1
+have length_h48 := h48.1
+have length_h54 := h54.1
+have length_h83 := h83.1
+clear h1 h2 h3 h4 h6 h8 h9 h11 h13 h15 h17 h19 h21 h46 h48 h53 h54 h79 h81 h83 h85 h99 h106 h109 h113 h115 h116
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::open_states#s23.bounds.1 sha256:90635aecb18f3166105430b10c99cfad48b39828f3a322456e66bf25b2a9b7c0
+intros
+expose_names
+have length_h3 := h3.1
+have length_h8 := h8.1
+have length_h11 := h11.1
+have length_h13 := h13.1
+have length_h15 := h15.1
+have length_h17 := h17.1
+have length_h19 := h19.1
+have length_h21 := h21.1
+have length_h46 := h46.1
+have length_h48 := h48.1
+have length_h54 := h54.1
+clear h1 h2 h3 h4 h6 h8 h9 h11 h13 h15 h17 h19 h21 h46 h48 h53 h54
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::open_states#s25.bounds.1 sha256:53b5a3a56c8c90cab293ff475c7487177c928f1654dd2ff0faf5f1238bc4b1a2
+intros
+expose_names
+have length_h3 := h3.1
+have length_h8 := h8.1
+have length_h11 := h11.1
+have length_h13 := h13.1
+have length_h15 := h15.1
+have length_h17 := h17.1
+have length_h19 := h19.1
+have length_h21 := h21.1
+have length_h46 := h46.1
+have length_h48 := h48.1
+have length_h54 := h54.1
+clear h1 h2 h3 h4 h6 h8 h9 h11 h13 h15 h17 h19 h21 h46 h48 h53 h54
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::open_states#s33.postcondition.1 sha256:3b54223ad7f8d6b7dbfe36e18343cca3b8112c87966ca8421e37e94eeddd7a2a
+intros
+expose_names
+have length_h3 := h3.1
+have length_h8 := h8.1
+have length_h11 := h11.1
+have length_h13 := h13.1
+have length_h15 := h15.1
+have length_h17 := h17.1
+have length_h19 := h19.1
+have length_h21 := h21.1
+have length_h46 := h46.1
+have length_h48 := h48.1
+have length_h54 := h54.1
+clear h1 h2 h3 h4 h6 h8 h9 h11 h13 h15 h17 h19 h21 h46 h48 h53 h54
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::open_states#s39.postcondition.1 sha256:5ed49dc216d27678308d18c3ed507bd7ef63429d4346d9ad63b35b02b3af91da
+intros
+expose_names
+have length_h3 := h3.1
+have length_h8 := h8.1
+have length_h11 := h11.1
+have length_h13 := h13.1
+have length_h15 := h15.1
+have length_h17 := h17.1
+have length_h19 := h19.1
+have length_h21 := h21.1
+have length_h46 := h46.1
+have length_h48 := h48.1
+have length_h54 := h54.1
+have length_h83 := h83.1
+clear h1 h2 h3 h4 h6 h8 h9 h11 h13 h15 h17 h19 h21 h46 h48 h53 h54 h79 h81 h83 h85
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::open_states#s45.postcondition.1 sha256:5c3fb23631d516c647dbaa60eed58826c4445bb25959e3f315e826312f0ff7e0
+intros
+expose_names
+have length_h3 := h3.1
+have length_h8 := h8.1
+have length_h11 := h11.1
+have length_h13 := h13.1
+have length_h15 := h15.1
+have length_h17 := h17.1
+have length_h19 := h19.1
+have length_h21 := h21.1
+have length_h46 := h46.1
+have length_h48 := h48.1
+have length_h54 := h54.1
+have length_h83 := h83.1
+clear h1 h2 h3 h4 h6 h8 h9 h11 h13 h15 h17 h19 h21 h46 h48 h53 h54 h79 h81 h83 h85 h99
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::open_states#s54.overflow.1 sha256:daa26bdc1c24e67d31b788c6b4a16a4729327f87657bcb95a0cc4ba26e9a6e0d
+intros
+expose_names
+have length_h3 := h3.1
+have length_h8 := h8.1
+have length_h11 := h11.1
+have length_h13 := h13.1
+have length_h15 := h15.1
+have length_h17 := h17.1
+have length_h19 := h19.1
+have length_h21 := h21.1
+have length_h46 := h46.1
+have length_h48 := h48.1
+have length_h54 := h54.1
+have length_h83 := h83.1
+clear h1 h2 h3 h4 h6 h8 h9 h11 h13 h15 h17 h19 h21 h46 h48 h53 h54 h79 h81 h83 h85 h99 h106 h109 h113 h115 h116
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::open_states#s62.postcondition.1 sha256:505a9b65eb282a6a61af657c08627bfd84697ad6e0098b763f78669b8b57eb0a
+intros
+expose_names
+have length_h3 := h3.1
+have length_h8 := h8.1
+have length_h11 := h11.1
+have length_h13 := h13.1
+have length_h15 := h15.1
+have length_h17 := h17.1
+have length_h19 := h19.1
+have length_h21 := h21.1
+have length_h46 := h46.1
+have length_h48 := h48.1
+have length_h54 := h54.1
+have length_h60 := h60.1
+have length_h61 := h61.1
+clear h1 h2 h3 h4 h6 h8 h9 h11 h13 h15 h17 h19 h21 h46 h48 h53 h54 h60 h61 h63
+first | omega | (subst_vars; simp_all <;> omega) | grind
+
+-- @goal contract_effects::open_states#s66.termination.1 sha256:9a5a8607169753cb6d3370de8c36f6780a206ad5d5a314f0894857df1df9baf7
+intros
+expose_names
+have length_h3 := h3.1
+have length_h8 := h8.1
+have length_h11 := h11.1
+have length_h13 := h13.1
+have length_h15 := h15.1
+have length_h17 := h17.1
+have length_h19 := h19.1
+have length_h21 := h21.1
+have length_h46 := h46.1
+have length_h48 := h48.1
+have length_h54 := h54.1
+have length_h60 := h60.1
+have length_h61 := h61.1
+have length_h72 := h72.1
+have length_h79 := h79.1
+have length_h86 := h86.1
+have length_h109 := h109.1
+clear h1 h2 h3 h4 h6 h8 h9 h11 h13 h15 h17 h19 h21 h46 h48 h53 h54 h60 h61 h63 h72 h77 h79 h86 h91 h104 h107 h109 h136 h150 h151
+have e2 : t2_2 = false := by
+  cases h : t2_2
+  · rfl
+  · exact Bool.noConfusion (h44.symm.trans ((h42 h).trans (h37 h)))
+have e1 : t1_0 = false := by
+  cases h : t1_0
+  · rfl
+  · exact Bool.noConfusion (e2.symm.trans ((h34 h).trans (h31 h)))
+have lo : ¬ x0_count < 2 := of_decide_eq_false (h29.symm.trans e1)
+have hi : ¬ x0_count > 8 := by
+  rw [h35 e1, h33 e1, h32 e1] at e2
+  exact of_decide_eq_false e2
+
+have ch57 := of_decide_eq_false (h57.symm.trans h58)
+have ch81 := of_decide_eq_true (h81.symm.trans h82)
+have ch102 := of_decide_eq_false (h102.symm.trans h103)
+have ch126 := of_decide_eq_false (h126.symm.trans h127)
+first | omega | grind
+
+-- @goal contract_effects::open_states#s68.overflow.1 sha256:2e92e82c7013ad7b4c42329115a05b0ded8e66594aacd92e5aa9b9e1bee3d609
+intros
+expose_names
+have length_h3 := h3.1
+have length_h8 := h8.1
+have length_h11 := h11.1
+have length_h13 := h13.1
+have length_h15 := h15.1
+have length_h17 := h17.1
+have length_h19 := h19.1
+have length_h21 := h21.1
+have length_h46 := h46.1
+have length_h48 := h48.1
+have length_h54 := h54.1
+have length_h60 := h60.1
+have length_h61 := h61.1
+have length_h72 := h72.1
+have length_h79 := h79.1
+clear h1 h2 h3 h4 h6 h8 h9 h11 h13 h15 h17 h19 h21 h46 h48 h53 h54 h60 h61 h63 h72 h77 h79
+have e2 : t2_2 = false := by
+  cases h : t2_2
+  · rfl
+  · exact Bool.noConfusion (h44.symm.trans ((h42 h).trans (h37 h)))
+have e1 : t1_0 = false := by
+  cases h : t1_0
+  · rfl
+  · exact Bool.noConfusion (e2.symm.trans ((h34 h).trans (h31 h)))
+have lo : ¬ x0_count < 2 := of_decide_eq_false (h29.symm.trans e1)
+have hi : ¬ x0_count > 8 := by
+  rw [h35 e1, h33 e1, h32 e1] at e2
+  exact of_decide_eq_false e2
+
+have ch57 := of_decide_eq_false (h57.symm.trans h58)
+have ch81 := of_decide_eq_true (h81.symm.trans h82)
+first | omega | grind
+
+-- @goal contract_effects::open_states#s70.overflow.1 sha256:c1c695d7b5ac9797542098ac0a224ee238ab7adff83b6eb91d6067573b98bb64
+intros
+expose_names
+have length_h3 := h3.1
+have length_h8 := h8.1
+have length_h11 := h11.1
+have length_h13 := h13.1
+have length_h15 := h15.1
+have length_h17 := h17.1
+have length_h19 := h19.1
+have length_h21 := h21.1
+have length_h46 := h46.1
+have length_h48 := h48.1
+have length_h54 := h54.1
+have length_h60 := h60.1
+have length_h61 := h61.1
+have length_h72 := h72.1
+have length_h79 := h79.1
+have length_h86 := h86.1
+clear h1 h2 h3 h4 h6 h8 h9 h11 h13 h15 h17 h19 h21 h46 h48 h53 h54 h60 h61 h63 h72 h77 h79 h86
+have e2 : t2_2 = false := by
+  cases h : t2_2
+  · rfl
+  · exact Bool.noConfusion (h44.symm.trans ((h42 h).trans (h37 h)))
+have e1 : t1_0 = false := by
+  cases h : t1_0
+  · rfl
+  · exact Bool.noConfusion (e2.symm.trans ((h34 h).trans (h31 h)))
+have lo : ¬ x0_count < 2 := of_decide_eq_false (h29.symm.trans e1)
+have hi : ¬ x0_count > 8 := by
+  rw [h35 e1, h33 e1, h32 e1] at e2
+  exact of_decide_eq_false e2
+
+have ch57 := of_decide_eq_false (h57.symm.trans h58)
+have ch81 := of_decide_eq_true (h81.symm.trans h82)
+first | omega | grind
+
+-- @goal contract_effects::open_states#s74.overflow.1 sha256:27a3c6e025c7aa5452306418b469e3ac8560febed4b7dfceb3b3fc175b1c5d4b
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::open_states#s78.postcondition.1 sha256:b4a1444e675aaa87756ca813ba0df675ab158e2f6cd2809a773cb1245deeab9f
+intros
+expose_names
+have length_h3 := h3.1
+have length_h8 := h8.1
+have length_h11 := h11.1
+have length_h13 := h13.1
+have length_h15 := h15.1
+have length_h17 := h17.1
+have length_h19 := h19.1
+have length_h21 := h21.1
+have length_h46 := h46.1
+have length_h48 := h48.1
+have length_h54 := h54.1
+have length_h60 := h60.1
+have length_h61 := h61.1
+have length_h72 := h72.1
+have length_h79 := h79.1
+have length_h86 := h86.1
+clear h1 h2 h3 h4 h6 h8 h9 h11 h13 h15 h17 h19 h21 h46 h48 h53 h54 h60 h61 h63 h72 h77 h79 h86 h91
+exact Or.inl (by decide)
+
+-- @goal contract_effects::open_states#s85.postcondition.1 sha256:b3dd0ec8efb1b4f3237da7c2a4bb46b68f029182437d0ab4d447fd1d97558586
+intros
+expose_names
+have length_h3 := h3.1
+have length_h8 := h8.1
+have length_h11 := h11.1
+have length_h13 := h13.1
+have length_h15 := h15.1
+have length_h17 := h17.1
+have length_h19 := h19.1
+have length_h21 := h21.1
+have length_h46 := h46.1
+have length_h48 := h48.1
+have length_h54 := h54.1
+have length_h60 := h60.1
+have length_h61 := h61.1
+have length_h72 := h72.1
+have length_h79 := h79.1
+have length_h86 := h86.1
+have length_h109 := h109.1
+clear h1 h2 h3 h4 h6 h8 h9 h11 h13 h15 h17 h19 h21 h46 h48 h53 h54 h60 h61 h63 h72 h77 h79 h86 h91 h104 h107 h109
+exact Or.inl (by decide)
+
+-- @goal contract_effects::open_states#s89.overflow.1 sha256:3f63c335eb6d808c8a4c447959c3e944073f8507a8f85c108b73f48ac2229b0e
+intros
+expose_names
+have eq := h112.symm.trans (h114 h113)
+have bounds : x0s2_v.f_start ≤ x0s2_v.f_end := by
+  cases cr82 with
+  | none => contradiction
+  | some v =>
+    obtain rfl := Option.some.inj eq
+    exact h111.1
+have ls : t38_0 = x0s2_v.f_end := by rw [h120, h118, h116 h113]
+have rs : t39_0 = x0s2_v.f_start := by rw [h122, h118, h116 h113]
+omega
+
+-- @goal contract_effects::open_states#s94.postcondition.1 sha256:6dddcdf62dc18dadeeb5c7c0abd02f957ea665984057a82ef9fd0e03fb7f8464
+intros
+expose_names
+have length_h3 := h3.1
+have length_h8 := h8.1
+have length_h11 := h11.1
+have length_h13 := h13.1
+have length_h15 := h15.1
+have length_h17 := h17.1
+have length_h19 := h19.1
+have length_h21 := h21.1
+have length_h46 := h46.1
+have length_h48 := h48.1
+have length_h54 := h54.1
+have length_h60 := h60.1
+have length_h61 := h61.1
+have length_h72 := h72.1
+have length_h79 := h79.1
+have length_h86 := h86.1
+have length_h109 := h109.1
+clear h1 h2 h3 h4 h6 h8 h9 h11 h13 h15 h17 h19 h21 h46 h48 h53 h54 h60 h61 h63 h72 h77 h79 h86 h91 h104 h107 h109 h130
+exact Or.inl (by decide)
+
+-- @goal contract_effects::open_states#s96.bounds.1 sha256:800ca895f32d001ca6a634011903556a0bf0272b7729ae764c21f26cca7a1865
+intros
+expose_names
+have length_h3 := h3.1
+have length_h8 := h8.1
+have length_h11 := h11.1
+have length_h13 := h13.1
+have length_h15 := h15.1
+have length_h17 := h17.1
+have length_h19 := h19.1
+have length_h21 := h21.1
+have length_h46 := h46.1
+have length_h48 := h48.1
+have length_h54 := h54.1
+have length_h60 := h60.1
+have length_h61 := h61.1
+have length_h72 := h72.1
+have length_h79 := h79.1
+have length_h86 := h86.1
+have length_h109 := h109.1
+clear h1 h2 h3 h4 h6 h8 h9 h11 h13 h15 h17 h19 h21 h46 h48 h53 h54 h60 h61 h63 h72 h77 h79 h86 h91 h104 h107 h109
+have e2 : t2_2 = false := by
+  cases h : t2_2
+  · rfl
+  · exact Bool.noConfusion (h44.symm.trans ((h42 h).trans (h37 h)))
+have e1 : t1_0 = false := by
+  cases h : t1_0
+  · rfl
+  · exact Bool.noConfusion (e2.symm.trans ((h34 h).trans (h31 h)))
+have lo : ¬ x0_count < 2 := of_decide_eq_false (h29.symm.trans e1)
+have hi : ¬ x0_count > 8 := by
+  rw [h35 e1, h33 e1, h32 e1] at e2
+  exact of_decide_eq_false e2
+
+have ch57 := of_decide_eq_false (h57.symm.trans h58)
+have ch81 := of_decide_eq_true (h81.symm.trans h82)
+have ch102 := of_decide_eq_false (h102.symm.trans h103)
+have ch126 := of_decide_eq_false (h126.symm.trans h127)
+first | omega | grind
+
+-- @goal contract_effects::open_states#s102.postcondition.1 sha256:49940630af6599b22e8fb4ad9d04ea214dbd9cf0d4ae7fa5217d4e8bc5b285f4
+intros
+expose_names
+have length_h3 := h3.1
+have length_h8 := h8.1
+have length_h11 := h11.1
+have length_h13 := h13.1
+have length_h15 := h15.1
+have length_h17 := h17.1
+have length_h19 := h19.1
+have length_h21 := h21.1
+have length_h46 := h46.1
+have length_h48 := h48.1
+have length_h54 := h54.1
+have length_h60 := h60.1
+have length_h61 := h61.1
+have length_h72 := h72.1
+have length_h79 := h79.1
+have length_h86 := h86.1
+have length_h109 := h109.1
+clear h1 h2 h3 h4 h6 h8 h9 h11 h13 h15 h17 h19 h21 h46 h48 h53 h54 h60 h61 h63 h72 h77 h79 h86 h91 h104 h107 h109 h136
+exact Or.inl (by decide)
+
+-- @goal contract_effects::open_states#s107.overflow.1 sha256:4cef706d828f3e665f871935e9e94b6299715127d1e8572c29c2f48c84288867
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::open_states#s115.postcondition.1 sha256:2c7d731ce9bc3514b2563bbd39b66144f0be547e6815e6cc11ff65e79b23ca19
+intros
+expose_names
+have length_h3 := h3.1
+have length_h8 := h8.1
+have length_h11 := h11.1
+have length_h13 := h13.1
+have length_h15 := h15.1
+have length_h17 := h17.1
+have length_h19 := h19.1
+have length_h21 := h21.1
+have length_h46 := h46.1
+have length_h48 := h48.1
+have length_h54 := h54.1
+have length_h60 := h60.1
+have length_h61 := h61.1
+have length_h72 := h72.1
+have length_h79 := h79.1
+clear h1 h2 h3 h4 h6 h8 h9 h11 h13 h15 h17 h19 h21 h46 h48 h53 h54 h60 h61 h63 h72 h77 h79 h83 h91
+exact Or.inl (by decide)
+
+-- @goal contract_effects::open_states#s118.postcondition.1 sha256:6f67039d0b169fa7a37d5cf81c3c694f97c152d04c2617224a5349f12bee0eb2
+intros
+expose_names
+have e2 : t2_2 = false := by
+  cases h : t2_2
+  · rfl
+  · exact Bool.noConfusion (h44.symm.trans ((h42 h).trans (h37 h)))
+have e1 : t1_0 = false := by
+  cases h : t1_0
+  · rfl
+  · exact Bool.noConfusion (e2.symm.trans ((h34 h).trans (h31 h)))
+have lo : ¬ x0_count < 2 := of_decide_eq_false (h29.symm.trans e1)
+have hi : ¬ x0_count > 8 := by
+  rw [h35 e1, h33 e1, h32 e1] at e2
+  exact of_decide_eq_false e2
+rw [h91]
+right
+change 2 ≤ x0_count ∧ x0_count ≤ 8
+omega

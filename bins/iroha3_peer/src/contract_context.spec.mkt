@@ -18,6 +18,27 @@ pub fn run(receipt: ContractReceipt, wire: &mut [u8], world: &mut [u8], scratch:
 /// Retain its provisional value, charged gas and deterministic trap until fee
 /// settlement. Only a protected return permits a changed World position.
 /// The caller separately verifies the account original, admission and governed fee.
+/// A reviewed Boolean argument is bound to the signed source, registered ABI
+/// and current subject. Publish its Unit return or certified invalid result
+/// only when the host retained no output effects.
+///
+/// Up to 128 separately signed transactions in one block run in proposal
+/// order; each opens the World left by the earlier ones, with its own gas
+/// limit and output ceilings, and a paid failure publishes nothing.
+///
+/// A signed atomic Batch of ContractCall items without review metadata is one
+/// transaction. Rust settled rule (iroha_core executor: the Batch arm of the
+/// live executor, live_batch_contract_execution_limit and
+/// execute_resolved_contract_invocation; the ceilings are documented per
+/// execution at SmartContractParameters::max_output_items/max_output_bytes):
+/// each call gets a fresh host with the full governed output item and byte
+/// ceilings, and the signed gas limit less the gas the earlier calls used.
+/// Each call sees the earlier calls' writes. The first failing call ends the
+/// batch; the transaction then carries that call's fault, pays the gas of
+/// every call it ran, and publishes none of its writes. A batch whose calls
+/// must compose (two or more calls that all reach a later call) is measured
+/// only on one general-State contract; mixed instruction batches and other
+/// shapes are refused locally (40).
 pub fn measure(
     proposal: &[u8],
     used: usize,
@@ -40,6 +61,50 @@ pub fn measure(
 
 /// Admit a complete signed initial contract registration. Account authorization,
 /// alias policy and all ledger preconditions are authenticated before publication.
+///
+/// Rust settled rule (ivm_artifact_admission policy.rs,
+/// validate_entrypoint_access_claims and entrypoint_claim_covers_access, with
+/// ivm_abi::syscalls::syscall_access; reached from RegisterSmartContractBytes
+/// in iroha_core world.rs): for an entry whose hints are complete, every
+/// reachable syscall must be covered, a State read by the wildcard or any
+/// state: key in either list, a State write by the wildcard or a state: key in
+/// the write list; the lowest uncovered number is reported. The admitted
+/// deployment is then committed as rejected (transfer_input::ArtifactRefusal,
+/// verdict 186) before the alias check. A state: key naming no declared state
+/// still covers. Reachability stops at CONTRACT_ABORT (is_terminal_contract_abort,
+/// SCALL or wide SYSTEM encoding), so a State call after it is never reported.
+/// A deployment whose image is not straight-line, whose literal
+/// stage is not checked, or that reaches a syscall of another access class is
+/// refused locally (Unsupported) rather than certified.
+///
+/// Rust checks the code length against the custom parameter
+/// max_contract_code_bytes (default 16 MiB) before it verifies the image and
+/// the header's max_cycles against the pipeline bound (1,000,000) after it:
+/// both are committed as Rust's rejections (RefusalKind CodeCap, Cycles). A
+/// cap whose JSON payload is not a plain decimal u64 is refused locally.
+///
+/// Blocks the peer cannot follow, refused locally (40 Unsupported, 41
+/// Evidence) because its admission is a subset of Rust's verifier and it
+/// cannot name Rust's text or verdict for them; each is compared against a
+/// Rust capture (--contract-artifact KIND and the hint kinds):
+/// - Rust refuses with InvalidParameter(SmartContract) (186): an undecodable
+///   opcode, a branch target off an instruction boundary, an entry falling
+///   off the end, indirect control flow, a KotoTest syscall, recursion,
+///   control flow shared by function roots, callable descriptors that do not
+///   cover exactly the entries and call roots or whose types differ, DBG1, a
+///   malformed literal table (header, count, padding, length, TLV, index),
+///   code that is not a multiple of four bytes, under-reported hints behind a
+///   branch (40); a blank compiler_fingerprint, an entry reaching another
+///   entry, a zero max_cycles, a truncated or oversized image, a program
+///   vector above 64, a manifest that does not match the image (41).
+/// - Rust deploys (1): forward and backward branches, call and return, a
+///   program vector of 64 (with any max_cycles), hints whose complete flag
+///   is absent (40); an entry name of 65 bytes (41). A max_cycles of exactly
+///   1,000,000 is not on this list: the peer admits and commits it as Rust
+///   does, and refuses 1,000,001 and above as Cycles. Calls of
+///   entries with arguments are refused (40), and a call input that is
+///   truncated or carries trailing bytes, which Rust rejects as NotPermitted,
+///   is refused (41).
 pub fn deployment(
     proposal: &[u8],
     used: usize,
@@ -51,4 +116,13 @@ pub fn deployment(
     size: usize,
     root: [u8; 32],
     book: &ledger_originals::Book,
+    refusal: &mut contract_effects::Refusal,
 ) -> Option<deployment_wire::Plan>;
+
+/// Admit one signed image offline, as a deployment would, and print the
+/// verdict: accepted, refused (hints or cycles) or a local refusal. Reads
+/// code, signing, entry, signer, signature and hash from the directory in
+/// argument 2. Used to compare the admission and the hint gate with Rust's
+/// verifier over generated images.
+pub fn artifact_gate() -> u8
+    uses io;

@@ -1,3 +1,4 @@
+use contract_effects::Refusal;
 use baseline_host::Failure;
 use baseline_run::Stop;
 use literal_admission::LiteralStatus;
@@ -6,6 +7,8 @@ use transfer_input::FaultPosition;
 use contract_binding::Arguments;
 use contract_binding::Selected;
 use contract_binding::Binding;
+use contract_binding::BoolAccess;
+use transfer_input::RefusalKind;
 use contract_review::BooleanReview;
 use pointer_abi::Kind;
 use bech32_checksum::Variant;
@@ -123,12 +126,82 @@ fn signed_clock(data: &[u8], created: Span, block_time_ms: u64) -> Option<u64> {
     if value < block_time_ms { Some(value) } else { None }
 }
 
+// A signed atomic Batch whose every item is a ContractCall. Returns the item
+// count, zero when a native instruction item makes it a mixed batch, and None
+// when the executable is not a complete batch encoding.
+fn batch_calls(data: &[u8], executable: Span) -> Option<usize> {
+    let items = match compact_record::variant(&data, executable, 4) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, items);
+    let n = compact_record::count(&data, &mut r);
+    let mut mixed = false;
+    let mut i = 0usize;
+    while i < n
+        decreases n - i
+    {
+        let row = field(&data, &mut r);
+        if !r.ok {
+            return None;
+        }
+        if compact_record::variant(&data, row, 1) == None {
+            if compact_record::variant(&data, row, 0) == None {
+                return None;
+            }
+            mixed = true;
+        }
+        i += 1;
+    }
+    if !r.ok || !done(&r) || n == 0 {
+        return None;
+    }
+    if mixed { Some(0) } else { Some(n) }
+}
+
+// The ContractCall executable itself, or the ContractCall at one position of
+// a signed atomic Batch.
+fn invocation(data: &[u8], executable: Span, item: Option<usize>) -> Option<Span> {
+    let index = match item {
+        Some(v) => v,
+        None => {
+            return compact_record::variant(&data, executable, 1);
+        }
+    };
+    let items = match compact_record::variant(&data, executable, 4) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, items);
+    let n = compact_record::count(&data, &mut r);
+    if !r.ok || index >= n {
+        return None;
+    }
+    let mut row = field(&data, &mut r);
+    let mut i = 0usize;
+    while i < index
+        decreases index - i
+    {
+        row = field(&data, &mut r);
+        i += 1;
+    }
+    if !r.ok {
+        return None;
+    }
+    compact_record::variant(&data, row, 1)
+}
+
 fn select(
     data: &[u8],
     tx: Span,
     network: [u8; 32],
     block_time_ms: u64,
     typed: bool,
+    item: Option<usize>,
 ) -> Option<Call> {
     let signed = match transaction::authenticated_payload(&data, tx, network) {
         Some(v) => v,
@@ -161,7 +234,7 @@ fn select(
             return None;
         }
     };
-    let invoke = match compact_record::variant(&data, executable, 1) {
+    let invoke = match invocation(&data, executable, item) {
         Some(v) => v,
         None => {
             return None;
@@ -537,6 +610,29 @@ struct Scalar {
     present: bool,
     length: usize,
 }
+fn verified_subject(
+    book: &ledger_originals::Book,
+    directory: usize,
+    call: Call,
+    parent: u64,
+    world: &[u8],
+    count: usize,
+    root: [u8; 32],
+    raw: &mut [u8],
+) -> bool
+    uses io
+{
+    let subject_file = b".subject-binding.bare";
+    let got = registered_part(&book, call.address, 3, directory, parent, &subject_file, &mut raw);
+    let n = match got {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    direct_binding(call, &raw, n, &world, count, root)
+}
+
 fn attach_scalar(
     journal: &mut contract_effects::Journal,
     book: &ledger_originals::Book,
@@ -556,17 +652,6 @@ fn attach_scalar(
 ) -> Option<Scalar>
     uses io
 {
-    let subject_file = b".subject-binding.bare";
-    let got = registered_part(&book, call.address, 3, directory, parent, &subject_file, &mut raw);
-    let n = match got {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    if !direct_binding(call, &raw, n, &world, count, root) {
-        return None;
-    }
     let mut selected = Selected { after_interface: 0, cycles: 0 };
     let binding = contract_binding::select(
         &image,
@@ -581,6 +666,9 @@ fn attach_scalar(
         &mut selected,
     );
     if binding != Binding::Accepted {
+        if binding == Binding::Unsupported {
+            journal.refusal = Refusal::Unsupported;
+        }
         return None;
     }
     let mut view = baseline_image::raw(0);
@@ -592,10 +680,30 @@ fn attach_scalar(
         &mut view,
     );
     if checked != LiteralStatus::Checked {
+        journal.refusal = Refusal::Unsupported;
         return None;
     }
     let segment = baseline_image::segment(&view);
     let scope = iroha_hash::hash_bytes(&call.address_text);
+    if contract_binding::declared_count(&image, selected.after_interface) > 0 {
+        // The checked invocation owns a fresh host and a private journal.
+        // General State opens every declaration directly against this cut.
+        let opened = contract_effects::open_states(
+            &mut journal,
+            &mut host,
+            scope,
+            &image,
+            selected.after_interface,
+            &world,
+            count,
+            root,
+            &book,
+        );
+        if !opened {
+            return None;
+        }
+        return Some(Scalar { first: segment.first as u64, present: false, length: 0 });
+    }
     let map = contract_binding::bool_map(&image, selected.after_interface);
     let name = match contract_binding::scalar_name(&image, selected.after_interface) {
         Some(v) => v,
@@ -740,6 +848,98 @@ fn an_unfunded_staged_int_call_is_a_paid_execution_fault() {
         && trap == Some(Trap::OutOfGas);
 }
 
+#[test]
+fn local_host_stops_never_become_consensus_traps() {
+    let unopened = host_trap(Failure::UnopenedState);
+    let undeclared = host_trap(Failure::UndeclaredOpening);
+    let typed = host_trap(Failure::OpeningType);
+    let stale = host_trap(Failure::StaleOpening);
+    let workspace = host_trap(Failure::Workspace);
+    let idna = host_trap(Failure::NeedsIdna);
+    let controller = host_trap(Failure::UnsupportedController);
+    let clear = contract_effects::refusal_code(Refusal::Clear);
+    let unsupported = contract_effects::refusal_code(Refusal::Unsupported);
+    let evidence = contract_effects::refusal_code(Refusal::Evidence);
+    let deferred = contract_effects::refusal_code(Refusal::Deferred);
+    let violated = contract_effects::refusal_code(Refusal::Invariant);
+    assert unopened == None
+        && undeclared == None
+        && typed == None
+        && stale == None
+        && workspace == None
+        && idna == None
+        && controller == None
+        && clear == 0
+        && unsupported == 40
+        && evidence == 41
+        && deferred == 42
+        && violated == 43;
+}
+
+#[test]
+fn a_signed_batch_lists_its_contract_calls_in_order() {
+    let first = [7u8, 7, 7];
+    let second = [9u8, 9];
+    let native = [5u8];
+    let mut item0 = [0u8; 8];
+    let mut item1 = [0u8; 7];
+    let mut item2 = [0u8; 6];
+    let a = payload::write_tag(&mut item0, 0, Layout::Compact, 1);
+    let b = payload::write_field(&mut item0, 4, Layout::Compact, &first);
+    let c = payload::write_tag(&mut item1, 0, Layout::Compact, 1);
+    let d = payload::write_field(&mut item1, 4, Layout::Compact, &second);
+    let e = payload::write_tag(&mut item2, 0, Layout::Compact, 0);
+    let f = payload::write_field(&mut item2, 4, Layout::Compact, &native);
+    let mut calls = [0u8; 25];
+    let g = payload::write_count(&mut calls, 0, Layout::Compact, 2);
+    let h = payload::write_field(&mut calls, 8, Layout::Compact, &item0);
+    let i = payload::write_field(&mut calls, 17, Layout::Compact, &item1);
+    let mut mixed = [0u8; 24];
+    let j = payload::write_count(&mut mixed, 0, Layout::Compact, 2);
+    let k = payload::write_field(&mut mixed, 8, Layout::Compact, &item0);
+    let l = payload::write_field(&mut mixed, 17, Layout::Compact, &item2);
+    let mut executable = [0u8; 30];
+    let m = payload::write_tag(&mut executable, 0, Layout::Compact, 4);
+    let n = payload::write_field(&mut executable, 4, Layout::Compact, &calls);
+    let mut other = [0u8; 29];
+    let o = payload::write_tag(&mut other, 0, Layout::Compact, 4);
+    let p = payload::write_field(&mut other, 4, Layout::Compact, &mixed);
+    let whole = Span { start: 0, end: 30 };
+    let listed = batch_calls(&executable, whole);
+    let one = invocation(&executable, whole, Some(1));
+    let none = invocation(&executable, whole, Some(2));
+    let single = invocation(&item0, Span { start: 0, end: 8 }, None);
+    let instruction = batch_calls(&other, Span { start: 0, end: 29 });
+    let unbatched = batch_calls(&item0, Span { start: 0, end: 8 });
+    let span = match one {
+        Some(v) => v,
+        None => Span { start: 0, end: 0 },
+    };
+    assert a == Some(4)
+        && b == Some(8)
+        && c == Some(4)
+        && d == Some(7)
+        && e == Some(4)
+        && f == Some(6)
+        && g == Some(8)
+        && h == Some(17)
+        && i == Some(25)
+        && j == Some(8)
+        && k == Some(17)
+        && l == Some(24)
+        && m == Some(4)
+        && n == Some(30)
+        && o == Some(4)
+        && p == Some(29)
+        && listed == Some(2)
+        && span.end - span.start == 2
+        && executable[span.start] == 9
+        && none == None
+        && single == Some(Span { start: 5, end: 8 })
+        && instruction == Some(0)
+        && unbatched == None;
+}
+
 fn execute(
     backing: &mut [u8],
     book: &ledger_originals::Book,
@@ -770,7 +970,7 @@ fn execute(
         return false;
     }
     let mut host = baseline_host::start(65536);
-    if receipt == ContractReceipt::State && !report {
+    if !report {
         contract_effects::install_limits(&journal, &mut host);
     }
     // The deployed ContractCall path supplies the transaction creation time to CoreHost.
@@ -779,6 +979,21 @@ fn execute(
     let address_bound = baseline_host::set_contract_address(&mut host, &call.address_text);
     if !address_bound {
         return false;
+    }
+    if receipt == ContractReceipt::State || (receipt == ContractReceipt::Boolean && !report) {
+        let verified = verified_subject(
+            &book,
+            directory,
+            call,
+            height - 1,
+            &world,
+            count,
+            root,
+            &mut raw,
+        );
+        if !verified {
+            return false;
+        }
     }
     let mut scalar = Scalar { first: 0, present: false, length: 0 };
     if receipt == ContractReceipt::State {
@@ -863,6 +1078,46 @@ fn execute(
             &mut host,
             &mut output,
         );
+        if !report {
+            if vm.gas > call.gas || baseline_host::opening_refused(&host) {
+                journal.refusal = Refusal::Invariant;
+                return false;
+            }
+            if baseline_host::retained_output_items(&host) != 0
+                || baseline_host::retained_output_bytes(&host) != 0 {
+                journal.refusal = Refusal::Unsupported;
+                return false;
+            }
+            journal.gas = call.gas - vm.gas;
+            if invoked.stage == Stage::Returned && vm.halted {
+                return true;
+            }
+            if invoked.stage != Stage::InvalidResult {
+                journal.refusal = Refusal::Deferred;
+                return false;
+            }
+            let mut image_layout = baseline_image::raw(0);
+            let checked = baseline_image::contract(
+                &image,
+                used,
+                selected.after_interface,
+                selected.cycles,
+                &mut image_layout,
+            );
+            let first = baseline_image::segment(&image_layout).first as u64;
+            if checked != LiteralStatus::Checked || vm.pc < first {
+                journal.refusal = Refusal::Invariant;
+                return false;
+            }
+            journal.fault = transfer_input::CallFault {
+                kind: Trap::DecodeError,
+                code: call.registered,
+                detail: 0,
+                position: FaultPosition::Execute,
+                pc: vm.pc - first,
+            };
+            return true;
+        }
         if invoked.stage != Stage::Returned || !vm.halted || vm.registers[5] != value {
             return false;
         }
@@ -895,7 +1150,8 @@ fn execute(
         &mut output,
     );
     if receipt == ContractReceipt::State && !report {
-        if vm.gas > call.gas {
+        if baseline_host::opening_refused(&host) || vm.gas > call.gas {
+            journal.refusal = Refusal::Invariant;
             return false;
         }
         journal.gas = call.gas - vm.gas;
@@ -913,6 +1169,13 @@ fn execute(
                 // never written. Rust classifies this as call integrity.
                 Trap::Assertion
             } else if invocation.stage != Stage::Execution {
+                journal.refusal = if invocation.stage == Stage::Refused
+                    || invocation.stage == Stage::Bytecode
+                    || invocation.stage == Stage::RequiresHost {
+                    Refusal::Unsupported
+                } else {
+                    Refusal::Deferred
+                };
                 return false;
             } else if invocation.stop == Stop::OutOfGas {
                 Trap::OutOfGas
@@ -930,13 +1193,16 @@ fn execute(
                 match host_trap(host.fault) {
                     Some(v) => v,
                     None => {
+                        journal.refusal = Refusal::Deferred;
                         return false;
                     }
                 }
             } else {
+                journal.refusal = Refusal::Deferred;
                 return false;
             };
             if vm.pc < scalar.first {
+                journal.refusal = Refusal::Invariant;
                 return false;
             }
             let detail = if kind == Trap::Numeric {
@@ -961,9 +1227,14 @@ fn execute(
                 pc: if initialization { 0u64 } else { vm.pc - scalar.first },
             };
         } else if !vm.halted {
+            journal.refusal = Refusal::Invariant;
             return false;
         }
-        return contract_effects::capture(&mut journal, &host);
+        let captured = contract_effects::capture(&mut journal, &host);
+        if !captured {
+            journal.refusal = Refusal::Invariant;
+        }
+        return captured;
     }
     if invocation.stage != Stage::Returned || !vm.halted {
         return false;
@@ -1286,6 +1557,7 @@ pub fn run(receipt: ContractReceipt, wire: &mut [u8], world: &mut [u8], scratch:
         root.network,
         cut.original.creation_time_ms,
         receipt == ContractReceipt::Boolean,
+        None,
     ) {
         Some(v) => v,
         None => {
@@ -1703,6 +1975,30 @@ pub fn measure(
     );
     outcome
 }
+// Inspect only the executable tag (a ContractCall or a signed atomic Batch)
+// here. measure_entry subsequently checks the complete signed payload before
+// reading a contract or measuring it.
+fn deployed_call(data: &[u8], entry: Span) -> bool {
+    let tx = match transfer_input::envelope(&data, entry) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut signed = reader(&data, tx);
+    let signature = field(&data, &mut signed);
+    let body = field(&data, &mut signed);
+    let mut row = reader(&data, body);
+    let network = field(&data, &mut row);
+    let who = field(&data, &mut row);
+    let when = field(&data, &mut row);
+    let executable = field(&data, &mut row);
+    signed.ok
+        && row.ok
+        && (compact_record::variant(&data, executable, 1) != None
+            || compact_record::variant(&data, executable, 4) != None)
+}
+
 fn measure_with(
     raw: &mut [u8],
     proposal: &[u8],
@@ -1736,9 +2032,79 @@ fn measure_with(
     let mut rows = reader(&proposal, entries);
     let count = compact_record::count(&proposal, &mut rows);
     let entry = field(&proposal, &mut rows);
+    if count > 1 && count <= 128 && deployed_call(&proposal, entry) {
+        let group = measured_sequence(
+            &mut raw,
+            &proposal,
+            entries,
+            network,
+            height,
+            time,
+            &world,
+            size,
+            root,
+            &keys,
+            keys_size,
+            cold,
+            directory,
+            &parameters,
+            params,
+            &mut journal,
+            &mut book,
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(1048576),
+            &mut scratch_bytes(1048576),
+        );
+        return group;
+    }
     if count != 1 || !done(&rows) {
         return None;
     }
+    let paid = measure_entry(
+        &mut raw,
+        &proposal,
+        entry,
+        network,
+        height,
+        time,
+        &world,
+        size,
+        root,
+        &keys,
+        keys_size,
+        cold,
+        directory,
+        &parameters,
+        params,
+        &mut journal,
+        &mut book,
+    );
+    paid
+}
+
+fn measure_entry(
+    raw: &mut [u8],
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    keys: &[u8],
+    keys_size: usize,
+    cold: bool,
+    directory: usize,
+    parameters: &[u8],
+    params: usize,
+    journal: &mut contract_effects::Journal,
+    book: &mut ledger_originals::Book,
+) -> Option<transfer_input::MeasuredCall>
+    uses io
+{
     let tx = match transfer_input::envelope(&proposal, entry) {
         Some(v) => v,
         None => {
@@ -1754,15 +2120,62 @@ fn measure_with(
     let authority = field(&proposal, &mut payload_fields);
     let created = field(&proposal, &mut payload_fields);
     let executable = field(&proposal, &mut payload_fields);
+    let batch = signed.ok
+        && payload_fields.ok
+        && compact_record::variant(&proposal, executable, 4) != None;
     if !signed.ok
         || !payload_fields.ok
-        || compact_record::variant(&proposal, executable, 1) == None {
+        || (!batch && compact_record::variant(&proposal, executable, 1) == None) {
         return None;
     }
-    let call = match select(&proposal, tx, network, time, false) {
+    journal.refusal = Refusal::Evidence;
+    let mut calls = 1usize;
+    if batch {
+        let payload = match transaction::authenticated_payload(&proposal, tx, network) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if payload != body {
+            return None;
+        }
+        let ttl = field(&proposal, &mut payload_fields);
+        let nonce = field(&proposal, &mut payload_fields);
+        let fee = field(&proposal, &mut payload_fields);
+        let metadata = field(&proposal, &mut payload_fields);
+        calls = match batch_calls(&proposal, executable) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        // Mixed instruction batches, review metadata and batches above the
+        // proposal's call scratch have no measured path.
+        if !payload_fields.ok
+            || calls == 0
+            || calls > 128
+            || word(&proposal, metadata, 8) != Some(0) {
+            journal.refusal = Refusal::Unsupported;
+            return None;
+        }
+    }
+    let item = if batch { Some(0usize) } else { None };
+    let call = match select(&proposal, tx, network, time, false, item) {
         Some(v) => v,
         None => {
-            return None;
+            match select(&proposal, tx, network, time, true, item) {
+                Some(v) => {
+                    if v.review.size == 0 || batch {
+                        journal.refusal = Refusal::Unsupported;
+                        return None;
+                    }
+                    v
+                }
+                None => {
+                    return None;
+                }
+            }
         }
     };
     let source = match transaction::external_hash(&proposal, body) {
@@ -1772,6 +2185,9 @@ fn measure_with(
         }
     };
 
+    if !supply_custody::keys_proven(&world, size, root, &keys, keys_size) {
+        return None;
+    }
     if cold {
         let loaded = contract_inventory::registration(
             call.address,
@@ -1785,49 +2201,57 @@ fn measure_with(
     } else if ledger_originals::get(&book, call.address, 4) == None {
         return None;
     }
-    let scope = iroha_hash::hash_bytes(&call.address_text);
-    let hydrated = contract_inventory::hydrate(
-        scope,
-        directory,
-        height - 1,
-        cold,
-        &keys,
-        keys_size,
-        &world,
-        size,
-        root,
+    let ok = run_call(
+        &mut raw,
+        call,
         &mut journal,
         &mut book,
-    );
-    if !hydrated {
-        return None;
-    }
-    let configured = contract_effects::configure(&mut journal, &parameters, params);
-    if !configured {
-        return None;
-    }
-    let chain = ChainLabel { bytes: [0u8; 128], used: 0 };
-    let ok = registered(
-        &book,
-        directory,
-        false,
-        &mut journal,
+        &world,
         size,
-        &chain,
-        ContractReceipt::State,
-        call,
+        root,
+        &keys,
+        keys_size,
+        cold,
+        directory,
+        &parameters,
+        params,
         height,
         time,
-        root,
-        &mut raw,
-        &world,
-        &mut scratch_bytes(8388608),
     );
     if !ok {
         return None;
     }
-    // The ordinary account gate authenticates the exact value in this book
-    // under the same World before any fee, result or successor can be published.
+    if calls > 1 && journal.fault.kind == Trap::Clear {
+        let completed = measured_batch(
+            &mut raw,
+            &proposal,
+            tx,
+            network,
+            time,
+            calls,
+            call,
+            &mut journal,
+            &book,
+            &world,
+            size,
+            root,
+            &keys,
+            keys_size,
+            directory,
+            &parameters,
+            params,
+            height,
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(1048576),
+            &mut scratch_bytes(1048576),
+        );
+        if !completed {
+            return None;
+        }
+    }
+    // Authenticate the fee payer original while evidence failures still have a distinct status.
     match ledger_originals::get(&book, call.caller, 0) {
         Some(_) => {},
         None => {
@@ -1851,7 +2275,468 @@ fn measure_with(
             }
         }
     }
+    let mut payer = [0u8; 96];
+    let claimed = account_authority::row(&book, call.caller, &mut payer, 0);
+    if !claimed
+        || !world_snapshot::verify(&world, size, asset_rows::baseline_schema(), root, &payer, 1) {
+        journal.refusal = Refusal::Evidence;
+        return None;
+    }
+    journal.refusal = Refusal::Clear;
     Some(transfer_input::measured_invocation(source, journal.gas, journal.fault))
+}
+
+// Measure one signed invocation against an authenticated World cut. The
+// journal receives the governed output ceilings afresh for this call.
+fn run_call(
+    raw: &mut [u8],
+    call: Call,
+    journal: &mut contract_effects::Journal,
+    book: &mut ledger_originals::Book,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    keys: &[u8],
+    keys_size: usize,
+    cold: bool,
+    directory: usize,
+    parameters: &[u8],
+    params: usize,
+    height: u64,
+    time: u64,
+) -> bool
+    uses io
+{
+    let scope = iroha_hash::hash_bytes(&call.address_text);
+    let hydrated = contract_inventory::hydrate(
+        scope,
+        directory,
+        height - 1,
+        cold,
+        &keys,
+        keys_size,
+        &world,
+        size,
+        root,
+        &mut journal,
+        &mut book,
+    );
+    if !hydrated {
+        return false;
+    }
+    let configured = contract_effects::configure(&mut journal, &parameters, params);
+    if !configured {
+        journal.refusal = Refusal::Invariant;
+        return false;
+    }
+    let chain = ChainLabel { bytes: [0u8; 128], used: 0 };
+    registered(
+        &book,
+        directory,
+        false,
+        &mut journal,
+        size,
+        &chain,
+        if call.argument_size == 0 { ContractReceipt::State } else { ContractReceipt::Boolean },
+        call,
+        height,
+        time,
+        root,
+        &mut raw,
+        &world,
+        &mut scratch_bytes(8388608),
+    )
+}
+
+// The remaining calls of a signed atomic Batch after its first call returned.
+// Each call sees the earlier calls' writes, receives the full output
+// ceilings and the signed gas limit less the gas already used. The first
+// failing call ends the batch: every write of the transaction is discarded
+// and the transaction pays the gas of all calls it ran.
+fn measured_batch(
+    raw: &mut [u8],
+    proposal: &[u8],
+    tx: Span,
+    network: [u8; 32],
+    time: u64,
+    calls: usize,
+    first: Call,
+    journal: &mut contract_effects::Journal,
+    book: &ledger_originals::Book,
+    initial: &[u8],
+    size: usize,
+    parent: [u8; 32],
+    initial_keys: &[u8],
+    initial_width: usize,
+    directory: usize,
+    parameters: &[u8],
+    params: usize,
+    height: u64,
+    world: &mut [u8],
+    next: &mut [u8],
+    scratch: &mut [u8],
+    keys: &mut [u8],
+    key_scratch: &mut [u8],
+) -> bool
+    uses io
+{
+    let copied = world_snapshot::append_span(&mut world, 0, &initial, Span { start: 0, end: size });
+    let has_keys = world_snapshot::append_span(
+        &mut keys,
+        0,
+        &initial_keys,
+        Span { start: 0, end: initial_width },
+    );
+    if copied != Some(size) || has_keys != Some(initial_width) {
+        journal.refusal = Refusal::Deferred;
+        return false;
+    }
+    let mut running = book;
+    let mut root = parent;
+    let mut width = size;
+    let mut key_width = initial_width;
+    let mut used = journal.gas;
+    let mut step = journal;
+    let mut k = 1usize;
+    while k < calls
+        decreases calls - k
+    {
+        // Only general State journals compose across calls.
+        if !contract_effects::composes(&journal) || used > first.gas {
+            journal.refusal = Refusal::Unsupported;
+            return false;
+        }
+        let current = root;
+        let advanced = advance_call(
+            &step,
+            1,
+            &mut running,
+            &mut world,
+            width,
+            current,
+            &mut root,
+            &mut next,
+            &mut scratch,
+        );
+        width = match advanced {
+            Some(v) => v,
+            None => {
+                journal.refusal = Refusal::Deferred;
+                return false;
+            }
+        };
+        let changed = contract_effects::advance_keys(
+            &step,
+            &mut keys,
+            key_width,
+            &world,
+            width,
+            root,
+            &mut key_scratch,
+        );
+        key_width = match changed {
+            Some(v) => v,
+            None => {
+                journal.refusal = Refusal::Invariant;
+                return false;
+            }
+        };
+        let selected = select(&proposal, tx, network, time, false, Some(k));
+        let mut call = match selected {
+            Some(v) => v,
+            None => {
+                journal.refusal = if select(&proposal, tx, network, time, true, Some(k)) != None {
+                    Refusal::Unsupported
+                } else {
+                    Refusal::Evidence
+                };
+                return false;
+            }
+        };
+        if call.address != first.address || call.caller != first.caller || call.gas != first.gas {
+            journal.refusal = Refusal::Unsupported;
+            return false;
+        }
+        // When the earlier calls used all the gas, Rust still starts this
+        // call with none left and commits its out-of-gas fault.
+        call.gas = first.gas - used;
+        step = contract_effects::empty();
+        step.refusal = Refusal::Evidence;
+        if ledger_originals::get(&running, call.address, 4) == None {
+            journal.refusal = Refusal::Evidence;
+            return false;
+        }
+        let ok = run_call(
+            &mut raw,
+            call,
+            &mut step,
+            &mut running,
+            &world,
+            width,
+            root,
+            &keys,
+            key_width,
+            false,
+            directory,
+            &parameters,
+            params,
+            height,
+            time,
+        );
+        if !ok {
+            journal.refusal = if step.refusal == Refusal::Clear {
+                Refusal::Evidence
+            } else {
+                step.refusal
+            };
+            return false;
+        }
+        if step.gas > call.gas {
+            journal.refusal = Refusal::Invariant;
+            return false;
+        }
+        used += step.gas;
+        if step.fault.kind != Trap::Clear {
+            let discarded = contract_effects::rollback(&mut journal, step.fault);
+            if !discarded {
+                journal.refusal = Refusal::Invariant;
+                return false;
+            }
+            journal.gas = used;
+            return true;
+        }
+        let combined = contract_effects::compose(&mut journal, &step);
+        if !combined {
+            journal.refusal = Refusal::Invariant;
+            return false;
+        }
+        k += 1;
+    }
+    journal.gas = used;
+    true
+}
+
+/// Apply only these contract rows to the transient World. Fee/account
+/// settlement is performed separately by the ordinary transaction reducer.
+fn advance_call(
+    step: &contract_effects::Journal,
+    verdict: u8,
+    book: &mut ledger_originals::Book,
+    world: &mut [u8],
+    size: usize,
+    current: [u8; 32],
+    root: &mut [u8; 32],
+    next: &mut [u8],
+    scratch: &mut [u8],
+) -> Option<usize> {
+    let mut before = [0u8; 768];
+    let mut after = [0u8; 768];
+    let changes = contract_effects::publish(&step, verdict, 0, &mut before, &mut after, &mut book);
+    let n = match changes {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if n == 0 {
+        return Some(size);
+    }
+    let mut names = [0u8; 1544];
+    let name = b"world.smart_contract_state";
+    let mut i = 0usize;
+    while i < n
+        decreases n - i
+    {
+        let ok = world_snapshot::field_name(&mut names, i, &name);
+        if !ok {
+            return None;
+        }
+        i += 1;
+    }
+    let made = world_snapshot::materialize(
+        &world,
+        size,
+        asset_rows::baseline_schema(),
+        current,
+        &before,
+        &after,
+        n,
+        &names,
+        &mut scratch,
+        &mut next,
+        &mut root,
+    );
+    let used = match made {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let copied = world_snapshot::append_span(&mut world, 0, &next, Span { start: 0, end: used });
+    copied
+}
+
+fn measured_sequence(
+    raw: &mut [u8],
+    proposal: &[u8],
+    entries: Span,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+    initial: &[u8],
+    size: usize,
+    parent: [u8; 32],
+    initial_keys: &[u8],
+    initial_width: usize,
+    cold: bool,
+    directory: usize,
+    parameters: &[u8],
+    params: usize,
+    journal: &mut contract_effects::Journal,
+    book: &mut ledger_originals::Book,
+    world: &mut [u8],
+    next: &mut [u8],
+    scratch: &mut [u8],
+    keys: &mut [u8],
+    key_scratch: &mut [u8],
+) -> Option<transfer_input::MeasuredCall>
+    uses io
+{
+    let mut rows = reader(&proposal, entries);
+    let count = compact_record::count(&proposal, &mut rows);
+    let first = field(&proposal, &mut rows);
+    let paid = measure_entry(
+        &mut raw,
+        &proposal,
+        first,
+        network,
+        height,
+        time,
+        &initial,
+        size,
+        parent,
+        &initial_keys,
+        initial_width,
+        cold,
+        directory,
+        &parameters,
+        params,
+        &mut journal,
+        &mut book,
+    );
+    let mut head = match paid {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let copied = world_snapshot::append_span(&mut world, 0, &initial, Span { start: 0, end: size });
+    let has_keys = world_snapshot::append_span(
+        &mut keys,
+        0,
+        &initial_keys,
+        Span { start: 0, end: initial_width },
+    );
+    if copied != Some(size) || has_keys != Some(initial_width) {
+        journal.refusal = Refusal::Deferred;
+        return None;
+    }
+    let mut running = book;
+    let mut root = parent;
+    let mut width = size;
+    let mut key_width = initial_width;
+    let mut step = journal;
+    let mut i = 1usize;
+    while i < count
+        decreases count - i
+    {
+        let verdict = match transfer_input::invocation_verdict(step.fault) {
+            Some(v) => v,
+            None => {
+                journal.refusal = Refusal::Invariant;
+                return None;
+            }
+        };
+        let current = root;
+        let advanced = advance_call(
+            &step,
+            verdict,
+            &mut running,
+            &mut world,
+            width,
+            current,
+            &mut root,
+            &mut next,
+            &mut scratch,
+        );
+        width = match advanced {
+            Some(v) => v,
+            None => {
+                journal.refusal = Refusal::Deferred;
+                return None;
+            }
+        };
+        let changed = contract_effects::advance_keys(
+            &step,
+            &mut keys,
+            key_width,
+            &world,
+            width,
+            root,
+            &mut key_scratch,
+        );
+        key_width = match changed {
+            Some(v) => v,
+            None => {
+                journal.refusal = Refusal::Invariant;
+                return None;
+            }
+        };
+        let item = field(&proposal, &mut rows);
+        step = contract_effects::empty();
+        let completed = measure_entry(
+            &mut raw,
+            &proposal,
+            item,
+            network,
+            height,
+            time,
+            &world,
+            width,
+            root,
+            &keys,
+            key_width,
+            false,
+            directory,
+            &parameters,
+            params,
+            &mut step,
+            &mut running,
+        );
+        let payment = match completed {
+            Some(v) => v,
+            None => {
+                journal.refusal = if step.refusal == Refusal::Clear {
+                    Refusal::Unsupported
+                } else {
+                    step.refusal
+                };
+                return None;
+            }
+        };
+        let combined = contract_effects::compose(&mut journal, &step);
+        let appended = transfer_input::append_payment(&mut head, &payment);
+        if !combined || !appended {
+            journal.refusal = Refusal::Unsupported;
+            return None;
+        }
+        i += 1;
+    }
+    if !done(&rows) {
+        journal.refusal = Refusal::Evidence;
+        return None;
+    }
+    Some(head)
 }
 
 fn registered_part(
@@ -1876,20 +2761,521 @@ fn registered_part(
         }
     }
 }
-fn accepted_registration(data: &[u8], item: transfer_input::Deployment, owner: [u8; 32]) -> bool {
+// Syscalls Rust classifies as touching no State or ledger key
+// (ivm_abi::syscalls::registered_syscall_access, SyscallAccess::None),
+// besides the Numeric v1 ranges. Sorted for binary search.
+const NO_ACCESS: [u32; 75] = [
+    0x000000,
+    0x000001,
+    0x000002,
+    0x000003,
+    0x000004,
+    0x000056,
+    0x000057,
+    0x000058,
+    0x000059,
+    0x00005a,
+    0x00005b,
+    0x00005c,
+    0x00005d,
+    0x00005e,
+    0x00005f,
+    0x000066,
+    0x000067,
+    0x000077,
+    0x000079,
+    0x00007a,
+    0x00007b,
+    0x00007c,
+    0x00007d,
+    0x000080,
+    0x000081,
+    0x000082,
+    0x000083,
+    0x000090,
+    0x000091,
+    0x000092,
+    0x000093,
+    0x000094,
+    0x000095,
+    0x000096,
+    0x000097,
+    0x000098,
+    0x000099,
+    0x00009a,
+    0x0000a4,
+    0x0000a8,
+    0x0000e0,
+    0x0000f0,
+    0x0000f1,
+    0x0000f4,
+    0x0000f5,
+    0x0000f6,
+    0x0000f7,
+    0x0000f8,
+    0x0000fa,
+    0x0000fc,
+    0x0000fd,
+    0x0000ff,
+    0x010020,
+    0x010021,
+    0x010022,
+    0x010023,
+    0x010024,
+    0x010025,
+    0x010026,
+    0x010027,
+    0x010028,
+    0x010034,
+    0x010035,
+    0x010036,
+    0x010037,
+    0x01004e,
+    0x010050,
+    0x010051,
+    0x010052,
+    0x010053,
+    0x010160,
+    0x010161,
+    0x010162,
+    0x010166,
+    0x010167,
+];
+
+// 0: no access, 1: StateRead, 2: StateWrite, 3: a ledger, dynamic or
+// unregistered class that a state-only entry cannot cover.
+fn access_class(n: u32) -> u8 {
+    if n == baseline_host::STATE_GET
+        || n == baseline_host::STATE_HAS
+        || n == baseline_host::STATE_LEN
+        || n == baseline_host::STATE_COUNT
+        || n == baseline_host::STATE_SCAN {
+        return 1;
+    }
+    if n == baseline_host::STATE_SET || n == baseline_host::STATE_DEL {
+        return 2;
+    }
+    if (n >= 0x010100 && n <= 0x01011a)
+        || (n >= 0x010120 && n <= 0x010130)
+        || (n >= 0x010140 && n <= 0x010150) {
+        return 0;
+    }
+    let mut lo: usize = 0;
+    let mut hi = NO_ACCESS.len();
+    while lo < hi
+        decreases hi - lo
+    {
+        let mid = lo + (hi - lo) / 2;
+        if NO_ACCESS[mid] == n {
+            return 0;
+        }
+        if NO_ACCESS[mid] < n {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    3
+}
+
+#[test]
+fn deployment_hints_cover_syscalls_by_rust_access_class() {
+    let get = access_class(baseline_host::STATE_GET);
+    let has = access_class(baseline_host::STATE_HAS);
+    let set = access_class(baseline_host::STATE_SET);
+    let del = access_class(baseline_host::STATE_DEL);
+    let abort = access_class(2);
+    let path = access_class(0x010037);
+    let numeric = access_class(0x010105);
+    let json = access_class(0x01004e);
+    let balance = access_class(balance_read::GET_ACCOUNT_BALANCE);
+    let commit = access_class(0xfe);
+    let unregistered = access_class(0x01004f);
+    assert get == 1 && has == 1 && set == 2 && del == 2;
+    assert abort == 0 && path == 0 && numeric == 0 && json == 0;
+    assert balance == 3 && commit == 3 && unregistered == 3;
+}
+
+// Rust verifies the deployed image when RegisterSmartContractBytes executes.
+// For an entry with complete hints it refuses the lowest reachable syscall
+// that the hints leave uncovered (see transfer_input::ArtifactRefusal). This
+// peer admits only state hints, so a State read needs entry access and a
+// State write needs Write. In a straight-line image ending in the protected
+// return every syscall word up to the first CONTRACT_ABORT is reachable from
+// the entry, and no word after it is (Rust's reachability stops there and
+// deploys an image whose only uncovered State call follows it). Any other image, a
+// literal stage Makoto cannot check, or a syscall of another access class is
+// a local refusal, since the peer cannot name Rust's verdict for it.
+fn deployment_gate(
+    image: &[u8],
+    used: usize,
+    selected: Selected,
+    entry: Span,
+    refusal: &mut transfer_input::ArtifactRefusal,
+) -> Binding {
+    let mut view = baseline_image::raw(0);
+    let checked = baseline_image::contract(
+        &image,
+        used,
+        selected.after_interface,
+        selected.cycles,
+        &mut view,
+    );
+    if checked != LiteralStatus::Checked || used > image.len() {
+        return Binding::Unsupported;
+    }
+    let segment = baseline_image::segment(&view);
+    let access = contract_binding::entry_access(&image, selected.after_interface);
+    let scan = scan_body(&image, segment.header + segment.first, used, access);
+    if !scan.supported {
+        return Binding::Unsupported;
+    }
+    if scan.found {
+        refusal = transfer_input::ArtifactRefusal {
+            kind: RefusalKind::Hints,
+            entry: entry,
+            syscall: scan.lowest,
+            write: scan.write,
+            size: 0,
+            cap: 0,
+        };
+    } else if selected.cycles > 1000000 {
+        // ivm_max_cycles_upper_bound, checked after the verifier accepts.
+        refusal = transfer_input::ArtifactRefusal {
+            kind: RefusalKind::Cycles,
+            entry: entry,
+            syscall: 0,
+            write: false,
+            size: 0,
+            cap: 0,
+        };
+    }
+    Binding::Accepted
+}
+
+// The straight-line body from its first word to the protected return, and the
+// lowest State syscall reachable from the entry that the hint access leaves
+// uncovered. Unsupported shapes and access classes are a local refusal.
+struct BodyScan {
+    supported: bool,
+    found: bool,
+    lowest: u32,
+    write: bool,
+}
+
+fn scan_body(image: &[u8], start: usize, used: usize, access: BoolAccess) -> BodyScan {
+    let unsupported = BodyScan { supported: false, found: false, lowest: 0, write: false };
+    let mut at = start;
+    if at >= used || used > image.len() || (used - at) % 4 != 0 {
+        return unsupported;
+    }
+    let mut found = false;
+    let mut lowest: u32 = 0;
+    let mut write = false;
+    // Words after a CONTRACT_ABORT are not reachable from the entry.
+    let mut reached = true;
+    while at < used
+        decreases used - at
+    {
+        let word = image[at] as u32
+            | (image[at + 1] as u32) << 8
+            | (image[at + 2] as u32) << 16
+            | (image[at + 3] as u32) << 24;
+        let op = word >> 24;
+        if at + 4 == used {
+            if word != 0x48000100 {
+                return unsupported;
+            }
+        } else if op == 0x60 || op == 0x62 {
+            let n = if op == 0x60 { word & 255 } else { word & 0xffffff };
+            let class = access_class(n);
+            if class == 3 {
+                return unsupported;
+            }
+            let covered = class == 0
+                || (class == 1 && access != BoolAccess::Unavailable)
+                || (class == 2 && access == BoolAccess::Write);
+            if reached && !covered && (!found || n < lowest) {
+                found = true;
+                lowest = n;
+                write = class == 2;
+            }
+            if n == baseline_host::CONTRACT_ABORT {
+                reached = false;
+            }
+        } else if !(op == 0x30
+            || op == 0x31
+            || (op >= 1 && op <= 42)
+            || op == 0x34
+            || op == 0x35
+            || signature_syscall::instruction_scheme(op as u8) != 0) {
+            return unsupported;
+        }
+        at += 4;
+    }
+    BodyScan { supported: true, found: found, lowest: lowest, write: write }
+}
+
+// Rust's reachability (ivm_artifact_admission policy.rs, reachable_syscalls
+// with is_terminal_contract_abort) does not continue past CONTRACT_ABORT, in
+// either its SCALL or its wide SYSTEM encoding: a State call after it is not
+// reachable from the entry, and Rust deploys the image.
+#[test]
+fn a_state_call_after_contract_abort_is_unreachable() {
+    // Little-endian words: SCALL CONTRACT_ABORT, SYSTEM STATE_SET, return.
+    let scall = [4u8, 0, 0, 0x60, 0x51, 0, 0, 0x62, 0, 1, 0, 0x48];
+    // SYSTEM CONTRACT_ABORT, SCALL STATE_SET, return.
+    let system = [4u8, 0, 0, 0x62, 0x51, 0, 0, 0x60, 0, 1, 0, 0x48];
+    // STATE_SET before the abort stays reachable and uncovered by read hints.
+    let before = [0x51u8, 0, 0, 0x62, 4, 0, 0, 0x60, 0, 1, 0, 0x48];
+    let a = scan_body(&scall, 0, 12, BoolAccess::Read);
+    let b = scan_body(&system, 0, 12, BoolAccess::Read);
+    let c = scan_body(&before, 0, 12, BoolAccess::Read);
+    assert a.supported && !a.found;
+    assert b.supported && !b.found;
+    assert c.supported && c.found && c.lowest == 0x51 && c.write;
+}
+
+pub fn artifact_gate() -> u8 {
+    let mut image = [0u8; 32768];
+    let mut frame = [0u8; 32768];
+    let mut selector = [0u8; 64];
+    let mut key = [0u8; 32];
+    let mut signature = [0u8; 64];
+    let mut hash = [0u8; 32];
+    let code_name = b"code";
+    let signing_name = b"signing";
+    let entry_name = b"entry";
+    let signer_name = b"signer";
+    let signature_name = b"signature";
+    let hash_name = b"hash";
+    let ni = evidence_io::read_named(2, 0, &code_name, &mut image);
+    let nf = evidence_io::read_named(2, 0, &signing_name, &mut frame);
+    let ns = evidence_io::read_named(2, 0, &entry_name, &mut selector);
+    let nk = evidence_io::read_named(2, 0, &signer_name, &mut key);
+    let nsig = evidence_io::read_named(2, 0, &signature_name, &mut signature);
+    let nh = evidence_io::read_named(2, 0, &hash_name, &mut hash);
+    if nk != Some(32)
+        || nsig != Some(64)
+        || nh != Some(32)
+        || ni == None
+        || nf == None
+        || ns == None {
+        print_str("inputs");
+        println();
+        return 2;
+    }
+    let ni = match ni {
+        Some(v) => v,
+        None => 0,
+    };
+    let nf = match nf {
+        Some(v) => v,
+        None => 0,
+    };
+    let ns = match ns {
+        Some(v) => v,
+        None => 0,
+    };
+    let mut selected = Selected { after_interface: 0, cycles: 0 };
+    let mut plain = contract_binding::select(
+        &image,
+        ni,
+        &frame,
+        nf,
+        &key,
+        &signature,
+        &hash,
+        &selector,
+        ns,
+        &mut selected,
+    );
+    if plain == Binding::Unsupported {
+        let mut args = Arguments { start: 0, end: 0, words: 0 };
+        let reviewed = contract_binding::select_arguments(
+            &image,
+            ni,
+            &frame,
+            nf,
+            &key,
+            &signature,
+            &hash,
+            &selector,
+            ns,
+            &mut selected,
+            &mut args,
+        );
+        plain = if reviewed == Binding::Accepted && args.words != 1 {
+            Binding::Unsupported
+        } else {
+            reviewed
+        };
+    }
+    if plain != Binding::Accepted {
+        if plain == Binding::Unsupported {
+            print_str("local unsupported");
+        } else {
+            print_str("local evidence");
+        }
+        println();
+        return 0;
+    }
+    let mut refusal = transfer_input::no_refusal();
+    let gate = deployment_gate(&image, ni, selected, Span { start: 0, end: ns }, &mut refusal);
+    if gate != Binding::Accepted {
+        print_str("local unsupported");
+    } else if refusal.kind == RefusalKind::Hints {
+        if refusal.write {
+            print_str("refused hints StateWrite ");
+        } else {
+            print_str("refused hints StateRead ");
+        }
+        print_uint(refusal.syscall as u64);
+    } else if refusal.kind == RefusalKind::Cycles {
+        print_str("refused cycles");
+    } else {
+        print_str("accepted");
+    }
+    println();
+    0
+}
+
+fn innermost(data: &[u8], span: Span, levels: usize) -> Option<Span> {
+    let mut at = span;
+    let mut i = 0usize;
+    while i < levels
+        decreases levels - i
+    {
+        let mut r = reader(&data, at);
+        let inner = field(&data, &mut r);
+        if !r.ok || !done(&r) {
+            return None;
+        }
+        at = inner;
+        i += 1;
+    }
+    Some(at)
+}
+
+fn decimal(data: &[u8], span: Span) -> Option<u64> {
+    if span.start >= span.end || span.end > data.len() || span.end - span.start > 20 {
+        return None;
+    }
+    if data[span.start] == 48 && span.end - span.start > 1 {
+        return None;
+    }
+    let mut value = 0u64;
+    let mut i = span.start;
+    while i < span.end
+        decreases span.end - i
+    {
+        let c = data[i];
+        if c < 48 || c > 57 {
+            return None;
+        }
+        let digit = (c - 48) as u64;
+        if value > (18446744073709551615u64 - digit) / 10 {
+            return None;
+        }
+        value = value * 10 + digit;
+        i += 1;
+    }
+    Some(value)
+}
+
+// Rust's max_contract_code_bytes: the custom parameter's JSON payload read as
+// a u64, otherwise 16 MiB. None when the payload is not a plain decimal, whose
+// reading by Rust's JSON decoder the peer does not reproduce.
+fn code_cap(parameters: &[u8], used: usize) -> Option<u64> {
+    if used > parameters.len() {
+        return None;
+    }
+    let mut all = reader(&parameters, Span { start: 0, end: used });
+    let mut skipped = 0usize;
+    while skipped < 5
+        decreases 5 - skipped
+    {
+        let skip = field(&parameters, &mut all);
+        skipped += 1;
+    }
+    let custom = field(&parameters, &mut all);
+    if !all.ok || !done(&all) {
+        return None;
+    }
+    let name = b"max_contract_code_bytes";
+    let mut map = reader(&parameters, custom);
+    let n = compact_record::count(&parameters, &mut map);
+    let mut cap = 16777216u64;
+    let mut i = 0usize;
+    while i < n
+        decreases n - i
+    {
+        let key = field(&parameters, &mut map);
+        let value = field(&parameters, &mut map);
+        if !map.ok {
+            return None;
+        }
+        let label = match innermost(&parameters, key, 2) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let mut same = label.end - label.start == name.len();
+        let mut j = 0usize;
+        while same && j < name.len()
+            decreases name.len() - j
+        {
+            same = parameters[label.start + j] == name[j];
+            j += 1;
+        }
+        if same {
+            let mut entry = reader(&parameters, value);
+            let id = field(&parameters, &mut entry);
+            let json = field(&parameters, &mut entry);
+            if !entry.ok || !done(&entry) {
+                return None;
+            }
+            let text = match innermost(&parameters, json, 2) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            cap = match decimal(&parameters, text) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+        }
+        i += 1;
+    }
+    if !done(&map) {
+        return None;
+    }
+    Some(cap)
+}
+
+fn accepted_registration(
+    data: &[u8],
+    item: transfer_input::Deployment,
+    owner: [u8; 32],
+    refusal: &mut transfer_input::ArtifactRefusal,
+) -> Binding {
     let mut hash = [0u8; 32];
     let copied = wire_archive::copy_span(&data, item.hash, &mut hash);
     if copied != Some(32) {
-        return false;
+        return Binding::BadManifest;
     }
     let bytes = match payload::read_bytes(&data, item.code.start, item.code.end, Layout::Compact) {
         Some(v) => v,
         None => {
-            return false;
+            return Binding::BadManifest;
         }
     };
     if bytes.end != item.code.end {
-        return false;
+        return Binding::BadManifest;
     }
     let mut image = [0u8; 32768];
     let mut raw = [0u8; 32768];
@@ -1901,45 +3287,45 @@ fn accepted_registration(data: &[u8], item: transfer_input::Deployment, owner: [
     let name = match deployment_wire::selector(&data, item.manifest) {
         Some(v) => v,
         None => {
-            return false;
+            return Binding::BadManifest;
         }
     };
     let length = wire_archive::copy_span(&data, name, &mut selector);
     let ni = match image_size {
         Some(v) => v,
         None => {
-            return false;
+            return Binding::BadManifest;
         }
     };
     let nm = match manifest_size {
         Some(v) => v,
         None => {
-            return false;
+            return Binding::BadManifest;
         }
     };
     let nf = match signed {
         Some(v) => v,
         None => {
-            return false;
+            return Binding::BadManifest;
         }
     };
     let ns = match length {
         Some(v) => v,
         None => {
-            return false;
+            return Binding::BadManifest;
         }
     };
     let signer = match provenance(&raw, nm, &frame, nf) {
         Some(v) => v,
         None => {
-            return false;
+            return Binding::BadManifest;
         }
     };
     if signer.key != owner {
-        return false;
+        return Binding::BadManifest;
     }
     let mut selected = Selected { after_interface: 0, cycles: 0 };
-    let result_code = contract_binding::select(
+    let plain = contract_binding::select(
         &image,
         ni,
         &frame,
@@ -1951,7 +3337,32 @@ fn accepted_registration(data: &[u8], item: transfer_input::Deployment, owner: [
         ns,
         &mut selected,
     );
-    result_code == Binding::Accepted
+    if plain == Binding::Accepted {
+        let gate = deployment_gate(&image, ni, selected, name, &mut refusal);
+        return gate;
+    }
+    if plain != Binding::Unsupported {
+        return plain;
+    }
+    let mut args = Arguments { start: 0, end: 0, words: 0 };
+    let reviewed = contract_binding::select_arguments(
+        &image,
+        ni,
+        &frame,
+        nf,
+        &signer.key,
+        &signer.signature,
+        &hash,
+        &selector,
+        ns,
+        &mut selected,
+        &mut args,
+    );
+    if reviewed != Binding::Accepted || args.words != 1 {
+        return if reviewed == Binding::Accepted { Binding::Unsupported } else { reviewed };
+    }
+    let gate = deployment_gate(&image, ni, selected, name, &mut refusal);
+    gate
 }
 pub fn deployment(
     proposal: &[u8],
@@ -1964,6 +3375,7 @@ pub fn deployment(
     size: usize,
     root: [u8; 32],
     book: &ledger_originals::Book,
+    refusal: &mut Refusal,
 ) -> Option<deployment_wire::Plan> {
     let entries = match transfer_input::entries(&proposal, used) {
         Some(v) => v,
@@ -1995,8 +3407,45 @@ pub fn deployment(
             return None;
         }
     };
-    if !accepted_registration(&proposal, item, batch.authority) {
+    let mut artifact = transfer_input::no_refusal();
+    let binding = accepted_registration(&proposal, item, batch.authority, &mut artifact);
+    if binding != Binding::Accepted {
+        refusal = if binding == Binding::Unsupported {
+            Refusal::Unsupported
+        } else {
+            Refusal::Evidence
+        };
         return None;
+    }
+    // Rust compares the code length with the cap before it verifies the image.
+    let code = match payload::read_bytes(
+        &proposal,
+        item.code.start,
+        item.code.end,
+        Layout::Compact,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let cap = match code_cap(&parameters, params) {
+        Some(v) => v,
+        None => {
+            refusal = Refusal::Unsupported;
+            return None;
+        }
+    };
+    let length = (code.end - code.start) as u64;
+    if length > cap {
+        artifact = transfer_input::ArtifactRefusal {
+            kind: RefusalKind::CodeCap,
+            entry: Span { start: 0, end: 0 },
+            syscall: 0,
+            write: false,
+            size: length,
+            cap: cap,
+        };
     }
     // open() already verified the complete signed payload under this network.
     let mut envelope = reader(&proposal, tx);
@@ -2011,7 +3460,7 @@ pub fn deployment(
             return None;
         }
     };
-    deployment_wire::stage(
+    let staged = deployment_wire::stage(
         &proposal,
         item,
         network,
@@ -2024,5 +3473,15 @@ pub fn deployment(
         size,
         root,
         &book,
-    )
+    );
+    match staged {
+        Some(plan) => {
+            if artifact.kind != RefusalKind::Clear {
+                Some(deployment_wire::refused(plan, artifact))
+            } else {
+                Some(plan)
+            }
+        }
+        None => None,
+    }
 }

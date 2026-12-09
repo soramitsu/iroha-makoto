@@ -3139,6 +3139,11 @@ fn main() -> u8
         let status = instruction_world::run_round();
         return status;
     }
+    let gate = b"artifact-gate";
+    if n == gate.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: gate.len() }, &gate) {
+        return contract_context::artifact_gate();
+    }
     let block = b"execute-block";
     let instructions = n == execute.len() as i64
         && operator_json::same(&mode, Span { start: 0, end: execute.len() }, &execute);

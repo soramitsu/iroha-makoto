@@ -941,11 +941,13 @@ pub fn stage(
         nonce: incremented,
     };
     let receipt = transfer_input::MeasuredCall {
+        additional: transfer_input::empty_payments(),
         source: source,
         gas: transfer_input::deployment_gas(),
         completion: Completion::Deployed,
         fault: transfer_input::no_fault(),
         events: events,
+        refusal: transfer_input::no_refusal(),
     };
     Some(Plan {
         scope: iroha_hash::hash_bytes(&expected),
@@ -956,6 +958,24 @@ pub fn stage(
         originals: originals,
         measurement: receipt,
     })
+}
+pub fn refused(plan: Plan, refusal: transfer_input::ArtifactRefusal) -> Plan {
+    let mut measured = transfer_input::measured_invocation(
+        plan.measurement.source,
+        transfer_input::deployment_gas(),
+        transfer_input::no_fault(),
+    );
+    measured.completion = Completion::ArtifactRefused;
+    measured.refusal = refusal;
+    Plan {
+        scope: plan.scope,
+        before: [0u8; 672],
+        after: [0u8; 672],
+        owner: plan.owner,
+        address: plan.address,
+        originals: ledger_originals::empty(),
+        measurement: measured,
+    }
 }
 pub fn publish(
     plan: &Plan,

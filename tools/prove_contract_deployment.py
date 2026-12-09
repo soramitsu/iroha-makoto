@@ -77,8 +77,21 @@ modules = ["deployment_wire", "contract_effects", "ledger_originals", "role_rows
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kamotsu", type=Path, required=True)
+    parser.add_argument("--kamotsu", type=Path)
+    # `kamotsu prove --item` elaborates every goal of the staged program,
+    # including all library obligations (about 19,700 goals and 246 MB of Lean),
+    # before it attempts the selected item. A prover that elaborates only the
+    # selected items' goals can replay the stored proofs from this package.
+    parser.add_argument("--stage", type=Path,
+                        help="write the package to this new directory and stop")
     args = parser.parse_args()
+    if args.stage:
+        if args.stage.exists():
+            parser.error(f"{args.stage} already exists")
+        stage(args.stage.resolve())
+        return
+    if not args.kamotsu:
+        parser.error("--kamotsu or --stage is required")
     with tempfile.TemporaryDirectory(prefix="direct-deployment-") as work:
         package = Path(work).resolve()
         stage(package)

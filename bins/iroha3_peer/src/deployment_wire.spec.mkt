@@ -39,6 +39,11 @@ pub fn stage(
     root: [u8; 32],
     book: &ledger_originals::Book,
 ) -> Option<Plan>;
+/// Rust's artifact verifier refused the deployed image at the first deployment
+/// instruction (transfer_input::ArtifactRefusal). As for a missing alias
+/// grant, the transaction pays all three instructions and every write and
+/// event is discarded; the refusal precedes the alias authority check.
+pub fn refused(plan: Plan, refusal: transfer_input::ArtifactRefusal) -> Plan;
 /// Read a retained registration original. The consumer always authenticates it anew.
 pub fn original(
     book: &ledger_originals::Book,

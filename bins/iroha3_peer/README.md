@@ -113,8 +113,43 @@ the third instruction fails. The peer charges 576 gas across the three instructi
 and discards registration writes and events. It declines unresolved permission
 scopes. Generate a second stock capture with `DENIED --contract-no-grant` and pass
 `--denied DENIED` to the comparison. The positive test also supports
-`--contract-pointer-state`. Replay the pure deployment obligations with
-`python3 tools/prove_contract_deployment.py --kamotsu PATH`.
+`--contract-pointer-state`.
+
+Before the alias check, stock Rust verifies the deployed image when the
+first instruction runs. An entry that marks its hints complete must cover
+every reachable syscall: a State read needs a `state:` key or the wildcard
+in either list, a State write one in the write list, whatever name follows
+`state:`. Otherwise the transaction is committed as rejected with
+`InvalidParameter(SmartContract)` naming the lowest uncovered syscall, and
+pays the same 576 gas. The peer scans the straight-line image of an
+admitted deployment up to its first `CONTRACT_ABORT`, where Rust's
+reachability stops, and commits that rejection. An image with any other
+control flow, an unchecked literal stage or a syscall of a ledger, dynamic
+or unregistered access class is refused locally (exit 40), because the
+peer cannot name Rust's verdict for it. Capture
+`HINTS/{empty,read-only,decoy}` with `--contract-hints KIND` and pass
+`--hints HINTS` to compare both refusals and the deployment and calls of
+the `decoy` hint.
+
+Rust compares the code length with the custom parameter
+`max_contract_code_bytes` before it verifies the image and checks
+`max_cycles` against 1,000,000 after it; the peer commits both rejections.
+`--contract-artifact KIND` captures every other artifact shape Rust's
+verifier refuses or admits (code cap, cycle bound, literal tables, opcodes,
+control flow, callables, fingerprints, DBG1, truncated and oversized images,
+entry names, call inputs). `python3 tools/check_contract_artifacts.py PEER
+ARTIFACTS WORK` classifies each capture as matched, a differing field, a local
+refusal or a trap; the specification of `contract_context::deployment` lists
+the shapes refused locally. `iroha3_peer artifact-gate DIR` admits one signed
+image offline, and `python3 tools/compare_artifact_gate.py PEER IMAGES WORK`
+compares it with Rust's verdicts for the images `--grammar-images OUT`
+writes. A `HINTS/abort-tail` capture, when present, is compared as a
+deployment only: its uncovered SET follows a `CONTRACT_ABORT`, so Rust
+deploys it. Replay the pure deployment obligations with
+`python3 tools/prove_contract_deployment.py --kamotsu PATH`. That command
+elaborates every goal of the staged program first, about 19,700 goals.
+`--stage DIRECTORY` writes the same package for a prover that elaborates
+only the selected items' goals.
 
 The cold archive test runs `execute-block` on the signed call proposal. It supplies
 the code, manifest, signing frame, artifact key and subject binding under their
@@ -126,16 +161,29 @@ supplies the trusted parent header and World hashes. The peer reconstructs
 transaction membership along that header chain. Normal voting also checks the
 stored cursor, node arena and certified history.
 
-The ordinary execution profile admits one signed, zero-argument call per
-block to a registered Unit entry. The guest may use the baseline Int and
-Decimal operations and one declared durable scalar (Int, Decimal, Quantity,
-Bool, String, Bytes, Name or Unit). The peer stages its final value or deletion
-until protected return and fee settlement. A read-only Boolean-key map can
-hold the same value types. COUNT and SCAN use the scoped physical ordering,
-including lexical neighbours examined during traversal. A paid trap discards
-the staged mutation and commits the fault site, typed reason and fee. A cycle
-limit, an ABORT assertion or a disallowed ABI type defers locally until each
-has its own certified Rust comparison.
+The ordinary execution profile admits signed calls to registered Unit entries.
+A block can contain up to 128 independently signed calls to the same two-
+through eight-slot contract. Each call reopens the preceding transaction's
+state and uses its own gas and output budget. A paid failure rolls back
+that call's writes before the next call runs. A signed atomic Batch of up
+to 128 contract calls to one such contract runs its calls in order, each
+against the writes of the calls before it. As in stock Rust, every call
+receives the full governed output ceilings and the signed gas limit less
+the gas already used. The first failing call ends the Batch, discards
+every write of the transaction and pays the gas of all calls it ran.
+Single-slot contracts, mixed instruction/contract blocks, Batches with
+native instructions and Batches across contracts require a separate
+execution path for multiple calls. Guests can use baseline Int and Decimal
+operations and declare one to eight durable scalars of type Int, Decimal,
+Quantity, Bool, String, Bytes, Name or Unit. A contract with two to eight
+scalar declarations can GET, SET and DEL each one. The peer authenticates
+their original values or absence in the current World and publishes the
+final changes after protected return and fee settlement. One-slot entries
+also support HAS, LEN and prefix enumeration. A read-only Boolean-key map
+can hold the same value types. COUNT and SCAN use the scoped physical
+ordering, including lexical neighbours examined during traversal. A paid
+trap discards all staged mutations and commits the fault site, typed
+reason and fee.
 
 Cold execution needs each scoped row original as
 `<parent>.state-<lowercase physical key digest>.bare`, including the original
@@ -147,20 +195,81 @@ books and calls outside the admitted instruction and workspace bounds.
 
 Writable entries install the item and byte ceilings from the authenticated
 parent parameters. Each syscall reserves the retained effect before staging
-its mutation. A byte-limit violation produces a paid fault and rolls back the
+its mutation. A limit violation produces a paid fault and rolls back the
 invocation. Pass `--output-limits DIRECTORY` to compare the certified
-226-, 227- and 228-byte cases. The current single-slot profile can retain
-one item. The stock two-slot item-limit fixtures require multi-slot admission
-and publication.
+226-, 227- and 228-byte cases. Stock Rust labels the refused 226-byte
+reservation 190. In the single-slot fixture each SET reserves its new
+stored record plus 131 bytes, never offset by the predecessor, and a DEL
+reserves 139. Pass
+`--boundary DIRECTORY` to require the certified byte, deletion, gas and
+arithmetic boundary captures with their exact decisions, charges and
+fault sites. Produce each with
+`MAKOTO_OUTPUT_BYTES=B MAKOTO_OUTPUT_ITEMS=I MAKOTO_CASES=GAS:DECISION,...`
+and `makoto_certified_world_execution CAPTURES/NAME --contract-typed TYPE MODE`.
+`MAKOTO_CASES` sets one signed transaction per height from three; the
+limits are optional. The single-slot modes are `write`, `clear`,
+`del-only`, `del-first`, `set-twice`, the funded fault modes and
+`arith-divu`, `arith-rem`, `arith-remu`, `arith-divceil`, `arith-abs`,
+`arith-divmin` and `arith-remmin`. The two-slot GET/SET fixture uses
+`--contract-typed bool items-get N` for item caps of 1, 2 or 3.
+The older `items` guest uses multi-slot HAS; with ivm fc2db52 the general
+host runs it, so compare those captures with `--typed`. The certified multi-state modes are `multi-slots N` and
+`multi-delete N` (two through eight), `multi-hints`, `multi-foreign-get`,
+`multi-cycle`, and `multi-contract-abort`. Run the comparison with
+`--typed CAPTURES --kamotsu KAMOTSU`. A capture listed with
+`--refusal CAPTURE HEIGHT EXIT` is checked for that specific local status
+and an empty publication directory. The nine-state deployment refuses at
+height two (40), an oversized opening or record at height three (42),
+and a malformed original authenticated by the World at height three (43).
+Changed or missing evidence for the same cold execution refuses with 41.
 
 The peer publishes cycle exhaustion, ABORT, invalid and missing Unit results,
-scalar arithmetic traps and the certified staged numeric faults. A baseline
-guest cannot produce AbiTypeNotAllowed because all production pointer types
-are allowed in its profile. Invalid Unit results trap at the return opcode
-inside the VM. The post-run ReturnValidation path requires a broader return
-schema or host effects outside this profile. Unclassified VM stops still
-defer. Argument-bearing entries, non-Unit returns, several invocations per
-block, records above 1024 bytes and map mutations also defer.
+scalar arithmetic traps and the certified staged numeric faults. The
+undeclared CONTRACT_ABORT descriptor produces a metered NoritoInvalid
+fault. Baseline ABI v1 allows all production pointer types. Invalid Unit
+results trap at the return opcode inside the VM. The post-run
+ReturnValidation path requires a broader result schema or host effects.
+A single Boolean argument with its signed address, code hash, selector and
+payload review is admitted for an entry returning Unit without retained
+effects. The peer checks the registered schema, parameter name and value
+against the original argument record. Run
+`tools/check_contract_state.py PEER STATE_READS --typed CAPTURES --general-state --kamotsu KAMOTSU`
+to require the full multi-slot fixture set, its exact gas boundaries and its
+local refusal classes. Produce each capture with the stock dev-tools example
+`makoto_certified_world_execution CAPTURES/NAME --contract-typed TYPE MODE [N]`.
+For `slots-N` use `bool multi-slots N` (2–9), for `slots-TYPE` use
+`TYPE multi-slots 2`, and for `delete-N` use `bool multi-delete N` (2 and 8).
+For `items-N` use `bool items-get N` (1–3), for `batch-N` use
+`bool batch-items N` (1–2) and for `batch-fail` use `bool batch-fail`.
+The remaining modes use Bool except `large-open` and `large-set`, which
+use Bytes. Prefix the mode with `multi-` for `fee-read`, `hints-gas`, `malformed-open`, `large-open`, `large-set`,
+`cycle` and `contract-abort`. Use `multi-hints` for `narrow-hints`,
+`multi-foreign-get` for `foreign` and the capture name itself for
+`argument`, `map-write`, `block-calls` and `block-rollback`.
+
+The certified `block-calls` and `block-rollback` guests exercise three
+signed transactions in proposal order. Other argument lists, non-Unit
+returns, records above 1024 bytes and map mutations remain outside the
+profile. The `batch-fail` capture's second call runs out of gas after the
+first call wrote both slots; the next Batch starts from the original
+values.
+
+The contract worker returns exit 40 for a verified unsupported shape,
+41 when contract evidence fails authentication, 42 for a local deferral,
+and 43 for a detected binding or publication invariant failure. Existing
+structural and certificate checks keep their command status codes.
+
+`SliceComplete` continues the guest instruction loop. The admitted body
+ends in a protected return. Missing halt, fetch, invalid opcode, external
+instruction and unknown syscall stops need a signed program that both
+passes entry admission and reaches that stop in the stock Worker.
+Generic-syscall policy and vector-mode or vector-length stops require their
+corresponding instruction families. A memory fault, invalid register index
+or a different protected return-integrity failure requires a certified
+guest that reaches that operation, with the stock position and gas.
+Workspace exhaustion and refused or omitted State openings are local
+failures. The peer has no certified post-run `ReturnValidation` result for
+a non-Unit schema or for rejected queued effects.
 
 Generate the stock write, clear and
 reserved fixtures under one directory with the corresponding
