@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare deployed scalar reads, writes, rollback and restart against certified stock Worker originals."""
+"""Compare deployed typed records, enumeration, rollback and restart against certified stock Worker originals."""
 
 import argparse
 import json
@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 from check_certified_world import Block, bank_fields
-from tamper_replay import compact, reframe
+from tamper_replay import compact, fields as compact_fields, reframe
 from check_initial_round import bootstrap
 from check_instruction_world import INPUTS, run
 
@@ -149,6 +149,11 @@ def deployment(peer, fixture, work, denied=False, mutations=None):
     output = work / "registered"
     output.mkdir()
 
+    seeded = {bytes.fromhex(path.stem.split("-")[1]): path.read_bytes()
+              for path in fixture.glob("1.state-*.bare")}
+    for key, value in seeded.items():
+        (inputs / f"1.state-{key.hex()}.bare").write_bytes(value)
+
     def compare(result, source, height, state):
         assert result.returncode == 0, result
         actual = bank_fields(state)
@@ -167,9 +172,14 @@ def deployment(peer, fixture, work, denied=False, mutations=None):
     # Check the real authenticated proposal envelope on the same initial inputs.
     command = [peer, "execute-round", inputs, checkpoint, case["opening_root"]]
     opened = subprocess.run(command, capture_output=True, text=True, timeout=300)
-    assert opened.returncode == 0, opened
-    assert opened.stdout.startswith(first.stdout), opened
-    assert opened.stdout.splitlines()[-1].startswith("round-proposal 2 ")
+    if seeded:
+        # This stock fixture starts with extra storage outside the genesis
+        # instructions. Only the explicit trusted World cut can open it.
+        assert opened.returncode == 19 and not opened.stdout, opened
+    else:
+        assert opened.returncode == 0, opened
+        assert opened.stdout.startswith(first.stdout), opened
+        assert opened.stdout.splitlines()[-1].startswith("round-proposal 2 ")
     message = inputs / "proposal-message.nrt"
     shutil.copyfile(fixture / "fresh-proposal" / "bad-signature.nrt", message)
     rejected = subprocess.run(command, capture_output=True, text=True, timeout=300)
@@ -179,6 +189,7 @@ def deployment(peer, fixture, work, denied=False, mutations=None):
         return
 
     expected_calls = mutations or [(1, None)]
+    synchronized = None
     for height, (decision, gas) in enumerate(expected_calls, 3):
         source = fixture / f"fresh-height-{height}"
         case = json.loads((source / "manifest.json").read_text())
@@ -220,24 +231,71 @@ def deployment(peer, fixture, work, denied=False, mutations=None):
                 assert book.count(original) == 1, suffix
                 changed = original[:-1] + bytes([original[-1] ^ 1])
                 refuse(book.replace(original, changed), suffix)
+        # Preserve valid Compact lengths and ordering while withholding a key.
+        count = int.from_bytes(opening[7][:8], "little")
+        if count:
+            keys = compact_fields(opening[7], 8, len(opening[7]), count)
+            stale_keys = (count - 1).to_bytes(8, "little") + compact(*keys[1:])
+            refuse(book, "incomplete physical key vector", stale_keys)
         for kind, key, value, start, end in records(book):
             if kind != 5:
                 continue
-            refuse(book, "stale physical key vector", (fixture / "contract-keys.bare").read_bytes())
             refuse(book[:start] + book[end:], "missing scalar")
             # A loose file cannot silently repair an incomplete retained bank.
-            loose = follow / f"{height - 1}.state.bare"
+            loose = follow / f"{height - 1}.state-{key.hex()}.bare"
             loose.write_bytes(value)
             refuse(book[:start] + book[end:], "missing retained scalar with loose copy")
             loose.unlink()
             refuse(book[:end - 1] + bytes([value[-1] ^ 1]) + book[end:], "changed scalar")
-            if height == 5:
+            if height == 5 and not seeded and (fixture / "fresh-height-3/closing-state.bare").exists():
                 # A canonical Boolean from an earlier World also fails.
                 stale = (fixture / "fresh-height-3/closing-state.bare").read_bytes()
                 assert stale != value and len(stale) == len(value)
                 refuse(book[:end - len(value)] + stale + book[end:], "stale scalar")
 
+        previous_membership = parent
         parent = compare(call(saved), source, height, next_state)
+        if height == 3 and (source / "closing-keys.bare").exists():
+            # Start from the signed parent and authenticated World instead of
+            # the local deployment bank, then replay the next call from that cut.
+            cold = work / "sync"
+            cold.mkdir()
+            for name in (*INPUTS, "parent.wire", "consensus-schedule.bare", "asset-incarnation.bare"):
+                shutil.copyfile(source / name, cold / name)
+            for name in ("genesis.wire", "genesis-amx.bare", "2.artifact.bare", "2.code.bare",
+                         "2.manifest.bare", "2.owner-account.bare", "2.signing.nrt", "2.subject-binding.bare"):
+                shutil.copyfile(fixture / name, cold / name)
+            original_files = []
+            for key, value in seeded.items():
+                path = cold / f"2.state-{key.hex()}.bare"
+                path.write_bytes(value)
+                original_files.append(path)
+            synced = work / "synced"
+            synced.mkdir()
+            for path in original_files:
+                value = path.read_bytes()
+                path.unlink()
+                substitutions = [None, value[:-1] + bytes([value[-1] ^ 1])]
+                # A genuine canonical sibling also fails the physical row claim.
+                sibling = next((v for v in seeded.values() if v != value), None)
+                if sibling is not None:
+                    substitutions.append(sibling)
+                for altered in substitutions:
+                    if altered is not None:
+                        path.write_bytes(altered)
+                    rejected = run(peer, cold, case, synced, mode="execute-block")
+                    assert rejected.returncode in (12, 18, 19) and not rejected.stdout, rejected
+                    assert not list(synced.iterdir())
+                path.write_bytes(value)
+            synchronized = synced / "ordinary-state.nrt"
+            result = run(peer, cold, case, synced, mode="execute-block")
+            assert compare(result, source, height, synchronized) == parent
+        elif height == 4 and synchronized:
+            replay = work / "sync-replay"
+            replay.mkdir()
+            result = run(peer, follow, case, replay, mode="execute-block",
+                         parent_state=synchronized, membership=previous_membership)
+            assert compare(result, source, height, replay / "ordinary-state.nrt") == parent
         retained = [(key, value) for kind, key, value, _, _ in records(bank_fields(next_state)[3])
                     if kind == 5]
         original = source / "closing-state.bare"
@@ -246,16 +304,24 @@ def deployment(peer, fixture, work, denied=False, mutations=None):
             key, = (row["key"] for row in changes if row["field"] == "world.smart_contract_state")
             assert retained == [(bytes.fromhex(key), original.read_bytes())]
         else:
-            assert retained == []
+            expected = dict(seeded)
+            for row in case["execution_changes"]:
+                if row["field"] == "world.smart_contract_state" and row["after"] is None:
+                    expected.pop(bytes.fromhex(row["key"]))
+            assert dict(retained) == expected
         following = fixture / f"fresh-height-{height + 1}/contract-keys.bare"
         expected_keys = following.read_bytes() if following.exists() else opening[7]
+        closing_keys = source / "closing-keys.bare"
+        if closing_keys.exists():
+            expected_keys = closing_keys.read_bytes()
         assert bank_fields(next_state)[7] == expected_keys
         saved = next_state
-        print(f"{fixture.name} H{height} decision {decision} matched World, executed wire, "
-              "certified preimage and retained originals after restart.")
+        charged = int((source / "gas-0.txt").read_text())
+        print(f"{fixture.name} H{height} decision {decision} gas {charged} matched World, "
+              "executed wire, certified preimage and retained originals after restart.")
 
 
-def check_physical_keys(kamotsu, fixture, work):
+def check_physical_keys(kamotsu, fixtures, work):
     """Exercise insertion and its inverse using both canonical stock key vectors."""
     package = work / "keys"
     (package / "src").mkdir(parents=True)
@@ -273,10 +339,23 @@ iroha_core = {{path = "{os.path.relpath(core, package.resolve())}"}}
     def array(data):
         return "[" + ", ".join(f"{byte}u8" for byte in data) + "]"
 
-    opening = (fixture / "fresh-height-3/contract-keys.bare").read_bytes()
-    closing = (fixture / "fresh-height-4/contract-keys.bare").read_bytes()
-    path = (fixture / "state-path.bare").read_bytes()
-    (package / "src/main.mkt").write_text(f'''fn main() -> u8 {{
+    edits = set()
+    for fixture in fixtures:
+        first = fixture / "fresh-height-3"
+        opening = (first / "contract-keys.bare").read_bytes()
+        after = first / "closing-keys.bare"
+        if not after.exists():
+            after = fixture / "fresh-height-4/contract-keys.bare"
+        closing = after.read_bytes()
+        if opening == closing:
+            continue
+        path = (fixture / "state-path.bare").read_bytes()
+        smaller, larger = sorted((opening, closing), key=len)
+        edits.add((smaller, larger, path))
+    assert edits
+    checks = []
+    for i, (opening, closing, path) in enumerate(sorted(edits)):
+        checks.append(f'''fn edit_{i}() -> u8 {{
     let a = {array(opening)};
     let b = {array(closing)};
     let key = {array(path)};
@@ -291,9 +370,11 @@ iroha_core = {{path = "{os.path.relpath(core, package.resolve())}"}}
     if duplicate == None && missing == None && short == None {{ 0 }} else {{ 1 }}
 }}
 ''')
+    main = "".join(f"    if edit_{i}() != 0 {{ return 1; }}\n" for i in range(len(edits)))
+    (package / "src/main.mkt").write_text("".join(checks) + "fn main() -> u8 {\n" + main + "    0\n}\n")
     subprocess.run([kamotsu, "--package", package, "build"], check=True)
     subprocess.run([package / "target/debug/state_keys"], check=True)
-    print("Physical key insertion and deletion matched both stock vectors. "
+    print(f"Physical key insertion and deletion matched {len(edits)} distinct stock vector pairs. "
           "Duplicate, absent and undersized changes were refused.")
 
 
@@ -305,9 +386,11 @@ def main():
     parser.add_argument("--mutations", type=Path,
                         help="directory with write, clear and reserved certified fixture directories")
     parser.add_argument("--kamotsu", type=Path, help="also verify the inverse physical key edit")
+    parser.add_argument("--typed", type=Path,
+                        help="directory of makoto_certified_world_execution --contract-typed captures")
     args = parser.parse_args()
-    if args.kamotsu and not args.mutations:
-        parser.error("--kamotsu requires --mutations")
+    if args.kamotsu and not (args.mutations or args.typed):
+        parser.error("--kamotsu requires --mutations or --typed")
     with tempfile.TemporaryDirectory() as work:
         peer = args.peer.resolve()
         deployment(peer, args.fixture.resolve(), Path(work))
@@ -315,9 +398,25 @@ def main():
             denied = Path(work) / "denied"
             denied.mkdir()
             deployment(peer, args.denied.resolve(), denied, True)
+        roots = []
+        if args.typed:
+            roots = sorted(path for path in args.typed.resolve().iterdir() if path.is_dir())
+            if not roots:
+                parser.error("--typed requires at least one certified capture")
+            for fixture in roots:
+                if not (fixture / "manifest.json").is_file():
+                    parser.error(f"incomplete typed capture at {fixture}")
+                target = Path(work) / f"typed-{fixture.name}"
+                target.mkdir()
+                calls = []
+                for source in sorted(fixture.glob("fresh-height-*")):
+                    decision, = json.loads((source / "manifest.json").read_text())["decisions"]
+                    assert (source / "fault.bare").exists() == (decision != 1)
+                    calls.append((decision, int((source / "gas-0.txt").read_text())))
+                assert calls
+                deployment(peer, fixture, target, mutations=calls)
         if args.mutations:
-            if args.kamotsu:
-                check_physical_keys(args.kamotsu.resolve(), args.mutations / "write", Path(work))
+            roots.append(args.mutations / "write")
             cases = {
                 "write": [(1, 632), (1, 632), (180, 162)],
                 "clear": [(1, 702), (1, 702), (180, 162)],
@@ -327,6 +426,8 @@ def main():
                 target = Path(work) / name
                 target.mkdir()
                 deployment(peer, args.mutations.resolve() / name, target, mutations=calls)
+        if args.kamotsu:
+            check_physical_keys(args.kamotsu.resolve(), roots, Path(work))
         check(peer, args.fixture.resolve(), Path(work))
         for height in (3, 4):
             proposal(peer, args.fixture.resolve(), Path(work), height)

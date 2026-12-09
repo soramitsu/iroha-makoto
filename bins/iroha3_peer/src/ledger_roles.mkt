@@ -92,7 +92,7 @@ fn install_row(
         }
     };
     if n == 0 {
-        return Some(183u8);
+        return Some(191u8);
     }
     let original = Span { start: 0, end: n };
     let mut fields = reader(&stored, original);
@@ -503,7 +503,7 @@ fn edit(
             }
         };
         if next > 65536 {
-            return Some(183u8);
+            return Some(191u8);
         }
     }
     let made = grant_history::rewrite_role(

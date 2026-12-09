@@ -1,31 +1,31 @@
--- @goal contract_effects::deletion_only#s6.overflow.1 sha256:84b564dfb01110c42a641059f340abb2e2dc559a66b2dddeb3b56ac6cb52066d
+-- @goal contract_effects::deletion_only#s6.overflow.1 sha256:9889aecfcbe6e7a327e3cb8b69783f8a00bd977d469e5db2e6b07a4e69ba6bf6
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::deletion_only#s13.overflow.1 sha256:d6eea366e7b4d72e5858e70da42fb49ea69ca0e67546918db7f6511ef6d5a112
+-- @goal contract_effects::deletion_only#s13.overflow.1 sha256:18c03f86c20cfe468bfa152004f27de80076bceb5a74b94c1920b0cc094fbfdf
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::deletion_only#s14.termination.1 sha256:916ebd75d4db61585889b73edce3da54ccf777609781fdc9091cfecd4dabeb75
+-- @goal contract_effects::deletion_only#s14.termination.1 sha256:d8cb58b0f8e7b66a5686d042bb042352de120267c4e7fdb6c7339a59688e0bea
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::deletion_only#s16.overflow.1 sha256:fe45c4c88c3583abab4d5929757846138e9db03b2c22300d348f22061eb399ba
+-- @goal contract_effects::deletion_only#s16.overflow.1 sha256:eae19667e217d741d7ca87fa9c5dc9275315fe9d8ccd0adfca4336f29a981545
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::deletion_only#s25.shift.1 sha256:30cbcb91378a0feb359463728db348b93802dc86285baf2e204808b84fc243a5
+-- @goal contract_effects::deletion_only#s25.shift.1 sha256:37063ebd53f619b00a2c9427b1240a5e6180983094ae34c0d5ed0427d651aa0d
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::deletion_only#s29.overflow.1 sha256:e55e627b1c783c25d92ebeb41e83fb130db06e355c3506d82ae5b45258153ebe
+-- @goal contract_effects::deletion_only#s29.overflow.1 sha256:e3d3f539af0f10146502327c6db637007392cd09008eb95661707b8df7b76228
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::deletion_only#s38.overflow.1 sha256:10124552caf4911c651bfa0864de3d1999a18c405404fe8f627d079149e47e94
+-- @goal contract_effects::deletion_only#s38.overflow.1 sha256:f7812820b119474c2064d8dd9bcc8ab1628d819ff2116effe47bc3a18e84ba37
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::deletion_only#s46.overflow.1 sha256:ff4ca743582675a5b48a7e20578579fa0861ca1cb84737df5b4b9587df92a9a2
+-- @goal contract_effects::deletion_only#s46.overflow.1 sha256:1a546057835d3b35a66e74b4334f44cdb5aad897e2150060936fe8a9e0115ca7
 intros
 first | omega | (subst_vars; simp_all <;> omega)

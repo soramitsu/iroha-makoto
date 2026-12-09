@@ -1,0 +1,7 @@
+/// sign-pulse GENESIS_INPUT CHECKPOINT ROOT ARCHIVE HEIGHT CUSTODY STORE_ID SEAT OUTPUT.
+/// Resolve the authenticated zero-based validator seat by key in the frozen DKG.
+/// Under signer.lock, authenticate the original journal, verify any signature
+/// and durably install the completed frame once before releasing partial.nrt.
+/// Matching retries can use only the original public journal and certified cut.
+pub fn command() -> u8
+    uses io;

@@ -119,9 +119,11 @@ pub fn read_record(path: &RecordPath, bytes: &mut [u8]) -> Option<usize> {
     if directory < 0 {
         return None;
     }
+    // Recover a swap interrupted before either barrier. A release requires
+    // the directory entry to be durable before the final installed-file sync.
+    let synced = os_sync(directory);
     let file = os_open(&path.path, path.size, 0);
     let loaded = read_durable(file, &mut bytes);
-    let synced = os_sync(directory);
     let closed = os_close(directory);
     if synced == 0 && closed == 0 { loaded } else { None }
 }

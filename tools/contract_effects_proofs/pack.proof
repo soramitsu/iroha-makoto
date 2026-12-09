@@ -1,0 +1,29 @@
+-- @goal contract_effects::pack#s12.postcondition.1 sha256:7bf34664648f58a8eec95238032b1908ce64cec7636c61ea77fa20857a1bbe0d
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::pack#s13.overflow.1 sha256:4bc39a03ff67f0681d40d8454ba1ff454d783a82f93c8aa79b5f79efa41962c1
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::pack#s20.postcondition.1 sha256:52dd7f1525ff00a325d2504d6d046f53413a15885698fcd045402881b2f11d99
+intros
+expose_names
+subst t11_0
+trivial
+
+-- @goal contract_effects::pack#s24.overflow.1 sha256:18f99c282202a025e001dfafc9fa57bf19949b95c29d43d37374051cd09558c8
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::pack#s29.postcondition.1 sha256:6b4d7cff203664302a350cdc00b6274305d20ab7c616f84e7d41cf16ed57af1c
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::pack#s30.overflow.1 sha256:425c54cc7726cbda9bacf67f201bd108223ccee081377cb0c2a66ed002fbc59b
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal contract_effects::pack#s32.postcondition.1 sha256:7adba59300e26fcfc15d32d56ccdb8bfce975dcf112687b99fd4578736299f6c
+intros
+first | omega | (subst_vars; simp_all <;> omega)

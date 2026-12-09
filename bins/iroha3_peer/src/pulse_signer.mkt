@@ -1,0 +1,207 @@
+use custody_records::RecordPath;
+use custody_records::open_child;
+use custody_records::read_durable;
+use round_signer::Local;
+use next_round::PulseSource;
+use beacon_partial::Statement;
+
+use pulse_journal::Action;
+
+fn owner(local: &Local, source: &PulseSource, key: &[u8; 48], seat: &Statement) -> [u8; 32] {
+    let domain = b"iroha.makoto.global-share.owner.v3\0";
+    let index = [seat.index];
+    let mut h = sha2::new();
+    sha2::update(&mut h, &domain);
+    sha2::update(&mut h, &local.id);
+    sha2::update(&mut h, &source.context.instance);
+    sha2::update(&mut h, &key);
+    sha2::update(&mut h, &seat.identity);
+    sha2::update(&mut h, &seat.transcript);
+    sha2::update(&mut h, &index);
+    sha2::finalize(&h)
+}
+
+fn prove(source: &PulseSource, seat: &Statement, secret: &[u8; 96]) -> Option<[u8; 372]>
+    uses io
+{
+    let mut salt = [0u8; 32];
+    let sampled = os_random(&mut salt, 32);
+    if sampled != 0 {
+        return None;
+    }
+    let mut public = [0u8; 288];
+    let signed = bls_private::sign(&secret, &seat.bytes, &salt, &mut public);
+    if !signed {
+        return None;
+    }
+    let mut out = [0u8; 372];
+    let encoded = beacon_partial::encode_share(&source.reducer, seat.index, &public, &mut out);
+    if encoded == Some(372usize) { Some(out) } else { None }
+}
+
+fn live_key(local: &Local, key: &[u8; 48]) -> bool
+    uses io
+{
+    let name = b"validator.key";
+    let mut secret = [0u8; 32];
+    let n = read_durable(open_child(&local.directory, local.used, &name, 4), &mut secret);
+    let valid = n == Some(32usize) && commit_custody::owns_key(&secret, &key);
+    let wiped = os_wipe(&mut secret);
+    valid && wiped == 0
+}
+
+fn locked(source: &PulseSource, local: &Local, handle: i64) -> Option<[u8; 372]>
+    uses io
+{
+    if local.seat >= 4 || !custody_records::installed_id(&local.directory, local.used, &local.id) {
+        return None;
+    }
+    let key = match qc_wire::roster_key(&source.roster, local.seat) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let seat = match beacon_partial::statement(&source.reducer, &key) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let votes = match custody_records::record_path(
+        &local.directory,
+        local.used,
+        &source.context.instance,
+        &key,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut vote = [0u8; 16384];
+    let prior = custody_records::read_record(&votes, &mut vote);
+    let n = match prior {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let recorded = match qc_wire::record_height(&vote, n) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let name = b"beacon.record";
+    let mut file = [0u8; 1024];
+    let size = custody_records::child_path(&local.directory, local.used, &name, &mut file);
+    if size == 0 {
+        return None;
+    }
+    let path = RecordPath { path: file, size: size, dir: local.directory, dir_size: local.used };
+    // A previous process may have stopped immediately after exchange.
+    // Reestablish directory then file durability even on an offline replay.
+    if os_sync(handle) != 0 {
+        return None;
+    }
+    let mut bytes = [0u8; 476];
+    let read = read_durable(open_child(&local.directory, local.used, &name, 4), &mut bytes);
+    let used = match read {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let binding = owner(&local, &source, &key, &seat);
+    let record = match pulse_journal::decode(bytes, used, binding) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let height = source.context.height;
+    let digest = sha2::digest(&seat.bytes);
+    let probe = pulse_journal::transition(record, height, digest, None);
+    if probe.action == Action::Replay {
+        let out = pulse_journal::frame(&probe);
+        return if beacon_partial::verifies_for(&source.reducer, seat.index, &out, 372) {
+            Some(out)
+        } else {
+            None
+        };
+    }
+    if probe.action != Action::Sign
+        || recorded >= height
+        || custody_history::authenticate(source.context, &source.parent, &key, &vote, n, recorded)
+            == None
+        || !live_key(&local, &key) {
+        return None;
+    }
+    let share = b"beacon.share";
+    let mut secret = [0u8; 96];
+    let length = read_durable(open_child(&local.directory, local.used, &share, 4), &mut secret);
+    let candidate = if length == Some(96usize) {
+        let signed = prove(&source, &seat, &secret);
+        signed
+    } else {
+        None
+    };
+    let wiped = os_wipe(&mut secret);
+    if wiped != 0 {
+        return None;
+    }
+    let next = pulse_journal::transition(record, height, digest, candidate);
+    if next.action != Action::Install {
+        return None;
+    }
+    let installed = commit_custody::install_record(&path, &next.bytes, 476);
+    if installed { Some(pulse_journal::frame(&next)) } else { None }
+}
+
+pub fn command() -> u8 {
+    let mut arg = [0u8; 1024];
+    let dest = os_arg(10, &mut arg);
+    let extra = os_arg(11, &mut arg);
+    if dest <= 0 || extra != -2 {
+        return 64;
+    }
+    let local = match round_signer::local_at(7) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let source = match next_round::signing_source() {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let handle = os_open(&local.directory, local.used, 2);
+    if handle < 0 {
+        return 19;
+    }
+    let name = b"signer.lock";
+    let guard = open_child(&local.directory, local.used, &name, 3);
+    let durable = if guard >= 0 {
+        let signed = locked(&source, &local, handle);
+        let released = os_close(guard);
+        if released == 0 { signed } else { None }
+    } else {
+        None
+    };
+    let closed = os_close(handle);
+    if closed != 0 {
+        return 19;
+    }
+    let out = match durable {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let output = b"partial.nrt";
+    let saved = evidence_io::publish_named(10, &output, &out, 372);
+    if saved { 0 } else { 12 }
+}

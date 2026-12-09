@@ -1,0 +1,13 @@
+[package]
+name = "typed_payload_checker"
+version = "0.1.0"
+edition = "2027"
+
+[toolchain]
+makoto = "0.1.0"
+
+[dependencies]
+iroha_data_model = { path = "../../../libraries/iroha_data_model" }
+
+[capabilities]
+io = true

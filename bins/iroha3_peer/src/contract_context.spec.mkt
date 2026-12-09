@@ -12,7 +12,9 @@ pub enum ContractReceipt {
 pub fn run(receipt: ContractReceipt, wire: &mut [u8], world: &mut [u8], scratch: &mut [u8]) -> u8
     uses io;
 
-/// Run the authenticated single-slot entry against the exact predecessor.
+/// Run the authenticated scalar or read-only Boolean-key map entry against
+/// the exact predecessor. Every scoped row is opened from the cold snapshot
+/// or retained book. Enumeration uses the same ordered paths as publication.
 /// Retain its provisional value, charged gas and deterministic trap until fee
 /// settlement. Only a protected return permits a changed World position.
 /// The caller separately verifies the account original, admission and governed fee.
@@ -25,6 +27,9 @@ pub fn measure(
     world: &[u8],
     size: usize,
     root: [u8; 32],
+    keys: &[u8],
+    keys_size: usize,
+    cold: bool,
     directory: usize,
     parameters: &[u8],
     params: usize,
@@ -33,7 +38,7 @@ pub fn measure(
 ) -> Option<transfer_input::MeasuredCall>
     uses io;
 
-/// Admit a complete signed first scalar contract registration. Account authorization,
+/// Admit a complete signed initial contract registration. Account authorization,
 /// alias policy and all ledger preconditions are authenticated before publication.
 pub fn deployment(
     proposal: &[u8],

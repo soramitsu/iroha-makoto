@@ -3,6 +3,7 @@ use baseline_host::Failure;
 use baseline_run::Stop;
 use literal_admission::LiteralStatus;
 use transfer_input::Trap;
+use transfer_input::FaultPosition;
 use contract_binding::Arguments;
 use contract_binding::Selected;
 use contract_binding::Binding;
@@ -583,12 +584,6 @@ fn attach_scalar(
     if binding != Binding::Accepted {
         return None;
     }
-    let name = match contract_binding::scalar_name(&image, selected.after_interface) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
     let mut view = baseline_image::raw(0);
     let checked = baseline_image::contract(
         &image,
@@ -602,6 +597,29 @@ fn attach_scalar(
     }
     let segment = baseline_image::segment(&view);
     let scope = iroha_hash::hash_bytes(&call.address_text);
+    let map = contract_binding::bool_map(&image, selected.after_interface);
+    let name = match contract_binding::scalar_name(&image, selected.after_interface) {
+        Some(v) => v,
+        None => {
+            match map {
+                Some(m) => {
+                    let bound = contract_effects::bind_range(
+                        &journal,
+                        &mut host,
+                        scope,
+                        &image,
+                        m.name,
+                        true,
+                    );
+                    if !bound {
+                        return None;
+                    }
+                }
+                None => {}
+            }
+            return Some(Scalar { first: segment.first as u64, present: false, length: 0 });
+        }
+    };
     let located = contract_effects::locate(&mut journal, scope, &image, name);
     let key = match located {
         Some(v) => v,
@@ -664,30 +682,39 @@ fn attach_scalar(
     if !bound {
         return None;
     }
-    let access = contract_binding::bool_access(&image, selected.after_interface);
-    if access != BoolAccess::Unavailable {
-        let attached = contract_effects::bind(
-            &mut journal,
-            contract_state_rows::content(&row),
-            &image,
-            used,
-            segment,
-            access == BoolAccess::Write,
-            name,
-        );
-        if !attached {
-            return None;
+    // A protected namespace can deny prefix binding. The host still owns
+    // scalar HAS/GET/DEL denials and rejects COUNT without an installed range.
+    let prefix = contract_effects::bind_range(&journal, &mut host, scope, &image, name, false);
+    let tag = match contract_effects::scalar_tag(&image, selected.after_interface) {
+        Some(v) => v,
+        None => {
+            return Some(Scalar { first: segment.first as u64, present: present, length: length });
         }
-        let end = if present { 8 + length } else { 8usize };
-        let opened = baseline_host::bind_bool_record(&mut host, &raw, 8, end);
-        if !opened {
-            return None;
-        }
+    };
+    let access = contract_binding::record_access(&image, selected.after_interface, tag);
+    let attached = contract_effects::bind(
+        &mut journal,
+        contract_state_rows::content(&row),
+        &image,
+        used,
+        segment,
+        access == BoolAccess::Write,
+        tag,
+        name,
+    );
+    if !attached {
+        return None;
+    }
+    let end = if present { 8 + length } else { 8usize };
+    let opened = baseline_host::bind_record(&mut host, tag, &raw, 8, end);
+    if !opened {
+        return None;
     }
     Some(Scalar { first: segment.first as u64, present: present, length: length })
 }
 
 fn execute(
+    backing: &mut [u8],
     book: &ledger_originals::Book,
     directory: usize,
     report: bool,
@@ -709,13 +736,13 @@ fn execute(
 ) -> bool
     uses io
 {
-    let mut layout = baseline_memory::windowed_layout(call.gas, 256, false);
-    let heap = baseline_memory::add_window(&mut layout, 0x100000, 16);
-    let input = baseline_memory::add_window(&mut layout, 0x200000, 1024);
+    let mut layout = baseline_memory::windowed_layout(call.gas, 65536, false);
+    let heap = baseline_memory::add_window(&mut layout, 0x100000, 65536);
+    let input = baseline_memory::add_window(&mut layout, 0x200000, 65536);
     if !heap || !input {
         return false;
     }
-    let mut host = baseline_host::start(256);
+    let mut host = baseline_host::start(65536);
     // The deployed ContractCall path supplies the transaction creation time to CoreHost.
     baseline_host::set_block_context(&mut host, height, call.creation_time_ms);
     baseline_host::set_ed25519_authority(&mut host, call.caller);
@@ -756,7 +783,6 @@ fn execute(
         }
     }
     let mut vm = baseline_run::start_with_memory(call.gas, &layout);
-    let mut backing = [0u8; 1040];
     let mut output = [0u8; 1];
     if receipt == ContractReceipt::Boolean {
         let mut selected = Selected { after_interface: 0, cycles: 0 };
@@ -844,23 +870,49 @@ fn execute(
         }
         journal.gas = call.gas - vm.gas;
         if invocation.stage == Stage::Execution {
-            // Unsupported host calls and local capacity refusals are deferrals.
-            // Only the two deterministic traps with stock fault-site evidence commit.
+            // Commit only trap kinds whose certified stock fault site has been
+            // compared. A cycle limit, ABORT assertion or disallowed ABI type
+            // defers locally until its own Rust comparison exists.
             let kind = if invocation.stop == Stop::OutOfGas {
                 Trap::OutOfGas
-            } else if invocation.stop == Stop::HostFault
-                && host.fault == Failure::PermissionDenied {
-                Trap::PermissionDenied
+            } else if invocation.stop == Stop::HostFault {
+                match host.fault {
+                    Failure::PermissionDenied => Trap::PermissionDenied,
+                    Failure::NoritoInvalid => Trap::NoritoInvalid,
+                    Failure::DecodeError => Trap::DecodeError,
+                    Failure::NumericFault => Trap::Numeric,
+                    Failure::PointerAbiFault => Trap::Pointer,
+                    Failure::StagedOutOfGas => Trap::OutOfGas,
+                    _ => {
+                        return false;
+                    }
+                }
             } else {
                 return false;
             };
             if vm.pc < scalar.first {
                 return false;
             }
+            let detail = if kind == Trap::Numeric {
+                host.staged.fault_tag
+            } else if kind == Trap::Pointer {
+                if host.codec_fault_tag != 0 { host.codec_fault_tag } else { host.staged.fault_tag }
+            } else {
+                0u8
+            };
+            // A zero-argument Unit entry debits eight for the result allocation
+            // and one for the protected frame before its first opcode.
+            let initialization = call.gas < 9;
             journal.fault = transfer_input::CallFault {
                 kind: kind,
                 code: call.registered,
-                pc: vm.pc - scalar.first,
+                detail: detail,
+                position: if initialization {
+                    FaultPosition::Initialization
+                } else {
+                    FaultPosition::Execute
+                },
+                pc: if initialization { 0u64 } else { vm.pc - scalar.first },
             };
         } else if invocation.stage != Stage::Returned || !vm.halted {
             return false;
@@ -1080,6 +1132,7 @@ fn registered(
         return false;
     }
     execute(
+        &mut scratch_bytes(131072),
         &book,
         directory,
         report,
@@ -1574,6 +1627,9 @@ pub fn measure(
     world: &[u8],
     size: usize,
     root: [u8; 32],
+    keys: &[u8],
+    keys_size: usize,
+    cold: bool,
     directory: usize,
     parameters: &[u8],
     params: usize,
@@ -1590,6 +1646,9 @@ pub fn measure(
         &world,
         size,
         root,
+        &keys,
+        keys_size,
+        cold,
         directory,
         &parameters,
         params,
@@ -1608,6 +1667,9 @@ fn measure_with(
     world: &[u8],
     size: usize,
     root: [u8; 32],
+    keys: &[u8],
+    keys_size: usize,
+    cold: bool,
     directory: usize,
     parameters: &[u8],
     params: usize,
@@ -1664,6 +1726,36 @@ fn measure_with(
         }
     };
 
+    if cold {
+        let loaded = contract_inventory::registration(
+            call.address,
+            directory,
+            height - 1,
+            &mut book,
+        );
+        if !loaded {
+            return None;
+        }
+    } else if ledger_originals::get(&book, call.address, 4) == None {
+        return None;
+    }
+    let scope = iroha_hash::hash_bytes(&call.address_text);
+    let hydrated = contract_inventory::hydrate(
+        scope,
+        directory,
+        height - 1,
+        cold,
+        &keys,
+        keys_size,
+        &world,
+        size,
+        root,
+        &mut journal,
+        &mut book,
+    );
+    if !hydrated {
+        return None;
+    }
     let configured = contract_effects::configure(&mut journal, &parameters, params);
     if !configured {
         return None;
@@ -1814,7 +1906,6 @@ fn accepted_registration(data: &[u8], item: transfer_input::Deployment, owner: [
         &mut selected,
     );
     result_code == Binding::Accepted
-        && contract_binding::scalar_name(&image, selected.after_interface) != None
 }
 pub fn deployment(
     proposal: &[u8],

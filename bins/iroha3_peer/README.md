@@ -126,22 +126,49 @@ supplies the trusted parent header and World hashes. The peer reconstructs
 transaction membership along that header chain. Normal voting also checks the
 stored cursor, node arena and certified history.
 
-The ordinary execution profile admits a single signed, empty-metadata,
-zero-argument call to the registered Unit entry. For a declared Boolean scalar,
-the peer authenticates the prior KRV1 record and stages the final value or
-deletion until protected return and fee settlement. On restart it verifies
-the retained value and the full sorted physical key vector against the parent
-World. An out-of-gas or permission trap discards provisional writes, charges
-the measured gas and records the registered code hash and faulting byte offset.
+The ordinary execution profile admits one signed, zero-argument call per
+block to a registered Unit entry. The guest may use the baseline Int and
+Decimal operations and one declared durable scalar (Int, Decimal, Quantity,
+Bool, String, Bytes, Name or Unit). The peer stages its final value or deletion
+until protected return and fee settlement. A read-only Boolean-key map can
+hold the same value types. COUNT and SCAN use the scoped physical ordering,
+including lexical neighbours examined during traversal. A paid trap discards
+the staged mutation and commits the fault site, typed reason and fee. A cycle
+limit, an ABORT assertion or a disallowed ABI type defers locally until each
+has its own certified Rust comparison.
+
+Cold execution needs each scoped row original as
+`<parent>.state-<lowercase physical key digest>.bare`, including the original
+eight-byte value length. The sorted physical key vector opens the complete
+table. A restarted worker verifies the retained originals against the parent
+World and requires every scoped value in its bank. Records fit a 1024-byte
+payload. The worker defers unsupported declarations, map writes, overlarge
+books and calls outside the admitted instruction and workspace bounds.
 
 A writable entry must fit the authenticated smart-contract output ceiling.
-The worker reserves space for the single scoped key and its entry overhead,
-including the full Boolean record whenever the entry can issue SET. A smaller
-ceiling defers execution locally. Generate the stock write, clear and reserved
-fixtures under one directory with the corresponding `--contract-state-write`,
-`--contract-state-clear` and `--contract-state-reserved` example options.
-Pass `--mutations DIRECTORY --kamotsu PATH` to the comparison to verify
-restart, fee-paying rollback, retained key edits and exact result commitments.
+The worker reserves one physical key and its entry overhead, plus the fixed
+Bool or Unit size or the full record workspace for variable-size SET. A
+smaller ceiling defers execution locally. Generate the stock write, clear and
+reserved fixtures under one directory with the corresponding
+`--contract-state-write`, `--contract-state-clear` and
+`--contract-state-reserved` example options. Pass
+`--mutations DIRECTORY --kamotsu PATH` to the comparison to verify restart,
+fee-paying rollback, inverse key edits and exact result commitments.
+
+For typed comparisons, generate each child of a separate directory with
+`makoto_certified_world_execution OUTPUT --contract-typed TYPE MODE [GAS ...]`.
+Use each lowercase scalar type with `write`, `remove` and `scan`. The last
+two start with extra rows in the trusted opening World. The comparison
+uses the supplied World root for those cuts and checks that genesis-only
+reconstruction refuses the extra rows. The stock worker signs and certifies
+the deployment and its successors. Use `arithmetic` for Int or Decimal to
+run the complete numeric family in one deployed call. Use `gas` or `scan-gas`
+with failing budgets, and `wrong`, `native`, `bad-limit`, `bad-cursor` or
+`wrong-scope` for typed refusals. For the three-page Bool guest, `bool scan-gas
+998 84070 85514 85515 86958` reaches successive funding checks and `bool scan
+86959` completes. Use `bool remove-gas 840 930 1020 1102` for rollback
+followed by a funded deletion. Pass `--typed DIRECTORY` to the comparison to
+replay these cuts with fresh processes, cold openings and altered retained data.
 
 `contract-chain-id CHECKPOINT EVIDENCE_DIR HEIGHT` supplies the chain label authenticated by the checkpoint to the deployed guest. It checks the original Blob returned by SYSVAR_CHAIN_ID and reports the gas used. The stock CoreHost charged 134 gas for the test contract. A missing or changed label is refused. Replay the corresponding four-validator capture with `--chain-id`.
 
@@ -165,7 +192,7 @@ The command checks the retained relation offline. Ledger execution separately se
 
 ## Build
 
-Build on arm64 macOS from this repository's root. Fetch the pinned libraries into `libraries/` and build the validator compiler (`atomic-custody-exchange`, `6249257`) into `.toolchain/target-observer` as described in the [repository README](../../README.md#build). Install OpenSSL 3.5 or newer and stage the blst C library as described in section 6.4 of `kotowari/01-language.md` in the Makoto checkout. Set `MAKOTO_BLST_PREFIX` to the absolute staging directory containing `include/blst.h` and `lib/libblst.a`.
+Build on arm64 macOS from this repository's root. Fetch the pinned libraries into `libraries/` and build the validator compiler (`atomic-custody-exchange` with `os_bls_partial`) into `.toolchain/target-observer` as described in the [repository README](../../README.md#build). Install OpenSSL 3.5 or newer and stage the blst C library as described in section 6.4 of `kotowari/01-language.md` in the Makoto checkout. Set `MAKOTO_BLST_PREFIX` to the absolute staging directory containing `include/blst.h` and `lib/libblst.a`.
 
 ```sh
 .toolchain/target-observer/release/kamotsu --package bins/iroha3_peer build
@@ -408,6 +435,22 @@ For ordinary validator commands, pass `genesis` as `GENESIS_WORLD_ROOT` to deriv
 The supported genesis uses one Ed25519 issuer, immediate BLS validator registrations, Global single-key accounts, transparent asset definitions, initial minting, ownership transfers and direct permission grants. Every issuer transaction in this projection carries a strictly increasing numeric `tx_sequence`. The reconstructed World includes the native runtime catalog, initial schedule, SNS policies and ownership records, permission and consensus indexes, and the resolver checkpoint.
 
 ### Building and authoring an ordinary proposal
+
+`sign-pulse GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR HEIGHT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR` publishes `partial.nrt` for a mandatory Global pulse. Build with the checked Makoto host that supplies `os_bls_partial`. This path covers the retained four-seat, threshold-two session. The zero-based CLI seat selects a validator public key. The signer resolves that key in the authenticated DKG order and checks its indexed participant digest and opening. Rust binds the ordered roster hash, so an election that reorders the same validators cannot reuse the session. The peer restores the certified parent and its execution result, checks the active DKG session and latest cursor against its World, then derives both hash-to-curve statements locally.
+
+Provision the existing private one-key vote store under exclusive ownership. Its `beacon.share` holds the three 32-byte canonical big-endian share scalars in s, r, u order. Its 476-byte `beacon.record` contains a little-endian u64 height, 32-byte statement digest, 32-byte owner, 372-byte public frame and SHA-256 of the first 444 bytes. Initialize height, digest and frame to zero. Compute the owner as SHA-256 of the following concatenation, without lengths.
+
+- ASCII `iroha.makoto.global-share.owner.v3` followed by NUL
+- installed store ID (16 original bytes), instance (32), validator public key (48)
+- active session ID (32), transcript hash (32), one-based DKG index (one byte)
+
+Use owner-only regular files in the protected directory. Sync both files and the directory at provisioning. The journal must share the vote store's single-writer, durable, rollback-protected lifecycle. Restoring a fresh initial record over an existing one discards signing history. The command refuses a missing record. All local writers must honor `signer.lock`.
+
+The signed message binds the finalized parent’s Core hash, execution result and Iroha header. All proposal views over that cut share one pulse. Changing the parent changes the statement. Two other validators can complete the pulse while a local signer is offline.
+
+Under `signer.lock` the peer checks the vote history and local validator. The host checks the opening and computes the entire proof with masks bound to the canonical statement and fresh salt. The peer verifies both public equations before installation. The pure journal transition admits a new statement only at a strictly greater height. Install the complete frame once by atomic exchange. An interruption before exchange leaves the previous cut authoritative. Recovery after exchange syncs the directory and installed record, then verifies the exact retained frame even with both private files offline. Only a durable result may be published. A staging file never authorizes release.
+
+The checked validator host sets both core dump limits to zero before user code. On macOS the host requires `F_FULLFSYNC` on the directory and installed file and refuses release if either barrier fails. Installation syncs the affected directories and requests a final barrier on the installed file. Power-loss durability depends on filesystem and storage support for cache flushes. Linux requires durable file and directory `fsync`, a storage stack that honors flushes and a filesystem supporting atomic `renameat2(RENAME_EXCHANGE)`. A sync failure after exchange can leave the new cut installed. Recover by reopening the same store.
 
 `form-pulse GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR HEIGHT OUTPUT_DIR PARTIAL_FILE...` combines public beacon shares for a scheduled pulse under the retained four-seat Global session. Supply canonical framed `GlobalThresholdBeaconPartialSignatureV1` files in any order. The peer verifies every proof against the certified parent and counts each signer once. Two distinct signers suffice. After verifying the reconstructed group signature and the parent World claims, the peer publishes `pulse.nrt`. Use that directory as the target for `build-round`, or place the pulse beside the unsigned application for `author-round`. See the [stock comparisons](../../tools/epoch_execution/README.md).
 

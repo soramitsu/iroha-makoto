@@ -1,4 +1,4 @@
--- @goal deployment_wire::seven_complete_claims_fit_exactly#s6.assert.1 sha256:b695d307c86f3e961837ac2bf51fe9cfdd62973fc0d96ed13afa7c86475d701b
+-- @goal deployment_wire::seven_complete_claims_fit_exactly#s6.assert.1 sha256:d3416fbd775417c8297a7c35ca846a4edc62176caa7f888d5d2d64916511900b
 intros
 expose_names
 cases cr0 <;> cases cr2 <;> cases cr4 <;> simp_all <;> omega

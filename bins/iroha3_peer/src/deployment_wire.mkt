@@ -895,6 +895,7 @@ pub fn stage(
         );
         denied.completion = Completion::AliasDenied;
         return Some(Plan {
+            scope: iroha_hash::hash_bytes(&expected),
             before: [0u8; 672],
             after: [0u8; 672],
             owner: owner,
@@ -947,6 +948,7 @@ pub fn stage(
         events: events,
     };
     Some(Plan {
+        scope: iroha_hash::hash_bytes(&expected),
         before: before,
         after: after,
         owner: owner,
