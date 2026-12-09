@@ -1,0 +1,5 @@
+payload	TransactionPayload
+executable	Executable
+fee_payment	FeePaymentIntent
+metadata	Metadata
+attachments	Option<SignedAttachmentsV1>

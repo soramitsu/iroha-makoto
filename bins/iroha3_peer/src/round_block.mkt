@@ -31,7 +31,8 @@ pub fn header(proposal: &[u8], size: usize, network: [u8; 32]) -> Option<block_h
         }
         i += 1;
     }
-    block_wire::finish(&decoder)
+    // Every transaction payload of the block passes the typed decode admission applies.
+    block_wire::finish_typed(&decoder, &proposal, 41)
 }
 
 // A result-bearing parent supplied after restart must match the locally retained
