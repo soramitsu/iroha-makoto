@@ -134,6 +134,8 @@ def main():
             run(9, False)
             cursor = candidates[19] / "opening-beacon-latest.bare"
             cursor.unlink()
+            run(19, True)
+            cursor.write_bytes(bytes(84))
             run(19, False)
             keys = candidates[10] / "election-keys.bare"
             keys.write_bytes(bytes(8))

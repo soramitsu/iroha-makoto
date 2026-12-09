@@ -97,3 +97,103 @@ pub fn candidate(
     let n = beacon_dkg::recover(&application, item, height, &mut out, &mut identity);
     n
 }
+pub fn append_pulse(
+    preimage: &[u8],
+    used: usize,
+    height: u64,
+    commitment: [u8; 32],
+    list: &mut [u8],
+    length: usize,
+    latest: &mut [u8; 84],
+) -> usize {
+    let result_body = match epoch_boundary::authenticated_body(
+        &preimage,
+        Span { start: 0, end: used },
+        height,
+        &commitment,
+    ) {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    let optional = match nth(&preimage, result_body, 3) {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    if optional.start >= optional.end || preimage[optional.start] != 1 {
+        return 0;
+    }
+    let first = optional.start + 1;
+    let mut body = reader(&preimage, Span { start: first, end: optional.end });
+    let pulse = field(&preimage, &mut body);
+    if !done(&body) {
+        return 0;
+    }
+    let h = match nth(&preimage, pulse, 6) {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    let seed = match nth(&preimage, pulse, 10) {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    let id = match nth(&preimage, pulse, 11) {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    if compact_record::word(&preimage, h, 8) != Some(height)
+        || seed.end - seed.start != 32
+        || id.end - id.start != 32
+        || length < 8
+        || length > list.len()
+        || optional.end - first > list.len() - length {
+        return 0;
+    }
+    let count = match compact_record::word(&list, Span { start: 0, end: 8 }, 8) {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    if count == u64::MAX {
+        return 0;
+    }
+    let written = payload::write_word(&mut list, 0, 8, count + 1);
+    if written != Some(8usize) {
+        return 0;
+    }
+    latest = [0u8; 84];
+    latest[0] = 32;
+    latest[33] = 32;
+    latest[66] = 8;
+    latest[75] = 8;
+    let stored = payload::write_word(&mut latest, 67, 8, height);
+    if stored != Some(75usize) {
+        return 0;
+    }
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        latest[1 + i] = preimage[id.start + i];
+        latest[34 + i] = preimage[seed.start + i];
+        i += 1;
+    }
+    i = first;
+    while i < optional.end
+        decreases optional.end - i
+    {
+        list[length + (i - first)] = preimage[i];
+        i += 1;
+    }
+    length + (optional.end - first)
+}

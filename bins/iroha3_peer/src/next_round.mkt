@@ -200,6 +200,7 @@ pub fn load_supplied(
         }
     };
     let target_cut = walk_to(
+        &mut scratch_bytes(16777216),
         &mut history,
         target,
         &mut world,
@@ -249,7 +250,17 @@ fn session_original(
         None => 0,
     }
 }
+fn genesis_keys(network: [u8; 32], out: &mut [u8], original: &mut [u8]) -> usize
+    uses io
+{
+    let parent = b"parent.wire";
+    let used = input(2, &parent, &mut original);
+    let n = genesis_peers::inventory(&original, used, network, &mut out);
+    n
+}
 fn freeze_election(
+    state: &[u8],
+    pulse_size: usize,
     recovered: &[u8],
     retained: usize,
     identity: [u8; 32],
@@ -273,11 +284,29 @@ fn freeze_election(
         return None;
     }
     let currency_file = b"xor-definition.bare";
-    let cs = input(6, &currency_file, &mut currency);
+    let supplied = evidence_io::read_named(6, 0, &currency_file, &mut currency);
+    let cs = match supplied {
+        Some(n) => n,
+        None => {
+            let copied = execution_state::copy(&state, step.state_inputs.definition, &mut currency);
+            copied
+        }
+    };
     let key_file = b"election-keys.bare";
-    let ks = input(6, &key_file, &mut keys);
+    let provided = evidence_io::read_named(6, 0, &key_file, &mut keys);
+    let ks = match provided {
+        Some(n) => n,
+        None => {
+            let built = genesis_keys(network, &mut keys, &mut scratch_bytes(8388608));
+            built
+        }
+    };
     let pulse_file = b"election-pulses.bare";
-    let ps = input(6, &pulse_file, &mut pulses);
+    let available = evidence_io::read_named(6, 0, &pulse_file, &mut pulses);
+    let ps = match available {
+        Some(n) => n,
+        None => pulse_size,
+    };
     retained_election::freeze(
         &world,
         step.world_len,
@@ -303,6 +332,7 @@ fn freeze_election(
 }
 
 fn walk_to(
+    pulses: &mut [u8],
     history: &mut History,
     target: u64,
     world: &mut [u8],
@@ -319,6 +349,12 @@ fn walk_to(
 ) -> Option<Loaded>
     uses io
 {
+    let mut latest = [0u8; 84];
+    let mut pulse_size: usize = 8;
+    let count = payload::write_word(&mut pulses, 0, 8, 0);
+    if count != Some(8usize) {
+        return None;
+    }
     let mut recovered = [0u8; 65535];
     let mut retained: usize = 0;
     let mut identity = [0u8; 32];
@@ -350,6 +386,21 @@ fn walk_to(
                 return None;
             }
         };
+        if step.authority.pulse_required {
+            let n = archived_beacon::append_pulse(
+                &preimage,
+                step.preimage_len,
+                height,
+                step.tip.result_hash,
+                &mut pulses,
+                pulse_size,
+                &mut latest,
+            );
+            if n == 0 {
+                return None;
+            }
+            pulse_size = n;
+        }
         if retained == 0 {
             let original = step.state_inputs.executed;
             retained = archived_beacon::candidate(
@@ -403,7 +454,14 @@ fn walk_to(
                 }
                 let mut previous = [0u8; 84];
                 let cursor_file = b"opening-beacon-latest.bare";
-                let cursor = input(6, &cursor_file, &mut previous);
+                let provided = evidence_io::read_named(6, 0, &cursor_file, &mut previous);
+                let cursor = match provided {
+                    Some(n) => n,
+                    None => {
+                        previous = latest;
+                        if pulse_size == 8 { 0usize } else { 84usize }
+                    }
+                };
                 let parent = beacon_pulse::Parent {
                     core: step.tip.hash,
                     result_hash: step.tip.result_hash,
@@ -437,6 +495,8 @@ fn walk_to(
             let mut frozen = retained_election::absent();
             if step.authority.pulse_required {
                 let cut = freeze_election(
+                    &state,
+                    pulse_size,
                     &recovered,
                     retained,
                     identity,
@@ -449,7 +509,7 @@ fn walk_to(
                     &anchor,
                     &mut sidecar,
                     &mut scratch_bytes(16777216),
-                    &mut scratch_bytes(16777216),
+                    &mut pulses,
                 );
                 frozen = match cut {
                     Some(v) => v,
