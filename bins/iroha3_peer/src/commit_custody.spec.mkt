@@ -96,3 +96,16 @@ pub fn await_timeout(
     store_id: &[u8; 16],
 ) -> Option<qc_wire::TimeoutShare>
     uses io;
+
+/// Under the signer lock, retain the exact body addressed by the local execution digest.
+/// An existing file must already have this digest. Sync both original and directory
+/// before signing can proceed. The signing path independently rechecks custody.
+pub fn retain_received(
+    owner: &instruction_world::VerifiedExecution,
+    original: &[u8],
+    size: usize,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+) -> bool
+    uses io;

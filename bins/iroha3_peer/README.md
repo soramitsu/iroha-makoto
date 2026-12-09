@@ -14,6 +14,37 @@ The enrolled remote and local service identities operate as observers. After che
 
 `tools/consensus_relay/check_service.py` drives the command on loopback against the stock Rust `makoto_observer_round` example, with supplied Rust certified originals and the stock vote exporter from `tools/timeout_round/reference.rs`.
 
+## Run an installed voting seat
+
+```sh
+iroha3_peer participate "$GENESIS_INPUT" "$CHECKPOINT" genesis "$ARCHIVE" \
+  "$RECORDS" "$STORE_ID" "$SEAT" "$PORT" "$THROUGH"
+```
+
+This command connects to an operator relay on IPv4 loopback and handles consecutive ordinary view-zero rounds through the requested height. Each payload has a four-byte little-endian length. Proposals, votes and certificates use the Rust Sumeragi `WireMessage` encoding. The relay connection itself is local and unencrypted. Committee signatures authenticate the messages. Keep this socket on a trusted host. The command leaves direct validator enrollment over SoraNet disabled while the full Baseline runtime remains incomplete.
+
+1. Send the elected signed proposal and the original application body as two frames. Each seat checks signed availability, executes independently and opens its own installed custody directory. An eligible seat returns its durable Prepare. A passive seat returns an empty frame.
+2. Forward the distinct Prepare votes to each active seat. After authenticating a quorum on its own result and persisting the lock, each returns the PrepareQC and its Commit.
+3. Forward distinct Commit votes to every seat. Each forms a CommitQC and publishes the certified block and State. It returns the certificate only after reopening the same height, block and execution result from disk.
+
+The relay can stop progress. It cannot install a signer, select the committee or substitute an execution result. Restart with the same files. After a saved Prepare, repeat the proposal and body. After locking, prefix those two frames with the PrepareQC. The signer verifies that certificate against its existing signed subject and returns the certificate and Commit. This recovery path cannot issue a fresh Prepare. A published height is recovered from the archive on startup.
+
+The mixed test uses one Rust voting Core and three native seats. The command uses the same `makoto_certified_world_execution` example that generates the ordinary H2 through H6 captures. Use the stock checkout containing the participant support module and the matching Core rlib.
+
+```sh
+(cd "$IROHA" && cargo build -p iroha_core --features dev-tools,iroha-core-tests \
+  --example makoto_certified_world_execution)
+"$EXAMPLE" "$FIXTURES"
+python3 tools/commit_recovery/certified.py --iroha "$IROHA" --core "$IROHA_CORE_RLIB" \
+  --capture-dir "$FIXTURES" --output "$STOCK_CUSTODY"
+python3 tools/consensus_relay/check_participant.py --peer "$PEER" --participant "$EXAMPLE" \
+  --stock "$FIXTURES" --custody "$STOCK_CUSTODY"
+```
+
+Supply the built example executable as `EXAMPLE`. The test starts with the signed genesis deployment and untouched H1 safety records. The elected leader authors each proposal over the fixture transactions. At H4 the Rust seat takes its turn as leader. The example requires a permissioned genesis, submits the empty control witness to the native executor, and obtains its signing admission for that exact body before Core publishes the proposal. At H5 it leaves the initial voting set, independently verifies the three Makoto votes in the committing quorum and applies the block. At H6 it votes again.
+
+The Rust fixture reopens its voting Core and safety store at each height while keeping the applied chain alive. It checks each constituent signature and reconstructs certificates from the original shares. The test interrupts native signers at both phases, restarts all native processes across heights, compares the complete Worlds and certified wires, and checks refusal of altered signatures, a different leader, altered payload bytes, a wrong-phase certificate and duplicate votes. Add `--continuous` to keep the native participants running throughout, or `--through HEIGHT` to end earlier. The independent `prove_service.py` check covers the publication acknowledgement condition and existing observer release rules.
+
 ## Ordinary validator rounds
 
 The validator candidate accepts the original signed Sumeragi proposal and its available application in `proposal-message.nrt` and `block.nrt`. For the first round, supply the authenticated genesis checkpoint, the independently pinned genesis World root and the original files described below. An installed committee member can produce votes using the custody candidate. The peer can ingest local vote records and canonical Rust Sumeragi network votes. `round-packet VOTE_OR_QC OUTPUT_DIR` produces a `round-message.nrt` ready for Sumeragi transport. `commit-round` and `finalize-round` accept either a typed certificate or its network message.
@@ -49,6 +80,40 @@ The stock capture deploys the signed manifest and code at height 2 and calls the
 For this unaliased, zero-argument execution, a transaction carrying review metadata must bind the same address, expected code hash and entrypoint as the signed invocation. The node accepts a call with none of the review keys. Alias-bound calls need a separate proof of the live alias, and a zero-argument entrypoint cannot receive a payload.
 
 The companion `contract-authority CHECKPOINT EVIDENCE_DIR HEIGHT` command authenticates the same inputs and binds the Ed25519 caller from the original signed transaction. It checks that the handles retained in r5 and r6 are distinct and both contain the full canonical AccountId. Its receipt prints `Authority HEIGHT IVM_GAS` followed by the 32 public key bytes in decimal. The stock comparison guest also checks both handles against its typed account literal. Run the differential with `--authority` on the matching capture.
+
+`contract-state CHECKPOINT EVIDENCE_DIR HEIGHT` authenticates the same signed
+registration and predecessor World. It reexecutes a public Unit entry with one
+read-only scalar and requires successful STATE_HAS and STATE_LEN observations.
+The bound address determines the physical key. Supply
+`<parent>.subject-binding.bare` for the revision-one active direct deployment.
+The caller must be the original owner. The peer checks the derived runtime
+subject and account, both code hashes and absence of a pending owner, delegation
+or emergency hold. For a present row, supply
+`<parent>.state.bare`, the original compact byte vector including its eight-byte
+count. The peer checks its commitment and reports presence, payload length and
+the actual gas charge. For an absent row it ignores loose value files.
+
+The stock in-process example `makoto_certified_world_execution` with arguments
+`OUTPUT --contract-state` registers and deploys the code in a signed transaction,
+executes the two reads and certifies a later out-of-gas refusal at the second
+read. Run `python3 tools/check_contract_state.py PEER OUTPUT` to compare the
+receipt with the stock Worker and check altered or missing originals.
+
+The same test runs `execute-block` on the original signed proposal. It supplies
+the code, manifest, signing frame, artifact key and subject binding under their
+parent-height filenames in the input directory. Include
+`<parent>.owner-account.bare` when the deployer's original account is not
+already retained. A cold report at height three or later also needs
+`genesis.wire` and intervening numbered wires before `parent.wire`. The operator
+supplies the trusted parent header and World hashes. The peer reconstructs
+transaction membership along that header chain. Normal voting also checks the
+stored cursor, node arena and certified history.
+
+This execution profile admits one direct, empty-metadata, zero-argument call
+that returns Unit after observing both scalar reads. The VM supplies measured
+gas to fee settlement, event generation and result assembly. The comparison
+checks the complete successor World, executed wire and consensus preimage.
+Unfunded calls currently refuse execution without publishing a successor.
 
 `contract-chain-id CHECKPOINT EVIDENCE_DIR HEIGHT` supplies the chain label authenticated by the checkpoint to the deployed guest. It checks the original Blob returned by SYSVAR_CHAIN_ID and reports the gas used. The stock CoreHost charged 134 gas for the test contract. A missing or changed label is refused. Replay the corresponding four-validator capture with `--chain-id`.
 

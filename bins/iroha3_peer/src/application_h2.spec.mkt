@@ -9,7 +9,8 @@ use payload::Span;
 /// configuration. The paid input count fits the authenticated FASTPQ and terminal
 /// reservation. Round admission enforces the scheduled application size. These
 /// transactions use Ed25519 admitted by Parameters. The caller proves the active
-/// transparent business and fee definitions and whether their identifiers differ. Output and FASTPQ
+/// transparent business and fee definitions, whether their identifiers differ, and the
+/// complete role and assignment tables under the same parent root. Output and FASTPQ
 /// capacities have their release bootstrap values. The stock initial World
 /// determines every maintenance and registry row outside initialized ledger and
 /// consensus families. SNS seed storage may be present. The initial Musubi

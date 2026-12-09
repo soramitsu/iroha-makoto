@@ -75,6 +75,7 @@ pub fn authenticate(
     proposal: &[u8],
     proposal_used: usize,
     network: [u8; 32],
+    measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<Opening> {
     if ledger.accounts == 0 || ledger.accounts > 128 {
         return None;
@@ -111,13 +112,14 @@ pub fn authenticate(
         state.accounts,
         state.definition,
         transfer_effects::definition_owner(&state),
+        measured,
     ) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    let touched = match genesis_assets::currencies(&proposal, proposal_used, network) {
+    let touched = match genesis_assets::currencies(&proposal, proposal_used, network, measured) {
         Some(v) => v,
         None => {
             return None;
@@ -149,7 +151,7 @@ pub fn authenticate(
             };
             if !transfer_effects::balances_proven(&selected, &world, used, root)
                 || !ordinary_accounts(&selected, &world, used, root)
-                || !fastpq_source::verify_assets(
+                || !fastpq_source::verify_incarnations(
                     &world,
                     used,
                     root,
@@ -316,6 +318,7 @@ pub fn derive(
     groups: &mut transfer_transcripts::Groups,
     transcript_slots: &mut [u8],
     closing: &mut Ledger,
+    measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<Projection> {
     let parent = opening.ledger;
     let mut next = parent;
@@ -336,6 +339,7 @@ pub fn derive(
         &mut transcript_slots,
         &mut registry,
         &mut rejected,
+        measured,
     );
     let count = match execution {
         Some(n) => n,
@@ -467,12 +471,14 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
     let definitions = b"world.asset_definitions";
     let accounts = b"world.accounts";
     let permissions = b"world.account_permissions";
-    let mut tables = [0u8; 384];
+    let roles = b"world.account_roles";
+    let mut tables = [0u8; 480];
     let a = world_snapshot::table_count(&mut tables, 0, &assets, 0);
     let d = world_snapshot::table_count(&mut tables, 1, &definitions, 0);
     let k = world_snapshot::table_count(&mut tables, 2, &accounts, 0);
     let g = world_snapshot::table_count(&mut tables, 3, &permissions, 0);
-    if !a || !d || !k || !g {
+    let r = world_snapshot::table_count(&mut tables, 4, &roles, 0);
+    if !a || !d || !k || !g || !r {
         return false;
     }
     let mut i: usize = 0;
@@ -483,6 +489,7 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
         let mut definition = true;
         let mut account = true;
         let mut permission = true;
+        let mut membership = true;
         let mut j: usize = 0;
         while j < 32
             decreases 32 - j
@@ -491,6 +498,7 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
             definition = definition && before[i * 96 + j] == tables[96 + j];
             account = account && before[i * 96 + j] == tables[192 + j];
             permission = permission && before[i * 96 + j] == tables[288 + j];
+            membership = membership && before[i * 96 + j] == tables[384 + j];
             j += 1;
         }
         if asset {
@@ -505,6 +513,11 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
             }
         } else if account {
             let ok = world_snapshot::field_name(&mut names, i, &accounts);
+            if !ok {
+                return false;
+            }
+        } else if membership {
+            let ok = world_snapshot::field_name(&mut names, i, &roles);
             if !ok {
                 return false;
             }

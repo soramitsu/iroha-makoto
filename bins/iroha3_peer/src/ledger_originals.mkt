@@ -51,7 +51,7 @@ pub fn remove(book: &mut Book, key: [u8; 32], kind: u8) -> bool {
     true
 }
 pub fn set(book: &mut Book, key: [u8; 32], kind: u8, source: &[u8], original: Span) -> bool {
-    if kind > 2
+    if kind > 3
         || original.start >= original.end
         || original.end > source.len()
         || original.end - original.start > 16384
@@ -170,4 +170,25 @@ pub fn copy(data: &[u8], s: Span, out: &mut [u8]) -> usize {
         i += 1;
     }
     s.end - s.start
+}
+
+pub fn next(book: &Book, at: &mut usize, kind: u8) -> Option<Span> {
+    while at < book.size
+        decreases book.size - at
+    {
+        if book.size > book.wire.len() || book.size - at < 35 {
+            return None;
+        }
+        let tag = book.wire[at];
+        let n = book.wire[at + 33] as usize + 256 * (book.wire[at + 34] as usize);
+        let start = at + 35;
+        if n == 0 || n > book.size - start {
+            return None;
+        }
+        at = start + n;
+        if tag == kind {
+            return Some(Span { start: start, end: at });
+        }
+    }
+    None
 }

@@ -5,8 +5,8 @@ pub struct Book {
     pub wire: [u8; 32768],
 }
 pub fn empty() -> Book;
-/// Keyed typed originals for AccountValue (zero), direct Permissions (one), or an
-/// inactive Global currency's definition, incarnation and account balances (two).
+/// Keyed typed originals for AccountValue (zero), direct Permissions (one), an
+/// inactive Global currency (two), or a Role and its ordered member keys (three).
 pub fn get(book: &Book, key: [u8; 32], kind: u8) -> Option<Span>;
 /// Store a new typed original. Caller authenticates every opened value under the selected World.
 pub fn set(book: &mut Book, key: [u8; 32], kind: u8, source: &[u8], original: Span) -> bool;
@@ -18,3 +18,6 @@ pub fn remove(book: &mut Book, key: [u8; 32], kind: u8) -> bool;
 
 /// Copy the exact bounded original into the caller’s buffer.
 pub fn copy(data: &[u8], s: Span, out: &mut [u8]) -> usize;
+
+/// Return the next typed payload and advance through its complete length.
+pub fn next(book: &Book, at: &mut usize, kind: u8) -> Option<Span>;

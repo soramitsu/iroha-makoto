@@ -108,10 +108,23 @@ pub fn allows(
     if signer == target {
         return true;
     }
-    match ledger_originals::get(&book, signer, 1) {
-        Some(s) => account_details::permission(&book.wire, s, target, chain),
-        None => false,
+    let mut cursor: usize = 0;
+    while cursor <= book.size
+        decreases book.size + 1 - cursor
+    {
+        let found = ledger_roles::permissions(&book, signer, &mut cursor);
+        match found {
+            Some(s) => {
+                if account_details::permission(&book.wire, s, target, chain) {
+                    return true;
+                }
+            }
+            None => {
+                return false;
+            }
+        }
     }
+    false
 }
 pub fn row(book: &ledger_originals::Book, key: [u8; 32], claims: &mut [u8], at: usize) -> bool {
     match ledger_originals::get(&book, key, 0) {

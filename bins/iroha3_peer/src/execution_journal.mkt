@@ -9,6 +9,7 @@ pub fn start(
     lane: [u8; 32],
     asset_inc: [u8; 32],
     fee_inc: [u8; 32],
+    permission_root: [u8; 32],
 ) -> Option<Capture> {
     if height == 0 || (network[31] & lane[31] & asset_inc[31] & fee_inc[31] & 1) == 0 {
         return None;
@@ -37,6 +38,7 @@ pub fn start(
         lane: lane,
         asset_inc: asset_inc,
         fee_inc: fee_inc,
+        permission_root: permission_root,
         wire_set: wire_set,
         census: fastpq_source::census(network, height, count as u32),
     })
@@ -172,15 +174,15 @@ pub fn record(
             return false;
         }
     }
-    // The caller authenticated the empty role tree in this execution profile.
     let time = capture.time;
     let wire_set = capture.wire_set;
+    let permission_root = capture.permission_root;
     let observed = fastpq_source::observe(
         &mut capture.census,
         entry,
         journal,
         time,
-        [0u8; 32],
+        permission_root,
         wire_set,
     );
     observed

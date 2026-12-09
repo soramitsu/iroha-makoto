@@ -1,3 +1,4 @@
+use asset_amount_isi::Kind;
 use grant_history::Status;
 use compact_record::reader;
 use compact_record::field;
@@ -10,6 +11,7 @@ pub fn empty() -> Overlay {
         removed: ordinary_events::no_removals(),
         checked: [false; 128],
         permissions: [false; 128],
+        memberships: false,
         asset_signers: [false; 128],
         chain: 0,
         count: 0,
@@ -114,7 +116,7 @@ fn contains(data: &[u8], used: usize, name: &[u8]) -> bool {
     }
     false
 }
-fn direct_context(
+fn permission_context(
     staged: &mut Overlay,
     governed_context: &mut bool,
     parameters: &[u8],
@@ -139,18 +141,7 @@ fn direct_context(
         staged.chain = native;
         governed_context = true;
     }
-    let empty_roles = b"world.roles";
-    let assigned = b"world.account_roles";
-    let mut roles = [0u8; 192];
-    let k = world_snapshot::table_count(&mut roles, 0, &empty_roles, 0);
-    let a = world_snapshot::table_count(&mut roles, 1, &assigned, 0);
-    if !k
-        || !a
-        || !world_snapshot::verify(&world, size, asset_rows::baseline_schema(), root, &roles, 2)
-        || !account_authority::matches(&world, size, root, &staged.before_values, signer) {
-        return false;
-    }
-    true
+    account_authority::matches(&world, size, root, &staged.before_values, signer)
 }
 pub fn prepare(
     proposal: &[u8],
@@ -167,8 +158,9 @@ pub fn prepare(
     accounts: usize,
     definition: [u8; 16],
     owner: Option<[u8; 32]>,
+    measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<Overlay> {
-    if used > proposal.len() {
+    if used > proposal.len() || !ledger_roles::verify(&book, &world, size, root) {
         return None;
     }
     let register = b"iroha.register";
@@ -217,7 +209,7 @@ pub fn prepare(
                 return None;
             }
         };
-        let mut batch = match transfer_input::open(&proposal, env, network) {
+        let mut batch = match transfer_input::open_measured(&proposal, env, network, measured) {
             Some(v) => v,
             None => {
                 return None;
@@ -233,7 +225,7 @@ pub fn prepare(
                     return None;
                 }
             };
-            match grant_history::direct_instruction(&proposal, wrapped) {
+            match grant_history::account_grant(&proposal, wrapped) {
                 Some(change) => {
                     let known = select(
                         &mut staged,
@@ -253,7 +245,7 @@ pub fn prepare(
                         }
                     };
                     if !staged.permissions[slot] {
-                        let opened = direct_context(
+                        let opened = permission_context(
                             &mut staged,
                             &mut governed_context,
                             &parameters,
@@ -286,7 +278,7 @@ pub fn prepare(
                         staged.permissions[slot] = true;
                     }
                     if change.target != batch.authority {
-                        let actor = direct_context(
+                        let actor = permission_context(
                             &mut staged,
                             &mut governed_context,
                             &parameters,
@@ -325,7 +317,7 @@ pub fn prepare(
                             return None;
                         }
                         if change.target != batch.authority {
-                            let checked = direct_context(
+                            let checked = permission_context(
                                 &mut staged,
                                 &mut governed_context,
                                 &parameters,
@@ -360,7 +352,7 @@ pub fn prepare(
                                     }
                                 };
                                 if !staged.asset_signers[signer] {
-                                    let checked = direct_context(
+                                    let checked = permission_context(
                                         &mut staged,
                                         &mut governed_context,
                                         &parameters,
@@ -632,6 +624,16 @@ pub fn changes(
         }
         i += 1;
     }
+    if staged.memberships {
+        let changes = ledger_roles::changes(
+            &staged.before_values,
+            &staged.values,
+            &mut before,
+            &mut after,
+            at,
+        );
+        return changes;
+    }
     Some(at)
 }
 
@@ -650,16 +652,29 @@ pub fn asset_allowed(
         definition: leg.asset.definition,
         chain: staged.chain,
     };
-    match ledger_originals::get(&staged.values, signer, 1) {
-        Some(s) => Some(supply_permission::contains(&staged.values.wire, s, target)),
-        None => Some(false),
+    let mut cursor: usize = 0;
+    while cursor <= staged.values.size
+        decreases staged.values.size + 1 - cursor
+    {
+        let found = ledger_roles::permissions(&staged.values, signer, &mut cursor);
+        match found {
+            Some(s) => {
+                if supply_permission::contains(&staged.values.wire, s, target) {
+                    return Some(true);
+                }
+            }
+            None => {
+                return Some(false);
+            }
+        }
     }
+    Some(false)
 }
 
 pub fn change_permission(
     staged: &mut Overlay,
     data: &[u8],
-    change: grant_history::Direct,
+    change: grant_history::AccountGrant,
     signer: [u8; 32],
     definition: [u8; 16],
     definition_owner: Option<[u8; 32]>,
@@ -673,36 +688,60 @@ pub fn change_permission(
     if !staged.permissions[slot] {
         return None;
     }
-    let mut owner = account_details::metadata_owner(&data, change.token, staged.chain);
-    if owner == None {
-        let scope = match supply_permission::transfer_scope(&data, change.token, staged.chain) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-        if scope.exact {
-            owner = Some(scope.holder);
-        } else if scope.definition == definition && definition_owner != None {
-            owner = definition_owner;
-        } else {
+    if change.role {
+        if !staged.current[slot] {
             return None;
         }
+        let chain = staged.chain;
+        let verdict = ledger_roles::change(&mut staged.values, &data, change, signer, chain);
+        if verdict == Some(1u8) {
+            staged.memberships = true;
+        }
+        return verdict;
     }
-    if owner != Some(signer) {
-        let held = match ledger_originals::get(&staged.values, signer, 1) {
-            Some(s) => grant_history::has_permission(&staged.values.wire, s, &data, change.token),
-            None => Some(false),
-        };
-        match held {
-            Some(v) => {
-                if !v {
-                    return Some(141u8);
+    let issuer = match account_details::metadata_owner(&data, change.token, staged.chain) {
+        Some(owner) => owner == signer,
+        None => {
+            let scope = match supply_permission::scope(&data, change.token, staged.chain) {
+                Some(v) => v,
+                None => {
+                    return None;
                 }
-            },
-            None => {
+            };
+            let needs_definition = scope.kind != Kind::Transfer || !scope.exact;
+            if needs_definition && (scope.definition != definition || definition_owner == None) {
                 return None;
             }
+            supply_permission::issuer(scope, signer, definition_owner == Some(signer))
+        }
+    };
+    if !issuer {
+        let mut cursor: usize = 0;
+        let mut held = false;
+        while !held && cursor <= staged.values.size
+            decreases staged.values.size + 1 - cursor
+        {
+            let found = ledger_roles::permissions(&staged.values, signer, &mut cursor);
+            let set = match found {
+                Some(v) => v,
+                None => {
+                    return Some(141u8);
+                }
+            };
+            held = match grant_history::has_permission(
+                &staged.values.wire,
+                set,
+                &data,
+                change.token,
+            ) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+        }
+        if !held {
+            return Some(141u8);
         }
     }
     if !staged.current[slot] {

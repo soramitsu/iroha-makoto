@@ -105,6 +105,7 @@ pub fn derive(
             network,
             policy.asset,
             policy.asset,
+            None,
         ) {
             Some(v) => v,
             None => {
@@ -167,6 +168,7 @@ pub fn derive(
             return None;
         }
     };
+    ledger.originals = inventory.roles;
     let retained = transfer_effects::retain_genesis_currencies(
         &mut ledger,
         &genesis,

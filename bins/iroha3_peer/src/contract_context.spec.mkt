@@ -4,8 +4,26 @@ pub enum ContractReceipt {
     Clock,
     Authority,
     ChainId,
+    /// Require successful HAS and LEN on the same authenticated declared World row.
+    State,
 }
 
 /// Reexecute a registered public Unit contract against its certified predecessor World.
 pub fn run(receipt: ContractReceipt, wire: &mut [u8], world: &mut [u8], scratch: &mut [u8]) -> u8
+    uses io;
+
+/// Measure a successful read-only direct deployment against the exact predecessor.
+/// The caller separately verifies the account original, admission and governed fee.
+pub fn measure(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    directory: usize,
+    book: &mut ledger_originals::Book,
+) -> Option<transfer_input::MeasuredCall>
     uses io;

@@ -1,0 +1,39 @@
+use ledger_originals::Book;
+use payload::Span;
+
+/// Genesis stamps each registered permission at height one and assigns the role
+/// to its initial grantee. A later Grant<RoleId, Account> adds a distinct member.
+pub fn register(book: &mut Book, data: &[u8], registration: Span) -> Option<[u8; 32]>;
+pub fn assign(book: &mut Book, data: &[u8], op: Span) -> Option<[u8; 32]>;
+/// Emit both complete World tables from the same originals used after restart.
+pub fn append(book: &Book, names: &mut [u8], rows: &mut [u8], start: usize) -> Option<usize>;
+/// Authenticate every role and membership and both table counts before deciding
+/// either a positive or negative permission lookup. Duplicate keys cannot cover omissions.
+pub fn verify(book: &Book, world: &[u8], size: usize, root: [u8; 32]) -> bool;
+/// Iterate over a signer's direct and inherited permission sets in a verified book.
+/// Start at zero. Only the direct set can be mutated by a direct permission instruction.
+pub fn permissions(book: &Book, signer: [u8; 32], cursor: &mut usize) -> Option<Span>;
+
+/// Resolve authority and target membership against the staged book in instruction
+/// order. Only roles whose entire permission set is known to be holder-delegable
+/// can be reassigned. Unsupported authorization rules stop execution.
+pub fn change(
+    book: &mut Book,
+    data: &[u8],
+    op: grant_history::AccountGrant,
+    signer: [u8; 32],
+    chain: u32,
+) -> Option<u8>;
+/// Emit membership insertions and deletions once each. A pair of opposite changes
+/// still emits its two transaction events but has no net World contribution.
+pub fn changes(
+    parent: &Book,
+    current: &Book,
+    before: &mut [u8],
+    after: &mut [u8],
+    start: usize,
+) -> Option<usize>;
+
+/// Project every authenticated role permission, including roles unrelated to any
+/// signer. Membership edits leave the projection unchanged throughout this profile.
+pub fn permission_root(book: &Book, entries: &mut [u8]) -> Option<[u8; 32]>;

@@ -111,6 +111,16 @@ fn registration(
         inventory.accounts += 1;
         return true;
     }
+    if tag == 5 {
+        let registered = ledger_roles::register(&mut inventory.roles, &data, registration);
+        let member = match registered {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        return find_key(&inventory.keys, inventory.accounts, &member) != None;
+    }
     if tag != 3 {
         return false;
     }
@@ -260,7 +270,13 @@ fn apply(data: &[u8], op: Span, issuer: Span, inventory: &mut Inventory) -> bool
     }
     match grant_history::direct_instruction(&data, op) {
         Some(g) => !g.remove && find_key(&inventory.keys, inventory.accounts, &g.target) != None,
-        None => false,
+        None => {
+            let member = ledger_roles::assign(&mut inventory.roles, &data, op);
+            match member {
+                Some(v) => find_key(&inventory.keys, inventory.accounts, &v) != None,
+                None => false,
+            }
+        }
     }
 }
 pub fn replay(data: &[u8], program: &Program) -> Option<Inventory> {
@@ -271,6 +287,7 @@ pub fn replay(data: &[u8], program: &Program) -> Option<Inventory> {
         }
     };
     let mut inventory = Inventory {
+        roles: ledger_originals::empty(),
         accounts: 1,
         keys: [0u8; 4096],
         definitions: 0,
@@ -457,8 +474,9 @@ pub fn selected(
     network: [u8; 32],
     fees: [u8; 16],
     previous: [u8; 16],
+    measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<[u8; 16]> {
-    let touched = match currencies(&proposal, used, network) {
+    let touched = match currencies(&proposal, used, network, measured) {
         Some(v) => v,
         None => {
             return None;
@@ -481,7 +499,12 @@ pub fn selected(
     }
     if touched.count > 0 { Some(fees) } else { Some(previous) }
 }
-pub fn currencies(proposal: &[u8], used: usize, network: [u8; 32]) -> Option<asset_totals::Table> {
+pub fn currencies(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<asset_totals::Table> {
     let entries = match transfer_input::entries(&proposal, used) {
         Some(v) => v,
         None => {
@@ -505,7 +528,12 @@ pub fn currencies(proposal: &[u8], used: usize, network: [u8; 32]) -> Option<ass
                 return None;
             }
         };
-        let mut batch = match transfer_input::open(&proposal, envelope, network) {
+        let mut batch = match transfer_input::open_measured(
+            &proposal,
+            envelope,
+            network,
+            measured,
+        ) {
             Some(v) => v,
             None => {
                 return None;
@@ -526,14 +554,7 @@ pub fn currencies(proposal: &[u8], used: usize, network: [u8; 32]) -> Option<ass
             let requested = match asset_amount_isi::decode(&proposal, op) {
                 Some(v) => Some(v.asset.definition),
                 None => match grant_history::direct_instruction(&proposal, op) {
-                    Some(change) => match supply_permission::transfer_scope(
-                        &proposal,
-                        change.token,
-                        u32::MAX,
-                    ) {
-                        Some(scope) => Some(scope.definition),
-                        None => None,
-                    },
+                    Some(change) => supply_permission::owner_definition(&proposal, change.token),
                     None => None,
                 },
             };

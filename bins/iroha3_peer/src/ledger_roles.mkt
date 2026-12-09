@@ -1,0 +1,551 @@
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+use compact_record::variant;
+
+// A retained entry is keyed by the World role ID hash. Its payload holds a
+// compact Role field followed by distinct Ed25519 keys in ascending byte order.
+fn compare(data: &[u8], at: usize, key: [u8; 32]) -> u8 {
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        if data[at + i] < key[i] {
+            return 0;
+        }
+        if data[at + i] > key[i] {
+            return 2;
+        }
+        i += 1;
+    }
+    1
+}
+
+fn insert(book: &mut Book, key: [u8; 32], member: [u8; 32], bytes: &mut [u8], size: usize) -> bool {
+    if size > bytes.len() || bytes.len() - size < 32 {
+        return false;
+    }
+    let mut r = reader(&bytes, Span { start: 0, end: size });
+    let role = field(&bytes, &mut r);
+    if !r.ok || (size - r.at) % 32 != 0 {
+        return false;
+    }
+    let mut at = r.at;
+    while at < size && compare(&bytes, at, member) == 0
+        decreases size - at
+    {
+        at += 32;
+    }
+    if at < size && compare(&bytes, at, member) == 1 {
+        return false;
+    }
+    let mut i = size;
+    while i > at
+        decreases i - at
+    {
+        i -= 1;
+        bytes[i + 32] = bytes[i];
+    }
+    i = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        bytes[at + i] = member[i];
+        i += 1;
+    }
+    let kept = ledger_originals::set(&mut book, key, 3, &bytes, Span { start: 0, end: size + 32 });
+    kept
+}
+
+pub fn register(book: &mut Book, data: &[u8], registration: Span) -> Option<[u8; 32]> {
+    let object = match variant(&data, registration, 5) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut outer = reader(&data, object);
+    let inner = field(&data, &mut outer);
+    let mut r = reader(&data, inner);
+    let role = field(&data, &mut r);
+    let owner = field(&data, &mut r);
+    if !done(&outer) || !done(&r) {
+        return None;
+    }
+    let member = match account_id::ed25519_key_at(&data, owner.start, owner.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut stored = [0u8; 16384];
+    let mut bytes = [0u8; 16384];
+    let wrote = grant_history::stamped(&data, role, 1, &mut stored, &mut bytes);
+    let n = match wrote {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let original = Span { start: 0, end: n };
+    let mut fields = reader(&stored, original);
+    let id = field(&stored, &mut fields);
+    let key = match world_snapshot::value_hash(&stored, id.start, id.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !fields.ok || ledger_originals::get(&book, key, 3) != None {
+        return None;
+    }
+    let size = genesis_program::put_field(&stored, original, &mut bytes, 0);
+    let added = insert(&mut book, key, member, &mut bytes, size);
+    if added { Some(member) } else { None }
+}
+
+pub fn assign(book: &mut Book, data: &[u8], op: Span) -> Option<[u8; 32]> {
+    let change = match grant_history::account_grant(&data, op) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !change.role || change.remove {
+        return None;
+    }
+    let member = change.target;
+    let id = change.token;
+    let key = match world_snapshot::value_hash(&data, id.start, id.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let prior = match ledger_originals::get(&book, key, 3) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut bytes = [0u8; 16384];
+    let n = ledger_originals::copy(&book.wire, prior, &mut bytes);
+    let added = insert(&mut book, key, member, &mut bytes, n);
+    if added { Some(member) } else { None }
+}
+
+fn claims(book: &Book, out: &mut [u8]) -> Option<usize> {
+    let roles = b"world.roles";
+    let assigned = b"world.account_roles";
+    let unit = match world_snapshot::value_hash(&book.wire, 0, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut at: usize = 0;
+    let mut count: usize = 2;
+    let mut registered: usize = 0;
+    while at < book.size
+        decreases book.size - at
+    {
+        let found = ledger_originals::next(&book, &mut at, 3);
+        let entry = match found {
+            Some(v) => v,
+            None => {
+                if at != book.size {
+                    return None;
+                }
+                let total = finish(&mut out, count, registered);
+                return total;
+            }
+        };
+        let mut r = reader(&book.wire, entry);
+        let role = field(&book.wire, &mut r);
+        if !r.ok || (entry.end - r.at) % 32 != 0 || !grant_history::role_shape(&book.wire, role) {
+            return None;
+        }
+        let mut fields = reader(&book.wire, role);
+        let id = field(&book.wire, &mut fields);
+        let key = match world_snapshot::value_hash(&book.wire, id.start, id.end) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        // A second copy of a role cannot stand in for a missing role.
+        if ledger_originals::get(&book, key, 3) != Some(entry) {
+            return None;
+        }
+        let value = world_snapshot::value_hash(&book.wire, role.start, role.end);
+        let added = world_snapshot::claim(&mut out, count, &roles, key, value);
+        if !added || value == None {
+            return None;
+        }
+        registered += 1;
+        count += 1;
+        let mut pos = r.at;
+        while pos < entry.end
+            decreases entry.end - pos
+        {
+            let member = genesis_foundation::hash(&book.wire, pos);
+            if pos > r.at && compare(&book.wire, pos - 32, member) != 0 {
+                return None;
+            }
+            let assignment = match supply_authority::assignment_key(&book.wire, id, member) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let placed = world_snapshot::claim(&mut out, count, &assigned, assignment, Some(unit));
+            if !placed {
+                return None;
+            }
+            count += 1;
+            pos += 32;
+        }
+    }
+    let total = finish(&mut out, count, registered);
+    total
+}
+
+fn finish(out: &mut [u8], count: usize, registered: usize) -> Option<usize> {
+    let roles = b"world.roles";
+    let assigned = b"world.account_roles";
+    let a = world_snapshot::table_count(&mut out, 0, &roles, registered as u32);
+    let b = world_snapshot::table_count(&mut out, 1, &assigned, (count - 2 - registered) as u32);
+    if a && b { Some(count) } else { None }
+}
+
+pub fn verify(book: &Book, world: &[u8], size: usize, root: [u8; 32]) -> bool {
+    let mut rows = [0u8; 49152];
+    let made = claims(&book, &mut rows);
+    match made {
+        Some(n) => world_snapshot::verify(
+            &world,
+            size,
+            asset_rows::baseline_schema(),
+            root,
+            &rows,
+            n,
+        ),
+        None => false,
+    }
+}
+
+pub fn append(book: &Book, names: &mut [u8], rows: &mut [u8], start: usize) -> Option<usize> {
+    let mut originals = [0u8; 49152];
+    let made = claims(&book, &mut originals);
+    let n = match made {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let role_table = genesis_foundation::hash(&originals, 0);
+    let roles = b"world.roles";
+    let assigned = b"world.account_roles";
+    let mut pos = start;
+    let mut i: usize = 2;
+    while i < n
+        decreases n - i
+    {
+        let key = genesis_foundation::hash(&originals, i * 96 + 32);
+        let value = genesis_foundation::hash(&originals, i * 96 + 64);
+        if genesis_foundation::hash(&originals, i * 96) == role_table {
+            pos = genesis_foundation::row(&mut names, &mut rows, pos, &roles, Some(key), value);
+        } else {
+            pos = genesis_foundation::row(&mut names, &mut rows, pos, &assigned, Some(key), value);
+        }
+        if pos == usize::MAX {
+            return None;
+        }
+        i += 1;
+    }
+    Some(pos)
+}
+
+pub fn permissions(book: &Book, signer: [u8; 32], cursor: &mut usize) -> Option<Span> {
+    if cursor == 0 {
+        cursor = 1;
+        match ledger_originals::get(&book, signer, 1) {
+            Some(v) => {
+                return Some(v);
+            }
+            None => {}
+        }
+    }
+    let mut at = cursor - 1;
+    while at < book.size
+        decreases book.size - at
+    {
+        let found = ledger_originals::next(&book, &mut at, 3);
+        let entry = match found {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        cursor = at + 1;
+        let mut r = reader(&book.wire, entry);
+        let role = field(&book.wire, &mut r);
+        if !r.ok || (entry.end - r.at) % 32 != 0 {
+            return None;
+        }
+        let mut pos = r.at;
+        while pos < entry.end
+            decreases entry.end - pos
+        {
+            if compare(&book.wire, pos, signer) == 1 {
+                let mut fields = reader(&book.wire, role);
+                let id = field(&book.wire, &mut fields);
+                let set = field(&book.wire, &mut fields);
+                return if fields.ok { Some(set) } else { None };
+            }
+            pos += 32;
+        }
+    }
+    None
+}
+
+fn delegable(data: &[u8], role: Span, chain: u32) -> bool {
+    let mut r = reader(&data, role);
+    let id = field(&data, &mut r);
+    let set = field(&data, &mut r);
+    if !r.ok {
+        return false;
+    }
+    let mut p = reader(&data, set);
+    let n = compact_record::count(&data, &mut p);
+    if !p.ok || n > 511 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let token = field(&data, &mut p);
+        // Membership supplies the exact token for these holder-delegable families.
+        // Never infer delegation from possession for other governed permissions.
+        if !p.ok
+            || (account_details::metadata_owner(&data, token, chain) == None
+                && supply_permission::scope(&data, token, chain) == None) {
+            return false;
+        }
+        i += 1;
+    }
+    done(&p)
+}
+
+pub fn change(
+    book: &mut Book,
+    data: &[u8],
+    op: grant_history::AccountGrant,
+    signer: [u8; 32],
+    chain: u32,
+) -> Option<u8> {
+    if !op.role {
+        return None;
+    }
+    let key = match world_snapshot::value_hash(&data, op.token.start, op.token.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let prior = match ledger_originals::get(&book, key, 3) {
+        Some(v) => v,
+        None => {
+            return Some(149u8);
+        }
+    };
+    let mut bytes = [0u8; 16384];
+    let n = ledger_originals::copy(&book.wire, prior, &mut bytes);
+    let mut r = reader(&bytes, Span { start: 0, end: n });
+    let role = field(&bytes, &mut r);
+    if !r.ok || (n - r.at) % 32 != 0 {
+        return None;
+    }
+    let mut held = false;
+    let mut target = n;
+    let mut at = r.at;
+    while at < n
+        decreases n - at
+    {
+        if compare(&bytes, at, signer) == 1 {
+            held = true;
+        }
+        if compare(&bytes, at, op.target) == 1 {
+            target = at;
+        }
+        at += 32;
+    }
+    if held && !delegable(&bytes, role, chain) {
+        return None;
+    }
+    let verdict = grant_history::membership_verdict(held, target < n, op.remove);
+    if verdict != 1 {
+        return Some(verdict);
+    }
+    if !op.remove {
+        let added = insert(&mut book, key, op.target, &mut bytes, n);
+        return if added { Some(1u8) } else { None };
+    }
+    if target >= n {
+        return None;
+    }
+    at = target + 32;
+    while at < n
+        decreases n - at
+    {
+        bytes[at - 32] = bytes[at];
+        at += 1;
+    }
+    let kept = ledger_originals::set(&mut book, key, 3, &bytes, Span { start: 0, end: n - 32 });
+    if kept { Some(1u8) } else { None }
+}
+
+// Each direction finds keys present on only one side. Both books use the same
+// immutable role records. Compare their sorted member lists with a single merge.
+pub fn changes(
+    parent: &Book,
+    current: &Book,
+    before: &mut [u8],
+    after: &mut [u8],
+    start: usize,
+) -> Option<usize> {
+    let name = b"world.account_roles";
+    let unit = match world_snapshot::value_hash(&parent.wire, 0, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut count = start;
+    let mut at: usize = 0;
+    while at < parent.size
+        decreases parent.size - at
+    {
+        let found = ledger_originals::next(&parent, &mut at, 3);
+        let entry = match found {
+            Some(v) => v,
+            None => {
+                return if at == parent.size { Some(count) } else { None };
+            }
+        };
+        let mut a = reader(&parent.wire, entry);
+        let role = field(&parent.wire, &mut a);
+        let mut r = reader(&parent.wire, role);
+        let id = field(&parent.wire, &mut r);
+        if !a.ok || !r.ok {
+            return None;
+        }
+        let key = match world_snapshot::value_hash(&parent.wire, id.start, id.end) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let next = match ledger_originals::get(&current, key, 3) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let mut b = reader(&current.wire, next);
+        let same_role = field(&current.wire, &mut b);
+        if !b.ok
+            || (a.end - a.at) % 32 != 0
+            || (b.end - b.at) % 32 != 0
+            || world_snapshot::value_hash(&parent.wire, role.start, role.end)
+                != world_snapshot::value_hash(&current.wire, same_role.start, same_role.end) {
+            return None;
+        }
+        let mut i = a.at;
+        let mut j = b.at;
+        while i < a.end || j < b.end
+            decreases (a.end - i) + (b.end - j)
+        {
+            let order = if i == a.end {
+                2u8
+            } else if j == b.end {
+                0u8
+            } else {
+                compare(&parent.wire, i, genesis_foundation::hash(&current.wire, j))
+            };
+            if order != 1 {
+                let removed = order == 0;
+                let member = if removed {
+                    genesis_foundation::hash(&parent.wire, i)
+                } else {
+                    genesis_foundation::hash(&current.wire, j)
+                };
+                let k = match supply_authority::assignment_key(&parent.wire, id, member) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                let was = world_snapshot::claim(
+                    &mut before,
+                    count,
+                    &name,
+                    k,
+                    if removed { Some(unit) } else { None },
+                );
+                let now = world_snapshot::claim(
+                    &mut after,
+                    count,
+                    &name,
+                    k,
+                    if removed { None } else { Some(unit) },
+                );
+                if !was || !now {
+                    return None;
+                }
+                count += 1;
+            }
+            if order != 2 {
+                i += 32;
+            }
+            if order != 0 {
+                j += 32;
+            }
+        }
+    }
+    Some(count)
+}
+
+pub fn permission_root(book: &Book, entries: &mut [u8]) -> Option<[u8; 32]> {
+    let mut used: usize = 0;
+    let mut at: usize = 0;
+    while at < book.size
+        decreases book.size - at
+    {
+        let found = ledger_originals::next(&book, &mut at, 3);
+        match found {
+            Some(entry) => {
+                let mut r = reader(&book.wire, entry);
+                let role = field(&book.wire, &mut r);
+                if !r.ok {
+                    return None;
+                }
+                let projected = grant_history::role_entries(&book.wire, role, &mut entries, used);
+                used = match projected {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+            }
+            None => {
+                if at != book.size {
+                    return None;
+                }
+            }
+        }
+    }
+    let digest = fastpq_source::permission_root(&entries, used);
+    digest
+}
