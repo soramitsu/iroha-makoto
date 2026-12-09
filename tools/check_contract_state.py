@@ -430,7 +430,8 @@ def main():
                 deployment(peer, args.mutations.resolve() / name, target, mutations=calls)
         if args.output_limits:
             limits = {
-                "short": [(184, 314)],
+                # The pinned Rust example labels a refused output reservation 190.
+                "short": [(190, 314)],
                 "exact": [(1, 632), (1, 632), (180, 162)],
                 "above": [(1, 632), (1, 632), (180, 162)],
             }
