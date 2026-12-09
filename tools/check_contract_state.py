@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Compare the deployed scalar read receipt against certified stock Worker originals."""
+"""Compare deployed scalar reads, writes, rollback and restart against certified stock Worker originals."""
 
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -93,13 +94,6 @@ def proposal(peer, fixture, work, height):
         assert rejected.returncode in (12, 18, 19) and not rejected.stdout, (reason, rejected)
         assert not saved.exists(), reason
 
-    if height == 4:
-        # Supply all the same deployed inputs. An unfunded contract call cannot
-        # be published as the successful read-only profile.
-        refused("certified gas fault")
-        print("Unfunded contract call refused without publishing a successor.")
-        return
-
     result = execute()
     assert result.returncode == 0, result
     fields = bank_fields(saved)
@@ -110,6 +104,10 @@ def proposal(peer, fixture, work, height):
     printed = result.stdout.splitlines()[-1].split()
     assert printed[:3] == ["consensus-result", str(height), str(len(expected))]
     assert bytes(map(int, printed[3:])).hex() == case["result"]
+    if height == 4:
+        assert case["decisions"] == [180]
+        print("Certified out-of-gas fault matched stock gas, World, wire and result preimage.")
+        return
     saved.unlink()
     for name in [*(f"2.{suffix}" for suffix in originals), "genesis.wire", "parent.wire",
                  "opening.nrt", "block.nrt"]:
@@ -124,7 +122,22 @@ def proposal(peer, fixture, work, height):
           "Twenty missing or changed originals refused without publication.")
 
 
-def deployment(peer, fixture, work, denied=False):
+def records(book):
+    # The holdings prefix has an account key and two optional amounts per row.
+    at = 18
+    for _ in range(book[17]):
+        at += 32
+        at += 1 + book[at]
+        at += 1 + book[at]
+    while at < len(book):
+        size = int.from_bytes(book[at + 33:at + 35], "little")
+        end = at + 35 + size
+        assert size and end <= len(book)
+        yield book[at], book[at + 1:at + 33], book[at + 35:end], at, end
+        at = end
+
+
+def deployment(peer, fixture, work, denied=False, mutations=None):
     # Only the signed genesis and proposal originals are supplied. Rust outputs
     # stay outside each input directory and serve solely as comparison oracles.
     inputs = work / "deployment"
@@ -165,36 +178,123 @@ def deployment(peer, fixture, work, denied=False):
         print("Missing alias grant matched stock rejection, rollback, fees and complete publication.")
         return
 
-    source = fixture / "fresh-height-3"
-    follow = work / "successor"
-    follow.mkdir()
-    for name in ("block.nrt", "parent.wire"):
-        shutil.copyfile(source / name, follow / name)
-    successor = work / "called"
-    successor.mkdir()
-    case = json.loads((source / "manifest.json").read_text())
+    expected_calls = mutations or [(1, None)]
+    for height, (decision, gas) in enumerate(expected_calls, 3):
+        source = fixture / f"fresh-height-{height}"
+        case = json.loads((source / "manifest.json").read_text())
+        assert case["decisions"] == [decision] and case["event_count"] == 3
+        if gas is not None:
+            assert int((source / "gas-0.txt").read_text()) == gas
 
-    def call(previous):
-        return run(peer, follow, case, successor, mode="execute-block",
-                   parent_state=previous, membership=parent)
+        # Every invocation starts a new peer with just the proposal, the
+        # certified parent wire and the local predecessor bank plus membership.
+        follow = work / f"successor-{height}"
+        follow.mkdir()
+        for name in ("block.nrt", "parent.wire"):
+            shutil.copyfile(source / name, follow / name)
+        successor = work / f"called-{height}"
+        successor.mkdir()
+        next_state = successor / "ordinary-state.nrt"
 
-    next_state = successor / "ordinary-state.nrt"
-    compare(call(saved), source, 3, next_state)
-    next_state.unlink()
-    # Reframe altered retained originals to test their independent World checks.
-    for suffix in ("code.bare", "manifest.bare", "subject-binding.bare", "owner-account.bare"):
-        original = (fixture / f"2.{suffix}").read_bytes()
-        fields = bank_fields(saved)
-        assert fields[3].count(original) == 1, suffix
-        changed = original[:-1] + bytes([original[-1] ^ 1])
-        altered = output / "changed.nrt"
-        fields[3] = fields[3].replace(original, changed)
-        altered.write_bytes(reframe(saved.read_bytes(), compact(*fields)))
-        rejected = call(altered)
-        assert rejected.returncode in (12, 18, 19) and not rejected.stdout, (suffix, rejected)
-        assert not next_state.exists(), suffix
-    print("Deployment and restarted invocation matched complete stock Worlds, executed blocks "
-          "and consensus preimages. Four altered retained originals were refused.")
+        def call(previous):
+            return run(peer, follow, case, successor, mode="execute-block",
+                       parent_state=previous, membership=parent)
+
+        def refuse(book, label, keys=None):
+            fields = bank_fields(saved)
+            fields[3] = book
+            if keys is not None:
+                fields[7] = keys
+            altered = output / "changed.nrt"
+            altered.write_bytes(reframe(saved.read_bytes(), compact(*fields)))
+            rejected = call(altered)
+            assert rejected.returncode in (12, 18, 19) and not rejected.stdout, (label, rejected)
+            assert not list(successor.iterdir()), label
+
+        opening = bank_fields(saved)
+        assert opening[7] == (source / "contract-keys.bare").read_bytes()
+        book = opening[3]
+        if height == 3:
+            for suffix in ("code.bare", "manifest.bare", "subject-binding.bare", "owner-account.bare"):
+                original = (fixture / f"2.{suffix}").read_bytes()
+                assert book.count(original) == 1, suffix
+                changed = original[:-1] + bytes([original[-1] ^ 1])
+                refuse(book.replace(original, changed), suffix)
+        for kind, key, value, start, end in records(book):
+            if kind != 5:
+                continue
+            refuse(book, "stale physical key vector", (fixture / "contract-keys.bare").read_bytes())
+            refuse(book[:start] + book[end:], "missing scalar")
+            # A loose file cannot silently repair an incomplete retained bank.
+            loose = follow / f"{height - 1}.state.bare"
+            loose.write_bytes(value)
+            refuse(book[:start] + book[end:], "missing retained scalar with loose copy")
+            loose.unlink()
+            refuse(book[:end - 1] + bytes([value[-1] ^ 1]) + book[end:], "changed scalar")
+            if height == 5:
+                # A canonical Boolean from an earlier World also fails.
+                stale = (fixture / "fresh-height-3/closing-state.bare").read_bytes()
+                assert stale != value and len(stale) == len(value)
+                refuse(book[:end - len(value)] + stale + book[end:], "stale scalar")
+
+        parent = compare(call(saved), source, height, next_state)
+        retained = [(key, value) for kind, key, value, _, _ in records(bank_fields(next_state)[3])
+                    if kind == 5]
+        original = source / "closing-state.bare"
+        if original.exists():
+            changes = json.loads((fixture / "fresh-height-3/manifest.json").read_text())["execution_changes"]
+            key, = (row["key"] for row in changes if row["field"] == "world.smart_contract_state")
+            assert retained == [(bytes.fromhex(key), original.read_bytes())]
+        else:
+            assert retained == []
+        following = fixture / f"fresh-height-{height + 1}/contract-keys.bare"
+        expected_keys = following.read_bytes() if following.exists() else opening[7]
+        assert bank_fields(next_state)[7] == expected_keys
+        saved = next_state
+        print(f"{fixture.name} H{height} decision {decision} matched World, executed wire, "
+              "certified preimage and retained originals after restart.")
+
+
+def check_physical_keys(kamotsu, fixture, work):
+    """Exercise insertion and its inverse using both canonical stock key vectors."""
+    package = work / "keys"
+    (package / "src").mkdir(parents=True)
+    core = Path(__file__).resolve().parents[1] / "libraries/iroha_core"
+    (package / "Kamotsu.toml").write_text(f'''[package]
+name = "state_keys"
+version = "0.1.0"
+edition = "2027"
+[toolchain]
+makoto = "0.1.0"
+[dependencies]
+iroha_core = {{path = "{os.path.relpath(core, package.resolve())}"}}
+''')
+
+    def array(data):
+        return "[" + ", ".join(f"{byte}u8" for byte in data) + "]"
+
+    opening = (fixture / "fresh-height-3/contract-keys.bare").read_bytes()
+    closing = (fixture / "fresh-height-4/contract-keys.bare").read_bytes()
+    path = (fixture / "state-path.bare").read_bytes()
+    (package / "src/main.mkt").write_text(f'''fn main() -> u8 {{
+    let a = {array(opening)};
+    let b = {array(closing)};
+    let key = {array(path)};
+    let mut added = [0u8; {len(closing)}];
+    let mut removed = [0u8; {len(opening)}];
+    let n = supply_custody::update_keys(&a, a.len(), &key, key.len(), true, &mut added);
+    let m = supply_custody::update_keys(&b, b.len(), &key, key.len(), false, &mut removed);
+    if n != Some(b.len()) || m != Some(a.len()) || added != b || removed != a {{ return 1; }}
+    let duplicate = supply_custody::update_keys(&b, b.len(), &key, key.len(), true, &mut added);
+    let missing = supply_custody::update_keys(&a, a.len(), &key, key.len(), false, &mut removed);
+    let short = supply_custody::update_keys(&a, a.len(), &key, key.len(), true, &mut removed);
+    if duplicate == None && missing == None && short == None {{ 0 }} else {{ 1 }}
+}}
+''')
+    subprocess.run([kamotsu, "--package", package, "build"], check=True)
+    subprocess.run([package / "target/debug/state_keys"], check=True)
+    print("Physical key insertion and deletion matched both stock vectors. "
+          "Duplicate, absent and undersized changes were refused.")
 
 
 def main():
@@ -202,7 +302,12 @@ def main():
     parser.add_argument("peer", type=Path)
     parser.add_argument("fixture", type=Path, help="makoto_certified_world_execution --contract-state or --contract-pointer-state")
     parser.add_argument("--denied", type=Path, help="additional --contract-no-grant fixture")
+    parser.add_argument("--mutations", type=Path,
+                        help="directory with write, clear and reserved certified fixture directories")
+    parser.add_argument("--kamotsu", type=Path, help="also verify the inverse physical key edit")
     args = parser.parse_args()
+    if args.kamotsu and not args.mutations:
+        parser.error("--kamotsu requires --mutations")
     with tempfile.TemporaryDirectory() as work:
         peer = args.peer.resolve()
         deployment(peer, args.fixture.resolve(), Path(work))
@@ -210,6 +315,18 @@ def main():
             denied = Path(work) / "denied"
             denied.mkdir()
             deployment(peer, args.denied.resolve(), denied, True)
+        if args.mutations:
+            if args.kamotsu:
+                check_physical_keys(args.kamotsu.resolve(), args.mutations / "write", Path(work))
+            cases = {
+                "write": [(1, 632), (1, 632), (180, 162)],
+                "clear": [(1, 702), (1, 702), (180, 162)],
+                "reserved": [(182, 206)],
+            }
+            for name, calls in cases.items():
+                target = Path(work) / name
+                target.mkdir()
+                deployment(peer, args.mutations.resolve() / name, target, mutations=calls)
         check(peer, args.fixture.resolve(), Path(work))
         for height in (3, 4):
             proposal(peer, args.fixture.resolve(), Path(work), height)

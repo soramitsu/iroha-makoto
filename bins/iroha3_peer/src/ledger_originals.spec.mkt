@@ -7,7 +7,8 @@ pub struct Book {
 pub fn empty() -> Book;
 /// Keyed typed originals for AccountValue (zero), direct Permissions (one), an
 /// inactive Global currency (two), a Role and its ordered member keys (three),
-/// or a direct contract registration (four), keyed by the address World digest.
+/// a direct contract registration (four) keyed by the address World digest, or
+/// a Boolean scalar record (five) keyed by its physical StatePath World digest.
 pub fn get(book: &Book, key: [u8; 32], kind: u8) -> Option<Span>;
 /// Store a new typed original. Caller authenticates every opened value under the selected World.
 pub fn set(book: &mut Book, key: [u8; 32], kind: u8, source: &[u8], original: Span) -> bool;

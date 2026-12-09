@@ -1,4 +1,4 @@
-"""Prove the peer's pure deployment module without the native I/O entry points."""
+"""Prove the peer's pure deployment and invocation modules without the native I/O entry points."""
 
 import argparse
 import os
@@ -36,7 +36,7 @@ def copy_helper(destination, module, function):
 def stage(package):
     destination = package / "src"
     destination.mkdir(parents=True)
-    for module in ("deployment_wire", "ledger_originals"):
+    for module in ("deployment_wire", "contract_effects", "ledger_originals"):
         for extension in (".mkt", ".spec.mkt"):
             shutil.copyfile(SOURCE / (module + extension), destination / (module + extension))
     copy_helper(destination, "wire_archive", "copy_span")
@@ -50,7 +50,7 @@ edition = "2027"
 makoto = "0.1.0"
 
 [library]
-modules = ["deployment_wire", "ledger_originals", "wire_archive", "account_authority"]
+modules = ["deployment_wire", "contract_effects", "ledger_originals", "wire_archive", "account_authority"]
 
 [dependencies]
 """
@@ -59,21 +59,23 @@ modules = ["deployment_wire", "ledger_originals", "wire_archive", "account_autho
         manifest += f'{name} = {{ path = "{path}" }}\n'
     (package / "Kamotsu.toml").write_text(manifest)
     shutil.copytree(PROOFS, package / "proofs/deployment_wire")
+    shutil.copytree(ROOT / "tools/contract_effects_proofs", package / "proofs/contract_effects")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kamotsu", type=Path, required=True)
     args = parser.parse_args()
-    proofs = sorted(PROOFS.glob("*.proof"))
-    if not proofs:
-        parser.error(f"missing deployment proofs in {PROOFS}")
     with tempfile.TemporaryDirectory(prefix="direct-deployment-") as work:
         package = Path(work).resolve()
         stage(package)
-        for proof in proofs:
-            subprocess.run([args.kamotsu.resolve(), "--package", package, "prove",
-                            "--item", f"deployment_wire::{proof.stem}"], check=True)
+        for module in ("deployment_wire", "contract_effects"):
+            proofs = sorted((package / "proofs" / module).glob("*.proof"))
+            if not proofs:
+                parser.error(f"missing proofs for {module}")
+            for proof in proofs:
+                subprocess.run([args.kamotsu.resolve(), "--package", package, "prove",
+                                "--item", f"{module}::{proof.stem}"], check=True)
 
 
 if __name__ == "__main__":

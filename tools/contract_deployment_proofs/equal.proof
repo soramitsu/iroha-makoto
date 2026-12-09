@@ -1,16 +1,16 @@
--- @goal deployment_wire::equal#s12.overflow.1 sha256:955a8d668e02c6455eec96ca67b1de6208da3805e3f580449d319997b3cb228c
+-- @goal deployment_wire::equal#s12.overflow.1 sha256:e897810380c8df5a611aca91920c6e6690129b639f652c5281b75e51f58195c9
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal deployment_wire::equal#s18.termination.1 sha256:72f6d122a382f5699de8f493f752fcd26995110dfefb2bf1cdd5514d669daacb
+-- @goal deployment_wire::equal#s18.termination.1 sha256:b565924bb93b6eaf531fb1e932ef6cba2cd65d026fc5a185e7b01a33d9ae1b66
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal deployment_wire::equal#s22.overflow.1 sha256:44d5a5773e3fcaebd6616978ec6bb55374d2d99a7396e98993db0994233c86c4
+-- @goal deployment_wire::equal#s22.overflow.1 sha256:44f54b555adb9eea411c967f43e7e2d647947b74eddba734aba89b685047c7bb
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal deployment_wire::equal#s23.bounds.1 sha256:74fd5353f065b57503923f76e80a8e89e27b21bf8a5b5eadfc03bda6bcc039ac
+-- @goal deployment_wire::equal#s23.bounds.1 sha256:4aa13edbedcabcbe42c2d1ab717ac26bc89996ce7d0508d07398983b53b908fc
 intros
 expose_names
 rw [h8] at h9
@@ -19,10 +19,10 @@ rw [h31] at h32
 simp at h9 h25 h32
 omega
 
--- @goal deployment_wire::equal#s25.bounds.1 sha256:fd023683a5ccd0b4327b6a3b7fc795bfbad35f40a340c47b566841536f683499
+-- @goal deployment_wire::equal#s25.bounds.1 sha256:cd7229a37d73fb196f49bd5d164414ffc7965fab145a3578b48b58420d8be8a4
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal deployment_wire::equal#s31.overflow.1 sha256:87b1922fa77e0637e0a2f3212120fb5f2395c2a80811b4b1999bd0cedebfabf2
+-- @goal deployment_wire::equal#s31.overflow.1 sha256:746c5ee6bdfab97f4deffd53b9b7751a155e206fe2e899c495676845aa14cbc5
 intros
 first | omega | (subst_vars; simp_all <;> omega)
