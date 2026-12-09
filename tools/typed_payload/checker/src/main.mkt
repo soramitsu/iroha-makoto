@@ -9,7 +9,10 @@ use signed_payload::Deployment;
 //   2: as mode 1, but each transaction is placed alone in a block's transaction
 //      sequence and checked as block validation does: block_entries::push (framing
 //      and signature), the entry root, then block_entries::typed.
-// Prints 1 (admit) or 0 (refuse) per record, one per line.
+//   3: a u32 round count, then records [u32 length][bare TransactionPayload]; each
+//      record is checked by schema_table::payload `rounds` times in a row, and the
+//      number of admissions is printed (timing only).
+// Modes 0-2 print 1 (admit) or 0 (refuse) per record, one per line.
 
 // [u64 1][len][u32 0][len][envelope]: a one-transaction block sequence in `block`.
 fn in_block(envelope: &[u8], size: usize, network: [u8; 32], block: &mut [u8]) -> bool {
@@ -108,6 +111,56 @@ fn fill(out: &mut [u8], size: usize) -> bool
     true
 }
 
+// Mode 3: each record is read once and checked `rounds` times in a row.
+fn bench(buffer: &mut [u8]) -> u8
+    uses io
+{
+    let mut word = [0u8; 4];
+    let ok = fill(&mut word, 4);
+    if !ok {
+        return 2;
+    }
+    let rounds = (word[0] as u64)
+        | ((word[1] as u64) << 8)
+        | ((word[2] as u64) << 16)
+        | ((word[3] as u64) << 24);
+    let mut admitted: u64 = 0;
+    let mut seen: u64 = 0;
+    while seen < u64::MAX
+        decreases u64::MAX - seen
+    {
+        let mut head = [0u8; 4];
+        let got = fill(&mut head, 4);
+        if !got {
+            print_uint(admitted);
+            println();
+            return 0;
+        }
+        let size = (head[0] as usize)
+            + 256 * (head[1] as usize)
+            + 65536 * (head[2] as usize)
+            + 16777216 * (head[3] as usize);
+        if size > buffer.len() {
+            return 2;
+        }
+        let filled = fill(&mut buffer, size);
+        if !filled {
+            return 2;
+        }
+        let mut r: u64 = 0;
+        while r < rounds
+            decreases rounds - r
+        {
+            if schema_table::payload(&buffer, 0, size) {
+                admitted += 1;
+            }
+            r += 1;
+        }
+        seen += 1;
+    }
+    0
+}
+
 fn main() -> u8
     uses io
 {
@@ -119,6 +172,9 @@ fn main() -> u8
             return 2;
         }
     };
+    if mode == 3 {
+        return bench(&mut buffer);
+    }
     let mut network = [0u8; 32];
     if mode == 1 || mode == 2 {
         let got = fill(&mut network, 32);

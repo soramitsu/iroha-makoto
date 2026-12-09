@@ -15,9 +15,10 @@ ERRORS = {
     3: "invalid durable marker",
     4: "height regression or overflow",
     5: "invalid, evicted or omitted block extent",
-    6: "invalid frame, checksum, header, transaction authentication or payload commitment",
+    6: "invalid frame, checksum, header, transaction authentication, typed transaction payload or payload commitment",
     7: "genesis, ancestry, height or hash journal mismatch",
     8: "computed tip differs from the durable marker",
+    9: "block frame payload exceeds the 16 MiB typed-decode buffer",
 }
 
 
