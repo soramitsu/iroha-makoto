@@ -111,6 +111,9 @@ pub struct History {
     current: ordinary_topology::Initial,
     last: [u64; 31],
     delayed: u32,
+    /// Entries in the skipped-leader list of the header `delayed` came from.
+    /// A header naming more than f leaders is evidence against none of them.
+    delayed_len: u32,
 }
 
 /// One independently verified committed subject and its original voting authority.

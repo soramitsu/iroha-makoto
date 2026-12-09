@@ -849,6 +849,7 @@ pub fn from_genesis(
         current: initial,
         last: [0u64; 31],
         delayed: 0,
+        delayed_len: 0,
     })
 }
 
@@ -990,7 +991,13 @@ pub fn advance(
     if height < 2 || height == u64::MAX {
         return None;
     }
-    let last = round_parent::remember(history.last, height - 1, history.delayed);
+    let last = round_parent::remember(
+        history.last,
+        height - 1,
+        history.delayed,
+        history.delayed_len,
+        current.seats,
+    );
     let demoted = match round_parent::demotions(
         &last,
         current.seats,
@@ -1040,6 +1047,7 @@ pub fn advance(
     history.current = next;
     history.last = last;
     history.delayed = archive.roles.skipped;
+    history.delayed_len = archive.roles.skipped_len as u32;
     Some(Committed {
         authority: current,
         tip: cut.tip,
