@@ -25,7 +25,7 @@ KIND = {
     W.RAW: 1, W.NONZERO: 2, W.BOOL: 3, W.CHAR: 4, W.STRING: 5, W.BYTES: 6, W.RECORD: 7,
     W.ENUM: 8, W.OPTION: 9, W.RESULT: 10, W.VEC: 11, W.ARRAY: 12, W.MAP: 13, W.SET: 14,
     W.LEAF: 15, W.UNIT: 16, W.BOX: 17, W.REJECT: 18, W.BOUNDED_BYTES: 19, W.ENTRIES: 21,
-    W.CHECKED: 22,
+    W.CHECKED: 22, W.TAIL: 23,
 }
 HEADER_WORDS = 8
 VERSION = 3
@@ -47,6 +47,11 @@ def node_words(node, ref, nodes=None):
         record = nodes[node[1]] if nodes is not None else (W.RECORD, [])
         assert record[0] == W.RECORD
         return [22, model.LEAF_IDS[node[2]]] + node_words(record, ref)[1:]
+    if k == W.TAIL:
+        # The rule id and the number of required fields, then the record's words.
+        record = nodes[node[1]] if nodes is not None else (W.RECORD, [])
+        assert record[0] == W.RECORD
+        return [23, model.LEAF_IDS[node[2]], node[3]] + node_words(record, ref)[1:]
     if k == W.RAW:
         return [1, node[1], node[2]]
     if k == W.NONZERO:

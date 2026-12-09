@@ -14,14 +14,14 @@ from schema import Schema, Shape
 
 # Wire node kinds. The numbering is the Makoto table encoding.
 RAW, NONZERO, BOOL, CHAR, STRING, BYTES, RECORD, ENUM, OPTION, RESULT = range(1, 11)
-VEC, ARRAY, MAP, SET, LEAF, UNIT, BOX, REJECT, BOUNDED_BYTES, ALIAS, ENTRIES, CHECKED = range(11, 23)
+VEC, ARRAY, MAP, SET, LEAF, UNIT, BOX, REJECT, BOUNDED_BYTES, ALIAS, ENTRIES, CHECKED, TAIL = range(11, 24)
 
 KIND_NAMES = {
     RAW: "raw", NONZERO: "nonzero", BOOL: "bool", CHAR: "char", STRING: "string",
     BYTES: "bytes", RECORD: "record", ENUM: "enum", OPTION: "option", RESULT: "result",
     VEC: "vec", ARRAY: "array", MAP: "map", SET: "set", LEAF: "leaf", UNIT: "unit",
     BOX: "box", REJECT: "reject", BOUNDED_BYTES: "bounded_bytes", ALIAS: "alias", ENTRIES: "entries",
-    CHECKED: "checked",
+    CHECKED: "checked", TAIL: "tail",
 }
 
 INT_WIDTH = {
@@ -107,6 +107,17 @@ MAX_WIRE_ID = 192  # isi::envelope::MAX_INSTRUCTION_WIRE_ID_BYTES
 
 def well_formed_wire_id(raw: bytes) -> bool:
     return 1 <= len(raw) <= MAX_WIRE_ID and all(b in WIRE_ID_BYTES for b in raw)
+
+
+# Projection structs of hand-written IntoSchema impls that describe struct-like enum
+# variants, whose fields follow the tag without a payload frame
+# (query/error.rs CanonicalHistoryError).
+INLINE_PAYLOADS = {
+    "CanonicalHistorySnapshotHeightSchema",
+    "CanonicalHistoryHeightHashSchema",
+    "CanonicalHistoryHashMismatchSchema",
+    "CanonicalHistoryHeightMismatchSchema",
+}
 
 
 class Table:
@@ -217,7 +228,9 @@ class Compiler:
                     continue
                 # A struct-like variant is described by a synthetic `Enum::Variant`
                 # record whose fields follow the tag directly.
-                inline = "::" in ty and self.schema.types.get(ty, ("", Shape("")))[1].kind == "struct"
+                # Hand-written schemas name such a record after its projection struct
+                # (INLINE_PAYLOADS).
+                inline = ("::" in ty or ty in INLINE_PAYLOADS) and self.schema.types.get(ty, ("", Shape("")))[1].kind == "struct"
                 owner = f"{type_id.split('<', 1)[0]}::{_tag}"
                 variants.append((disc, self.node(ty, self.field_context(owner, "0")), inline))
             return (ENUM, variants)
@@ -378,6 +391,23 @@ class Validator:
             return at == end
         if k == ALIAS:
             return self._value(node[1], data, start, end, depth)
+        if k == TAIL:
+            # A record whose fields from `required` on are Options that a canonical
+            # encoder omits after the last Some; then the semantic rule.
+            fields, required = self.t.nodes[node[1]][1], node[3]
+            at, i, last = start, 0, None
+            while i < len(fields) and not (i >= required and at == end):
+                span = field(data, at, end)
+                at = self.child(fields[i], data, at, end, depth)
+                if at is None:
+                    return False
+                last = span
+                i += 1
+            if at != end:
+                return False
+            if i > required and (last[1] == last[0] or data[last[0]] != 1):
+                return False
+            return self.leaves[node[2]](self, data, start, end, depth)
         if k == CHECKED:
             # Structure first, then the semantic rule of the Rust decoder.
             return self._value(node[1], data, start, end, depth) and self.leaves[node[2]](self, data, start, end, depth)
@@ -398,7 +428,7 @@ class Validator:
             if k in (ALIAS, CHECKED):
                 ty = node[1]
                 continue
-            if k in (RECORD, STRING, BOX, RESULT):
+            if k in (RECORD, STRING, BOX, RESULT, TAIL):
                 return True
             if k == LEAF:
                 return node[1] not in ("hash", "asset_definition_id")
