@@ -130,9 +130,15 @@ The ordinary execution profile admits signed calls to registered Unit entries.
 A block can contain up to 128 independently signed calls to the same two-
 through eight-slot contract. Each call reopens the preceding transaction's
 state and uses its own gas and output budget. A paid failure rolls back
-that call's writes before the next call runs. Single-slot contracts and
-mixed instruction/contract blocks require a separate execution path for
-multiple calls. Guests can use baseline Int and Decimal
+that call's writes before the next call runs. A signed atomic Batch of up
+to 128 contract calls to one such contract runs its calls in order, each
+against the writes of the calls before it. As in stock Rust, every call
+receives the full governed output ceilings and the signed gas limit less
+the gas already used. The first failing call ends the Batch, discards
+every write of the transaction and pays the gas of all calls it ran.
+Single-slot contracts, mixed instruction/contract blocks, Batches with
+native instructions and Batches across contracts require a separate
+execution path for multiple calls. Guests can use baseline Int and Decimal
 operations and declare one to eight durable scalars of type Int, Decimal,
 Quantity, Bool, String, Bytes, Name or Unit. A contract with two to eight
 scalar declarations can GET, SET and DEL each one. The peer authenticates
@@ -185,10 +191,10 @@ local refusal classes. Produce each capture with the stock dev-tools example
 `makoto_certified_world_execution CAPTURES/NAME --contract-typed TYPE MODE [N]`.
 For `slots-N` use `bool multi-slots N` (2–9), for `slots-TYPE` use
 `TYPE multi-slots 2`, and for `delete-N` use `bool multi-delete N` (2 and 8).
-For `items-N` use `bool items-get N` (1–3) and for `batch-N` use
-`bool batch-items N` (1–2). The remaining modes use Bool except
-`large-open` and `large-set`, which use Bytes. Prefix the mode with `multi-`
-for `fee-read`, `hints-gas`, `malformed-open`, `large-open`, `large-set`,
+For `items-N` use `bool items-get N` (1–3), for `batch-N` use
+`bool batch-items N` (1–2) and for `batch-fail` use `bool batch-fail`.
+The remaining modes use Bool except `large-open` and `large-set`, which
+use Bytes. Prefix the mode with `multi-` for `fee-read`, `hints-gas`, `malformed-open`, `large-open`, `large-set`,
 `cycle` and `contract-abort`. Use `multi-hints` for `narrow-hints`,
 `multi-foreign-get` for `foreign` and the capture name itself for
 `argument`, `map-write`, `block-calls` and `block-rollback`.
@@ -196,10 +202,9 @@ for `fee-read`, `hints-gas`, `malformed-open`, `large-open`, `large-set`,
 The certified `block-calls` and `block-rollback` guests exercise three
 signed transactions in proposal order. Other argument lists, non-Unit
 returns, records above 1024 bytes and map mutations remain outside the
-profile. The peer refuses a single signed atomic contract batch. Stock
-Rust resets the governed output ceilings per invocation and shares only
-gas within such a batch; a shared transaction output ceiling can therefore
-produce a different commitment.
+profile. The `batch-fail` capture's second call runs out of gas after the
+first call wrote both slots; the next Batch starts from the original
+values.
 
 The contract worker returns exit 40 for a verified unsupported shape,
 41 when contract evidence fails authentication, 42 for a local deferral,

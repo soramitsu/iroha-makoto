@@ -124,12 +124,82 @@ fn signed_clock(data: &[u8], created: Span, block_time_ms: u64) -> Option<u64> {
     if value < block_time_ms { Some(value) } else { None }
 }
 
+// A signed atomic Batch whose every item is a ContractCall. Returns the item
+// count, zero when a native instruction item makes it a mixed batch, and None
+// when the executable is not a complete batch encoding.
+fn batch_calls(data: &[u8], executable: Span) -> Option<usize> {
+    let items = match compact_record::variant(&data, executable, 4) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, items);
+    let n = compact_record::count(&data, &mut r);
+    let mut mixed = false;
+    let mut i = 0usize;
+    while i < n
+        decreases n - i
+    {
+        let row = field(&data, &mut r);
+        if !r.ok {
+            return None;
+        }
+        if compact_record::variant(&data, row, 1) == None {
+            if compact_record::variant(&data, row, 0) == None {
+                return None;
+            }
+            mixed = true;
+        }
+        i += 1;
+    }
+    if !r.ok || !done(&r) || n == 0 {
+        return None;
+    }
+    if mixed { Some(0) } else { Some(n) }
+}
+
+// The ContractCall executable itself, or the ContractCall at one position of
+// a signed atomic Batch.
+fn invocation(data: &[u8], executable: Span, item: Option<usize>) -> Option<Span> {
+    let index = match item {
+        Some(v) => v,
+        None => {
+            return compact_record::variant(&data, executable, 1);
+        }
+    };
+    let items = match compact_record::variant(&data, executable, 4) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, items);
+    let n = compact_record::count(&data, &mut r);
+    if !r.ok || index >= n {
+        return None;
+    }
+    let mut row = field(&data, &mut r);
+    let mut i = 0usize;
+    while i < index
+        decreases index - i
+    {
+        row = field(&data, &mut r);
+        i += 1;
+    }
+    if !r.ok {
+        return None;
+    }
+    compact_record::variant(&data, row, 1)
+}
+
 fn select(
     data: &[u8],
     tx: Span,
     network: [u8; 32],
     block_time_ms: u64,
     typed: bool,
+    item: Option<usize>,
 ) -> Option<Call> {
     let signed = match transaction::authenticated_payload(&data, tx, network) {
         Some(v) => v,
@@ -162,7 +232,7 @@ fn select(
             return None;
         }
     };
-    let invoke = match compact_record::variant(&data, executable, 1) {
+    let invoke = match invocation(&data, executable, item) {
         Some(v) => v,
         None => {
             return None;
@@ -774,6 +844,98 @@ fn an_unfunded_staged_int_call_is_a_paid_execution_fault() {
         && effect.charge == 384
         && host.fault == Failure::StagedOutOfGas
         && trap == Some(Trap::OutOfGas);
+}
+
+#[test]
+fn local_host_stops_never_become_consensus_traps() {
+    let unopened = host_trap(Failure::UnopenedState);
+    let undeclared = host_trap(Failure::UndeclaredOpening);
+    let typed = host_trap(Failure::OpeningType);
+    let stale = host_trap(Failure::StaleOpening);
+    let workspace = host_trap(Failure::Workspace);
+    let idna = host_trap(Failure::NeedsIdna);
+    let controller = host_trap(Failure::UnsupportedController);
+    let clear = contract_effects::refusal_code(Refusal::Clear);
+    let unsupported = contract_effects::refusal_code(Refusal::Unsupported);
+    let evidence = contract_effects::refusal_code(Refusal::Evidence);
+    let deferred = contract_effects::refusal_code(Refusal::Deferred);
+    let violated = contract_effects::refusal_code(Refusal::Invariant);
+    assert unopened == None
+        && undeclared == None
+        && typed == None
+        && stale == None
+        && workspace == None
+        && idna == None
+        && controller == None
+        && clear == 0
+        && unsupported == 40
+        && evidence == 41
+        && deferred == 42
+        && violated == 43;
+}
+
+#[test]
+fn a_signed_batch_lists_its_contract_calls_in_order() {
+    let first = [7u8, 7, 7];
+    let second = [9u8, 9];
+    let native = [5u8];
+    let mut item0 = [0u8; 8];
+    let mut item1 = [0u8; 7];
+    let mut item2 = [0u8; 6];
+    let a = payload::write_tag(&mut item0, 0, Layout::Compact, 1);
+    let b = payload::write_field(&mut item0, 4, Layout::Compact, &first);
+    let c = payload::write_tag(&mut item1, 0, Layout::Compact, 1);
+    let d = payload::write_field(&mut item1, 4, Layout::Compact, &second);
+    let e = payload::write_tag(&mut item2, 0, Layout::Compact, 0);
+    let f = payload::write_field(&mut item2, 4, Layout::Compact, &native);
+    let mut calls = [0u8; 25];
+    let g = payload::write_count(&mut calls, 0, Layout::Compact, 2);
+    let h = payload::write_field(&mut calls, 8, Layout::Compact, &item0);
+    let i = payload::write_field(&mut calls, 17, Layout::Compact, &item1);
+    let mut mixed = [0u8; 24];
+    let j = payload::write_count(&mut mixed, 0, Layout::Compact, 2);
+    let k = payload::write_field(&mut mixed, 8, Layout::Compact, &item0);
+    let l = payload::write_field(&mut mixed, 17, Layout::Compact, &item2);
+    let mut executable = [0u8; 30];
+    let m = payload::write_tag(&mut executable, 0, Layout::Compact, 4);
+    let n = payload::write_field(&mut executable, 4, Layout::Compact, &calls);
+    let mut other = [0u8; 29];
+    let o = payload::write_tag(&mut other, 0, Layout::Compact, 4);
+    let p = payload::write_field(&mut other, 4, Layout::Compact, &mixed);
+    let whole = Span { start: 0, end: 30 };
+    let listed = batch_calls(&executable, whole);
+    let one = invocation(&executable, whole, Some(1));
+    let none = invocation(&executable, whole, Some(2));
+    let single = invocation(&item0, Span { start: 0, end: 8 }, None);
+    let instruction = batch_calls(&other, Span { start: 0, end: 29 });
+    let unbatched = batch_calls(&item0, Span { start: 0, end: 8 });
+    let span = match one {
+        Some(v) => v,
+        None => Span { start: 0, end: 0 },
+    };
+    assert a == Some(4)
+        && b == Some(8)
+        && c == Some(4)
+        && d == Some(7)
+        && e == Some(4)
+        && f == Some(6)
+        && g == Some(8)
+        && h == Some(17)
+        && i == Some(25)
+        && j == Some(8)
+        && k == Some(17)
+        && l == Some(24)
+        && m == Some(4)
+        && n == Some(30)
+        && o == Some(4)
+        && p == Some(29)
+        && listed == Some(2)
+        && span.end - span.start == 2
+        && executable[span.start] == 9
+        && none == None
+        && single == Some(Span { start: 5, end: 8 })
+        && instruction == Some(0)
+        && unbatched == None;
 }
 
 fn execute(
@@ -1393,6 +1555,7 @@ pub fn run(receipt: ContractReceipt, wire: &mut [u8], world: &mut [u8], scratch:
         root.network,
         cut.original.creation_time_ms,
         receipt == ContractReceipt::Boolean,
+        None,
     ) {
         Some(v) => v,
         None => {
@@ -1810,8 +1973,9 @@ pub fn measure(
     );
     outcome
 }
-// Inspect only the executable tag here. measure_entry subsequently checks
-// the complete signed payload before reading a contract or measuring it.
+// Inspect only the executable tag (a ContractCall or a signed atomic Batch)
+// here. measure_entry subsequently checks the complete signed payload before
+// reading a contract or measuring it.
 fn deployed_call(data: &[u8], entry: Span) -> bool {
     let tx = match transfer_input::envelope(&data, entry) {
         Some(v) => v,
@@ -1827,7 +1991,10 @@ fn deployed_call(data: &[u8], entry: Span) -> bool {
     let who = field(&data, &mut row);
     let when = field(&data, &mut row);
     let executable = field(&data, &mut row);
-    signed.ok && row.ok && compact_record::variant(&data, executable, 1) != None
+    signed.ok
+        && row.ok
+        && (compact_record::variant(&data, executable, 1) != None
+            || compact_record::variant(&data, executable, 4) != None)
 }
 
 fn measure_with(
@@ -1951,27 +2118,53 @@ fn measure_entry(
     let authority = field(&proposal, &mut payload_fields);
     let created = field(&proposal, &mut payload_fields);
     let executable = field(&proposal, &mut payload_fields);
-    if signed.ok && payload_fields.ok && compact_record::variant(&proposal, executable, 4) != None {
-        journal.refusal = if transaction::authenticated_payload(&proposal, tx, network)
-            == Some(body) {
-            Refusal::Unsupported
-        } else {
-            Refusal::Evidence
-        };
-        return None;
-    }
+    let batch = signed.ok
+        && payload_fields.ok
+        && compact_record::variant(&proposal, executable, 4) != None;
     if !signed.ok
         || !payload_fields.ok
-        || compact_record::variant(&proposal, executable, 1) == None {
+        || (!batch && compact_record::variant(&proposal, executable, 1) == None) {
         return None;
     }
     journal.refusal = Refusal::Evidence;
-    let call = match select(&proposal, tx, network, time, false) {
+    let mut calls = 1usize;
+    if batch {
+        let payload = match transaction::authenticated_payload(&proposal, tx, network) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if payload != body {
+            return None;
+        }
+        let ttl = field(&proposal, &mut payload_fields);
+        let nonce = field(&proposal, &mut payload_fields);
+        let fee = field(&proposal, &mut payload_fields);
+        let metadata = field(&proposal, &mut payload_fields);
+        calls = match batch_calls(&proposal, executable) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        // Mixed instruction batches, review metadata and batches above the
+        // proposal's call scratch have no measured path.
+        if !payload_fields.ok
+            || calls == 0
+            || calls > 128
+            || word(&proposal, metadata, 8) != Some(0) {
+            journal.refusal = Refusal::Unsupported;
+            return None;
+        }
+    }
+    let item = if batch { Some(0usize) } else { None };
+    let call = match select(&proposal, tx, network, time, false, item) {
         Some(v) => v,
         None => {
-            match select(&proposal, tx, network, time, true) {
+            match select(&proposal, tx, network, time, true, item) {
                 Some(v) => {
-                    if v.review.size == 0 {
+                    if v.review.size == 0 || batch {
                         journal.refusal = Refusal::Unsupported;
                         return None;
                     }
@@ -2006,47 +2199,55 @@ fn measure_entry(
     } else if ledger_originals::get(&book, call.address, 4) == None {
         return None;
     }
-    let scope = iroha_hash::hash_bytes(&call.address_text);
-    let hydrated = contract_inventory::hydrate(
-        scope,
-        directory,
-        height - 1,
-        cold,
-        &keys,
-        keys_size,
-        &world,
-        size,
-        root,
+    let ok = run_call(
+        &mut raw,
+        call,
         &mut journal,
         &mut book,
-    );
-    if !hydrated {
-        return None;
-    }
-    let configured = contract_effects::configure(&mut journal, &parameters, params);
-    if !configured {
-        journal.refusal = Refusal::Invariant;
-        return None;
-    }
-    let chain = ChainLabel { bytes: [0u8; 128], used: 0 };
-    let ok = registered(
-        &book,
-        directory,
-        false,
-        &mut journal,
+        &world,
         size,
-        &chain,
-        if call.argument_size == 0 { ContractReceipt::State } else { ContractReceipt::Boolean },
-        call,
+        root,
+        &keys,
+        keys_size,
+        cold,
+        directory,
+        &parameters,
+        params,
         height,
         time,
-        root,
-        &mut raw,
-        &world,
-        &mut scratch_bytes(8388608),
     );
     if !ok {
         return None;
+    }
+    if calls > 1 && journal.fault.kind == Trap::Clear {
+        let completed = measured_batch(
+            &mut raw,
+            &proposal,
+            tx,
+            network,
+            time,
+            calls,
+            call,
+            &mut journal,
+            &book,
+            &world,
+            size,
+            root,
+            &keys,
+            keys_size,
+            directory,
+            &parameters,
+            params,
+            height,
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(1048576),
+            &mut scratch_bytes(1048576),
+        );
+        if !completed {
+            return None;
+        }
     }
     // Authenticate the fee payer original while evidence failures still have a distinct status.
     match ledger_originals::get(&book, call.caller, 0) {
@@ -2081,6 +2282,239 @@ fn measure_entry(
     }
     journal.refusal = Refusal::Clear;
     Some(transfer_input::measured_invocation(source, journal.gas, journal.fault))
+}
+
+// Measure one signed invocation against an authenticated World cut. The
+// journal receives the governed output ceilings afresh for this call.
+fn run_call(
+    raw: &mut [u8],
+    call: Call,
+    journal: &mut contract_effects::Journal,
+    book: &mut ledger_originals::Book,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    keys: &[u8],
+    keys_size: usize,
+    cold: bool,
+    directory: usize,
+    parameters: &[u8],
+    params: usize,
+    height: u64,
+    time: u64,
+) -> bool
+    uses io
+{
+    let scope = iroha_hash::hash_bytes(&call.address_text);
+    let hydrated = contract_inventory::hydrate(
+        scope,
+        directory,
+        height - 1,
+        cold,
+        &keys,
+        keys_size,
+        &world,
+        size,
+        root,
+        &mut journal,
+        &mut book,
+    );
+    if !hydrated {
+        return false;
+    }
+    let configured = contract_effects::configure(&mut journal, &parameters, params);
+    if !configured {
+        journal.refusal = Refusal::Invariant;
+        return false;
+    }
+    let chain = ChainLabel { bytes: [0u8; 128], used: 0 };
+    registered(
+        &book,
+        directory,
+        false,
+        &mut journal,
+        size,
+        &chain,
+        if call.argument_size == 0 { ContractReceipt::State } else { ContractReceipt::Boolean },
+        call,
+        height,
+        time,
+        root,
+        &mut raw,
+        &world,
+        &mut scratch_bytes(8388608),
+    )
+}
+
+// The remaining calls of a signed atomic Batch after its first call returned.
+// Each call sees the earlier calls' writes, receives the full output
+// ceilings and the signed gas limit less the gas already used. The first
+// failing call ends the batch: every write of the transaction is discarded
+// and the transaction pays the gas of all calls it ran.
+fn measured_batch(
+    raw: &mut [u8],
+    proposal: &[u8],
+    tx: Span,
+    network: [u8; 32],
+    time: u64,
+    calls: usize,
+    first: Call,
+    journal: &mut contract_effects::Journal,
+    book: &ledger_originals::Book,
+    initial: &[u8],
+    size: usize,
+    parent: [u8; 32],
+    initial_keys: &[u8],
+    initial_width: usize,
+    directory: usize,
+    parameters: &[u8],
+    params: usize,
+    height: u64,
+    world: &mut [u8],
+    next: &mut [u8],
+    scratch: &mut [u8],
+    keys: &mut [u8],
+    key_scratch: &mut [u8],
+) -> bool
+    uses io
+{
+    let copied = world_snapshot::append_span(&mut world, 0, &initial, Span { start: 0, end: size });
+    let has_keys = world_snapshot::append_span(
+        &mut keys,
+        0,
+        &initial_keys,
+        Span { start: 0, end: initial_width },
+    );
+    if copied != Some(size) || has_keys != Some(initial_width) {
+        journal.refusal = Refusal::Deferred;
+        return false;
+    }
+    let mut running = book;
+    let mut root = parent;
+    let mut width = size;
+    let mut key_width = initial_width;
+    let mut used = journal.gas;
+    let mut step = journal;
+    let mut k = 1usize;
+    while k < calls
+        decreases calls - k
+    {
+        // Only general State journals compose across calls.
+        if !contract_effects::composes(&journal) || used > first.gas {
+            journal.refusal = Refusal::Unsupported;
+            return false;
+        }
+        let current = root;
+        let advanced = advance_call(
+            &step,
+            1,
+            &mut running,
+            &mut world,
+            width,
+            current,
+            &mut root,
+            &mut next,
+            &mut scratch,
+        );
+        width = match advanced {
+            Some(v) => v,
+            None => {
+                journal.refusal = Refusal::Deferred;
+                return false;
+            }
+        };
+        let changed = contract_effects::advance_keys(
+            &step,
+            &mut keys,
+            key_width,
+            &world,
+            width,
+            root,
+            &mut key_scratch,
+        );
+        key_width = match changed {
+            Some(v) => v,
+            None => {
+                journal.refusal = Refusal::Invariant;
+                return false;
+            }
+        };
+        let selected = select(&proposal, tx, network, time, false, Some(k));
+        let mut call = match selected {
+            Some(v) => v,
+            None => {
+                journal.refusal = if select(&proposal, tx, network, time, true, Some(k)) != None {
+                    Refusal::Unsupported
+                } else {
+                    Refusal::Evidence
+                };
+                return false;
+            }
+        };
+        if call.address != first.address || call.caller != first.caller || call.gas != first.gas {
+            journal.refusal = Refusal::Unsupported;
+            return false;
+        }
+        if used == first.gas {
+            // Rust starts the next call with no gas left; that trap has no certified comparison.
+            journal.refusal = Refusal::Deferred;
+            return false;
+        }
+        call.gas = first.gas - used;
+        step = contract_effects::empty();
+        step.refusal = Refusal::Evidence;
+        if ledger_originals::get(&running, call.address, 4) == None {
+            journal.refusal = Refusal::Evidence;
+            return false;
+        }
+        let ok = run_call(
+            &mut raw,
+            call,
+            &mut step,
+            &mut running,
+            &world,
+            width,
+            root,
+            &keys,
+            key_width,
+            false,
+            directory,
+            &parameters,
+            params,
+            height,
+            time,
+        );
+        if !ok {
+            journal.refusal = if step.refusal == Refusal::Clear {
+                Refusal::Evidence
+            } else {
+                step.refusal
+            };
+            return false;
+        }
+        if step.gas > call.gas {
+            journal.refusal = Refusal::Invariant;
+            return false;
+        }
+        used += step.gas;
+        if step.fault.kind != Trap::Clear {
+            let discarded = contract_effects::rollback(&mut journal, step.fault);
+            if !discarded {
+                journal.refusal = Refusal::Invariant;
+                return false;
+            }
+            journal.gas = used;
+            return true;
+        }
+        let combined = contract_effects::compose(&mut journal, &step);
+        if !combined {
+            journal.refusal = Refusal::Invariant;
+            return false;
+        }
+        k += 1;
+    }
+    journal.gas = used;
+    true
 }
 
 /// Apply only these contract rows to the transient World. Fee/account

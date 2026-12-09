@@ -21,6 +21,24 @@ pub fn run(receipt: ContractReceipt, wire: &mut [u8], world: &mut [u8], scratch:
 /// A reviewed Boolean argument is bound to the signed source, registered ABI
 /// and current subject. Publish its Unit return or certified invalid result
 /// only when the host retained no output effects.
+///
+/// Up to 128 separately signed transactions in one block run in proposal
+/// order; each opens the World left by the earlier ones, with its own gas
+/// limit and output ceilings, and a paid failure publishes nothing.
+///
+/// A signed atomic Batch of ContractCall items without review metadata is one
+/// transaction. Rust settled rule (iroha_core executor: the Batch arm of the
+/// live executor, live_batch_contract_execution_limit and
+/// execute_resolved_contract_invocation; the ceilings are documented per
+/// execution at SmartContractParameters::max_output_items/max_output_bytes):
+/// each call gets a fresh host with the full governed output item and byte
+/// ceilings, and the signed gas limit less the gas the earlier calls used.
+/// Each call sees the earlier calls' writes. The first failing call ends the
+/// batch; the transaction then carries that call's fault, pays the gas of
+/// every call it ran, and publishes none of its writes. A batch whose calls
+/// must compose (two or more calls that all reach a later call) is measured
+/// only on one general-State contract; mixed instruction batches and other
+/// shapes are refused locally (40).
 pub fn measure(
     proposal: &[u8],
     used: usize,

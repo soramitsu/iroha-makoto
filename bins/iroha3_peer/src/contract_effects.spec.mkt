@@ -150,6 +150,16 @@ pub fn advance_keys(
     scratch: &mut [u8],
 ) -> Option<usize>;
 
+/// True for a journal of two to eight opened general State slots, the only
+/// shape that rollback and compose accept.
+pub fn composes(journal: &Journal) -> bool;
+
+/// Discard every staged write of a signed atomic Batch whose later call
+/// failed with this fault. The earlier calls were composed into this journal;
+/// afterwards no slot is touched, so publication adds no claim and keeps each
+/// original, and the transaction carries the failing call's fault.
+pub fn rollback(block: &mut Journal, fault: transfer_input::CallFault) -> bool;
+
 /// Compose sequential protected returns on the same registered multi-slot
 /// contract. Each later opening must match the last published record.
 /// The accumulated journal always keeps the original block predecessor.

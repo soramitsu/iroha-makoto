@@ -464,8 +464,7 @@ iroha_core = {{path = "{os.path.relpath(core, package.resolve())}"}}
 def general_state_corpus(root):
     """Require the stock multi-slot, admission and rollback boundary captures."""
     refused = {"slots-9": (2, 40), "large-open": (3, 42), "large-set": (3, 42),
-               "malformed-open": (3, 43), "map-write": (2, 40),
-               "batch-1": (3, 40), "batch-2": (3, 40)}
+               "malformed-open": (3, 43), "map-write": (2, 40)}
     required = {f"slots-{n}" for n in range(2, 9)}
     required.update(f"slots-{kind}" for kind in
                     ("int", "decimal", "quantity", "string", "bytes", "name", "unit"))
@@ -473,11 +472,14 @@ def general_state_corpus(root):
                      "fee-read", "hints-gas", "narrow-hints", "argument", *refused})
     # These are stock charges per signed transaction, including the paid
     # middle failure and the first call after reopening the published H3.
+    # A signed Batch is one transaction: batch-fail pays both of its calls,
+    # publishes neither, and the next Batch starts from the opening values.
     anchors = {
         "items-1": [[483], [483]], "items-2": [[499], [675]], "items-3": [[499], [675]],
         "block-calls": [[499, 498, 675], [675]],
         "block-rollback": [[569, 252, 745], [745]],
-        "batch-1": [[483]], "batch-2": [[1174]], "argument": [[248], [248]],
+        "batch-1": [[483]], "batch-2": [[1174]], "batch-fail": [[1000], [1174]],
+        "argument": [[248], [248]],
     }
     for name in sorted(required | anchors.keys()):
         if not (root / name / "fresh-height-3" / "manifest.json").is_file():
