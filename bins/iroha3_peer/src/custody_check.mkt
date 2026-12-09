@@ -1,0 +1,303 @@
+use qc_wire::RecordCheck;
+use qc_wire::SafetyRecord;
+use round_machine::SignKind;
+use round_machine::SignRequest;
+use round_machine::Attested;
+use sumeragi::VoteKind;
+
+fn say(ok: bool) -> bool
+    uses io
+{
+    if ok {
+        print_str("ok\n");
+    } else {
+        print_str("FAILED\n");
+    }
+    ok
+}
+
+fn record_arg(index: usize, bytes: &mut [u8; 16384]) -> Option<SafetyRecord>
+    uses io
+{
+    let read = evidence_io::file_arg(index, 0, &mut bytes);
+    let n = match read {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let decoded = qc_wire::read_safety_record(&bytes, n);
+    if decoded.check == RecordCheck::Valid { Some(decoded.record) } else { None }
+}
+
+fn vote_arg(index: usize) -> Option<[u8; 96]>
+    uses io
+{
+    let mut bytes = [0u8; 1024];
+    let read = evidence_io::file_arg(index, 0, &mut bytes);
+    let n = match read {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    match qc_wire::decode_vote_frame(&bytes, n) {
+        Some(v) => Some(v.signature),
+        None => None,
+    }
+}
+
+fn request(
+    kind: SignKind,
+    r: &SafetyRecord,
+    view: u64,
+    block: &[u8; 32],
+    value: &[u8; 32],
+) -> SignRequest {
+    let mut preimage = [0u8; 192];
+    let vote = if kind == SignKind::Commit { VoteKind::Commit } else { VoteKind::Prepare };
+    let len = round_crypto::vote_preimage(vote, r.context, view, &block, &value, &mut preimage);
+    SignRequest {
+        kind: kind,
+        height: r.context.height,
+        view: view,
+        block: block,
+        value: value,
+        has_hq: false,
+        hq: 0,
+        attested: Attested { count: 0, seats: 0 },
+        preimage: preimage,
+        len: len,
+    }
+}
+
+// The durable record file equals `expected` byte for byte.
+fn durable_is(
+    c: &round_custody::Custody,
+    dir: &[u8],
+    used: usize,
+    expected: &[u8],
+    n: usize,
+) -> bool
+    uses io
+{
+    let loaded = round_custody::load(&c);
+    if !loaded.ok {
+        return false;
+    }
+    let mut bytes = [0u8; 16384];
+    let encoded = qc_wire::encode_safety_record(&loaded.record, &mut bytes);
+    let m = match encoded {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let path = custody_records::record_path(
+        &dir,
+        used,
+        &loaded.record.context.instance,
+        &loaded.record.key,
+    );
+    let mut file = [0u8; 16384];
+    let read = match path {
+        Some(p) => custody_records::read_record(&p, &mut file),
+        None => None,
+    };
+    let f = match read {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if m != n || f != n {
+        return false;
+    }
+    let mut i: usize = 0;
+    let mut same = true;
+    while i < n
+        decreases n - i
+    {
+        if bytes[i] != expected[i] || file[i] != expected[i] {
+            same = false;
+        }
+        i += 1;
+    }
+    same
+}
+
+pub fn run() -> u8 {
+    let mut dir = [0u8; 1024];
+    let used_arg = os_arg(2, &mut dir);
+    let mut extra = [0u8; 4];
+    let beyond = os_arg(11, &mut extra);
+    if used_arg <= 0 || used_arg > 1024 || beyond != -2 {
+        return 64;
+    }
+    let used = used_arg as usize;
+    let mut id_bytes = [0u8; 64];
+    let id_read = evidence_io::file_arg(3, 0, &mut id_bytes);
+    let mut keys = [0u8; 4096];
+    let keys_read = evidence_io::file_arg(4, 0, &mut keys);
+    let mut seat_text = [0u8; 4];
+    let seat_len = os_arg(5, &mut seat_text);
+    if id_read != Some(16) || seat_len != 1 || seat_text[0] < 48 || seat_text[0] > 57 {
+        return 64;
+    }
+    let seat = (seat_text[0] - 48) as usize;
+    let n_keys = match keys_read {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    if 4 + seat * 50 + 50 > n_keys {
+        return 64;
+    }
+    let mut id = [0u8; 16];
+    let mut key = [0u8; 48];
+    let mut i: usize = 0;
+    while i < 48
+        decreases 48 - i
+    {
+        if i < 16 {
+            id[i] = id_bytes[i];
+        }
+        key[i] = keys[4 + seat * 50 + 2 + i];
+        i += 1;
+    }
+    let mut reserved_bytes = [0u8; 16384];
+    let mut signed_bytes = [0u8; 16384];
+    let mut locked_bytes = [0u8; 16384];
+    let reserved = record_arg(6, &mut reserved_bytes);
+    let signed = record_arg(7, &mut signed_bytes);
+    let locked = record_arg(8, &mut locked_bytes);
+    let rust_prepare = vote_arg(9);
+    let rust_commit = vote_arg(10);
+    let r = match reserved {
+        Some(v) => v,
+        None => {
+            return 65;
+        }
+    };
+    let s = match signed {
+        Some(v) => v,
+        None => {
+            return 65;
+        }
+    };
+    let l = match locked {
+        Some(v) => v,
+        None => {
+            return 65;
+        }
+    };
+    let mut scratch = [0u8; 16384];
+    let rn_read = evidence_io::file_arg(6, 0, &mut scratch);
+    let rn = match rn_read {
+        Some(v) => v,
+        None => 0,
+    };
+    let sn_read = evidence_io::file_arg(7, 0, &mut scratch);
+    let sn = match sn_read {
+        Some(v) => v,
+        None => 0,
+    };
+    let ln_read = evidence_io::file_arg(8, 0, &mut scratch);
+    let ln = match ln_read {
+        Some(v) => v,
+        None => 0,
+    };
+    let opened = round_custody::open(&dir, used, &id, &key, &r.context.instance);
+    let c = match opened {
+        Some(v) => v,
+        None => {
+            print_str("FAILED open\n");
+            return 1;
+        }
+    };
+    let mut all = true;
+    let initial = round_custody::load(&c);
+    print_str("stock initial record loads: ");
+    let passed = say(initial.ok);
+    all = passed && all;
+    let prepare = request(
+        SignKind::Prepare,
+        &r,
+        r.prepare_view,
+        &r.prepare_block,
+        &r.prepare_result,
+    );
+    let early = round_custody::sign(&c, &prepare);
+    print_str("refused: Prepare before its reservation is durable: ");
+    let passed = say(early == None);
+    all = passed && all;
+    print_str("stock reserved record accepted: ");
+    let passed = say(round_custody::persist(&c, &r));
+    all = passed && all;
+    print_str("reserved record written byte for byte: ");
+    let passed = say(durable_is(&c, &dir, used, &reserved_bytes, rn));
+    all = passed && all;
+    let mut other = prepare;
+    other.block[0] = prepare.block[0] ^ 1;
+    print_str("refused: Prepare of another block: ");
+    let passed = say(round_custody::sign(&c, &other) == None);
+    all = passed && all;
+    let mut later = prepare;
+    later.view = prepare.view + 1;
+    print_str("refused: Prepare of an unreserved view: ");
+    let passed = say(round_custody::sign(&c, &later) == None);
+    all = passed && all;
+    let sig = round_custody::sign(&c, &prepare);
+    let same_prepare = sig != None && sig == rust_prepare && sig == Some(s.prepare_signature);
+    print_str("Prepare signature equals stock Rust vote: ");
+    let passed = say(same_prepare);
+    all = passed && all;
+    print_str("stock signed record accepted: ");
+    let passed = say(round_custody::persist(&c, &s));
+    all = passed && all;
+    print_str("signed record written byte for byte: ");
+    let passed = say(durable_is(&c, &dir, used, &signed_bytes, sn));
+    all = passed && all;
+    print_str("refused: rewinding to the unsigned reservation: ");
+    let passed = say(!round_custody::persist(&c, &r));
+    all = passed && all;
+    print_str("signed record unchanged after refusal: ");
+    let passed = say(durable_is(&c, &dir, used, &signed_bytes, sn));
+    all = passed && all;
+    let again = round_custody::sign(&c, &prepare);
+    print_str("retained Prepare returned unsigned: ");
+    let passed = say(again == Some(s.prepare_signature));
+    all = passed && all;
+    let commit = request(
+        SignKind::Commit,
+        &l,
+        l.lock.subject.view,
+        &l.lock.block_hash,
+        &l.lock.execution_result,
+    );
+    print_str("refused: Commit before the lock is durable: ");
+    let passed = say(round_custody::sign(&c, &commit) == None);
+    all = passed && all;
+    print_str("stock locked record accepted: ");
+    let passed = say(round_custody::persist(&c, &l));
+    all = passed && all;
+    print_str("locked record written byte for byte: ");
+    let passed = say(durable_is(&c, &dir, used, &locked_bytes, ln));
+    all = passed && all;
+    let commit_sig = round_custody::sign(&c, &commit);
+    print_str("Commit signature equals stock Rust vote: ");
+    let passed = say(commit_sig != None && commit_sig == rust_commit);
+    all = passed && all;
+    let mut next_view = commit;
+    next_view.view = commit.view + 1;
+    print_str("refused: Commit of an unlocked view: ");
+    let passed = say(round_custody::sign(&c, &next_view) == None);
+    all = passed && all;
+    let mut unlocked = l;
+    unlocked.has_lock = false;
+    print_str("refused: dropping the lock: ");
+    let passed = say(!round_custody::persist(&c, &unlocked));
+    all = passed && all;
+    if all { 0 } else { 1 }
+}

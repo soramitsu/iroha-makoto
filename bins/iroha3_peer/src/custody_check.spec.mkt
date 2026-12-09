@@ -1,0 +1,11 @@
+/// `round-custody DIR ID KEYS SEAT RESERVED SIGNED LOCKED PREPARE COMMIT`: drive
+/// `round_custody` through a stock Rust installation (tools/commit_recovery fixture). DIR is
+/// a scratch copy of the seat's installed records directory, ID its store id, KEYS the
+/// fixture roster and SEAT the seat digit. The records RESERVED, SIGNED and LOCKED are Rust's
+/// records of that seat, and PREPARE and COMMIT Rust's votes. Each stock record must be
+/// accepted and written byte for byte. The Prepare and Commit signed through the custody must
+/// equal Rust's. A retained Prepare must come back unsigned. Rewinding a record, signing an
+/// unreserved value or view, and a Commit before the lock must be refused. Prints one line
+/// per check and exits 0 only if all pass.
+pub fn run() -> u8
+    uses io;

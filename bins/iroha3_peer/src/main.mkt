@@ -38,6 +38,9 @@ mod transfer_transcripts;
 mod ledger_writes;
 mod instruction_world;
 mod commit_custody;
+mod round_custody;
+mod round_driver;
+mod custody_check;
 mod pulse_signer;
 mod execution_clock;
 mod installed_key;
@@ -2923,6 +2926,11 @@ fn main() -> u8
 {
     let mut mode = [0u8; 24];
     let n = os_arg(1, &mut mode);
+    let custody_mode = b"round-custody";
+    if n == custody_mode.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: custody_mode.len() }, &custody_mode) {
+        return custody_check::run();
+    }
     let participate = b"participate";
     if n == participate.len() as i64
         && operator_json::same(&mode, Span { start: 0, end: participate.len() }, &participate) {
