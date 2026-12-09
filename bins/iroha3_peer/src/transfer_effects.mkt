@@ -1,3 +1,4 @@
+use resource_lifecycle::ResourceKind;
 use grant_history::GrantKind;
 use payload::Span;
 use operator_json::Schema;
@@ -10,6 +11,7 @@ fn unavailable_terms() -> AssetTerms {
         max_scale: 0,
         issuer_subjects: issuer_policy::Subjects { required: true, bound: [false; 128] },
         owner_known: false,
+        unscoped: false,
         owner: [0u8; 32],
         budget: 2,
     }
@@ -475,7 +477,7 @@ fn change_supply(
 
 #[derive(Copy)]
 struct LocalOutcome {
-    rejected_instruction: u32,
+    rejected_instruction: ordinary_results::Failure,
     code: u8,
     kind: u8,
     gas: u64,
@@ -509,7 +511,9 @@ fn apply_asset(
     total: &mut Quantity,
     earlier: u8,
     created: &mut bool,
-) -> Option<u8> {
+) -> Option<u8>
+    uses io
+{
     let mut outcome = earlier;
     let from = match account(&ledger, leg.asset.holder) {
         Some(i) => i,
@@ -681,7 +685,9 @@ fn delegation(
     data: &[u8],
     token: payload::Span,
     signer: [u8; 32],
-) -> Option<bool> {
+) -> Option<bool>
+    uses io
+{
     let mut id = ledger.definition;
     let mut owner = definition_owner(&ledger);
     match supply_permission::owner_definition(&data, token) {
@@ -738,13 +744,15 @@ fn permission_change(
     data: &[u8],
     change: grant_history::Grant,
     signer: [u8; 32],
-) -> Option<u8> {
+) -> Option<u8>
+    uses io
+{
     if ledger.parent_height == u64::MAX {
         return None;
     }
     let mut allowed = false;
     if change.kind == GrantKind::Amendment {
-        let mut bytes = [0u8; 16384];
+        let mut bytes = [0u8; 65535];
         let normalized = grant_history::amendment_token(
             &data,
             change.token,
@@ -755,7 +763,8 @@ fn permission_change(
         let token = match normalized {
             Some(v) => v,
             None => {
-                return None;
+                let failure = grant_history::amendment_diagnostic(&data, change.token);
+                return account_changes::amendment_gate(&staged, change, signer, failure);
             }
         };
         let policy = grant_history::amendment_policy(&bytes, token);
@@ -821,16 +830,18 @@ fn seed_authority(
     data: &[u8],
     op: grant_history::Lifecycle,
     signer: [u8; 32],
-) -> Option<u8> {
+) -> Option<u8>
+    uses io
+{
     if op.remove || op.reserved {
         return Some(1u8);
     }
     let mut r = compact_record::reader(&data, op.seeds);
     let n = compact_record::count(&data, &mut r);
-    if !r.ok || n > 511 {
+    if !r.ok || n > r.end - r.at {
         return None;
     }
-    let mut bytes = [0u8; 16384];
+    let mut bytes = [0u8; 65535];
     let mut i: usize = 0;
     while i < n
         decreases n - i
@@ -878,11 +889,18 @@ fn transaction(
     creation_bits: &mut [u8],
     groups: &mut transfer_transcripts::Groups,
     slots: &mut [u8],
-) -> Option<LocalOutcome> {
+) -> Option<LocalOutcome>
+    uses io
+{
+    if account_changes::deleted(&registry, batch.authority) {
+        return None;
+    }
     match transfer_input::measured_verdict(batch) {
         Some(code) => {
             return Some(LocalOutcome {
-                rejected_instruction: if code == 181 { 3u32 } else { 0u32 },
+                rejected_instruction: ordinary_results::failure(
+                    if code == 181 { 3u32 } else { 0u32 },
+                ),
                 code: code,
                 kind: 6,
                 gas: batch.contract_gas,
@@ -900,7 +918,7 @@ fn transaction(
     let mut gas = 0u64;
     let mut kind = 0u8;
     let mut registrations = registry;
-    let mut rejected_instruction = 0u32;
+    let mut rejected_instruction = ordinary_results::failure(0);
     while batch.remaining > 0
         decreases batch.remaining
     {
@@ -915,6 +933,11 @@ fn transaction(
         let mut price = 0u64;
         match asset_amount_isi::decode(&data, wrapped) {
             Some(leg) => {
+                if account_changes::deleted(&registrations, leg.asset.holder)
+                    || (leg.kind == Kind::Transfer
+                        && account_changes::deleted(&registrations, leg.recipient)) {
+                    return None;
+                }
                 price = asset_amount_isi::gas(leg);
                 tag = match leg.kind {
                     Kind::Transfer => 1u8,
@@ -1015,16 +1038,20 @@ fn transaction(
                 }
                 if previous == 1
                     && (outcome == 137 || outcome == 138 || (outcome >= 142 && outcome <= 146)) {
-                    rejected_instruction = (batch.count - batch.remaining) as u32;
+                    rejected_instruction.index = (batch.count - batch.remaining) as u32;
                 }
             }
             None => {
-                match account_registration::decode(&data, wrapped) {
+                match resource_lifecycle::account(&data, wrapped) {
                     Some(op) => {
                         tag = 6;
                         price = account_registration::gas();
                         if outcome == 1 {
-                            let account_outcome = account_changes::register(&mut registrations, op);
+                            let account_outcome = account_changes::register(
+                                &mut registrations,
+                                &data,
+                                op,
+                            );
                             outcome = match account_outcome {
                                 Some(v) => v,
                                 None => {
@@ -1032,7 +1059,7 @@ fn transaction(
                                 }
                             };
                             if outcome != 1 {
-                                rejected_instruction = (batch.count - batch.remaining) as u32;
+                                rejected_instruction.index = (batch.count - batch.remaining) as u32;
                             }
                         }
                     }
@@ -1054,7 +1081,8 @@ fn transaction(
                                     }
                                 };
                                 if outcome != 1 {
-                                    rejected_instruction = (batch.count - batch.remaining) as u32;
+                                    rejected_instruction.index = (batch.count
+                                        - batch.remaining) as u32;
                                 }
                             }
                         }
@@ -1080,7 +1108,7 @@ fn transaction(
                                         }
                                     };
                                     if outcome != 1 {
-                                        rejected_instruction = (batch.count
+                                        rejected_instruction.index = (batch.count
                                             - batch.remaining) as u32;
                                     }
                                 }
@@ -1123,22 +1151,90 @@ fn transaction(
                                             }
                                         };
                                         if outcome != 1 {
-                                            rejected_instruction = (batch.count
+                                            rejected_instruction.index = (batch.count
                                                 - batch.remaining) as u32;
                                         }
                                     }
                                 }
-                                None => {
-                                    price = match asset_amount_isi::ordinary_log_gas(
-                                        &data,
-                                        wrapped,
-                                    ) {
-                                        Some(v) => v,
-                                        None => {
-                                            return None;
+                                None => match resource_lifecycle::decode(&data, wrapped) {
+                                    Some(op) => {
+                                        price = op.gas;
+                                        if outcome == 1 {
+                                            let links = if op.kind == ResourceKind::RegisterDomain {
+                                                None
+                                            } else {
+                                                currency_links(
+                                                    &ledger,
+                                                    &world,
+                                                    world_size,
+                                                    world_root,
+                                                    op,
+                                                )
+                                            };
+                                            let decision = account_changes::resource(
+                                                &mut registrations,
+                                                &data,
+                                                op,
+                                                batch.authority,
+                                                &world,
+                                                world_size,
+                                                world_root,
+                                                links,
+                                                &ledger.keys,
+                                                ledger.accounts,
+                                            );
+                                            outcome = match decision {
+                                                Some(v) => v,
+                                                None => {
+                                                    return None;
+                                                }
+                                            };
+                                            if outcome == 1
+                                                && op.kind == ResourceKind::RemoveAccount {
+                                                let closed = retire_account(
+                                                    &ledger,
+                                                    &mut registrations,
+                                                    &mut invocation,
+                                                    batch.authority,
+                                                    op.key,
+                                                    &mut staged,
+                                                    &mut total,
+                                                    &mut fee_staged,
+                                                    &mut fee_total,
+                                                );
+                                                if !closed {
+                                                    return None;
+                                                }
+                                            }
+                                            if outcome == 188 || outcome == 189 {
+                                                match links {
+                                                    Some(v) => {
+                                                        rejected_instruction.owned = v.owned;
+                                                        rejected_instruction.chain = registrations.chain;
+                                                    }
+                                                    None => {
+                                                        return None;
+                                                    }
+                                                }
+                                            }
+                                            if outcome != 1 {
+                                                rejected_instruction.index = (batch.count
+                                                    - batch.remaining) as u32;
+                                            }
                                         }
-                                    };
-                                }
+                                    }
+                                    None => {
+                                        price = match asset_amount_isi::ordinary_log_gas(
+                                            &data,
+                                            wrapped,
+                                        ) {
+                                            Some(v) => v,
+                                            None => {
+                                                return None;
+                                            }
+                                        };
+                                    }
+                                },
                             },
                         },
                     },
@@ -1185,14 +1281,16 @@ fn apply(
     network: [u8; 32],
     verdicts: &mut [u8],
     kinds: &mut [u8],
-) -> Option<usize> {
+) -> Option<usize>
+    uses io
+{
     let mut unused = [0u8; 0];
     let mut slots = [0u8; 0];
     let mut no_tape = [0u8; 0];
     let mut no_capture: Option<execution_journal::Capture> = None;
     let mut unavailable = account_changes::empty();
     let mut groups = transfer_transcripts::empty();
-    let mut no_failure = [0u32; 0];
+    let mut no_failure = ordinary_results::empty_failures();
     let no_world = [0u8; 0];
     let applied = apply_block(
         &no_world,
@@ -1235,7 +1333,7 @@ pub fn apply_selected(
     groups: &mut transfer_transcripts::Groups,
     transcript_slots: &mut [u8],
     registry: &mut account_changes::Overlay,
-    rejected: &mut [u32],
+    rejected: &mut ordinary_results::Failures,
     measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<usize> {
     let mut staged: Ledger = ledger;
@@ -1292,9 +1390,11 @@ fn apply_block(
     groups: &mut transfer_transcripts::Groups,
     transcript_slots: &mut [u8],
     registry: &mut account_changes::Overlay,
-    rejected: &mut [u32],
+    rejected: &mut ordinary_results::Failures,
     measured: Option<transfer_input::MeasuredCall>,
-) -> Option<usize> {
+) -> Option<usize>
+    uses io
+{
     let entries = match transfer_input::entries(&data, used) {
         Some(s) => s,
         None => {
@@ -1309,7 +1409,7 @@ fn apply_block(
     };
     if (selected_signers
         && (used / 8 + (if used % 8 == 0 { 0usize } else { 1usize }) > created.len()
-            || count.value > rejected.len() as u64))
+            || count.value > rejected.indices.len() as u64))
         || count.value == 0
         || count.value > verdicts.len() as u64
         || count.value > kinds.len() as u64 {
@@ -1385,7 +1485,7 @@ fn apply_block(
                     return None;
                 }
                 Some(LocalOutcome {
-                    rejected_instruction: 0,
+                    rejected_instruction: ordinary_results::failure(0),
                     code: 1,
                     kind: 9,
                     gas: beacon_dkg::gas(),
@@ -1575,7 +1675,14 @@ fn apply_block(
         fee_holdings = funds;
         verdicts[i] = code;
         if selected_signers {
-            rejected[i] = execution.rejected_instruction;
+            let kept = ordinary_results::record_failure(
+                &mut rejected,
+                i,
+                execution.rejected_instruction,
+            );
+            if !kept {
+                return None;
+            }
         }
         at = entry.end;
         i += 1;
@@ -1750,6 +1857,7 @@ fn terms(ledger: &Ledger, data: &[u8], used: usize, id: [u8; 16]) -> Option<Asse
         max_scale: fields.scale,
         issuer_subjects: subjects,
         owner_known: key != None,
+        unscoped: compact_record::word(&data, fields.owning_domain, 1) == Some(0u64),
         owner: owner,
         budget: match mint_budget::read(&data, fields.mintable) {
             Some(v) => v,
@@ -2066,7 +2174,9 @@ pub fn execute(
 }
 
 #[test]
-fn opening_distinguishes_absence_and_checks_parent_fields() {
+fn opening_distinguishes_absence_and_checks_parent_fields()
+    uses io
+{
     let data = b"{\"definition\":\"00112233445546778899aabbccddeeff\",\"parent_result\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"parent_height\":2,\"max_scale\":2,\"parent_hash\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"accounts\":[{\"balance\":\"1.25\",\"key\":\"1111111111111111111111111111111111111111111111111111111111111111\"},{\"key\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"balance\":null}]}";
     let mut ledger = match opening(&data, data.len()) {
         Some(l) => l,
@@ -2331,7 +2441,7 @@ fn read_amount(
     Some(end)
 }
 
-pub fn decode_holdings(input: &[u8], used: usize, height: u64) -> Option<Ledger> {
+pub fn decode_holdings(role_file: i64, input: &[u8], used: usize, height: u64) -> Option<Ledger> {
     if used < 18
         || used > input.len()
         || height == 0
@@ -2397,7 +2507,11 @@ pub fn decode_holdings(input: &[u8], used: usize, height: u64) -> Option<Ledger>
         };
         i += 1;
     }
-    ledger.originals = match ledger_originals::restore(&input, Span { start: at, end: used }) {
+    ledger.originals = match ledger_originals::restore(
+        role_file,
+        &input,
+        Span { start: at, end: used },
+    ) {
         Some(v) => v,
         None => {
             return None;
@@ -2853,4 +2967,316 @@ pub fn select_currency(
     ledger = next;
     selected_inc = new_inc;
     Some(n)
+}
+
+// Every definition must have an authenticated original. A missing
+// parked currency could own a domain link or contain a target holding.
+fn currency_links(
+    ledger: &Ledger,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    op: resource_lifecycle::Change,
+) -> Option<account_changes::CurrencyLinks> {
+    let indexed = op.kind == ResourceKind::RemoveAccount
+        && account_authority::index(&ledger.keys, ledger.accounts, op.key) != None;
+    let mut links = account_changes::CurrencyLinks { owned: [0u8; 16], clear: true };
+    let read_currency = observe_currency(
+        indexed,
+        &mut links,
+        &ledger.terms,
+        ledger.definition,
+        &ledger.definition_claim,
+        &world,
+        size,
+        root,
+        op,
+    );
+    if !read_currency {
+        return None;
+    }
+    let mut n = 1u32;
+    if ledger.definition != ledger.fees.asset {
+        let read_currency = observe_currency(
+            indexed,
+            &mut links,
+            &ledger.fee_terms,
+            ledger.fees.asset,
+            &ledger.fee_definition_claim,
+            &world,
+            size,
+            root,
+            op,
+        );
+        if !read_currency {
+            return None;
+        }
+        n += 1;
+    }
+    let mut at: usize = 0;
+    while at < ledger.originals.size
+        decreases ledger.originals.size - at
+    {
+        let read = ledger_originals::next(&ledger.originals, &mut at, 2);
+        match read {
+            Some(s) => {
+                if indexed {
+                    return None;
+                }
+                let mut id = [0u8; 16];
+                let mut j: usize = 0;
+                while j < 16
+                    decreases 16 - j
+                {
+                    id[j] = ledger.originals.wire[s.start - 34 + j];
+                    j += 1;
+                }
+                if id == ledger.definition
+                    || id == ledger.fees.asset
+                    || genesis_foundation::hash(&ledger.originals.wire, s.start - 34)
+                        != currency_key(id) {
+                    return None;
+                }
+                let original = match parked(&ledger, &ledger.originals, id) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                let selected = match as_selected(&ledger, &original) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                let read_currency = observe_currency(
+                    indexed,
+                    &mut links,
+                    &selected.terms,
+                    id,
+                    &selected.definition_claim,
+                    &world,
+                    size,
+                    root,
+                    op,
+                );
+                if !read_currency {
+                    return None;
+                }
+                n += 1;
+            }
+            None => {
+                if at != ledger.originals.size {
+                    return None;
+                }
+            }
+        }
+    }
+    let mut claim = [0u8; 96];
+    let table = b"world.asset_definitions";
+    let made = world_snapshot::table_count(&mut claim, 0, &table, n);
+    if made
+        && world_snapshot::verify(&world, size, asset_rows::baseline_schema(), root, &claim, 1) {
+        Some(links)
+    } else {
+        None
+    }
+}
+fn observe_currency(
+    indexed: bool,
+    links: &mut account_changes::CurrencyLinks,
+    terms: &AssetTerms,
+    id: [u8; 16],
+    claim: &[u8; 96],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    op: resource_lifecycle::Change,
+) -> bool {
+    let schema = asset_rows::baseline_schema();
+    if op.kind == ResourceKind::RemoveDomain {
+        return terms.unscoped && world_snapshot::verify(&world, size, schema, root, &claim, 1);
+    }
+    if !terms.owner_known || !world_snapshot::verify(&world, size, schema, root, &claim, 1) {
+        return false;
+    }
+    if terms.owner == op.key {
+        if links.owned == [0u8; 16] || precedes(id, links.owned) {
+            links.owned = id;
+        }
+    }
+    if links.clear && !indexed {
+        let mut absent = [0u8; 96];
+        let made = asset_rows::balance_claim(&mut absent, 0, id, op.key, None);
+        links.clear = made && world_snapshot::verify(&world, size, schema, root, &absent, 1);
+    }
+    true
+}
+
+fn precedes(a: [u8; 16], b: [u8; 16]) -> bool {
+    let mut i: usize = 0;
+    while i < 16 && a[i] == b[i]
+        decreases 16 - i
+    {
+        i += 1;
+    }
+    i < 16 && a[i] < b[i]
+}
+
+// Teardown burns the entire Global holding, with no mint-budget change and
+// no ordinary asset-removed event. The native quantity owner binds its own
+// purpose to the journal. The surrounding transaction owns rollback.
+fn retire_one(
+    removed: &mut ordinary_events::Removed,
+    invocation: &mut Option<execution_journal::Invocation>,
+    signer: [u8; 32],
+    holder: [u8; 32],
+    index: usize,
+    id: [u8; 16],
+    fee: bool,
+    holdings: &mut Holdings,
+    total: &mut Quantity,
+) -> bool {
+    let amount = match balance(&holdings, index) {
+        Some(v) => v,
+        None => {
+            return true;
+        }
+    };
+    let after = match quantity::checked_sub(total, amount) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    match invocation {
+        Some(original) => {
+            let mut next = original;
+            let incarnation = if fee { next.fee_inc } else { next.asset_inc };
+            let recorded = execution_journal::retire_holding(
+                &mut next,
+                id,
+                incarnation,
+                signer,
+                holder,
+                amount,
+                total,
+            );
+            if !recorded {
+                return false;
+            }
+            invocation = Some(next);
+        }
+        None => {}
+    }
+    let recorded = ordinary_events::retired(&mut removed, id, amount);
+    if !recorded {
+        return false;
+    }
+    store(&mut holdings, index, false, quantity::zero());
+    total = after;
+    true
+}
+fn retire_account(
+    ledger: &Ledger,
+    registry: &mut account_changes::Overlay,
+    invocation: &mut Option<execution_journal::Invocation>,
+    signer: [u8; 32],
+    holder: [u8; 32],
+    main: &mut Holdings,
+    total: &mut Quantity,
+    fees: &mut Holdings,
+    fee_total: &mut Quantity,
+) -> bool {
+    match account(&ledger, holder) {
+        Some(index) => {
+            let separate = ledger.definition != ledger.fees.asset;
+            let fee_first = precedes(ledger.fees.asset, ledger.definition);
+            if fee_first {
+                let ok = retire_one(
+                    &mut registry.removed,
+                    &mut invocation,
+                    signer,
+                    holder,
+                    index,
+                    ledger.fees.asset,
+                    true,
+                    &mut fees,
+                    &mut fee_total,
+                );
+                if !ok {
+                    return false;
+                }
+            }
+            let ok = retire_one(
+                &mut registry.removed,
+                &mut invocation,
+                signer,
+                holder,
+                index,
+                ledger.definition,
+                false,
+                &mut main,
+                &mut total,
+            );
+            if !ok {
+                return false;
+            }
+            if separate && !fee_first {
+                let charged = retire_one(
+                    &mut registry.removed,
+                    &mut invocation,
+                    signer,
+                    holder,
+                    index,
+                    ledger.fees.asset,
+                    true,
+                    &mut fees,
+                    &mut fee_total,
+                );
+                if !charged {
+                    return false;
+                }
+            }
+        }
+        None => {}
+    }
+    let end = ordinary_events::end_retirement(&mut registry.removed);
+    end
+}
+
+pub fn close_accounts(ledger: &mut Ledger, registry: &account_changes::Overlay) -> bool {
+    if ledger.accounts > 128 {
+        return false;
+    }
+    let mut kept: usize = 0;
+    let mut i: usize = 0;
+    while i < ledger.accounts
+        decreases ledger.accounts - i
+    {
+        let key = key_at(&ledger, i);
+        if account_changes::deleted(&registry, key) {
+            if balance(&ledger.holdings, i) != None || balance(&ledger.fee_holdings, i) != None {
+                return false;
+            }
+        } else {
+            if kept != i {
+                let mut j: usize = 0;
+                while j < 32
+                    decreases 32 - j
+                {
+                    ledger.keys[32 * kept + j] = key[j];
+                    j += 1;
+                }
+                let main = amount_at(&ledger.holdings, i);
+                let fees = amount_at(&ledger.fee_holdings, i);
+                store(&mut ledger.holdings, kept, main != quantity::zero(), main);
+                store(&mut ledger.fee_holdings, kept, fees != quantity::zero(), fees);
+            }
+            kept += 1;
+        }
+        i += 1;
+    }
+    ledger.accounts = kept;
+    kept > 0
 }

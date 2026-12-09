@@ -1,4 +1,5 @@
 use grant_history::GrantKind;
+use resource_lifecycle::ResourceKind;
 use asset_amount_isi::Kind;
 use grant_history::Status;
 use compact_record::reader;
@@ -11,9 +12,11 @@ pub fn empty() -> Overlay {
         values: ledger_originals::empty(),
         removed: ordinary_events::no_removals(),
         checked: [false; 128],
+        monetary: [0u8; 128],
         permissions: [false; 128],
         roles_verified: false,
-        roles_changed: false,
+        removed_domain: [0u8; 32],
+        domain_value: [0u8; 32],
         asset_signers: [false; 128],
         chain: 0,
         count: 0,
@@ -121,6 +124,7 @@ fn contains(data: &[u8], used: usize, name: &[u8]) -> bool {
 fn permission_context(
     staged: &mut Overlay,
     governed_context: &mut bool,
+    verified_signer: &mut Option<[u8; 32]>,
     parameters: &[u8],
     params: usize,
     chain: u32,
@@ -143,7 +147,16 @@ fn permission_context(
         staged.chain = native;
         governed_context = true;
     }
-    account_authority::matches(&world, size, root, &staged.before_values, signer)
+    // A proposal can repeat the same authority hundreds of times. The
+    // authenticated parent and direct originals are immutable throughout prepare.
+    if verified_signer == Some(signer) {
+        return true;
+    }
+    if !account_authority::matches(&world, size, root, &staged.before_values, signer) {
+        return false;
+    }
+    verified_signer = Some(signer);
+    true
 }
 pub fn prepare(
     proposal: &[u8],
@@ -202,6 +215,7 @@ pub fn prepare(
         return None;
     }
     let mut governed_context = false;
+    let mut verified_signer: Option<[u8; 32]> = None;
     let mut queries = [0u8; 12288];
     let mut i: usize = 0;
     while i < n && it.ok
@@ -230,11 +244,57 @@ pub fn prepare(
                     return None;
                 }
             };
+            match resource_lifecycle::decode(&proposal, wrapped) {
+                Some(op) => {
+                    if op.kind != ResourceKind::RegisterDomain {
+                        let native = match root_fee_policy::account_context(&parameters, params) {
+                            Some(v) => v as u32,
+                            None => {
+                                return None;
+                            }
+                        };
+                        if chain < 65536 && chain != native {
+                            return None;
+                        }
+                        staged.chain = native;
+                    }
+                    if op.kind == ResourceKind::RemoveAccount {
+                        let placed = select(
+                            &mut staged,
+                            &mut queries,
+                            &proposal,
+                            op.key,
+                            op.id,
+                            true,
+                        );
+                        if !placed {
+                            return None;
+                        }
+                        let slot = match find(&staged, op.key) {
+                            Some(v) => v,
+                            None => {
+                                return None;
+                            }
+                        };
+                        staged.monetary[slot] = match root_fee_policy::removal(
+                            &parameters,
+                            params,
+                            staged.chain as u16,
+                            op.key,
+                        ) {
+                            Some(v) => v,
+                            None => 0u8,
+                        };
+                    }
+                }
+                None => {}
+            }
             match grant_history::lifecycle(&proposal, wrapped) {
                 Some(op) => {
                     let opened = permission_context(
                         &mut staged,
                         &mut governed_context,
+                        &mut verified_signer,
                         &parameters,
                         params,
                         chain,
@@ -292,10 +352,11 @@ pub fn prepare(
                                 return None;
                             }
                         };
-                        if !staged.permissions[slot] {
+                        if change.kind != GrantKind::Membership && !staged.permissions[slot] {
                             let opened = permission_context(
                                 &mut staged,
                                 &mut governed_context,
+                                &mut verified_signer,
                                 &parameters,
                                 params,
                                 chain,
@@ -326,10 +387,13 @@ pub fn prepare(
                             staged.permissions[slot] = true;
                         }
                     }
-                    if change.kind == GrantKind::Amendment || change.target != batch.authority {
+                    if change.kind == GrantKind::Amendment
+                        || change.kind == GrantKind::Membership
+                        || change.target != batch.authority {
                         let actor = permission_context(
                             &mut staged,
                             &mut governed_context,
+                            &mut verified_signer,
                             &parameters,
                             params,
                             chain,
@@ -345,7 +409,7 @@ pub fn prepare(
                 }
                 None => {}
             }
-            match account_registration::decode(&proposal, wrapped) {
+            match resource_lifecycle::account(&proposal, wrapped) {
                 Some(op) => {
                     let ok = select(&mut staged, &mut queries, &proposal, op.key, op.id, false);
                     if !ok {
@@ -369,6 +433,7 @@ pub fn prepare(
                             let checked = permission_context(
                                 &mut staged,
                                 &mut governed_context,
+                                &mut verified_signer,
                                 &parameters,
                                 params,
                                 chain,
@@ -404,6 +469,7 @@ pub fn prepare(
                                     let checked = permission_context(
                                         &mut staged,
                                         &mut governed_context,
+                                        &mut verified_signer,
                                         &parameters,
                                         params,
                                         chain,
@@ -486,7 +552,11 @@ pub fn prepare(
     Some(staged)
 }
 
-pub fn register(staged: &mut Overlay, op: account_registration::Registration) -> Option<u8> {
+pub fn register(
+    staged: &mut Overlay,
+    data: &[u8],
+    op: account_registration::Registration,
+) -> Option<u8> {
     let i = match find(&staged, op.key) {
         Some(i) => i,
         None => {
@@ -498,6 +568,21 @@ pub fn register(staged: &mut Overlay, op: account_registration::Registration) ->
     }
     if staged.current[i] {
         return Some(131u8);
+    }
+    // AccountValue is the exact tail of NewAccount after its framed id.
+    // Preserve that original across the same transaction and restart.
+    if op.id.end > op.account.end {
+        return None;
+    }
+    let value = payload::Span { start: op.id.end, end: op.account.end };
+    let initial = account_details::initial();
+    if value.end - value.start > initial.len() {
+        let kept = ledger_originals::set(&mut staged.values, op.key, 0, &data, value);
+        if !kept {
+            return None;
+        }
+    } else if ledger_originals::get(&staged.values, op.key, 0) != None {
+        return None;
     }
     staged.current[i] = true;
     Some(1u8)
@@ -518,7 +603,18 @@ pub fn set_value(
     if !staged.checked[i] {
         return None;
     }
-    if !account_authority::allows(&staged.values, signer, change.target, staged.chain) {
+    let allowed = match account_authority::allows(
+        &staged.values,
+        signer,
+        change.target,
+        staged.chain,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !allowed {
         return if change.remove { Some(135u8) } else { Some(133u8) };
     }
     if change.native {
@@ -608,6 +704,21 @@ pub fn changes(
     start: usize,
 ) -> Option<usize> {
     let mut at = start;
+    if staged.removed_domain != [0u8; 32] {
+        let name = b"world.domains";
+        let was = world_snapshot::claim(
+            &mut before,
+            at,
+            &name,
+            staged.removed_domain,
+            Some(staged.domain_value),
+        );
+        let now = world_snapshot::claim(&mut after, at, &name, staged.removed_domain, None);
+        if !was || !now {
+            return None;
+        }
+        at += 1;
+    }
     let mut i: usize = 0;
     while i < staged.count
         decreases staged.count - i
@@ -647,6 +758,28 @@ pub fn changes(
                 at += 1;
             }
         }
+        if staged.original[i] && !staged.current[i] {
+            if at >= before.len() / 96 || at >= after.len() / 96 {
+                return None;
+            }
+            let placed = account_authority::row(
+                &staged.before_values,
+                key_at(&staged, i),
+                &mut before,
+                at,
+            );
+            if !placed {
+                return None;
+            }
+            let mut j: usize = 0;
+            while j < 96
+                decreases 96 - j
+            {
+                after[96 * at + j] = if j < 64 { before[96 * at + j] } else { 0u8 };
+                j += 1;
+            }
+            at += 1;
+        }
         if staged.permissions[i] {
             let key = key_at(&staged, i);
             let was = account_authority::permission_row(
@@ -673,16 +806,6 @@ pub fn changes(
         }
         i += 1;
     }
-    if staged.roles_changed {
-        let changes = ledger_roles::changes(
-            &staged.before_values,
-            &staged.values,
-            &mut before,
-            &mut after,
-            at,
-        );
-        return changes;
-    }
     Some(at)
 }
 
@@ -701,25 +824,48 @@ pub fn asset_allowed(
         definition: leg.asset.definition,
         chain: staged.chain,
     };
-    let mut cursor: usize = 0;
-    while cursor <= staged.values.size
-        decreases staged.values.size + 1 - cursor
-    {
-        let found = ledger_roles::permissions(&staged.values, signer, &mut cursor);
-        match found {
-            Some(s) => {
-                if supply_permission::contains(&staged.values.wire, s, target) {
-                    return Some(true);
-                }
-            }
-            None => {
-                return Some(false);
+    match ledger_originals::get(&staged.values, signer, 1) {
+        Some(s) => {
+            if supply_permission::contains(&staged.values.wire, s, target) {
+                return Some(true);
             }
         }
+        None => {}
     }
-    Some(false)
-}
 
+    let allowed = inherited(&staged, signer, target, &mut scratch_bytes(66560));
+    allowed
+}
+fn inherited(
+    staged: &Overlay,
+    signer: [u8; 32],
+    target: supply_permission::Target,
+    bytes: &mut [u8],
+) -> Option<bool>
+    uses io
+{
+    let mut cursor = role_rows::first(signer);
+    let mut left: usize = 65;
+    while left > 0
+        decreases left
+    {
+        let found = ledger_roles::permissions(&staged.values, signer, &mut cursor, &mut bytes);
+        let set = match found {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if set.end == 0 {
+            return Some(false);
+        }
+        if supply_permission::contains(&bytes, set, target) {
+            return Some(true);
+        }
+        left -= 1;
+    }
+    None
+}
 pub fn amendment_gate(
     staged: &Overlay,
     change: grant_history::Grant,
@@ -732,8 +878,8 @@ pub fn amendment_gate(
     let mut manager = false;
     if policy == 166 {
         let required = b"\x24\x23CanGrantSmartContractCodeManagement\x06\x05\x04null";
-        manager = match holds_permission(
-            &staged,
+        manager = match ledger_roles::holds_permission(
+            &staged.values,
             &required,
             payload::Span { start: 0, end: required.len() },
             signer,
@@ -744,7 +890,12 @@ pub fn amendment_gate(
             }
         };
     }
-    let held = ledger_roles::holds(&staged.values, change.target, signer);
+    let held = match ledger_roles::holds(&staged.values, change.target, signer) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     grant_history::amendment_gate(staged.roles_verified, policy, manager, held)
 }
 pub fn change_permission(
@@ -767,9 +918,6 @@ pub fn change_permission(
             allowed,
             height,
         );
-        if verdict == Some(1u8) {
-            staged.roles_changed = true;
-        }
         return verdict;
     }
     let slot = match find(&staged, change.target) {
@@ -778,19 +926,16 @@ pub fn change_permission(
             return None;
         }
     };
-    if !staged.permissions[slot] {
-        return None;
-    }
     if change.kind == GrantKind::Membership {
-        if !staged.current[slot] {
+        if !staged.roles_verified || !staged.current[slot] {
             return None;
         }
         let chain = staged.chain;
         let verdict = ledger_roles::change(&mut staged.values, &data, change, signer, chain);
-        if verdict == Some(1u8) {
-            staged.roles_changed = true;
-        }
         return verdict;
+    }
+    if !staged.permissions[slot] {
+        return None;
     }
     if !allowed {
         return Some(141u8);
@@ -881,35 +1026,7 @@ pub fn may_delegate(
     if issuer {
         return Some(true);
     }
-    holds_permission(&staged, &data, token, signer)
-}
-
-fn holds_permission(
-    staged: &Overlay,
-    data: &[u8],
-    token: payload::Span,
-    signer: [u8; 32],
-) -> Option<bool> {
-    let mut cursor: usize = 0;
-    let mut held = false;
-    while !held && cursor <= staged.values.size
-        decreases staged.values.size + 1 - cursor
-    {
-        let found = ledger_roles::permissions(&staged.values, signer, &mut cursor);
-        let set = match found {
-            Some(v) => v,
-            None => {
-                return Some(false);
-            }
-        };
-        held = match grant_history::has_permission(&staged.values.wire, set, &data, token) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-    }
-    Some(held)
+    ledger_roles::holds_permission(&staged.values, &data, token, signer)
 }
 
 pub fn lifecycle(
@@ -939,10 +1056,8 @@ pub fn lifecycle(
         };
         present = staged.current[slot];
     }
-    let mut events = staged.removed;
     let verdict = ledger_roles::lifecycle(
         &mut staged.values,
-        &mut events,
         &data,
         op,
         height,
@@ -950,9 +1065,209 @@ pub fn lifecycle(
         seed,
         present,
     );
-    if verdict == Some(1u8) {
-        staged.removed = events;
-        staged.roles_changed = true;
-    }
     verdict
+}
+
+pub fn resource(
+    staged: &mut Overlay,
+    data: &[u8],
+    op: resource_lifecycle::Change,
+    signer: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    currencies: Option<CurrencyLinks>,
+    keys: &[u8],
+    accounts: usize,
+) -> Option<u8> {
+    if op.kind == ResourceKind::RegisterDomain {
+        return Some(185u8);
+    }
+    if !staged.roles_verified {
+        return None;
+    }
+    let domain = op.kind == ResourceKind::RemoveDomain;
+    let mut original = [0u8; 32];
+    let mut owner = false;
+    let mut target: usize = 0;
+    if domain {
+        if staged.removed_domain == op.key {
+            return resource_lifecycle::removal(true, false, None);
+        }
+        let mut query = [0u8; 96];
+        let mut found = [0u8; 32];
+        let name = b"world.domains";
+        let requested = world_snapshot::present(&mut query, 0, &name, op.key);
+        let opened = world_snapshot::read_table_values(
+            &world,
+            size,
+            asset_rows::baseline_schema(),
+            root,
+            &query,
+            1,
+            &mut found,
+        );
+        if !requested || !opened {
+            return None;
+        }
+        if found == [0u8; 32] {
+            return resource_lifecycle::removal(true, false, None);
+        }
+        original = found;
+        owner = match resource_cleanup::domain_owner(&keys, accounts, op.key, found) {
+            Some(key) => key == signer,
+            None => {
+                return None;
+            }
+        };
+    } else {
+        target = match find(&staged, op.key) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        owner = op.key == signer;
+    }
+    let mut allowed = Some(owner);
+    if !owner {
+        if !account_authority::matches(&world, size, root, &staged.before_values, signer) {
+            return None;
+        }
+        allowed = resource_cleanup::authorized(&staged.values, &data, op, signer, staged.chain);
+    }
+    let verdict = resource_lifecycle::removal(domain, domain || staged.current[target], allowed);
+    if verdict != Some(1u8) {
+        return verdict;
+    }
+    if !domain {
+        match ledger_originals::get(&staged.values, op.key, 0) {
+            Some(value) => {
+                if !account_details::removable(&staged.values.wire, value) {
+                    return None;
+                }
+            }
+            None => {}
+        }
+    }
+    if !resource_cleanup::plain_dependencies(&data, &world, size, root, &keys, accounts, op) {
+        return None;
+    }
+    let links = match currencies {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if links.owned != [0u8; 16] {
+        return Some(188u8);
+    }
+    if !domain && staged.monetary[target] != 1 {
+        return if staged.monetary[target] == 189 { Some(189u8) } else { None };
+    }
+    if !links.clear {
+        return None;
+    }
+    if !resource_cleanup::complete_grants(
+        &staged.before_values,
+        &world,
+        size,
+        root,
+        &keys,
+        accounts,
+    ) {
+        return None;
+    }
+    let chain = staged.chain;
+    let prior = staged.values;
+    let mut at: usize = 0;
+    while at < prior.size
+        decreases prior.size - at
+    {
+        let next = ledger_originals::next(&prior, &mut at, 1);
+        match next {
+            Some(s) => {
+                let key = genesis_foundation::hash(&prior.wire, s.start - 34);
+                let decision = resource_cleanup::direct(
+                    &mut staged.values,
+                    &prior,
+                    &data,
+                    op,
+                    key,
+                    s,
+                    chain,
+                );
+                match decision {
+                    Some(changed) => {
+                        if changed {
+                            let placed = mark_permission(&mut staged, key);
+                            if !placed {
+                                return None;
+                            }
+                        }
+                    }
+                    None => {
+                        return None;
+                    }
+                }
+            }
+            None => {
+                if at != prior.size {
+                    return None;
+                }
+            }
+        }
+    }
+    let cleaned = resource_cleanup::roles(&mut staged.values, &data, op, chain);
+    if !cleaned {
+        return None;
+    }
+    if domain {
+        if staged.removed_domain != [0u8; 32] {
+            return None;
+        }
+        staged.removed_domain = op.key;
+        staged.domain_value = original;
+    } else {
+        staged.current[target] = false;
+        if ledger_originals::get(&staged.values, op.key, 0) != None {
+            let erased = ledger_originals::remove(&mut staged.values, op.key, 0);
+            if !erased {
+                return None;
+            }
+        }
+    }
+    Some(1u8)
+}
+
+// Grant cleanup may touch holders that occur nowhere in this proposal.
+// Their account row needs no change. Only publish the direct set delta.
+fn mark_permission(staged: &mut Overlay, key: [u8; 32]) -> bool {
+    let i = match find(&staged, key) {
+        Some(v) => v,
+        None => {
+            let n = staged.count;
+            if n >= 128 {
+                return false;
+            }
+            let mut j: usize = 0;
+            while j < 32
+                decreases 32 - j
+            {
+                staged.keys[n * 32 + j] = key[j];
+                j += 1;
+            }
+            staged.count += 1;
+            n
+        }
+    };
+    staged.permissions[i] = true;
+    true
+}
+
+pub fn deleted(staged: &Overlay, key: [u8; 32]) -> bool {
+    match find(&staged, key) {
+        Some(i) => staged.original[i] && !staged.current[i],
+        None => false,
+    }
 }

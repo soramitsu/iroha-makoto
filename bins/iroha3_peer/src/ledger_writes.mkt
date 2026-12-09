@@ -327,7 +327,7 @@ pub fn derive(
     let parent = opening.ledger;
     let mut next = parent;
     let mut registry = opening.registry;
-    let mut rejected = [0u32; 4096];
+    let mut rejected = ordinary_results::empty_failures();
     let mut candidate = capture;
     let execution = transfer_effects::apply_selected(
         &world,
@@ -461,6 +461,10 @@ pub fn derive(
     };
     capture = candidate;
     next.originals = registry.values;
+    let closed = transfer_effects::close_accounts(&mut next, &registry);
+    if !closed {
+        return None;
+    }
     closing = next;
     Some(Projection {
         transactions: count,
@@ -481,14 +485,16 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
     let permissions = b"world.account_permissions";
     let roles = b"world.account_roles";
     let definitions_of_roles = b"world.roles";
-    let mut tables = [0u8; 576];
+    let domains = b"world.domains";
+    let mut tables = [0u8; 672];
     let a = world_snapshot::table_count(&mut tables, 0, &assets, 0);
     let d = world_snapshot::table_count(&mut tables, 1, &definitions, 0);
     let k = world_snapshot::table_count(&mut tables, 2, &accounts, 0);
     let g = world_snapshot::table_count(&mut tables, 3, &permissions, 0);
     let r = world_snapshot::table_count(&mut tables, 4, &roles, 0);
     let t = world_snapshot::table_count(&mut tables, 5, &definitions_of_roles, 0);
-    if !a || !d || !k || !g || !r || !t {
+    let u = world_snapshot::table_count(&mut tables, 6, &domains, 0);
+    if !a || !d || !k || !g || !r || !t || !u {
         return false;
     }
     let mut i: usize = 0;
@@ -498,6 +504,7 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
         let mut asset = true;
         let mut definition = true;
         let mut account = true;
+        let mut domain = true;
         let mut permission = true;
         let mut membership = true;
         let mut role = true;
@@ -508,6 +515,7 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
             asset = asset && before[i * 96 + j] == tables[j];
             definition = definition && before[i * 96 + j] == tables[96 + j];
             account = account && before[i * 96 + j] == tables[192 + j];
+            domain = domain && before[i * 96 + j] == tables[576 + j];
             permission = permission && before[i * 96 + j] == tables[288 + j];
             membership = membership && before[i * 96 + j] == tables[384 + j];
             role = role && before[i * 96 + j] == tables[480 + j];
@@ -535,6 +543,11 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
             }
         } else if membership {
             let ok = world_snapshot::field_name(&mut names, i, &roles);
+            if !ok {
+                return false;
+            }
+        } else if domain {
+            let ok = world_snapshot::field_name(&mut names, i, &domains);
             if !ok {
                 return false;
             }

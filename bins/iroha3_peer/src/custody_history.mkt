@@ -62,7 +62,12 @@ pub fn authenticate(
     used: usize,
     recorded: u64,
 ) -> Option<qc_wire::AdmittedRoster> {
-    run(
+    let role_file = os_tempfile();
+    if role_file < 0 {
+        return None;
+    }
+    let opened = run(
+        role_file,
         ctx,
         &expected,
         &key,
@@ -78,10 +83,13 @@ pub fn authenticate(
         &mut scratch_bytes(33554432),
         &mut scratch_bytes(16777216),
         &mut scratch_bytes(8388608),
-    )
+    );
+    let closed = os_close(role_file);
+    if closed == 0 { opened } else { None }
 }
 
 fn run(
+    role_file: i64,
     ctx: sumeragi::Context,
     expected: &qc_wire::Certificate,
     key: &[u8; 48],
@@ -109,7 +117,13 @@ fn run(
             return None;
         }
     };
-    let started = next_round::begin_history(world_root, &mut world, &mut schedule, &mut params);
+    let started = next_round::begin_history(
+        role_file,
+        world_root,
+        &mut world,
+        &mut schedule,
+        &mut params,
+    );
     let mut history = match started {
         Some(v) => v,
         None => {

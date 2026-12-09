@@ -6,9 +6,11 @@ pub struct Overlay {
     pub removed: ordinary_events::Removed,
     count: usize,
     checked: [bool; 128],
+    monetary: [u8; 128],
     permissions: [bool; 128],
     roles_verified: bool,
-    roles_changed: bool,
+    removed_domain: [u8; 32],
+    domain_value: [u8; 32],
     asset_signers: [bool; 128],
     pub chain: u32,
     keys: [u8; 4096],
@@ -16,6 +18,19 @@ pub struct Overlay {
     current: [bool; 128],
 }
 
+pub fn resource(
+    staged: &mut Overlay,
+    data: &[u8],
+    op: resource_lifecycle::Change,
+    signer: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    currencies: Option<CurrencyLinks>,
+    keys: &[u8],
+    accounts: usize,
+) -> Option<u8>
+    uses io;
 pub fn empty() -> Overlay;
 
 /// Collect distinct target IDs from the signed proposal. Open their membership against
@@ -36,11 +51,16 @@ pub fn prepare(
     definition: [u8; 16],
     owner: Option<[u8; 32]>,
     measured: Option<transfer_input::MeasuredCall>,
-) -> Option<Overlay>;
+) -> Option<Overlay>
+    uses io;
 
 /// Apply the native Initial executor's authorization before the ledger existence check.
 /// A newly registered ID is visible to subsequent instructions in the staged overlay.
-pub fn register(staged: &mut Overlay, op: account_registration::Registration) -> Option<u8>;
+pub fn register(
+    staged: &mut Overlay,
+    data: &[u8],
+    op: account_registration::Registration,
+) -> Option<u8>;
 
 /// Emit the first insertion of each surviving plain account exactly once.
 pub fn changes(
@@ -55,7 +75,8 @@ pub fn set_value(
     data: &[u8],
     change: account_metadata::Change,
     signer: [u8; 32],
-) -> Option<u8>;
+) -> Option<u8>
+    uses io;
 
 /// Return the ordinary asset decision using direct permissions and every role assigned to
 /// this signed authority in the prepared proposal. The initial executor admits
@@ -65,7 +86,8 @@ pub fn asset_allowed(
     signer_index: usize,
     signer: [u8; 32],
     leg: asset_amount_isi::Instruction,
-) -> Option<bool>;
+) -> Option<bool>
+    uses io;
 
 /// A missing assignment is evidence only after prepare verified both complete
 /// role tables. Return 1 to continue with token authority, 150 for non-possession.
@@ -74,7 +96,8 @@ pub fn amendment_gate(
     change: grant_history::Grant,
     signer: [u8; 32],
     policy: u8,
-) -> Option<u8>;
+) -> Option<u8>
+    uses io;
 /// Stage a membership, role permission or direct grant or revocation. The governed scope, account
 /// membership and complete predecessor permission sets were opened during prepare. The scoped owner
 /// and a signer holding the identical delegable token directly or through a role can grant and revoke it.
@@ -86,7 +109,8 @@ pub fn change_permission(
     height: u64,
     signer: [u8; 32],
     allowed: bool,
-) -> Option<u8>;
+) -> Option<u8>
+    uses io;
 
 /// Evaluate a supported seed, direct grant or amendment against the current overlay.
 pub fn may_delegate(
@@ -96,7 +120,8 @@ pub fn may_delegate(
     signer: [u8; 32],
     definition: [u8; 16],
     definition_owner: Option<[u8; 32]>,
-) -> Option<bool>;
+) -> Option<bool>
+    uses io;
 /// Resolve the initial account against staged registrations. A rollback restores
 /// both the role book and the original values used to reconstruct events.
 pub fn lifecycle(
@@ -106,4 +131,15 @@ pub fn lifecycle(
     height: u64,
     signer: [u8; 32],
     seed: u8,
-) -> Option<u8>;
+) -> Option<u8>
+    uses io;
+
+/// The first owned definition in Rust key order determines the rejection.
+/// An account with balances needs quantity retirement before removal.
+#[derive(Copy)]
+pub struct CurrencyLinks {
+    pub owned: [u8; 16],
+    pub clear: bool,
+}
+
+pub fn deleted(staged: &Overlay, key: [u8; 32]) -> bool;

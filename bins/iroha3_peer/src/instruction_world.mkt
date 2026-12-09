@@ -451,6 +451,8 @@ enum Purpose {
 }
 
 fn execute(
+    recent: Option<next_round::Recent>,
+    role_file: i64,
     requested_height: u64,
     network: [u8; 32],
     parent_root: [u8; 32],
@@ -496,6 +498,7 @@ fn execute(
     let mut draft: Option<draft_proposal::Candidate> = None;
     let mut cached: Option<execution_state::Inputs> = None;
     let mut expected_world = parent_root;
+    let mut restored_roles = role_rows::empty(role_file);
     let mut expected_hash = parent_hash;
     let fresh_successor = match round {
         Some(anchor) => resuming,
@@ -504,6 +507,7 @@ fn execute(
     if purpose == Purpose::Author || purpose == Purpose::Assemble {
         let mut committed: Option<next_round::Committed> = None;
         let built = draft_proposal::load(
+            role_file,
             purpose == Purpose::Assemble,
             parent_root,
             &mut committed,
@@ -546,6 +550,7 @@ fn execute(
                     certificate: v.certificate,
                     leader: v.leader,
                 });
+                restored_roles = v.roles;
                 expected_world = v.post_world;
                 cached = Some(v.state_inputs);
                 resuming = true;
@@ -568,6 +573,8 @@ fn execute(
                 return 19;
             }
             let checked = next_round::load_supplied(
+                recent,
+                role_file,
                 None,
                 copied,
                 parent_root,
@@ -584,6 +591,7 @@ fn execute(
             checked
         } else {
             let checked = next_round::load(
+                role_file,
                 parent_root,
                 &mut world,
                 &mut next_schedule,
@@ -628,6 +636,7 @@ fn execute(
             certificate: previous.certificate,
             leader: previous.parent_leader,
         });
+        restored_roles = previous.roles;
         expected_world = previous.post_world;
         expected_hash = previous.identity.hash;
         cached = Some(previous.state_inputs);
@@ -678,6 +687,7 @@ fn execute(
                     return 12;
                 }
                 cold = genesis_opening::derive(
+                    role_file,
                     &parent_wire,
                     size,
                     network,
@@ -721,7 +731,7 @@ fn execute(
                 return 12;
             }
             let decoded = if resuming {
-                transfer_effects::decode_holdings(&executed_wire, size, height - 1)
+                transfer_effects::decode_holdings(role_file, &executed_wire, size, height - 1)
             } else {
                 transfer_effects::opening(&executed_wire, size)
             };
@@ -737,6 +747,37 @@ fn execute(
             original_ledger
         }
     };
+    let mut opening_roots = world_snapshot::intact(expected_world);
+    match cached {
+        Some(fields) => match execution_state::detached(fields) {
+            Some(count) => {
+                if restored_roles.detached_root != expected_world
+                    || restored_roles.rows != count
+                    || ledger.originals.roles.rows != 0 {
+                    return 19;
+                }
+                ledger.originals.roles = restored_roles;
+                let restored = role_archive::join(
+                    &restored_roles,
+                    &world,
+                    world_size,
+                    fields.local_root,
+                );
+                opening_roots = match restored {
+                    Some(v) => v,
+                    None => {
+                        return 19;
+                    }
+                };
+                if world_snapshot::full(opening_roots) != expected_world {
+                    return 19;
+                }
+                expected_world = fields.local_root;
+            }
+            None => {}
+        },
+        None => {}
+    }
     if ledger.parent_height != height - 1 {
         return 19;
     }
@@ -1235,6 +1276,7 @@ fn execute(
             None => {}
         }
     }
+    let parent_roles = ledger.originals.roles;
     let derivation = ledger_writes::derive(
         &world,
         world_size,
@@ -1510,7 +1552,8 @@ fn execute(
         membership_root = membership.commitment;
         cursor = membership.cursor;
         extent = membership.extent;
-        let commitment = ordinary_events::root_with_removed_measured(
+        let commitment = ledger_roles::event_root(
+            &ledger.originals.roles,
             &proposal,
             used,
             network,
@@ -1537,7 +1580,7 @@ fn execute(
                 return 18;
             }
         };
-        let complete = ordinary_results::roots_measured(
+        let complete = ordinary_results::roots_measured_in(
             &proposal,
             used,
             network,
@@ -1549,6 +1592,7 @@ fn execute(
             &mut input_root,
             &mut output_root,
             measured,
+            &mut executed_wire,
         );
         if !complete {
             return 18;
@@ -1568,7 +1612,7 @@ fn execute(
             }
         };
         transcript_hash = iroha_hash::hash_prefix(&parent_wire, transcript_size);
-        let encoded = ordinary_executed_block::write_measured(
+        let encoded = ordinary_executed_block::write_measured_in(
             &proposal,
             used,
             network,
@@ -1586,6 +1630,7 @@ fn execute(
             &mut successor,
             &mut executed_wire,
             measured,
+            &mut scratch_bytes(16777216),
         );
         wire_size = match encoded {
             Some(n) => n,
@@ -1696,11 +1741,41 @@ fn execute(
         post: [0u8; 32],
         writes: [0u8; 32],
     };
+    // Keep the certified opening root for the result commitment. Role edits
+    // touch disjoint tables, so each page can authenticate against the previous
+    // private snapshot before applying the remaining business and system rows.
+    // Keep small snapshots self-contained. Once detached, the remaining
+    // World excludes both tables even if the next operation removes a role.
+    let was_detached = parent_roles.detached_root != [0u8; 32];
+    let detached = was_detached || (round != None && ledger.originals.roles.rows > 64);
+    let mut edits = ledger.originals.roles;
+    if detached {
+        edits = role_rows::empty(role_file);
+        if !was_detached {
+            edits.changed = parent_roles.hashes;
+        }
+    }
+    let mut intermediate = expected_world;
+    let applied = ledger_roles::apply_rows(
+        &parent_roles,
+        &edits,
+        &mut world,
+        world_size,
+        &mut intermediate,
+        &mut bank,
+        &mut successor,
+    );
+    world_size = match applied {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
     if export || phase == Phase::Block {
         let encoded = materialize(
             &world,
             world_size,
-            expected_world,
+            intermediate,
             &before,
             &after,
             ledger_writes,
@@ -1717,6 +1792,17 @@ fn execute(
             None => {
                 return 19;
             }
+        };
+        let closing = if detached {
+            let joined = role_archive::join(&ledger.originals.roles, &successor, size, root);
+            match joined {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            }
+        } else {
+            world_snapshot::intact(root)
         };
         if phase == Phase::Block {
             let scope = match witness_records::open(
@@ -1768,7 +1854,7 @@ fn execute(
                 }
             };
             witness_roots = cut.roots;
-            let written = ordinary_result_commitment::write_control(
+            let written = ordinary_result_commitment::write_partitioned(
                 &pulse,
                 &frozen,
                 &proposal,
@@ -1778,8 +1864,8 @@ fn execute(
                 &successor,
                 size,
                 asset_rows::baseline_schema(),
-                expected_world,
-                root,
+                opening_roots,
+                closing,
                 &next_schedule,
                 schedule_size,
                 witness_roots,
@@ -1833,7 +1919,8 @@ fn execute(
             let state = execution_state::encode(
                 height,
                 network,
-                root,
+                closing,
+                detached,
                 &ledger,
                 &definition,
                 definition_size,
@@ -1912,12 +1999,14 @@ fn execute(
                         return 19;
                     }
                 };
+                let pages = if detached { Some(ledger.originals.roles) } else { None };
                 match session_commit {
                     Some(c) => {
                         let saved = round_store::publish_locked(
                             &c.writer,
                             height,
                             result_hash,
+                            pages,
                             &bank,
                             state_size,
                             &successor,
@@ -1932,6 +2021,7 @@ fn execute(
                             qc_arg + 1,
                             height,
                             result_hash,
+                            pages,
                             &bank,
                             state_size,
                             &successor,
@@ -1964,7 +2054,7 @@ fn execute(
             &world,
             world_size,
             asset_rows::baseline_schema(),
-            expected_world,
+            intermediate,
             &before,
             &after,
             writes,
@@ -2205,6 +2295,7 @@ pub fn run(height: u64, phase: Phase) -> u8 {
     let mut no_draft: Option<VerifiedCandidate> = None;
     let mut empty = [0u8; 1];
     dispatch(
+        None,
         height,
         network,
         parent_root,
@@ -2294,7 +2385,7 @@ pub fn verify_author(
     draft = None;
     let mut no_vote: Option<VerifiedRound> = None;
     let purpose = if assemble { Purpose::Assemble } else { Purpose::Author };
-    open_worker(purpose, None, 0, false, &mut no_vote, &mut draft, &mut original_body)
+    open_worker(None, purpose, None, 0, false, &mut no_vote, &mut draft, &mut original_body)
 }
 
 fn open_round(purpose: Purpose, following: bool, owner: &mut Option<VerifiedRound>) -> u8
@@ -2302,7 +2393,7 @@ fn open_round(purpose: Purpose, following: bool, owner: &mut Option<VerifiedRoun
 {
     let mut no_draft: Option<VerifiedCandidate> = None;
     let mut empty = [0u8; 1];
-    open_worker(purpose, None, 0, following, &mut owner, &mut no_draft, &mut empty)
+    open_worker(None, purpose, None, 0, following, &mut owner, &mut no_draft, &mut empty)
 }
 
 pub fn publish_session(
@@ -2315,6 +2406,7 @@ pub fn publish_session(
     let mut no_draft: Option<VerifiedCandidate> = None;
     let mut empty = [0u8; 1];
     open_worker(
+        None,
         Purpose::Finalize,
         Some(custody),
         0,
@@ -2326,6 +2418,7 @@ pub fn publish_session(
 }
 
 pub fn verify_received(
+    recent: Option<next_round::Recent>,
     following: bool,
     message: &mut [u8],
     used: usize,
@@ -2336,10 +2429,20 @@ pub fn verify_received(
         return 19;
     }
     let mut no_draft: Option<VerifiedCandidate> = None;
-    open_worker(Purpose::Authorize, None, used, following, &mut owner, &mut no_draft, &mut message)
+    open_worker(
+        recent,
+        Purpose::Authorize,
+        None,
+        used,
+        following,
+        &mut owner,
+        &mut no_draft,
+        &mut message,
+    )
 }
 
 pub fn publish_received(
+    recent: Option<next_round::Recent>,
     following: bool,
     cert: &qc_wire::Certificate,
     writer: &round_store::Writer,
@@ -2353,6 +2456,7 @@ pub fn publish_received(
     let mut no_round: Option<VerifiedRound> = None;
     let mut no_draft: Option<VerifiedCandidate> = None;
     open_worker(
+        recent,
         Purpose::Finalize,
         Some(custody),
         used,
@@ -2364,6 +2468,7 @@ pub fn publish_received(
 }
 
 fn open_worker(
+    recent: Option<next_round::Recent>,
     purpose: Purpose,
     session_commit: Option<SessionCommit>,
     received_len: usize,
@@ -2398,6 +2503,7 @@ fn open_worker(
         return 19;
     }
     dispatch(
+        recent,
         2,
         anchor.network,
         world,
@@ -2417,6 +2523,7 @@ fn open_worker(
 }
 
 fn dispatch(
+    recent: Option<next_round::Recent>,
     height: u64,
     network: [u8; 32],
     parent_root: [u8; 32],
@@ -2435,7 +2542,13 @@ fn dispatch(
 ) -> u8
     uses io
 {
+    let role_file = os_tempfile();
+    if role_file < 0 {
+        return 19;
+    }
     let status = execute(
+        recent,
+        role_file,
         height,
         network,
         parent_root,
@@ -2469,7 +2582,8 @@ fn dispatch(
         &mut scratch_bytes(2097152),
         &mut scratch_bytes(278528),
     );
-    status
+    let closed = os_close(role_file);
+    if closed == 0 { status } else { 19u8 }
 }
 
 pub fn proxy_tail(owner: &VerifiedExecution) -> u32 {

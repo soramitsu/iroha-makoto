@@ -12,6 +12,7 @@ pub struct AssetTerms {
     max_scale: u32,
     issuer_subjects: issuer_policy::Subjects,
     owner_known: bool,
+    unscoped: bool,
     owner: [u8; 32],
     budget: u64,
 }
@@ -84,9 +85,10 @@ pub fn apply_selected(
     groups: &mut transfer_transcripts::Groups,
     transcript_slots: &mut [u8],
     registry: &mut account_changes::Overlay,
-    rejected: &mut [u32],
+    rejected: &mut ordinary_results::Failures,
     measured: Option<transfer_input::MeasuredCall>,
-) -> Option<usize>;
+) -> Option<usize>
+    uses io;
 /// Stage the complete fee holdings list in opening order. The World must authenticate every value.
 pub fn bind_fee_holdings(ledger: &mut Ledger, data: &[u8], used: usize) -> bool;
 /// Validate opening fee-asset identity and supply and stage its exact World row.
@@ -131,10 +133,12 @@ pub fn execute(
     uses io;
 
 /// Serialize the selected account keys and both holdings for local execution-state storage.
-pub fn encode_holdings(ledger: &Ledger, output: &mut [u8]) -> Option<usize>;
+pub fn encode_holdings(ledger: &Ledger, output: &mut [u8]) -> Option<usize>
+    uses io;
 /// Restore that local selection. The caller must bind definitions and Parameters and
 /// reauthenticate the full holding set against the trusted predecessor World.
-pub fn decode_holdings(input: &[u8], used: usize, height: u64) -> Option<Ledger>;
+pub fn decode_holdings(role_file: i64, input: &[u8], used: usize, height: u64) -> Option<Ledger>
+    uses io;
 
 /// Build the entire cold account selection and both Global holdings from the signed genesis.
 /// An optional opening can select a smaller ordering; each supplied balance must agree.
@@ -191,3 +195,6 @@ pub fn select_currency(
     fee_inc: [u8; 32],
     selected_inc: &mut [u8; 32],
 ) -> Option<usize>;
+
+/// Compact only after deriving World rows in the opening account order.
+pub fn close_accounts(ledger: &mut Ledger, registry: &account_changes::Overlay) -> bool;

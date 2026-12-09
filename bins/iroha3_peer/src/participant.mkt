@@ -156,6 +156,7 @@ fn collect(
     None
 }
 fn step(
+    recent: Option<next_round::Recent>,
     fd: i64,
     history: &mut next_round::History,
     key: &round_signer::Local,
@@ -223,7 +224,13 @@ fn step(
     }
     let following = authority.context.height > 2;
     let mut admitted: Option<instruction_world::VerifiedRound> = None;
-    let checked = instruction_world::verify_received(following, &mut message, n, &mut admitted);
+    let checked = instruction_world::verify_received(
+        recent,
+        following,
+        &mut message,
+        n,
+        &mut admitted,
+    );
     if checked != 0 {
         return checked;
     }
@@ -317,7 +324,14 @@ fn step(
             return 12;
         }
     };
-    let status = instruction_world::publish_received(following, &qc, &writer, &mut message, n);
+    let status = instruction_world::publish_received(
+        recent,
+        following,
+        &qc,
+        &writer,
+        &mut message,
+        n,
+    );
     let closed = round_store::close_writer(&writer);
     if status != 0 {
         return status;
@@ -340,6 +354,17 @@ fn step(
     if sent { 0 } else { 14 }
 }
 pub fn run(port: u16, through: u64) -> u8 {
+    let role_file = os_tempfile();
+    if role_file < 0 {
+        return 19;
+    }
+    let status = participate(role_file, port, through);
+    let closed = os_close(role_file);
+    if closed == 0 { status } else { 19u8 }
+}
+fn participate(role_file: i64, port: u16, through: u64) -> u8
+    uses io
+{
     let mut data = [0u8; 65535];
     let checkpoint_file = evidence_io::file_arg(3, 0, &mut data);
     let n = match checkpoint_file {
@@ -361,7 +386,7 @@ pub fn run(port: u16, through: u64) -> u8 {
             return 13;
         }
     };
-    let opened = service_start::restore(&root, 5);
+    let opened = service_start::restore(role_file, &root, 5);
     let mut history = match opened {
         Some(v) => v,
         None => {
@@ -378,10 +403,13 @@ pub fn run(port: u16, through: u64) -> u8 {
     if fd < 0 {
         return 14;
     }
+    let mut recent: Option<next_round::Recent> = None;
     while height < through
         decreases through - height
     {
+        let prior = history;
         let code = step(
+            recent,
             fd,
             &mut history,
             &key,
@@ -393,6 +421,7 @@ pub fn run(port: u16, through: u64) -> u8 {
             let closed = os_close(fd);
             return code;
         }
+        recent = next_round::recent(&prior, &history);
         height += 1;
     }
     let closed = os_close(fd);

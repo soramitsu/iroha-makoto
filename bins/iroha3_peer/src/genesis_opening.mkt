@@ -17,6 +17,7 @@ fn supplied_inc(name: &[u8], hash: [u8; 32], scratch: &mut [u8]) -> bool
     ok
 }
 pub fn derive(
+    role_file: i64,
     genesis: &[u8],
     used: usize,
     network: [u8; 32],
@@ -52,7 +53,7 @@ pub fn derive(
             return None;
         }
     };
-    let inventory = match genesis_assets::replay(&genesis, &program) {
+    let inventory = match genesis_assets::replay(role_file, &genesis, &program) {
         Some(v) => v,
         None => {
             return None;

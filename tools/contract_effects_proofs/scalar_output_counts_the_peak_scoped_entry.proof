@@ -1,3 +1,3 @@
--- @goal contract_effects::scalar_output_counts_the_peak_scoped_entry#s8.assert.1 sha256:78573a31862bfd87a2e1b392dcd0edbe5af8c662abdc7f3c02e52d18cde9db95
+-- @goal contract_effects::scalar_output_counts_the_peak_scoped_entry#s8.assert.1 sha256:b273c142414161576f6507eed4d25da8a4142934cb13c9c43639776dae32ec26
 intros
 first | omega | (subst_vars; simp_all <;> omega)

@@ -104,27 +104,52 @@ pub fn allows(
     signer: [u8; 32],
     target: [u8; 32],
     chain: u32,
-) -> bool {
+) -> Option<bool> {
     if signer == target {
-        return true;
+        return Some(true);
     }
-    let mut cursor: usize = 0;
-    while cursor <= book.size
-        decreases book.size + 1 - cursor
-    {
-        let found = ledger_roles::permissions(&book, signer, &mut cursor);
-        match found {
-            Some(s) => {
-                if account_details::permission(&book.wire, s, target, chain) {
-                    return true;
-                }
-            }
-            None => {
-                return false;
+    match ledger_originals::get(&book, signer, 1) {
+        Some(s) => {
+            if account_details::permission(&book.wire, s, target, chain) {
+                return Some(true);
             }
         }
+        None => {}
     }
-    false
+
+    let allowed = inherited(&book, signer, target, chain, &mut scratch_bytes(66560));
+    allowed
+}
+fn inherited(
+    book: &ledger_originals::Book,
+    signer: [u8; 32],
+    target: [u8; 32],
+    chain: u32,
+    bytes: &mut [u8],
+) -> Option<bool>
+    uses io
+{
+    let mut cursor = role_rows::first(signer);
+    let mut left: usize = 65;
+    while left > 0
+        decreases left
+    {
+        let found = ledger_roles::permissions(&book, signer, &mut cursor, &mut bytes);
+        let set = match found {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if set.end == 0 {
+            return Some(false);
+        }
+        if account_details::permission(&bytes, set, target, chain) {
+            return Some(true);
+        }
+        left -= 1;
+    }
+    None
 }
 pub fn row(book: &ledger_originals::Book, key: [u8; 32], claims: &mut [u8], at: usize) -> bool {
     match ledger_originals::get(&book, key, 0) {

@@ -16,7 +16,7 @@ pub struct Projection {
     /// Prior typed values for successful metadata removals in native event order.
     pub removed: ordinary_events::Removed,
     /// One-based original position for a typed account refusal; zero for all other outcomes.
-    pub rejected_instruction: [u32; 4096],
+    pub rejected_instruction: ordinary_results::Failures,
 }
 
 /// Authenticate balances, definitions, parameters, account registration targets, executor and custody
@@ -35,7 +35,8 @@ pub fn authenticate(
     proposal_used: usize,
     network: [u8; 32],
     measured: Option<transfer_input::MeasuredCall>,
-) -> Option<Opening>;
+) -> Option<Opening>
+    uses io;
 
 /// Authenticate each signed transaction, execute its ordinary batch and direct fee, and derive
 /// its net business World writes. Each pair of 96-byte records has one table digest, one typed
@@ -67,7 +68,8 @@ pub fn derive(
     transcript_slots: &mut [u8],
     closing: &mut Ledger,
     measured: Option<transfer_input::MeasuredCall>,
-) -> Option<Projection>;
+) -> Option<Projection>
+    uses io;
 
 /// Fill the materializer's path originals from the authenticated position of each ledger write.
 pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool;

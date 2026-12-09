@@ -1,3 +1,6 @@
+mod role_index;
+mod role_archive;
+mod role_rows;
 use contract_context::ContractReceipt;
 mod cut_wire;
 use cut_wire::Pins;
@@ -46,6 +49,7 @@ mod custody_history;
 mod genesis_route;
 mod application_h2;
 mod account_changes;
+mod resource_cleanup;
 mod account_authority;
 mod ledger_originals;
 mod application_window;
@@ -2236,6 +2240,17 @@ fn serve() -> u8
 fn observe_round(following: bool, service: bool) -> u8
     uses io
 {
+    let role_file = os_tempfile();
+    if role_file < 0 {
+        return 19;
+    }
+    let status = observe_in(role_file, following, service);
+    let closed = os_close(role_file);
+    if closed == 0 { status } else { 19u8 }
+}
+fn observe_in(role_file: i64, following: bool, service: bool) -> u8
+    uses io
+{
     let index = if service { 6usize } else if following { 7usize } else { 5usize };
     let mut extra = [0u8; 1];
     let argc = os_arg(index + 3, &mut extra);
@@ -2295,7 +2310,7 @@ fn observe_round(following: bool, service: bool) -> u8
     }
     let mut retained: Option<next_round::History> = None;
     if service {
-        retained = service_start::restore(&root, 5);
+        retained = service_start::restore(role_file, &root, 5);
         match retained {
             Some(h) => {
                 let active = next_round::history_authority(&h);

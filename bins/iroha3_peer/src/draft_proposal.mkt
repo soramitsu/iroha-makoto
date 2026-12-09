@@ -95,6 +95,7 @@ fn uncommitted(height: u64) -> bool
 }
 
 pub fn load(
+    role_file: i64,
     assemble: bool,
     genesis: [u8; 32],
     prior: &mut Option<next_round::Committed>,
@@ -110,7 +111,13 @@ pub fn load(
     stripe: &mut [u8],
 ) -> Option<Candidate> {
     prior = None;
-    let seeded = next_round::begin_history(genesis, &mut world, &mut schedule, &mut parameters);
+    let seeded = next_round::begin_history(
+        role_file,
+        genesis,
+        &mut world,
+        &mut schedule,
+        &mut parameters,
+    );
     let mut history = match seeded {
         Some(h) => h,
         None => {

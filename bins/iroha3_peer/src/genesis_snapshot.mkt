@@ -12,7 +12,9 @@ fn census(
     rows: &mut [u8],
     work: &mut [u8],
     order: &mut [u8],
-) -> Option<Built> {
+) -> Option<Built>
+    uses io
+{
     let first = genesis_foundation::base(
         &genesis,
         used,
@@ -125,13 +127,40 @@ pub fn build(
     schedule: &mut [u8],
     params: &mut [u8],
 ) -> Option<Built> {
+    let fd = os_tempfile();
+    if fd < 0 {
+        return None;
+    }
+    let outcome = build_with_roles(
+        fd,
+        &genesis,
+        used,
+        network,
+        &mut world,
+        &mut schedule,
+        &mut params,
+    );
+    let closed = os_close(fd);
+    if closed == 0 { outcome } else { None }
+}
+fn build_with_roles(
+    fd: i64,
+    genesis: &[u8],
+    used: usize,
+    network: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    params: &mut [u8],
+) -> Option<Built>
+    uses io
+{
     let program = match genesis_program::open(&genesis, used, network) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    let inv = match genesis_assets::replay(&genesis, &program) {
+    let inv = match genesis_assets::replay(fd, &genesis, &program) {
         Some(v) => v,
         None => {
             return None;

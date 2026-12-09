@@ -1,3 +1,4 @@
+pub fn seeded(out: &mut [u8]) -> Option<payload::Span>;
 /// Construct direct account permissions from the native universal-dataspace owner bundle and signed grants.
 pub fn append(
     data: &[u8],
@@ -6,4 +7,5 @@ pub fn append(
     names: &mut [u8],
     rows: &mut [u8],
     start: usize,
-) -> Option<usize>;
+) -> Option<usize>
+    uses io;

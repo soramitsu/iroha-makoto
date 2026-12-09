@@ -1,0 +1,32 @@
+use payload::Span;
+
+/// A root is a one-based offset into a private append-only file. Copying the
+/// root checkpoints a transaction. Old paths stay readable after rollback.
+#[derive(Copy)]
+pub struct Row {
+    pub key: [u8; 64],
+    pub value: Span,
+}
+#[derive(Copy)]
+struct Node {
+    high: [u8; 64],
+    split: usize,
+    left: usize,
+    right: usize,
+}
+pub fn pair(first: [u8; 32], second: [u8; 32]) -> [u8; 64];
+pub fn append(fd: i64, data: &[u8], part: Span) -> Option<Span>
+    uses io;
+pub fn load(fd: i64, part: Span, out: &mut [u8], at: usize) -> bool
+    uses io;
+/// An empty span means absent. None means an unreadable index.
+pub fn get(fd: i64, root: usize, key: [u8; 64]) -> Option<Span>
+    uses io;
+pub fn put(fd: i64, root: usize, key: [u8; 64], value: Span) -> Option<usize>
+    uses io;
+/// Seek the first live key at or above the lower bound, optionally excluding
+/// equality. An empty span marks the end. None means an unreadable index.
+pub fn seek(fd: i64, root: usize, key: [u8; 64], exclusive: bool) -> Option<Row>
+    uses io;
+
+pub fn greater(a: [u8; 64], b: [u8; 64]) -> bool;

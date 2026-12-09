@@ -27,6 +27,7 @@ pub fn advance(history: &mut next_round::History, store: usize) -> bool {
 }
 
 fn begin(
+    role_file: i64,
     root: &checkpoint::Root,
     store: usize,
     world: &mut [u8],
@@ -51,6 +52,7 @@ fn begin(
         return None;
     }
     let ready = next_round::from_genesis(
+        role_file,
         root,
         initial.root,
         &world,
@@ -123,8 +125,13 @@ fn begin(
     );
     if saved { Some(history) } else { None }
 }
-pub fn restore(root: &checkpoint::Root, store: usize) -> Option<next_round::History> {
+pub fn restore(
+    role_file: i64,
+    root: &checkpoint::Root,
+    store: usize,
+) -> Option<next_round::History> {
     let opened = begin(
+        role_file,
         &root,
         store,
         &mut scratch_bytes(1048576),

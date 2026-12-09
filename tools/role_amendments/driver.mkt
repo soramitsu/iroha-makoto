@@ -108,6 +108,17 @@ fn checked_amendment(world: &mut [u8]) -> u8
 fn historical_role() -> u8
     uses io
 {
+    let fd = os_tempfile();
+    if fd < 0 {
+        return 200;
+    }
+    let status = historical_rows(fd);
+    let closed = os_close(fd);
+    if closed == 0 { status } else { 200u8 }
+}
+fn historical_rows(fd: i64) -> u8
+    uses io
+{
     let mut prior = [0u8; 16384];
     let mut token = [0u8; 16384];
     let mut expected = [0u8; 16384];
@@ -144,7 +155,15 @@ fn historical_role() -> u8
         }
     };
     let mut book = ledger_originals::empty();
-    let stored = ledger_originals::set(&mut book, key, 3, &prior, Span { start: 0, end: n });
+    book.roles = role_rows::empty(fd);
+    let role = Span { start: 0, end: n };
+    let stored = role_rows::write(&mut book.roles, key, &prior, role, false);
+    let mut fields = compact_record::reader(&prior, role);
+    let id = compact_record::field(&prior, &mut fields);
+    let assigned = role_rows::assign(&mut book.roles, key, &prior, id, [1u8; 32], false);
+    if !assigned {
+        return 206;
+    }
     if !stored {
         return 206;
     }
@@ -159,7 +178,8 @@ fn historical_role() -> u8
     if applied != Some(1u8) {
         return 207;
     }
-    let actual = match ledger_originals::get(&book, key, 3) {
+    let read = role_rows::original(&book.roles, key, &mut prior);
+    let actual = match read {
         Some(v) => v,
         None => {
             return 208;
@@ -172,7 +192,7 @@ fn historical_role() -> u8
     while i < e
         decreases e - i
     {
-        if book.wire[actual.start + i] != expected[i] {
+        if prior[actual.start + i] != expected[i] {
             return 210;
         }
         i += 1;
@@ -209,7 +229,12 @@ fn main() -> u8
     if mode[0] == 104 {
         return historical_role();
     }
-    let mut data = [0u8; 65535];
+    let decision = normalize(&mut scratch_bytes(1052672));
+    decision
+}
+fn normalize(data: &mut [u8]) -> u8
+    uses io
+{
     let loaded = file_arg(2, 0, &mut data);
     let n = match loaded {
         Some(v) => v,
@@ -240,7 +265,7 @@ fn main() -> u8
     );
     let policy = match token {
         Some(v) => grant_history::amendment_policy(&normalized, v),
-        None => 0,
+        None => grant_history::amendment_diagnostic(&data, Span { start: 0, end: size }),
     };
     match grant_history::amendment_gate(true, policy, false, false) {
         Some(v) => v,

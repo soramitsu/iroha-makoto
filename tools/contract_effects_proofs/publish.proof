@@ -1,46 +1,46 @@
--- @goal contract_effects::publish#s9.postcondition.1 sha256:67e9e1f1934ef51da06435ced3036d7b855a26ab32319445350fe2db3537a481
+-- @goal contract_effects::publish#s9.postcondition.1 sha256:44c601b10c217598ec69a9168f644dc469fef212e71d54605089366c02688a55
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::publish#s14.postcondition.1 sha256:1f5cbe297d0514093c3bedd537b3b804180f20313e21e8ead300f2a84076dee2
+-- @goal contract_effects::publish#s14.postcondition.1 sha256:79302754047d48ec5bc57cc0322d799ecb0eddad84d86087fd411cdeb1755fba
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::publish#s29.postcondition.1 sha256:b6bcfa83b3dd3a39a3203f9d276d245c0c16acb21b1bf6ba90c3bb444a105658
+-- @goal contract_effects::publish#s29.postcondition.1 sha256:e449f9e505e4b7d0d0479c07feefa4b2be4976bf207519772dce972fd04facca
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::publish#s40.div_zero.1 sha256:dade9127116cbb53c5345465ad3e2242bba6e23ea643cce6e8212cddca9c6aa5
+-- @goal contract_effects::publish#s40.div_zero.1 sha256:167d3272f7cbbc70299100104cd819ab6682cbb0c834bdecd75b451b6357f6df
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::publish#s46.div_zero.1 sha256:6c1b415a035e63e851a0d3c6eea0953ea77c01d263c686cf2c17d72d951b7285
+-- @goal contract_effects::publish#s46.div_zero.1 sha256:590eff7ac266b200c90201aec517e59160dc550ed3f7ee26dae6287d2757d7ac
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::publish#s51.postcondition.1 sha256:b7eac5aa03d08bf06b102d7153b246dcf102126b066e8c6f7cd38e5755d69eac
+-- @goal contract_effects::publish#s51.postcondition.1 sha256:18f61afcd2904900b5b8f5841e5c24b9268b0f6c98a6a7d294a1a78bc02f1ffd
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::publish#s66.postcondition.1 sha256:d11836432572711cbdaea6bdb0f77ec2cec6a3bea3587e3ead1312a89ca3c0ff
+-- @goal contract_effects::publish#s66.postcondition.1 sha256:c1f472590d8ced78ee2c430bec410b0c44784ef8c9644388e00a92038d6bfb87
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::publish#s68.overflow.1 sha256:574ccaab143df256976d991a544cd1284a25f85dff2282cb3e72291a19142e9b
+-- @goal contract_effects::publish#s68.overflow.1 sha256:d9642d32d8a37c628cf5db5d44d92e0dad74e94c173d557d18a283529758f32c
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::publish#s79.postcondition.1 sha256:10da4bd2c4169338f63afca4e90ec70a2d41d4ceda504e750df43d939411e257
+-- @goal contract_effects::publish#s79.postcondition.1 sha256:6123e7f9e2782bf6c1b543ab3eb629040b78295ed6024b8b2d14599fd28c248e
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal contract_effects::publish#s91.postcondition.1 sha256:4500f1bb909e853fecb32afa49ebe222d3860b6d4d092fac8f5f30ab50dd88aa
+-- @goal contract_effects::publish#s91.postcondition.1 sha256:f4f5eaac8dd8ea00589e0cec1b6282368a4ea0bf260f99e9112d81fdc841443a
 intros
 expose_names
 subst t51_0
 trivial
 
--- @goal contract_effects::publish#s93.postcondition.1 sha256:fcd0687248c3a9e835e5cdfbd75256546c50daf89535f6748dee16d1d74bc733
+-- @goal contract_effects::publish#s93.postcondition.1 sha256:b5c8cc8489d038de393cebfb6c467ba63e490ac7d803bcfc7f869d747eee0421
 intros
 expose_names
 subst t52_0

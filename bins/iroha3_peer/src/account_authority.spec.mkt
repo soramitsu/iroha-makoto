@@ -22,7 +22,8 @@ pub fn allows(
     signer: [u8; 32],
     target: [u8; 32],
     chain: u32,
-) -> bool;
+) -> Option<bool>
+    uses io;
 pub fn row(book: &ledger_originals::Book, key: [u8; 32], claims: &mut [u8], at: usize) -> bool;
 
 pub fn index(keys: &[u8], count: usize, key: [u8; 32]) -> Option<usize>;

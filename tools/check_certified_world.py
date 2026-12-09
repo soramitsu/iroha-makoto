@@ -27,7 +27,15 @@ def bank_fields(path):
     data = path.read_bytes()
     if len(data) < 40 or data[:4] != b"NRT0":
         raise AssertionError("invalid state frame")
-    return compact_fields(data, 40, len(data), 17)
+    # A paged State appends the local World root and detached row count.
+    at = 40
+    for _ in range(17):
+        size, at = varint(data, at)
+        at += size
+    items = compact_fields(data, 40, len(data), 17 if at == len(data) else 18)
+    if len(items) == 18:
+        assert len(items[-1]) == 40
+    return items
 
 
 def transfer_map(directory):

@@ -19,8 +19,13 @@ def require_refusal(result, description, code=19):
         description, result.returncode, result.stdout, result.stderr)
 
 
-LIMIT_BLOCKS = ("limit-opening", "limit-below", "limit-above")
+LIMIT_BLOCKS = ("limit-opening", "limit-below", "limit-above", "limit-restart")
 PROFILES = {
+    "resources": ("domain-reserved", "domain-permission", "domain-rollback", "domain-delete",
+                  "domain-gone", "account-absent", "account-create", "account-permission",
+                  "account-rollback", "account-delete", "account-recreate", "funded-rollback", "funded-delete", "funded-recreate"),
+    "role_scale": ("scale-open", "scale-bytes", "scale-slots", "scale-over", "scale-recreate",
+                   *(f"scale-{i:02}" for i in range(40)), "scale-delete", "scale-restart"),
     "role_amendments": ("amend-opening", "amend-nonmember", "amend-raw", "amend-survivors",
                         "amend-special", "amend-invalid"),
     "role_entry_limit": LIMIT_BLOCKS,
@@ -69,7 +74,12 @@ def book_records(book, kind):
     at = book_start(book)
     while at < len(book):
         start = at
-        at += 35 + int.from_bytes(book[start + 33:start + 35], "little")
+        if book[start] == 6:
+            at += 65
+        elif book[start] == 3:
+            at += 37 + int.from_bytes(book[start + 33:start + 37], "little")
+        else:
+            at += 35 + int.from_bytes(book[start + 33:start + 35], "little")
         assert start + 35 < at <= len(book)
         if book[start] == kind:
             yield start, at
@@ -79,8 +89,16 @@ def role_records(book):
     return book_records(book, 3)
 
 
+def assignments(book):
+    rows = {}
+    for start, end in book_records(book, 6):
+        key = book[start + 1:start + 33]
+        rows.setdefault(key, []).append((start, end))
+    return rows
+
+
 def substitute_caller_epoch(book, start, end):
-    size, pos = varint(book, start + 35)
+    size, pos = end - start - 37, start + 37
     role, permissions, epochs = fields(book, pos, pos + size, 3)
     count = int.from_bytes(epochs[:8], "little")
     stamps = fields(epochs, 8, len(epochs), 2 * count)
@@ -97,6 +115,97 @@ def marked(data):
     return digest[:-1] + bytes([digest[-1] | 1])
 
 
+def world_value(original):
+    return marked(b"iroha:world-net-delta:value:bare-v1\0" + original +
+                  len(original).to_bytes(8, "little"))
+
+
+def role_pages(parent):
+    pages = []
+    while (page := parent.with_name(f"{len(pages)+1}{parent.stem}.roles")).exists():
+        pages.append(page)
+    return pages
+
+
+def retained_roles(parent, height):
+    live = {}
+    states = sorted((int.from_bytes(bank_fields(p)[1], "little"), p)
+                    for p in parent.parent.glob("*.state"))
+    for h, path in states:
+        if h > height:
+            break
+        parts = bank_fields(path)
+        if len(parts) == 17:
+            assert not live
+            continue
+        pages = role_pages(path)
+        assert pages
+        previous = b""
+        for index, page in enumerate(pages):
+            data = page.read_bytes()
+            assert data[0] == int(index + 1 < len(pages))
+            pos = 1
+            while pos < len(data):
+                tag = data[pos]
+                assert tag in (3, 6, 7, 8)
+                width = 33 if tag in (3, 7) else 65
+                key = data[pos + 1:pos + width]
+                assert key > previous
+                previous = key
+                end = pos + width
+                if tag == 3:
+                    end += 4 + int.from_bytes(data[end:end + 4], "little")
+                assert end <= len(data)
+                if tag in (7, 8):
+                    del live[key]
+                else:
+                    assert live.get(key) != data[pos:end]
+                    live[key] = data[pos:end]
+                pos = end
+        assert len(live) == int.from_bytes(parts[17][32:], "little")
+    return b"".join(live[key] for key in sorted(live))
+
+
+def complete_state(parent, parts):
+    """Rebuild the exact stock World independently from detached typed records."""
+    if len(parts) == 17:
+        return parts
+    assert not list(role_records(parts[3])) and not assignments(parts[3])
+    book = parts[3] + retained_roles(parent, int.from_bytes(parts[1], "little"))
+    world = parts[9]
+    schema, sequence = fields(world, 40, len(world), 2)
+    rows = fields(sequence, 8, len(sequence), int.from_bytes(sequence[:8], "little"))
+    initial = len(rows)
+    members = assignments(book)
+    for start, end in role_records(book):
+        original = book[start + 37:end]
+        role, _, _ = fields(original, 0, len(original), 3)
+        key = world_value(role)
+        assert key == book[start + 1:start + 33]
+        rows.append(compact(compact(b"world.roles"), bytes(4), b"\x01\x20" + key,
+                            world_value(original)))
+        for a, b in members.pop(key, []):
+            controller = b"\0" + book[a + 33:b]
+            public = len(controller).to_bytes(8, "little") + b"".join(
+                b"\x01" + bytes([byte]) for byte in controller)
+            account = bytes(4) + compact(public)
+            position = world_value(compact(account, role))
+            rows.append(compact(compact(b"world.account_roles"), bytes(4),
+                                b"\x01\x20" + position, world_value(b"")))
+    assert not members and len(rows) - initial == int.from_bytes(parts[17][32:], "little")
+
+    def order(row):
+        name, _, key, _ = fields(row, 0, len(row), 4)
+        _, pos = varint(name, 0)
+        return name[pos:], key
+
+    rows.sort(key=order)
+    parts = list(parts)
+    parts[3] = book
+    parts[9] = reframe(world, compact(schema, len(rows).to_bytes(8, "little") + compact(*rows)))
+    return parts
+
+
 def role_projection(original):
     role, permissions, epochs = fields(original, 0, len(original), 3)
     tokens = fields(permissions, 8, len(permissions), int.from_bytes(permissions[:8], "little"))
@@ -106,6 +215,15 @@ def role_projection(original):
     assert all(len(epoch) == 8 and any(epoch) for epoch in stamps[1::2])
     by_token = dict(zip(stamps[::2], stamps[1::2]))
     return role, [(token, by_token.get(token, bytes(8))) for token in tokens]
+
+
+def permission_units(token):
+    """Count the two UTF-8 originals independently of the peer's size arithmetic."""
+    name, payload = fields(token, 0, len(token), 2)
+    spelling, = fields(name, 0, len(name), 1)
+    json, = fields(payload, 0, len(payload), 1)
+    stored, = fields(json, 0, len(json), 1)
+    return 64 + 2 * (len(spelling) + len(stored))
 
 
 def permission_digest(tuples):
@@ -119,8 +237,9 @@ def check_permission_root(book, case, height, profile):
     """Independently open the role projection in every stock FASTPQ statement."""
     tuples = []
     observed = {}
+    members = assignments(book)
     for start, end in role_records(book):
-        n, pos = varint(book, start + 35)
+        n, pos = end - start - 37, start + 37
         assert pos + n <= end
         role, entries = role_projection(book[pos:pos + n])
         world_key = marked(b"iroha:world-net-delta:value:bare-v1\0" + role + len(role).to_bytes(8, "little"))
@@ -129,14 +248,22 @@ def check_permission_root(book, case, height, profile):
         width, offset = varint(name, 0)
         assert offset + width == len(name)
         name = name[offset:].decode()
-        assert name not in observed and (end - pos - n) % 32 == 0
-        observed[name] = (len(entries), (end - pos - n) // 32)
+        assert name not in observed
+        charge = sum(permission_units(token) for token, _ in entries)
+        assert charge <= 65536
+        if profile == "role_scale" and name == "alpha" and height >= 3:
+            assert charge == 65536
+        observed[name] = (len(entries), len(members.pop(world_key, [])))
         for token, epoch in entries:
-            if profile == "role_amendments":
+            if profile == "resources":
+                expected = 1
+            elif profile == "role_scale":
+                expected = (3 if height < 6 else 6) if name == "alpha" else 7 + int(name.split("_")[1])
+            elif profile == "role_amendments":
                 reissued = b"CanModifyAccountMetadata" in token or b'"extra"' in token
                 expected = 6 if b"CanManageSmartContractCode" in token else (5 if height >= 5 and reissued else 4)
             elif profile in ("role_entry_limit", "role_book_limit"):
-                expected = 3
+                expected = 4 if b'"extra":"9' in token else 3
             elif profile == "role_lifecycle":
                 # Initial discards the proposed epoch 77, canonicalizes the
                 # transfer and coalesces it with the other typed seed.
@@ -149,10 +276,28 @@ def check_permission_root(book, case, height, profile):
                 expected = (15 if height == 15 else 13) if amended else 1
             assert epoch == expected.to_bytes(8, "little")
             tuples.append(marked(role) + marked(token) + epoch)
-    if profile == "role_amendments":
+    assert not members
+    if profile == "resources":
+        assert observed == {"cleanup": (1 + int(height < 5) + 2 * int(height < 11), 1),
+                            "guest": (0, 1 + int(8 <= height < 11))}, observed
+    elif profile == "role_scale":
+        from collections import Counter
+        census = Counter(book[a + 33:b] for a, b in book_records(book, 6))
+        assert max(census.values()) <= 64
+        if height in (4, 5):
+            assert max(census.values()) == 64
+        assert not {"rolled_back", "duplicate_rollback", "excess"}.intersection(observed)
+        groups = min(40, max(0, height - 6))
+        teams = [counts for name, counts in observed.items() if name.startswith("team_")]
+        assert len(teams) == 50 * groups
+        assert sum(count for _, count in teams) == 125 * groups - (2 if height >= 47 else 0)
+        if height == 46:
+            assert sum(v == 5 for v in census.values()) == 1000
+        assert observed["alpha"] == (int(height >= 3), 2 if height == 5 else 1)
+    elif profile == "role_amendments":
         assert observed == {"alpha": (5 if height >= 6 else 4 if height >= 4 else 0, 1), "bravo": (0, 1), "gamma": (0, 1)}
     elif profile in ("role_entry_limit", "role_book_limit"):
-        assert len(tuples) == (0 if height == 2 else (7 if profile == "role_entry_limit" else 15))
+        assert len(tuples) == (0 if height == 2 else (7 if profile == "role_entry_limit" else 15) + int(height >= 4))
     elif profile == "role_lifecycle":
         expected_roles = {}
         if height <= 5:
@@ -177,12 +322,14 @@ def check_permission_root(book, case, height, profile):
 
 def check_limit(profile, book, case):
     (start, end), = [(a, b) for a, b in role_records(book) if b"alpha" in book[a:b]]
-    size, pos = varint(book, start + 35)
-    original = (case / "alpha.bare").read_bytes()
-    entry = len(compact(original)) + end - pos - size
-    # The holdings prefix precedes the Book and is outside its capacity.
-    used = len(book) - book_start(book)
-    prior = end - start - 35
+    # Reconstruct the old packed lengths to show both former cutoff crossings.
+    members = assignments(book)
+    def packed(a, b):
+        return len(compact(book[a + 37:b])) + 32 * len(members.get(book[a + 1:a + 33], []))
+    prior = packed(start, end)
+    entry = len(compact((case / "alpha.bare").read_bytes())) + 32
+    used = sum(35 + packed(a, b) for a, b in role_records(book))
+    used += sum(b - a for kind in (0, 1, 2, 4, 5) for a, b in book_records(book, kind))
     total = used + entry - prior
     assert prior <= 16384 and used <= 32768
     assert (entry > 16384, total > 32768) == (profile == "role_entry_limit", profile == "role_book_limit")
@@ -192,7 +339,7 @@ def check_limit(profile, book, case):
 def check(peer, fixtures, work, profile, former_permissions=None):
     names = PROFILES[profile]
     account_only = profile in ("permissions", "delegation")
-    roles = profile == "ledger_roles" or profile.startswith("role_")
+    roles = profile in ("ledger_roles", "resources") or profile.startswith("role_")
     cold = account_only or roles or profile in ("ordered", "rotation", "transfer_delegation", "multi_currency", "identity_transfers", "mint_budget", "supply_delegation")
     genesis, checkpoint = work / "genesis", work / "checkpoint.json"
     first, _ = bootstrap(fixtures / names[0], genesis, checkpoint)
@@ -204,8 +351,11 @@ def check(peer, fixtures, work, profile, former_permissions=None):
     anchor = (genesis, checkpoint, "genesis" if cold else first["opening_root"])
 
     def run(*args):
+        # Scale checks deliberately reopen the entire certified prefix in a
+        # fresh process, including every changed role page on a shared disk.
         return subprocess.run([peer, *args], env={**os.environ, "PATH": ""}, cwd=work,
-                              timeout=300, capture_output=True, text=True)
+                              timeout=1800 if profile == "role_scale" else 300,
+                              capture_output=True, text=True)
 
     if roles:
         opening = work / "derived-genesis"
@@ -265,7 +415,10 @@ def check(peer, fixtures, work, profile, former_permissions=None):
                 assert set(roles) == {"issuers", "operators"}
                 a, b = roles["issuers"]
                 c, d = roles["operators"]
-                assert d - c > 99 and book[d - 64:d - 32] < book[d - 32:d]
+                members = assignments(book)
+                (issuer, issuer_end), = members[book[a + 1:a + 33]]
+                (first_member, middle), (second, last) = members[book[c + 1:c + 33]]
+                assert middle == second and book[first_member:middle] < book[second:last]
                 # Keep the outer archive valid. One duplicate cannot authenticate
                 # the missing membership, even though the supplied count is right.
                 def flip(i):
@@ -273,12 +426,11 @@ def check(peer, fixtures, work, profile, former_permissions=None):
                 for label, changed in (
                     ("role key", flip(a + 1)),
                     ("role permission", flip(book.index(b"CanMintAssetWithDefinition", a, b))),
-                    ("grant epoch", flip(b - 40)),
-                    ("member", flip(b - 1)),
-                    ("duplicate member", book[:d - 32] + book[d - 64:d - 32] + book[d:]),
+                    ("grant epoch", flip(b - 8)),
+                    ("member", flip(issuer_end - 1)),
+                    ("duplicate member", book[:second] + book[first_member:middle] + book[last:]),
                     ("missing role", book[:a] + book[b:]),
-                    ("missing member", book[:c + 33] + (d - c - 67).to_bytes(2, "little")
-                     + book[c + 35:d - 32] + book[d:]),
+                    ("missing member", book[:second] + book[last:]),
                 ):
                     parts[3] = changed
                     parent.write_bytes(reframe(original.read_bytes(), compact(*parts)))
@@ -309,8 +461,9 @@ def check(peer, fixtures, work, profile, former_permissions=None):
                 (start, end), = [(a, b) for a, b in records if b"editors" in book[a:b]]
                 former_editors = book[start:end]
                 changes.append(("caller epoch", substitute_caller_epoch(book, start, end)))
-                changes.append(("member order", book[:end - 64] + book[end - 32:end]
-                                + book[end - 64:end - 32] + book[end:]))
+                (a, b), (c, d) = assignments(book)[book[start + 1:start + 33]]
+                former_members = book[a:d]
+                changes.append(("member order", book[:a] + book[c:d] + book[a:b] + book[d:]))
             elif height == 6:
                 assert former_editors is not None
                 (start, end), = [(a, b) for a, b in records if b"editors" in book[a:b]]
@@ -318,11 +471,12 @@ def check(peer, fixtures, work, profile, former_permissions=None):
                 (start, end), = [(a, b) for a, b in records if b"empty" in book[a:b]]
                 changes.append(("omitted empty role", book[:start] + book[end:]))
             elif height == 7:
-                changes.append(("resurrected assignments", book + former_editors))
+                changes.append(("resurrected assignments", book + former_members))
             elif height == 8:
                 (start, end), = records
                 # Move the intact manager role to the other registered account.
-                members = (former_editors[-64:-32], former_editors[-32:])
+                (_, end), = assignments(book)[book[start + 1:start + 33]]
+                members = (former_members[33:65], former_members[-32:])
                 other, = [member for member in members if member != book[end - 32:end]]
                 changes.append(("inherited management", book[:end - 32] + other + book[end:]))
             else:
@@ -422,21 +576,89 @@ def check(peer, fixtures, work, profile, former_permissions=None):
             assert not list(draft.iterdir())
             print("H5 refused the substituted parked owner with exit 18.", flush=True)
 
-        if name in ("limit-above", "amend-invalid"):
-            # The stock block commits. A local capacity or normalization refusal
-            # must leave both the draft and the finalized archive untouched.
-            if name == "limit-above":
-                check_limit(profile, bank_fields(archive / (previous_result + ".state"))[3], case)
-            retained = {p.name: p.read_bytes() for p in archive.iterdir() if p.is_file()}
-            require_refusal(run("draft-round", *anchor, archive, app, draft), name, 18)
+        if name == "limit-above":
+            check_limit(profile, bank_fields(archive / (previous_result + ".state"))[3], case)
+        if name == "scale-over":
+            altered = work / "altered-pages"
+            shutil.copytree(archive, altered)
+            parent = altered / (previous_result + ".state")
+            pages = role_pages(parent)
+            assert len(pages) >= 2
+            last = pages[-1]
+            original = last.read_bytes()
+            last.unlink()
+            require_refusal(run("draft-round", *anchor, altered, app, draft), "missing role page")
+            last.write_bytes(original + original[1:])
+            require_refusal(run("draft-round", *anchor, altered, app, draft), "repeated role page")
+            last.write_bytes(original)
+            parts = bank_fields(parent)
+            parts[-1] = parts[-1][:32] + bytes(8)
+            parent.write_bytes(reframe(parent.read_bytes(), compact(*parts)))
+            require_refusal(run("draft-round", *anchor, altered, app, draft), "false role count")
             assert not list(draft.iterdir())
-            qc = work / f"{height}.qc"
-            qc.write_bytes(Block(wire).qc)
-            require_refusal(run("finalize-next-round", *anchor, archive, app, qc, archive), name, 18)
-            assert retained == {p.name: p.read_bytes() for p in archive.iterdir() if p.is_file()}
-            print(f"H{height} {name} refused before publication. Rust committed {expected['result']}.")
-            return
+            print("H5 refused missing and repeated page data and a false row count with exit 19.")
 
+        if name in ("limit-restart", "amend-invalid", "scale-20", "scale-restart"):
+            altered = work / f"altered-original-{height}"
+            shutil.copytree(archive, altered)
+            parent = altered / (previous_result + ".state")
+            parts = list(bank_fields(parent))
+            book = complete_state(parent, parts)[3]
+            start, end = next((a, b) for a, b in role_records(book) if b'"extra"' in book[a:b])
+            clean = work / f"control-{height}"
+            clean.mkdir()
+            parent.write_bytes(reframe(parent.read_bytes(), compact(*parts)))
+            control = run("draft-round", *anchor, altered, app, clean)
+            assert control.returncode == 0, (control.returncode, control.stderr)
+            assert (clean / "result.bin").read_bytes().hex() == expected["result"]
+            # Change both copies of a raw token while preserving its weight and epoch.
+            before = book[start:end]
+            marker = b'"extra":"'
+            at = before.rindex(marker) + len(marker)
+            key = before[at:before.index(b'"', at)]
+            raw = marker + key + b'"'
+            assert before.count(raw) == 2 and key[-1:] < b'z'
+            changed = before.replace(raw, marker + key[:-1] + b'z"')
+            assert changed != before and len(changed) == len(before)
+            if len(parts) == 18:
+                page, = [p for p in altered.glob("*.roles") if before in p.read_bytes()]
+                page.write_bytes(page.read_bytes().replace(before, changed))
+            else:
+                parts[3] = book[:start] + changed + book[end:]
+                parent.write_bytes(reframe(parent.read_bytes(), compact(*parts)))
+            retained = {p.name: p.read_bytes() for p in altered.iterdir() if p.is_file()}
+            require_refusal(run("draft-round", *anchor, altered, app, draft), "altered raw token")
+            assert not list(draft.iterdir())
+            qc = work / f"altered-{height}.qc"
+            qc.write_bytes(Block(wire).qc)
+            require_refusal(run("finalize-next-round", *anchor, altered, app, qc, altered), "altered raw token")
+            assert retained == {p.name: p.read_bytes() for p in altered.iterdir() if p.is_file()}
+            print(f"H{height} accepted the reframed original and refused the altered role with exit 19.")
+
+        if profile == "resources" and height in (5, 11):
+            altered = work / f"changed-grant-{height}"
+            shutil.copytree(archive, altered)
+            parent = altered / (previous_result + ".state")
+            parts = list(bank_fields(parent))
+            parent.write_bytes(reframe(parent.read_bytes(), compact(*parts)))
+            control = work / f"control-{height}"
+            control.mkdir()
+            run("draft-round", *anchor, altered, app, control).check_returncode()
+            assert (control / "result.bin").read_bytes().hex() == expected["result"]
+            book = parts[3]
+            if height == 11:
+                a, b = next((a, b) for a, b in book_records(book, 0) if b"visits" in book[a:b])
+                parts[3] = book[:a] + book[a:b].replace(b"visits", b"visitx") + book[b:]
+                parent.write_bytes(reframe(parent.read_bytes(), compact(*parts)))
+                require_refusal(run("draft-round", *anchor, altered, app, draft), "altered account metadata", 19)
+                assert not list(draft.iterdir())
+                print("H11 refused altered account metadata.")
+            a, b = next((a, b) for a, b in book_records(book, 1) if b"CanUnregisterAccount" in book[a:b])
+            parts[3] = book[:a] + book[a:b].replace(b"CanUnregisterAccount", b"CanUnregisterAccounX") + book[b:]
+            parent.write_bytes(reframe(parent.read_bytes(), compact(*parts)))
+            require_refusal(run("draft-round", *anchor, altered, app, draft), "altered direct grant", 18)
+            assert not list(draft.iterdir())
+            print(f"H{height} accepted the reframed State and refused the altered direct grant.")
         qualified = run("draft-round", *anchor, archive, app, draft)
         assert qualified.returncode == 0, (height, qualified.returncode, qualified.stderr)
         result = (draft / "result.bin").read_bytes().hex()
@@ -461,8 +683,14 @@ def check(peer, fixtures, work, profile, former_permissions=None):
         assert finalized.returncode == 0, (height, finalized.returncode, finalized.stderr)
         assert (archive / f"{height}.wire").read_bytes() == wire
         previous_result = expected["result"]
-        state = bank_fields(archive / (previous_result + ".state"))
+        parent = archive / (previous_result + ".state")
+        state = complete_state(parent, bank_fields(parent))
         assert state[9] == (case / "closing.nrt").read_bytes()
+        if name == "limit-above":
+            book = state[3]
+            start, end = next((a, b) for a, b in role_records(book) if b"alpha" in book[a:b])
+            n, pos = end - start - 37, start + 37
+            assert pos + n <= end and book[pos:pos + n] == (case / "alpha.bare").read_bytes()
         if roles:
             check_permission_root(state[3], case, height, profile)
         business_inc = "fee-asset-incarnation.bare" if account_only else "asset-incarnation.bare"
@@ -487,6 +715,8 @@ if __name__ == "__main__":
     parser.add_argument("--ordered", dest="profile", action="store_const", const="ordered", help="Compare transfers, permissions, metadata and logs in a single transaction")
     parser.add_argument("--identity-transfers", dest="profile", action="store_const", const="identity_transfers", help="Compare both transfer journal legs when they share one holding")
     parser.add_argument("--supply-delegation", dest="profile", action="store_const", const="supply_delegation", help="Compare mint and burn delegation by owners and exact token holders")
+    parser.add_argument("--resources", dest="profile", action="store_const", const="resources")
+    parser.add_argument("--role-scale", dest="profile", action="store_const", const="role_scale")
     parser.add_argument("--role-amendments", dest="profile", action="store_const", const="role_amendments")
     parser.add_argument("--role-entry-limit", dest="profile", action="store_const", const="role_entry_limit")
     parser.add_argument("--role-book-limit", dest="profile", action="store_const", const="role_book_limit")

@@ -222,3 +222,24 @@ pub fn finish(
     let size = fastpq_source::close(census, &mut out);
     size
 }
+
+pub fn retire_holding(
+    invocation: &mut Invocation,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    signer: [u8; 32],
+    holder: [u8; 32],
+    amount: quantity::Quantity,
+    total: quantity::Quantity,
+) -> bool {
+    let ok = fastpq_source::retire_holding(
+        &mut invocation.journal,
+        asset,
+        incarnation,
+        signer,
+        holder,
+        amount,
+        total,
+    );
+    ok
+}

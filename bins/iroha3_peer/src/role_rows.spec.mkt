@@ -1,0 +1,62 @@
+use payload::Span;
+/// All indexes share a private append-only file. A transaction checkpoints
+/// these roots by value. The ordered touched keys select net edits for durable publication.
+#[derive(Copy)]
+pub struct Store {
+    pub fd: i64,
+    pub sum: world_snapshot::RoleSum,
+    pub touched: usize,
+    pub prior_hashes: usize,
+    pub prior_members: usize,
+    pub detached_root: [u8; 32],
+    pub roles: usize,
+    pub members: usize,
+    pub inherited: usize,
+    pub hashes: usize,
+    pub changed: usize,
+    pub rows: usize,
+    pub projection: usize,
+    pub tokens: usize,
+    pub events: usize,
+    pub groups: usize,
+}
+#[derive(Copy)]
+pub struct Cursor {
+    key: [u8; 64],
+    exclusive: bool,
+}
+pub fn empty(fd: i64) -> Store;
+pub fn first(prefix: [u8; 32]) -> Cursor;
+pub fn next(fd: i64, root: usize, cursor: &mut Cursor) -> Option<role_index::Row>
+    uses io;
+pub fn member(
+    store: &Store,
+    reverse: bool,
+    owner: [u8; 32],
+    cursor: &mut Cursor,
+) -> Option<[u8; 32]>
+    uses io;
+pub fn space(store: &Store, account: [u8; 32]) -> Option<bool>
+    uses io;
+pub fn original(store: &Store, key: [u8; 32], out: &mut [u8]) -> Option<Span>
+    uses io;
+pub fn write(store: &mut Store, key: [u8; 32], data: &[u8], role: Span, remove: bool) -> bool
+    uses io;
+pub fn assign(
+    store: &mut Store,
+    key: [u8; 32],
+    data: &[u8],
+    id: Span,
+    account: [u8; 32],
+    remove: bool,
+) -> bool
+    uses io;
+pub fn digest(store: &Store, key: [u8; 64]) -> Option<[u8; 32]>
+    uses io;
+pub fn save(store: &Store, out: &mut [u8], at: usize) -> Option<usize>
+    uses io;
+pub fn restore(store: &mut Store, data: &[u8], rows: Span) -> bool
+    uses io;
+
+pub fn assignments_fit(store: &Store) -> bool
+    uses io;

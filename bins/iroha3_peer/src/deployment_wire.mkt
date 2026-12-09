@@ -869,6 +869,9 @@ pub fn stage(
         }
     };
     if !granted {
+        if book.roles.members != 0 {
+            return None;
+        }
         let assignments = b"world.account_roles";
         let mut roles = [0u8; 96];
         let no_roles = world_snapshot::table_count(&mut roles, 0, &assignments, 0);

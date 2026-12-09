@@ -351,7 +351,7 @@ fn publish_live(
             return 12;
         }
     };
-    instruction_world::publish_received(height > 2, &certificate, &writer, &mut input, n)
+    instruction_world::publish_received(None, height > 2, &certificate, &writer, &mut input, n)
 }
 
 fn persist(
@@ -1134,7 +1134,13 @@ fn follow_offer(
         None => {}
     }
     let mut owner: Option<instruction_world::VerifiedRound> = None;
-    let status = instruction_world::verify_received(following, &mut proposal, size, &mut owner);
+    let status = instruction_world::verify_received(
+        None,
+        following,
+        &mut proposal,
+        size,
+        &mut owner,
+    );
     if status != 0 {
         return status;
     }
