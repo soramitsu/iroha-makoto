@@ -223,10 +223,7 @@ def leaf_public_key(v, data, start, end, depth):
     key = framed_bytes(data, start, end)
     if not key:
         return False
-    # Ed25519 (the Makoto leaf also requires a canonical prime-order point),
-    # BLS-normal G1 keys, and key_leaf for every other algorithm.
-    if key[0] == 0:
-        return len(key) == 33
+    # BLS-normal G1 keys, and key_leaf for every other algorithm including Ed25519.
     if key[0] == 2:
         return contract_leaf.bls_g1_key(key[1:])
     return key_leaf.valid(key[0], key[1:])

@@ -1,6 +1,7 @@
 """Public-key payload rules Rust applies on decode (iroha_crypto public_key_decode::validate)
-for the algorithms other than Ed25519 (0) and BLS-normal (2), and the corpus edits that
-exercise them. The Makoto counterpart is iroha_data_model::key_leaf.
+for the algorithms other than BLS-normal (2), and the corpus edits that exercise them. The
+Makoto counterpart is iroha_data_model::key_leaf, and for Ed25519 payload_leaf with
+curve25519_dalek's edwards::is_prime_order_key.
 
 Exact for every algorithm except BLS-small (3), where this model checks the length and
 the compression flags only; the Makoto leaf decompresses the G2 point and checks the
@@ -26,6 +27,93 @@ G2_GENERATOR = bytes.fromhex(
     "334cf11213945d57e5ac7d055d042b7e024aa2b2f08f0a91260805272dc51051"
     "c6e47ad4fa403b02b4510b647ae3d1770bac0326a805bbefd48056c8c121bdb8"
 )
+
+
+# Ed25519 (tag 0). Rust decodes a key through public_key_decode::validate ->
+# ed25519_decode_cache::validate -> public_key::validate: 32 bytes that pass
+# strict_point::is_strict_encoding, the canonical encoding of a nonidentity point of
+# prime order. Its cache stores only accepted keys and never changes a verdict.
+ED_P = 2**255 - 19
+ED_L = 2**252 + 27742317777372353535851937790883648493
+ED_D = (-121665 * pow(121666, -1, ED_P)) % ED_P
+ED_IDENTITY = (0, 1)
+
+
+def _ed_add(a, b):
+    (x1, y1), (x2, y2) = a, b
+    t = ED_D * x1 * x2 * y1 * y2 % ED_P
+    return ((x1 * y2 + y1 * x2) * pow(1 + t, -1, ED_P) % ED_P,
+            (y1 * y2 + x1 * x2) * pow(1 - t, -1, ED_P) % ED_P)
+
+
+def _ed_multiple(k, a):
+    out = ED_IDENTITY
+    while k:
+        if k & 1:
+            out = _ed_add(out, a)
+        a, k = _ed_add(a, a), k >> 1
+    return out
+
+
+def _ed_decompress(key):
+    """The canonical point a compressed key encodes, or None."""
+    n = int.from_bytes(key, "little")
+    y, sign = n & ((1 << 255) - 1), n >> 255
+    if y >= ED_P:
+        return None
+    x2 = (y * y - 1) * pow(ED_D * y * y + 1, -1, ED_P) % ED_P
+    x = pow(x2, (ED_P + 3) // 8, ED_P)
+    if x * x % ED_P != x2:
+        x = x * pow(2, (ED_P - 1) // 4, ED_P) % ED_P
+    if x * x % ED_P != x2 or (x == 0 and sign):
+        return None
+    return ((ED_P - x) % ED_P if x & 1 != sign else x, y)
+
+
+def _ed_compress(a):
+    return (a[1] | ((a[0] & 1) << 255)).to_bytes(32, "little")
+
+
+_ED_VERDICTS = {}
+
+
+def ed25519(key):
+    if len(key) != 32:
+        return False
+    if key not in _ED_VERDICTS:
+        point = _ed_decompress(key)
+        _ED_VERDICTS[key] = (point is not None and point != ED_IDENTITY
+                             and _ed_multiple(ED_L, point) == ED_IDENTITY)
+    return _ED_VERDICTS[key]
+
+
+def ed25519_samples():
+    """Prime-order keys, each torsion component, noncanonical and off-curve encodings."""
+    base = _ed_decompress(ED25519_BASE)
+    eighth = next(t for t in (_ed_multiple(ED_L, q) for q in map(
+        _ed_decompress, (y.to_bytes(32, "little") for y in range(2, 100))) if q is not None)
+        if _ed_multiple(4, t) != ED_IDENTITY)
+    out = [("ed25519-base", 0, ED25519_BASE)]
+    point = _ed_multiple(0x1D3C6B, base)
+    for k in range(8):
+        torsion = _ed_multiple(k, eighth)
+        for sign in (0, 0x80):
+            small = bytearray(_ed_compress(torsion))
+            small[31] ^= sign
+            mixed = bytearray(_ed_compress(_ed_add(point, torsion)))
+            mixed[31] ^= sign
+            out.append((f"ed25519-torsion-{k}-sign-{sign >> 7}", 0, bytes(small)))
+            out.append((f"ed25519-coset-{k}-sign-{sign >> 7}", 0, bytes(mixed)))
+    for offset in (0, 1, 2, 18, 19, 20):
+        for sign in (0, 0x80):
+            y = ((1 << 255) - 1 - offset).to_bytes(32, "little")
+            out.append((f"ed25519-y-max-minus-{offset}-sign-{sign >> 7}", 0, y[:31] + bytes([y[31] | sign])))
+    out += [
+        ("ed25519-zero", 0, bytes(32)),
+        ("ed25519-off-curve", 0, (2).to_bytes(32, "little")),
+        ("ed25519-high-multiple", 0, _ed_compress(_ed_multiple(ED_L - 1, base))),
+    ]
+    return out
 
 
 _GOST = None
@@ -91,6 +179,8 @@ def valid(tag, key):
     """Whether Rust decodes payload `key` (after the algorithm byte) for `tag`."""
     if len(key) > MAX_PAYLOAD:
         return False
+    if tag == 0:
+        return ed25519(key)
     if tag == 1:
         return secp256k1(key)
     if tag == 3:
@@ -170,6 +260,7 @@ def samples():
         ("sm2-off-curve", 10, b"\x00\x00" + off),
         ("sm2-id-too-long", 10, b"\x00\x05ab" + point),
     ]
+    out += ed25519_samples()
     aigis = bytearray(1312)
     aigis[1311] = 1
     bound = bytearray(aigis)
