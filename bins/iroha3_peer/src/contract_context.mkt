@@ -2903,7 +2903,9 @@ fn deployment_hints_cover_syscalls_by_rust_access_class() {
 // that the hints leave uncovered (see transfer_input::ArtifactRefusal). This
 // peer admits only state hints, so a State read needs entry access and a
 // State write needs Write. In a straight-line image ending in the protected
-// return every syscall word is reachable from the entry. Any other image, a
+// return every syscall word up to the first CONTRACT_ABORT is reachable from
+// the entry, and no word after it is (Rust's reachability stops there and
+// deploys an image whose only uncovered State call follows it). Any other image, a
 // literal stage Makoto cannot check, or a syscall of another access class is
 // a local refusal, since the peer cannot name Rust's verdict for it.
 fn deployment_gate(
@@ -2926,13 +2928,41 @@ fn deployment_gate(
     }
     let segment = baseline_image::segment(&view);
     let access = contract_binding::entry_access(&image, selected.after_interface);
-    let mut at = segment.header + segment.first;
-    if at >= used || (used - at) % 4 != 0 {
+    let scan = scan_body(&image, segment.header + segment.first, used, access);
+    if !scan.supported {
         return Binding::Unsupported;
+    }
+    if scan.found {
+        refusal = transfer_input::ArtifactRefusal {
+            entry: entry,
+            syscall: scan.lowest,
+            write: scan.write,
+        };
+    }
+    Binding::Accepted
+}
+
+// The straight-line body from its first word to the protected return, and the
+// lowest State syscall reachable from the entry that the hint access leaves
+// uncovered. Unsupported shapes and access classes are a local refusal.
+struct BodyScan {
+    supported: bool,
+    found: bool,
+    lowest: u32,
+    write: bool,
+}
+
+fn scan_body(image: &[u8], start: usize, used: usize, access: BoolAccess) -> BodyScan {
+    let unsupported = BodyScan { supported: false, found: false, lowest: 0, write: false };
+    let mut at = start;
+    if at >= used || used > image.len() || (used - at) % 4 != 0 {
+        return unsupported;
     }
     let mut found = false;
     let mut lowest: u32 = 0;
     let mut write = false;
+    // Words after a CONTRACT_ABORT are not reachable from the entry.
+    let mut reached = true;
     while at < used
         decreases used - at
     {
@@ -2943,21 +2973,24 @@ fn deployment_gate(
         let op = word >> 24;
         if at + 4 == used {
             if word != 0x48000100 {
-                return Binding::Unsupported;
+                return unsupported;
             }
         } else if op == 0x60 || op == 0x62 {
             let n = if op == 0x60 { word & 255 } else { word & 0xffffff };
             let class = access_class(n);
             if class == 3 {
-                return Binding::Unsupported;
+                return unsupported;
             }
             let covered = class == 0
                 || (class == 1 && access != BoolAccess::Unavailable)
                 || (class == 2 && access == BoolAccess::Write);
-            if !covered && (!found || n < lowest) {
+            if reached && !covered && (!found || n < lowest) {
                 found = true;
                 lowest = n;
                 write = class == 2;
+            }
+            if n == baseline_host::CONTRACT_ABORT {
+                reached = false;
             }
         } else if !(op == 0x30
             || op == 0x31
@@ -2965,14 +2998,31 @@ fn deployment_gate(
             || op == 0x34
             || op == 0x35
             || signature_syscall::instruction_scheme(op as u8) != 0) {
-            return Binding::Unsupported;
+            return unsupported;
         }
         at += 4;
     }
-    if found {
-        refusal = transfer_input::ArtifactRefusal { entry: entry, syscall: lowest, write: write };
-    }
-    Binding::Accepted
+    BodyScan { supported: true, found: found, lowest: lowest, write: write }
+}
+
+// Rust's reachability (ivm_artifact_admission policy.rs, reachable_syscalls
+// with is_terminal_contract_abort) does not continue past CONTRACT_ABORT, in
+// either its SCALL or its wide SYSTEM encoding: a State call after it is not
+// reachable from the entry, and Rust deploys the image.
+#[test]
+fn a_state_call_after_contract_abort_is_unreachable() {
+    // Little-endian words: SCALL CONTRACT_ABORT, SYSTEM STATE_SET, return.
+    let scall = [4u8, 0, 0, 0x60, 0x51, 0, 0, 0x62, 0, 1, 0, 0x48];
+    // SYSTEM CONTRACT_ABORT, SCALL STATE_SET, return.
+    let system = [4u8, 0, 0, 0x62, 0x51, 0, 0, 0x60, 0, 1, 0, 0x48];
+    // STATE_SET before the abort stays reachable and uncovered by read hints.
+    let before = [0x51u8, 0, 0, 0x62, 4, 0, 0, 0x60, 0, 1, 0, 0x48];
+    let a = scan_body(&scall, 0, 12, BoolAccess::Read);
+    let b = scan_body(&system, 0, 12, BoolAccess::Read);
+    let c = scan_body(&before, 0, 12, BoolAccess::Read);
+    assert a.supported && !a.found;
+    assert b.supported && !b.found;
+    assert c.supported && c.found && c.lowest == 0x51 && c.write;
 }
 
 fn accepted_registration(
