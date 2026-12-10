@@ -797,6 +797,20 @@ fn execute(
     if !asset_bound || !schedule_bound || !fee_bound {
         return 19;
     }
+    // The governed parameters fix the I105 discriminant the contract host binds;
+    // an anchor that records another one is refused before execution.
+    match round {
+        Some(anchor) => {
+            if !genesis_check::stored_discriminant_matches(
+                anchor.chain_discriminant,
+                &parameters,
+                parameters_size,
+            ) {
+                return 19;
+            }
+        }
+        None => {}
+    }
     if !resuming && cold == None {
         let holdings_file = b"fee-holdings.json";
         let holdings = input(&holdings_file, &mut proposal);

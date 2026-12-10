@@ -31,6 +31,7 @@ pub struct Journal {
     pub fault: transfer_input::CallFault,
     max_items: u64,
     max_bytes: u64,
+    network: u32,
     active: bool,
     path: [u8; 16387],
     length: usize,
@@ -55,12 +56,21 @@ pub struct Journal {
 }
 pub fn empty() -> Journal;
 
-/// Read both governed smart-contract output limits from the parent parameters.
+/// Read both governed smart-contract output limits from the parent parameters,
+/// and the governed I105 account discriminant: the one under which the
+/// root_fees_v1 fee sink and sponsor vault literals parse
+/// (root_fee_policy::account_context), 65,536 when the parameters name none.
+/// Rust's CoreHost renders and parses account literals under the node's
+/// configured discriminant, which a working network shares with its fee
+/// policy; the authenticated parameters fix it at every height, so a peer
+/// started from a checkpoint reads it the same way.
 pub fn configure(journal: &mut Journal, parameters: &[u8], used: usize) -> bool
     ensures !result || (journal.max_items > 0 && journal.max_bytes > 0);
 
 /// Install those limits before executing the entry. The host meters each
 /// retained output at its producing instruction and rolls back on a trap.
+/// Bind the governed discriminant for the JSON account calls; without one the
+/// host stops those calls locally (Workspace).
 pub fn install_limits(journal: &Journal, host: &mut State);
 
 /// Select the one authenticated embedded scalar tag. A different tag cannot

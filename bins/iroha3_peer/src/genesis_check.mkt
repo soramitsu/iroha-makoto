@@ -95,6 +95,17 @@ pub fn run(buffer: &mut [u8]) -> u8 {
     if anchor.seats != original.count || anchor.key_bytes != 4 + 50 * original.count {
         return 3;
     }
+    if root.chain_discriminant < 65536 {
+        let governed = governed_discriminant(
+            &buffer,
+            length,
+            original.header_hash,
+            &mut scratch_bytes(1048576),
+        );
+        if governed != Some(root.chain_discriminant as u16) {
+            return 3;
+        }
+    }
     let mut i: usize = 0;
     while i < original.count
         decreases original.count - i
@@ -117,6 +128,102 @@ pub fn run(buffer: &mut [u8]) -> u8 {
     print_uint(original.count as u64);
     println();
     0
+}
+
+// The I105 account discriminant that the signed genesis commits to. Rust takes
+// it from node configuration only: irohad sets a process-global at start-up
+// (irohad main.rs, set_chain_discriminant) and the genesis loader drops the
+// manifest's chain_discriminant field (iroha_genesis lib.rs, parse). But its
+// governed root_fees_v1 policy names the fee sink and sponsor vault as I105
+// literals, which parse under exactly one discriminant
+// (root_fee_policy::account_context), and the certified genesis State root
+// covers those parameters. A network whose nodes run another value cannot
+// parse its own fee accounts, so this is the value that every working Rust
+// validator of the network runs with. None when the genesis cannot be
+// replayed or names no such policy.
+fn governed_discriminant(
+    genesis: &[u8],
+    used: usize,
+    network: [u8; 32],
+    params: &mut [u8],
+) -> Option<u16>
+    uses io
+{
+    let program = match genesis_program::open(&genesis, used, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let derived = genesis_parameters::derive(&genesis, used, &program, &mut params);
+    let size = match derived {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    root_fee_policy::account_context(&params, size)
+}
+
+pub fn stored_discriminant_matches(stored: u32, parameters: &[u8], used: usize) -> bool {
+    stored > 65535 || root_fee_policy::account_context(&parameters, used) == Some(stored as u16)
+}
+
+// Parent parameters of the Rust generator chain (round-seven capture get-1024,
+// parameters.bare), whose root_fees_v1 fee sink starts at byte 1934 and sponsor vault
+// at byte 2132, both under the "sora" sentinel (753).
+fn captured_parameters() -> [u8; 2265] {
+    b"v\x08\x01\x00\x00\x00\x00\x00\x00\x00\x08\xe8\x03\x00\x00\x00\x00\x00\x00\x08`\xea\x00\x00\x00\x00\x00\x00\x08\x01\x00\x00\x00\x00\x00\x00\x00\x08\x08\x00\x00\x00\x00\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x0d\x01\x00\x00\x00\x00\x00\x00\x00\x04\x02\x00\x00\x00\x08\x88\x13\x00\x00\x00\x00\x00\x00\x08\xa0\x0f\x00\x00\x00\x00\x00\x00\x08\xe8\x03\x00\x00\x00\x00\x00\x00\x04\x00\x00\x00\x01\x08\x10\x0e\x00\x00\x00\x00\x00\x00\x08\x80\x00\x00\x00\x00\x00\x00\x00\xcc\x01\x08\x00\x02\x00\x00\x00\x00\x00\x00\x04\x00\x02\x00\x00/\x04\x00\x00\x01\x00\x08\x00\x00\x10\x00\x00\x00\x00\x00\x08\x00\x00\x00\x04\x00\x00\x00\x00\x08\x00\x00\x00\x10\x00\x00\x00\x00\x04\x00\x01\x00\x00\x04\x00\x10\x00\x00\x04\x00\x02\x00\x00\x8c\x01*\x04\x01\x00\x00\x00\x04\x10\x00\x00\x00\x04\x10\x00\x00\x00\x08\xf0\x17\x02\x00\x00\x00\x00\x00\x08/'\x04\x00\x00\x00\x00\x00\x08/'\x04\x00\x00\x00\x00\x00*\x04\x8b\x0e\x00\x00\x04\xf0\xe4\x00\x00\x04\xf0\xe4\x00\x00\x08\x90og\x1e\x00\x00\x00\x00\x08/'\x04\x00\x00\x00\x00\x00\x08\x05\xbfR<\x00\x00\x00\x00\x04@\x00\x00\x000\x04@\x00\x00\x00*\x04\x01\x00\x00\x00\x04\x01\x00\x00\x00\x04\x01\x00\x00\x00\x081\xed\x01\x00\x00\x00\x00\x00\x08\xc9\xda\x03\x00\x00\x00\x00\x00\x08\xc9\xda\x03\x00\x00\x00\x00\x00=\x08\x10\x00\x00\x00\x00\x00\x00\x00\x08\xa0\x86\x01\x00\x00\x00\x00\x00\x08\x00\x00@\x00\x00\x00\x00\x00\x08\x00\x00\xa0\x00\x00\x00\x00\x00\x08\x00\x00\xa0\x00\x00\x00\x00\x00\x02\x08\x00\x08\x00\x5c&\x05\x00\x00\x00\x00\x01\x00\x01\x00&\x08\xc0;G\x03\x00\x00\x00\x00\x08\x00\x00\x10\x00\x00\x00\x00\x00\x01\x03\x08\x00\x10\x00\x00\x00\x00\x00\x00\x08\x00\x00\x80\x00\x00\x00\x00\x00&\x08\xc0;G\x03\x00\x00\x00\x00\x08\x00\x00\x10\x00\x00\x00\x00\x00\x01\x03\x08\x00\x10\x00\x00\x00\x00\x00\x00\x08\x00\x00\x80\x00\x00\x00\x00\x00\x86\x0e\x05\x00\x00\x00\x00\x00\x00\x00\x1c\x1b\x1aconfidential_registry_root4\x1c\x1b\x1aconfidential_registry_root\x16\x15\x14{\x22vk_set_hash\x22:null}\x1a\x19\x18consensus_handshake_meta\xf7\x04\x1a\x19\x18consensus_handshake_meta\xda\x04\xd8\x04\xd6\x04{\x22block_cadence_ms\x22:1,\x22consensus_fingerprint\x22:\x220xc620080c8fdac0740661fcaf400b9eb850fc4414920bff16aaba2bd9b6e8be9d\x22,\x22mode\x22:\x22Permissioned\x22,\x22sumeragi_context\x22:{\x22da_layout\x22:{\x22chunk_size_bytes\x22:262144,\x22data_shards\x22:4,\x22encoding\x22:{\x22details\x22:null,\x22encoding\x22:\x22reed_solomon16\x22},\x22max_chunk_count\x22:1024,\x22max_payload_size_bytes\x22:16777216,\x22parity_shards\x22:2},\x22execution_policy_hash\x22:\x226AA5D841741F59BB022A7418B620ADAEFB3706C64F9BF58EDBD41BFF18062991\x22,\x22nexus_amx_context_hash\x22:\x221EEB0FFD71C975C6E834CF866189D1EFAAECEC392AC899C37B6661A458E187A1\x22,\x22root_scope\x22:{\x22kind\x22:\x22global\x22,\x22value\x22:null}},\x22wire_protocol_version\x22:1}\x1c\x1b\x1acrypto_admission_policy_v1[\x1c\x1b\x1acrypto_admission_policy_v1=<;{\x22allowed_algorithms\x22:[\x22ed25519\x22,\x22secp256k1\x22,\x22bls_normal\x22]}\x18\x17\x16public_lane_staking_v1\xbe\x03\x18\x17\x16public_lane_staking_v1\xa3\x03\xa1\x03\x9f\x03{\x22max_pending_unbonds_per_share\x22:8,\x22max_slash_bps\x22:10000,\x22max_stake_shares_per_validator\x22:256,\x22min_validator_stake\x22:\x221\x22,\x22slash_sink_account_id\x22:\x22sorau\xef\xbe\x9b1P\xef\xbe\x89\xef\xbd\xb3\xef\xbe\x87mE\xef\xbd\xb4W\xef\xbd\xb5ebH\xef\xbe\x916\xef\xbe\x94\xef\xbe\x99\xef\xbd\xb2\xe3\x83\xb0iwuCWErJ7u\xef\xbd\xbdoPG\xef\xbd\xb1\xef\xbe\x94nj\xef\xbe\x91K\xef\xbe\x8bTCW2PV\x22,\x22stake_asset_id\x22:\x226TEAJqbb8oEPmLncoNiMRbLEK6tw\x22,\x22stake_escrow_account_id\x22:\x22sorau\xef\xbe\x9b1P\xef\xbe\x89\xef\xbd\xb3\xef\xbe\x87mE\xef\xbd\xb4W\xef\xbd\xb5ebH\xef\xbe\x916\xef\xbe\x94\xef\xbe\x99\xef\xbd\xb2\xe3\x83\xb0iwuCWErJ7u\xef\xbd\xbdoPG\xef\xbd\xb1\xef\xbe\x94nj\xef\xbe\x91K\xef\xbe\x8bTCW2PV\x22,\x22unbonding_delay_ms\x22:0}\x0e\x0d\x0croot_fees_v1\xb5\x03\x0e\x0d\x0croot_fees_v1\xa4\x03\xa2\x03\xa0\x03{\x22base_fee\x22:\x222\x22,\x22fee_asset_id\x22:\x226TEAJqbb8oEPmLncoNiMRbLEK6tw\x22,\x22fee_sink_account_id\x22:\x22sorau\xef\xbe\x9b1N\xef\xbe\x94yYRxR4\xef\xbd\xb7\xef\xbe\x81HtEqP\xef\xbe\x8f\xef\xbe\x95\xef\xbe\x8ab\xef\xbd\xb8\xef\xbd\xa6\xef\xbe\x825\xef\xbe\x97\xef\xbd\xb1e\xef\xbe\x84xW\xef\xbe\x81\xef\xbe\x87p\xef\xbe\x9b5\xef\xbe\x90\xef\xbe\x86\xef\xbd\xb5\xef\xbd\xbcK113MCB\x22,\x22per_byte_fee\x22:\x220\x22,\x22per_gas_unit_fee\x22:\x221\x22,\x22per_instruction_fee\x22:\x221\x22,\x22sponsor_vault_custody_account_id\x22:\x22sorau\xef\xbe\x9b1N\xef\xbd\xb1\xef\xbd\xbb\xef\xbd\xb8YSaf\xef\xbe\x87\xef\xbd\xb7\xe3\x83\xb0c5\xef\xbe\x87\xef\xbe\x84Vx\xef\xbe\x8f9jLZ\xe3\x83\xb1\xef\xbe\x8bzsKqur\xef\xbe\x8a\xef\xbe\x989\xef\xbd\xb83e\xef\xbd\xb4A\xef\xbd\xb6D54TDT\x22,\x22successful_claim_fee_exempt_authorities\x22:[]}"
+}
+
+fn sentinel_at(parameters: &mut [u8; 2265], at: usize, text: &[u8; 4]) {
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        parameters[at + i] = text[i];
+        i += 1;
+    }
+}
+
+#[test]
+fn stored_discriminant_is_checked_against_the_governed_fee_accounts() {
+    let parameters = captured_parameters();
+    let governed = root_fee_policy::account_context(&parameters, 2265);
+    let same = stored_discriminant_matches(753, &parameters, 2265);
+    let absent = stored_discriminant_matches(65536, &parameters, 2265);
+    let neighbour = stored_discriminant_matches(754, &parameters, 2265);
+    let below = stored_discriminant_matches(752, &parameters, 2265);
+    let test_network = stored_discriminant_matches(369, &parameters, 2265);
+    let dev = stored_discriminant_matches(0, &parameters, 2265);
+    assert governed == Some(753) && same && absent;
+    assert !neighbour && !below && !test_network && !dev;
+}
+
+#[test]
+fn a_fee_account_literal_crafted_for_a_neighbouring_value_parses_only_there() {
+    let original = captured_parameters();
+    let mut crafted = captured_parameters();
+    let n754 = b"n754";
+    sentinel_at(&mut crafted, 1934, &n754);
+    sentinel_at(&mut crafted, 2132, &n754);
+    // The checksum covers only the payload, so the re-prefixed literal is the same
+    // account under 754 and no account under 753.
+    let sink = i105_account::ed25519_key(&original, 1934, 1934 + 92, 753);
+    let moved = i105_account::ed25519_key(&crafted, 1934, 1934 + 92, 754);
+    let stale = i105_account::ed25519_key(&crafted, 1934, 1934 + 92, 753);
+    let split = i105_account::ed25519_key(&crafted, 1934, 1934 + 92, 75);
+    assert sink != None && moved == sink && stale == None && split == None;
+    let governed = root_fee_policy::account_context(&crafted, 2265);
+    let old_value = stored_discriminant_matches(753, &crafted, 2265);
+    let new_value = stored_discriminant_matches(754, &crafted, 2265);
+    assert governed == Some(754) && !old_value && new_value;
+    let mut mixed = captured_parameters();
+    sentinel_at(&mut mixed, 1934, &n754);
+    let disagree = root_fee_policy::account_context(&mixed, 2265);
+    let either = stored_discriminant_matches(753, &mixed, 2265)
+        || stored_discriminant_matches(754, &mixed, 2265);
+    assert disagree == None && !either;
 }
 
 #[test]
@@ -208,6 +315,24 @@ pub fn create_anchor(buffer: &mut [u8]) -> u8 {
             return 3;
         }
     };
+    // An operator value must equal the one the signed genesis commits to; with
+    // none, the anchor records that value when the genesis carries it.
+    let governed = governed_discriminant(
+        &buffer,
+        size,
+        roster.header_hash,
+        &mut scratch_bytes(1048576),
+    );
+    if discriminant < 65536 {
+        if governed != Some(discriminant as u16) {
+            return 3;
+        }
+    } else {
+        discriminant = match governed {
+            Some(v) => v as u32,
+            None => 65536,
+        };
+    }
     let epoch = match genesis_epoch::global(&roster, &policy) {
         Some(v) => v,
         None => {

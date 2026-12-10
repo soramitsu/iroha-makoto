@@ -1,7 +1,65 @@
+// The I105 chain discriminant.
+//
+// Rust takes it from node configuration only: irohad sets a process-global at start-up
+// (irohad main.rs, set_chain_discriminant) and the genesis loader drops the manifest's
+// chain_discriminant field (iroha_genesis lib.rs). Nothing a peer receives names it
+// directly. The signed genesis fixes it all the same, through the governed root_fees_v1
+// policy, whose fee sink and sponsor vault are I105 account literals.
+//
+// One literal, one discriminant. The bech32m checksum does not bind the discriminant:
+// Rust computes it over the fixed domain "snx" and the canonical payload only
+// (iroha_data_model account/address.rs, i105_checksum_digits), so the same payload under
+// "sora" and under "n754" carries the same checksum. The binding is the sentinel prefix.
+// Rust decodes a literal's own discriminant before comparing it with the expected one
+// (account/address/decode.rs, decode_i105_literal_with_embedded_discriminant): the named
+// sentinels "sora", "test" and "dev" stand for 753, 369 and 0 and are tried first; any
+// other literal must start with "n" followed by the canonical decimal rendering of the
+// value (numeric_i105_sentinel_candidate re-renders the candidate and refuses leading
+// zeros and the three named values); a literal on which two digit boundaries both decode
+// to a canonical controller is refused as UnsupportedAddressFormat; and a decoded value
+// that differs from the expected one is UnexpectedNetworkPrefix. The payload must also be
+// minimal (no leading zero digit), so the digit after a numeric sentinel cannot be
+// absorbed into the payload. Hence a literal parses under at most one discriminant.
+// root_fee_policy::account_context applies the same rule to both literals and refuses a
+// policy whose two literals differ or whose numeric boundary is ambiguous.
+//
+// A genesis without root_fees_v1 carries no authenticated discriminant for the peer. The
+// peer then refuses to open the ledger (genesis_opening needs the fee policy), anchors only
+// without an operator value, and leaves the contract host's account JSON fields unbound.
+// Rust's own nodes lack it as well: each takes the value from its configuration, and a
+// node configured differently diverges on every literal it renders or parses.
+
 /// Compare the Global genesis header, committee and signed availability layout with the checkpoint.
+/// A checkpoint that records an I105 chain discriminant must record the one the signed genesis
+/// commits to: the single discriminant under which the governed root_fees_v1 fee sink and
+/// sponsor vault literals parse (root_fee_policy::account_context). Evidence: on the
+/// plain generator chain a checkpoint recording 753 or none passes; 754 and 65535 refuse 3.
 pub fn run(buffer: &mut [u8]) -> u8
     uses io;
 
 /// Build the height-one checkpoint from signed genesis, trusted issuer and independent result pin.
+/// The optional operator discriminant is not a trust input. The anchor refuses (3) an operator
+/// value that differs from the governed one, or any value when the genesis governs none.
+/// Without an operator value it records the governed one when there is one.
+/// Evidence: Rust generator anchors (fixtures commit 31b905a, chains plain, get-1024,
+/// batch-output, refused-block; Rust runs them with chain_discriminant() 753): 753 anchors
+/// and records 753; 754, 752, 369, 0 and 65535 refuse 3; no value records 753. Before
+/// this rule every value anchored (peer 16577d7). A stock capture without root_fees_v1
+/// refuses any value and anchors without one.
 pub fn create_anchor(buffer: &mut [u8]) -> u8
     uses io;
+
+/// A checkpoint's stored discriminant against the authenticated parent parameters.
+/// The parameters are the source: the contract host binds set_account_network from them
+/// at every height (contract_effects::configure), so a node that starts from a checkpoint
+/// binds the same value as one that starts from genesis. The stored value is a cross-check.
+/// True when the checkpoint records none (65,536 or above) or records the governed value.
+/// On false the round executor refuses the block at the anchored height before executing
+/// it (instruction_world, 19). Evidence: on round-7 abort-call, stored 754, 752, 369, 0
+/// and 65,535 exit 19 with no output; none and 753 open the round (the peer before this
+/// rule opened all of them).
+/// Not yet checked: the observer and sync modes (main.mkt) copy a checkpoint's stored
+/// value into the ledger they follow without this comparison, because that ledger keeps
+/// only the parameters' claim and not their bytes; they rely on genesis-check and
+/// genesis-anchor having refused a wrong value.
+pub fn stored_discriminant_matches(stored: u32, parameters: &[u8], used: usize) -> bool;

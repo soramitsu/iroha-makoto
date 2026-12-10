@@ -82,6 +82,7 @@ pub fn empty() -> Journal {
         fault: transfer_input::no_fault(),
         max_items: 0,
         max_bytes: 0,
+        network: 65536,
         active: false,
         path: [0u8; 16387],
         length: 0,
@@ -136,11 +137,18 @@ pub fn configure(journal: &mut Journal, parameters: &[u8], used: usize) -> bool 
     }
     journal.max_items = count;
     journal.max_bytes = capacity;
+    journal.network = match root_fee_policy::account_context(&parameters, used) {
+        Some(v) => v as u32,
+        None => 65536,
+    };
     true
 }
 
 pub fn install_limits(journal: &Journal, host: &mut State) {
     baseline_host::set_output_limits(&mut host, journal.max_items, journal.max_bytes);
+    if journal.network < 65536 {
+        baseline_host::set_account_network(&mut host, journal.network as u16);
+    }
 }
 
 pub fn scalar_tag(image: &[u8], after: usize) -> Option<u8> {
