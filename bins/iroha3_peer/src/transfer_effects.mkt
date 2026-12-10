@@ -2321,6 +2321,50 @@ fn typed_supply_adjusts_the_same_global_quantity_as_its_leaf() {
 }
 
 #[test]
+fn certified_supply_receipts_classify_under_the_local_verdicts() {
+    // checked_block compares each certified receipt with the verdict of
+    // change_supply. These are the exact rejections Rust commits for a zero mint
+    // (mint-budget chain, height 2) and for a fee-custody shortfall.
+    let zero_mint = b"\x02\x00\x00\x00-\x02\x00\x00\x00(\x0a\x00\x00\x00#\"asset mint amount must be non-zero";
+    let custody = b"\x02\x00\x00\x00+\x02\x00\x00\x00&\x0a\x00\x00\x00! insufficient fee custody balance";
+    let keys = b"";
+    let minted = transfer_rejection::classify(
+        &zero_mint,
+        Span { start: 0, end: zero_mint.len() },
+        [0u8; 16],
+        753,
+        &keys,
+        0,
+    );
+    let short = transfer_rejection::classify(
+        &custody,
+        Span { start: 0, end: custody.len() },
+        [0u8; 16],
+        753,
+        &keys,
+        0,
+    );
+    let mut ledger = empty();
+    ledger.terms.budget = 0;
+    ledger.terms.max_scale = 0;
+    ledger.terms.issuer_subjects.required = false;
+    let mut state = ledger.holdings;
+    let mut supply = quantity::from_u64(100);
+    let id = transfer_input::Bucket { holder: [1u8; 32], definition: [2u8; 16] };
+    let mut op = asset_amount_isi::Instruction {
+        kind: Kind::Mint,
+        asset: id,
+        recipient: id.holder,
+        amount: quantity::zero(),
+    };
+    let zero = change_supply(&mut ledger.terms, op, 0, &mut state, &mut supply);
+    op.kind = Kind::Burn;
+    op.amount = quantity::from_u64(1);
+    let overdrawn = change_supply(&mut ledger.terms, op, 0, &mut state, &mut supply);
+    assert minted == zero && minted != None && short == overdrawn && short != None;
+}
+
+#[test]
 fn direct_authority_handles_definition_owners_and_holders() {
     let issuer = [7u8; 32];
     let holder = [8u8; 32];
