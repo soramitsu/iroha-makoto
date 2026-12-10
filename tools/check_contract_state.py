@@ -16,6 +16,49 @@ from check_initial_round import bootstrap
 from check_instruction_world import INPUTS, run
 
 
+# Rust's contract examples print their own decision labels, and the captured
+# manifests keep them. The labels come from the contract fixture generator's
+# Rust branch (contract-fault-fixtures; the frozen r6 captures record source
+# b5d17959ab in artifacts/GENERATOR.txt), crates/iroha_core/examples:
+# makoto_certified_world_execution.rs and makoto_world_support/
+# contract_artifact.rs (decision), contract_typed.rs and contract_state.rs.
+# The unified reference c108684daf prints only 1 and 180 to 182 for contracts.
+# The peer decides with the registry codes (iroha_data_model decision_code).
+# This table maps each label a contract capture can carry to the peer's code,
+# or to None for a Rust outcome that has no Makoto code, which the peer must
+# refuse locally. The ledger reuses 184 and 186 to 191 with other meanings, so
+# these labels are only valid for contract captures. A label outside the table
+# stops the check. The table shrinks to identities once the Rust examples print
+# the registry's numbers.
+RUST_CONTRACT_LABELS = {
+    1: 1,  # applied
+    180: 180,  # IvmFault OutOfGas: CALL_OUT_OF_GAS
+    181: 181,  # missing alias grant at the third deployment instruction
+    182: 182,  # IvmFault PermissionDenied: CALL_PERMISSION_DENIED
+    183: 183,  # any other typed IvmFault: CALL_TRAPPED
+    184: 183,  # HostOutputItemsExceeded, a typed IvmFault: CALL_TRAPPED
+    186: 193,  # InvalidParameter(SmartContract) refusal: ARTIFACT_REFUSED
+    # contract_artifact.rs labels every InvariantViolation 187; at a deployment's
+    # first instruction the captures hold only the code cap: CODE_CAP_EXCEEDED.
+    187: 194,
+    188: None,  # contract_artifact.rs: any NotPermitted
+    189: None,  # contract_artifact.rs: any other InstructionFailed
+    190: None,  # contract_state.rs: a refused output reservation
+    191: None,  # contract_artifact.rs: any other rejection
+}
+
+
+class UnknownRustLabel(ValueError):
+    pass
+
+
+def peer_decision(label):
+    """The peer's decision code for a Rust contract label (None: no Makoto code)."""
+    if label not in RUST_CONTRACT_LABELS:
+        raise UnknownRustLabel(f"Rust contract label {label} has no entry in RUST_CONTRACT_LABELS")
+    return RUST_CONTRACT_LABELS[label]
+
+
 def check(peer, fixture, work):
     checkpoint = work / "checkpoint.json"
     _, anchor = bootstrap(fixture, work / "inputs", checkpoint)
@@ -163,8 +206,13 @@ def deployment(peer, fixture, work, denied=None, mutations=None, refusal=None):
     checkpoint = work / "genesis.json"
     case, _ = bootstrap(fixture, inputs, checkpoint)
     # A denied deployment is the missing alias grant (181) or Rust's artifact
-    # verifier refusing entry hints that under-report a State call (186).
+    # verifier refusing entry hints that under-report a State call (Rust label
+    # 186, the peer's ARTIFACT_REFUSED 193).
     assert case["decisions"] == [denied or 1]
+    # Every label of every height must be one the translation table knows.
+    for manifest in [fixture / "manifest.json", *sorted(fixture.glob("fresh-height-*/manifest.json"))]:
+        for label in json.loads(manifest.read_text())["decisions"]:
+            peer_decision(label)
     assert case["event_count"] == (3 if denied else 7)
     assert int((fixture / "gas-0.txt").read_text()) == 576
     output = work / "registered"

@@ -425,23 +425,23 @@ fn change_supply(
         None => zero,
     };
     if mint && leg.amount == zero {
-        return Some(145u8);
+        return Some(decision_code::MINT_ZERO);
     }
     // The Rust fee-custody guard runs for any ordinary burn before quantity and issuer checks.
     if !mint && !quantity::at_most(leg.amount, held) {
-        return Some(130u8);
+        return Some(decision_code::FEE_CUSTODY_SHORT);
     }
     if leg.amount.scale > profile.max_scale || (!mint && leg.amount == zero) {
         return None;
     }
     if profile.issuer_subjects.required && !profile.issuer_subjects.bound[holder] {
-        return Some(2u8 + holder as u8);
+        return Some(decision_code::ISSUER_REFUSAL_FIRST + holder as u8);
     }
     let next_budget = if mint {
         match mint_budget::consume(profile.budget, 1) {
             Some(v) => v,
             None => {
-                return Some(146u8);
+                return Some(decision_code::MINT_EXHAUSTED);
             }
         }
     } else {
@@ -541,9 +541,9 @@ fn apply_asset(
                             return Some(outcome);
                         }
                         return match leg.kind {
-                            Kind::Transfer => Some(142u8),
-                            Kind::Mint => Some(137u8),
-                            Kind::Burn => Some(138u8),
+                            Kind::Transfer => Some(decision_code::TRANSFER_FOREIGN),
+                            Kind::Mint => Some(decision_code::MINT_DENIED),
+                            Kind::Burn => Some(decision_code::BURN_DENIED),
                         };
                     }
                 }
@@ -605,13 +605,13 @@ fn apply_asset(
             }
         };
         if outcome == 1 && leg.amount == quantity::zero() {
-            return Some(143u8);
+            return Some(decision_code::TRANSFER_ZERO);
         }
         if outcome == 1 && profile.issuer_subjects.required {
             if !profile.issuer_subjects.bound[from] {
-                outcome = 2u8 + from as u8;
+                outcome = decision_code::ISSUER_REFUSAL_FIRST + from as u8;
             } else if !profile.issuer_subjects.bound[to] {
-                outcome = 2u8 + to as u8;
+                outcome = decision_code::ISSUER_REFUSAL_FIRST + to as u8;
             }
         }
         if outcome == 1 {
@@ -662,7 +662,7 @@ fn apply_asset(
                     let held = match balance(&staged, from) {
                         Some(q) => q,
                         None => {
-                            return Some(144u8);
+                            return Some(decision_code::TRANSFER_SOURCE_MISSING);
                         }
                     };
                     if quantity::at_most(leg.amount, held) {
@@ -772,7 +772,7 @@ fn permission_change(
         if gate != Some(1u8) {
             return gate;
         }
-        if policy == 166 {
+        if policy == decision_code::CODE_MANAGEMENT_DENIED {
             allowed = true;
         } else if !grant_history::amendment_genesis_only(&bytes, token) {
             allowed = match delegation(
@@ -899,9 +899,10 @@ fn transaction(
         Some(code) => {
             return Some(LocalOutcome {
                 rejected_instruction: ordinary_results::failure(
-                    if code == 181 {
+                    if code == decision_code::DEPLOYMENT_ALIAS_DENIED {
                         3u32
-                    } else if code == 186 || code == 187 {
+                    } else if code == decision_code::ARTIFACT_REFUSED
+                        || code == decision_code::CODE_CAP_EXCEEDED {
                         1u32
                     } else {
                         0u32
@@ -1043,7 +1044,10 @@ fn transaction(
                     }
                 }
                 if previous == 1
-                    && (outcome == 137 || outcome == 138 || (outcome >= 142 && outcome <= 146)) {
+                    && (outcome == decision_code::MINT_DENIED
+                        || outcome == decision_code::BURN_DENIED
+                        || (outcome >= decision_code::TRANSFER_FOREIGN
+                            && outcome <= decision_code::MINT_EXHAUSTED)) {
                     rejected_instruction.index = (batch.count - batch.remaining) as u32;
                 }
             }
@@ -1212,7 +1216,8 @@ fn transaction(
                                                     return None;
                                                 }
                                             }
-                                            if outcome == 188 || outcome == 189 {
+                                            if outcome == decision_code::ACCOUNT_OWNS_DEFINITION
+                                                || outcome == decision_code::ACCOUNT_IS_FEE_SINK {
                                                 match links {
                                                     Some(v) => {
                                                         rejected_instruction.owned = v.owned;
@@ -2305,11 +2310,14 @@ fn typed_supply_adjusts_the_same_global_quantity_as_its_leaf() {
     let burned = change_supply(&mut ledger.terms, op, 0, &mut state, &mut supply);
     let gone = balance(&state, 0);
     let initial = quantity::from_u64(100);
-    assert short == Some(130u8) && burned == Some(1u8) && gone == None && supply == initial;
+    assert short == Some(decision_code::FEE_CUSTODY_SHORT)
+        && burned == Some(1u8)
+        && gone == None
+        && supply == initial;
     op.kind = Kind::Mint;
     op.amount = quantity::zero();
     let zero = change_supply(&mut ledger.terms, op, 0, &mut state, &mut supply);
-    assert zero == Some(145u8);
+    assert zero == Some(decision_code::MINT_ZERO);
 }
 
 #[test]
