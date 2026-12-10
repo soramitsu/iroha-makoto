@@ -35,4 +35,4 @@ if __name__ == "__main__":
         status = subprocess.run([build(args.kamotsu, Path(temp))]).returncode
         assert status == 0, f"direct store check failed with {status}"
         print("Direct permission sets: compact-set hashes, growth past 511 records and 16 KiB, "
-              "a 20 KiB record, checkpoints and snapshot restore agree.")
+              "a 20 KiB record, checkpoints, snapshot restore and kind-1 rows of older States agree.")

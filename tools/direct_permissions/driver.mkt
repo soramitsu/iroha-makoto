@@ -18,6 +18,10 @@ fn main() -> u8
     if restarted != 0 {
         return 20 + restarted;
     }
+    let migrated = legacy();
+    if migrated != 0 {
+        return 30 + migrated;
+    }
     println();
     0
 }
@@ -504,4 +508,137 @@ fn restart() -> u8
     let closed_fresh = os_close(fresh_fd);
     assert closed == 0 && closed_fresh == 0;
     0
+}
+
+// A State written before the direct store kept each set as a kind-1 row: tag 1,
+// the account key, a two-byte length and the encoded set. Restoring it fills
+// the store with the same records and World value hash; a second row for the
+// same account, as kind 1 or as kind 9, is refused.
+fn legacy() -> u8
+    uses io
+{
+    let account = [11u8; 32];
+    let mut encoded = [0u8; 4096];
+    let mut next_encoded = [0u8; 4096];
+    let mut size: usize = 8;
+    let mut buffer = [0u8; 128];
+    let mut i: usize = 0;
+    while i < 3
+        decreases 3 - i
+    {
+        let token = numbered(500 - 7 * i, &mut buffer);
+        let added = grant_history::update_permissions(
+            &encoded,
+            Span { start: 0, end: size },
+            &buffer,
+            token,
+            false,
+            &mut next_encoded,
+        );
+        let m = match added {
+            Some(v) => v,
+            None => {
+                return 1;
+            }
+        };
+        size = m.size;
+        let mut k: usize = 0;
+        while k < size
+            decreases size - k
+        {
+            encoded[k] = next_encoded[k];
+            k += 1;
+        }
+        i += 1;
+    }
+    let mut input = [0u8; 8192];
+    let first = legacy_row(&mut input, 0, account, &encoded, size);
+    let fd = os_tempfile();
+    if fd <= 0 || first == 0 {
+        return 2;
+    }
+    let restored = ledger_originals::restore(fd, &input, Span { start: 0, end: first });
+    let book = match restored {
+        Some(v) => v,
+        None => {
+            return 3;
+        }
+    };
+    let expected = world_snapshot::value_hash(&encoded, 0, size);
+    let sealed = direct_rows::value(&book.direct, account);
+    match sealed {
+        Some(h) => {
+            if h.count != 3 || Some(h.digest) != expected {
+                return 4;
+            }
+        }
+        None => {
+            return 5;
+        }
+    }
+    // The same row twice.
+    let second = legacy_row(&mut input, first, account, &encoded, size);
+    let twice = ledger_originals::restore(fd, &input, Span { start: 0, end: second });
+    let refused_twice = match twice {
+        Some(_) => false,
+        None => true,
+    };
+    if second == 0 || !refused_twice {
+        return 6;
+    }
+    // A kind-1 row and then the current row for the same account.
+    let mut fresh = direct_rows::empty(fd);
+    let added = direct_rows::add_set(&mut fresh, account, &encoded, Span { start: 0, end: size });
+    let mut current = [0u8; 4096];
+    let saved = direct_rows::save(&fresh, &mut current, 0);
+    let n = match saved {
+        Some(v) => v,
+        None => {
+            return 7;
+        }
+    };
+    if !added || first + n > input.len() {
+        return 8;
+    }
+    let mut j: usize = 0;
+    while j < n
+        decreases n - j
+    {
+        input[first + j] = current[j];
+        j += 1;
+    }
+    let mixed = ledger_originals::restore(fd, &input, Span { start: 0, end: first + n });
+    let refused_mixed = match mixed {
+        Some(_) => false,
+        None => true,
+    };
+    let closed = os_close(fd);
+    if !refused_mixed || closed != 0 {
+        return 9;
+    }
+    0
+}
+
+fn legacy_row(out: &mut [u8], at: usize, account: [u8; 32], set: &[u8], size: usize) -> usize {
+    if size > 65535 || at + 35 + size > out.len() {
+        return 0;
+    }
+    out[at] = 1;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        out[at + 1 + i] = account[i];
+        i += 1;
+    }
+    out[at + 33] = (size % 256) as u8;
+    out[at + 34] = (size / 256) as u8;
+    let mut j: usize = 0;
+    while j < size
+        decreases size - j
+    {
+        out[at + 35 + j] = set[j];
+        j += 1;
+    }
+    at + 35 + size
 }
