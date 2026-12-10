@@ -26,6 +26,10 @@ PROFILES = {
                   "account-rollback", "account-delete", "account-recreate", "funded-rollback", "funded-delete", "funded-recreate"),
     "role_scale": ("scale-open", "scale-bytes", "scale-slots", "scale-over", "scale-recreate",
                    *(f"scale-{i:02}" for i in range(40)), "scale-delete", "scale-restart"),
+    # The verifier-owned bound-edge chains differ in their later cases (verify-replace or
+    # verify-escape at H4, verify-orphan or verify-rejoin at H11), so the cases are read
+    # from the fixtures, ordered by the height in each manifest (fixture_cases).
+    "role_verify": (),
     "role_amendments": ("amend-opening", "amend-nonmember", "amend-raw", "amend-survivors",
                         "amend-special", "amend-invalid"),
     "role_entry_limit": LIMIT_BLOCKS,
@@ -253,8 +257,18 @@ def check_permission_root(book, case, height, profile):
         assert charge <= 65536
         if profile == "role_scale" and name == "alpha" and height >= 3:
             assert charge == 65536
+        if profile == "role_verify":
+            full = {"wide": 3, "rep": 4, "split": 5}
+            if name in full and height >= full[name]:
+                assert charge == 65536, (name, height, charge)
+            if name == "dom":
+                assert (charge == 65536) == (height >= 16), (height, charge)
         observed[name] = (len(entries), len(members.pop(world_key, [])))
         for token, epoch in entries:
+            if profile == "role_verify":
+                # Epochs are compared through the World and result roots.
+                tuples.append(marked(role) + marked(token) + epoch)
+                continue
             if profile == "resources":
                 expected = 1
             elif profile == "role_scale":
@@ -294,6 +308,21 @@ def check_permission_root(book, case, height, profile):
         if height == 46:
             assert sum(v == 5 for v in census.values()) == 1000
         assert observed["alpha"] == (int(height >= 3), 2 if height == 5 else 1)
+    elif profile == "role_verify":
+        from collections import Counter
+        census = Counter(book[a + 33:b] for a, b in book_records(book, 6))
+        assert max(census.values()) <= 64
+        assert (max(census.values()) == 64) == (height >= 7), (height, census.most_common(2))
+        assert not {"rolled_back", "excess"}.intersection(observed)
+        assert ("late" in observed) == (height >= 8)
+        if height >= 6:
+            assert observed["seeded"] == (1, 1)
+        if height >= 9:
+            assert observed["solo"] == (0, {9: 1, 10: 0}.get(height, 2)), (height, observed["solo"])
+        if 9 <= height <= 11:
+            assert observed["pair"] == (0, 2 if height == 9 else 1)
+        if height >= 13:
+            assert observed["pair"] == (0, 1)
     elif profile == "role_amendments":
         assert observed == {"alpha": (5 if height >= 6 else 4 if height >= 4 else 0, 1), "bravo": (0, 1), "gamma": (0, 1)}
     elif profile in ("role_entry_limit", "role_book_limit"):
@@ -336,8 +365,16 @@ def check_limit(profile, book, case):
     print(f"Role entry {prior} -> {entry} bytes, Book {used} -> {total} bytes.", flush=True)
 
 
+def fixture_cases(fixtures):
+    """Case directories of a certified chain, ordered by their manifest heights from H2."""
+    cases = sorted((json.loads((d / "manifest.json").read_text())["height"], d.name)
+                   for d in fixtures.iterdir() if d.is_dir() and (d / "manifest.json").is_file())
+    assert [h for h, _ in cases] == list(range(2, 2 + len(cases))), cases
+    return tuple(name for _, name in cases)
+
+
 def check(peer, fixtures, work, profile, former_permissions=None):
-    names = PROFILES[profile]
+    names = fixture_cases(fixtures) if profile == "role_verify" else PROFILES[profile]
     account_only = profile in ("permissions", "delegation")
     roles = profile in ("ledger_roles", "resources") or profile.startswith("role_")
     cold = account_only or roles or profile in ("ordered", "rotation", "transfer_delegation", "multi_currency", "identity_transfers", "mint_budget", "supply_delegation")
@@ -598,7 +635,7 @@ def check(peer, fixtures, work, profile, former_permissions=None):
             assert not list(draft.iterdir())
             print("H5 refused missing and repeated page data and a false row count with exit 19.")
 
-        if name in ("limit-restart", "amend-invalid", "scale-20", "scale-restart"):
+        if name in ("limit-restart", "amend-invalid", "scale-20", "scale-restart", "verify-restart"):
             altered = work / f"altered-original-{height}"
             shutil.copytree(archive, altered)
             parent = altered / (previous_result + ".state")
@@ -718,6 +755,7 @@ if __name__ == "__main__":
     parser.add_argument("--resources", dest="profile", action="store_const", const="resources")
     parser.add_argument("--role-scale", dest="profile", action="store_const", const="role_scale")
     parser.add_argument("--role-amendments", dest="profile", action="store_const", const="role_amendments")
+    parser.add_argument("--role-verify", dest="profile", action="store_const", const="role_verify", help="Compare verifier-owned role bound edges")
     parser.add_argument("--role-entry-limit", dest="profile", action="store_const", const="role_entry_limit")
     parser.add_argument("--role-book-limit", dest="profile", action="store_const", const="role_book_limit")
     parser.add_argument("--role-lifecycle", dest="profile", action="store_const", const="role_lifecycle", help="Compare role creation, removal, re-registration, seed normalization and rollback")
