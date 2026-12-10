@@ -24,6 +24,8 @@ PROFILES = {
     "resources": ("domain-reserved", "domain-permission", "domain-rollback", "domain-delete",
                   "domain-gone", "account-absent", "account-create", "account-permission",
                   "account-rollback", "account-delete", "account-recreate", "funded-rollback", "funded-delete", "funded-recreate"),
+    "direct_scale": ("direct-many", "direct-large", "direct-revoke", "direct-holders", "direct-remove",
+                     "direct-empty"),
     "role_scale": ("scale-open", "scale-bytes", "scale-slots", "scale-over", "scale-recreate",
                    *(f"scale-{i:02}" for i in range(40)), "scale-delete", "scale-restart"),
     # The verifier-owned bound-edge chains differ in their later cases (verify-replace or
@@ -270,7 +272,7 @@ def check_permission_root(book, case, height, profile):
                 # Epochs are compared through the World and result roots.
                 tuples.append(marked(role) + marked(token) + epoch)
                 continue
-            if profile == "resources":
+            if profile in ("resources", "direct_scale"):
                 expected = 1
             elif profile == "role_scale":
                 expected = (3 if height < 6 else 6) if name == "alpha" else 7 + int(name.split("_")[1])
@@ -292,7 +294,10 @@ def check_permission_root(book, case, height, profile):
             assert epoch == expected.to_bytes(8, "little")
             tuples.append(marked(role) + marked(token) + epoch)
     assert not members
-    if profile == "resources":
+    if profile == "direct_scale":
+        # No removal in this chain names a cleanup seed.
+        assert observed == {"cleanup": (4, 1), "guest": (0, 1)}, observed
+    elif profile == "resources":
         assert observed == {"cleanup": (1 + int(height < 5) + 2 * int(height < 11), 1),
                             "guest": (0, 1 + int(8 <= height < 11))}, observed
     elif profile == "role_scale":
@@ -368,6 +373,28 @@ def check_limit(profile, book, case):
     print(f"Role entry {prior} -> {entry} bytes, Book {used} -> {total} bytes.", flush=True)
 
 
+def check_direct_rows(book, name):
+    """Show the peer's direct sets crossing the former 16,384-byte and 511-record limits."""
+    rows = []
+    for start, end in book_records(book, 9):
+        count = int.from_bytes(book[start + 37:start + 45], "little")
+        records = fields(book, start + 45, end, count)
+        assert len(records) == count
+        rows.append((count, end - start - 37, max(len(r) for r in records), records))
+    largest = max(rows, key=lambda r: r[1])
+    print(f"{name}: {len(rows)} direct sets, largest {largest[0]} records in {largest[1]} bytes.", flush=True)
+    transfers = max(sum(b"CanTransferAsset" in r for r in row[3]) for row in rows)
+    expected = {"direct-many": 150, "direct-large": 150, "direct-revoke": 50, "direct-holders": 50,
+                "direct-remove": 50, "direct-empty": 0}[name]
+    assert transfers == expected, (name, transfers)
+    if name in ("direct-many", "direct-large"):
+        assert largest[1] > 16384
+    if name == "direct-large":
+        assert max(row[2] for row in rows) > 16384
+    holders = sum(any(b"CanMintAssetToAccount" in r for r in row[3]) for row in rows)
+    assert holders == (41 if name == "direct-holders" else 0), (name, holders)
+
+
 def fixture_cases(fixtures):
     """Case directories of a certified chain, ordered by their manifest heights from H2."""
     cases = sorted((json.loads((d / "manifest.json").read_text())["height"], d.name)
@@ -379,7 +406,7 @@ def fixture_cases(fixtures):
 def check(peer, fixtures, work, profile, former_permissions=None):
     names = fixture_cases(fixtures) if profile == "role_verify" else PROFILES[profile]
     account_only = profile in ("permissions", "delegation")
-    roles = profile in ("ledger_roles", "resources") or profile.startswith("role_")
+    roles = profile in ("ledger_roles", "resources", "direct_scale") or profile.startswith("role_")
     cold = account_only or roles or profile in ("ordered", "rotation", "transfer_delegation", "multi_currency", "identity_transfers", "mint_budget", "supply_delegation")
     genesis, checkpoint = work / "genesis", work / "checkpoint.json"
     first, _ = bootstrap(fixtures / names[0], genesis, checkpoint)
@@ -733,6 +760,8 @@ def check(peer, fixtures, work, profile, former_permissions=None):
             assert pos + n <= end and book[pos:pos + n] == (case / "alpha.bare").read_bytes()
         if roles:
             check_permission_root(state[3], case, height, profile)
+        if profile == "direct_scale":
+            check_direct_rows(state[3], case.name)
         business_inc = "fee-asset-incarnation.bare" if account_only else "asset-incarnation.bare"
         assert b"\x20" + state[14] == (case / business_inc).read_bytes()
         fee_inc = "fee-asset-incarnation.bare" if (case / "fee-asset-incarnation.bare").is_file() else "asset-incarnation.bare"
@@ -756,6 +785,8 @@ if __name__ == "__main__":
     parser.add_argument("--identity-transfers", dest="profile", action="store_const", const="identity_transfers", help="Compare both transfer journal legs when they share one holding")
     parser.add_argument("--supply-delegation", dest="profile", action="store_const", const="supply_delegation", help="Compare mint and burn delegation by owners and exact token holders")
     parser.add_argument("--resources", dest="profile", action="store_const", const="resources")
+    parser.add_argument("--direct-scale", dest="profile", action="store_const", const="direct_scale",
+                        help="Compare direct permission sets past the former fixed limits")
     parser.add_argument("--role-scale", dest="profile", action="store_const", const="role_scale")
     parser.add_argument("--role-amendments", dest="profile", action="store_const", const="role_amendments")
     parser.add_argument("--role-verify", dest="profile", action="store_const", const="role_verify", help="Compare verifier-owned role bound edges")
