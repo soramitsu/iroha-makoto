@@ -45,6 +45,8 @@ pub struct Loaded {
     pub parent_roster: qc_wire::AdmittedRoster,
     pub identity: block_header::Identity,
     pub roles: role_rows::Store,
+    /// The direct sets of a detached parent, from the history's pages.
+    pub direct: direct_rows::Store,
     pub post_world: [u8; 32],
     pub state_inputs: execution_state::Inputs,
     pub state_len: usize,
@@ -109,6 +111,7 @@ pub fn command() -> u8
 pub struct History {
     initial_root: [u8; 32],
     roles: role_rows::Store,
+    direct: direct_rows::Store,
     world_root: [u8; 32],
     prior_roster: qc_wire::AdmittedRoster,
     genesis: checkpoint::Root,
@@ -142,6 +145,7 @@ pub struct Committed {
     pub identity: block_header::Identity,
     pub next: ordinary_topology::Initial,
     pub roles: role_rows::Store,
+    pub direct: direct_rows::Store,
     pub post_world: [u8; 32],
     pub state_inputs: execution_state::Inputs,
     pub state_len: usize,

@@ -212,6 +212,7 @@ pub fn encode(
     let mut inline = ledger;
     if detached {
         inline.originals.roles = role_rows::empty(-1);
+        inline.originals.direct = direct_rows::empty(-1);
     }
     let encoded = transfer_effects::encode_holdings(&inline, &mut scratch);
     let amounts = match encoded {

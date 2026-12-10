@@ -773,6 +773,7 @@ fn walk_to(
     };
     Some(Loaded {
         roles: step.roles,
+        direct: step.direct,
         control: bound.pulse,
         frozen: bound.frozen,
         genesis: history.genesis,
@@ -891,6 +892,7 @@ pub fn from_genesis(
     Some(History {
         initial_root: genesis,
         roles: role_rows::empty(role_file),
+        direct: direct_rows::empty(role_file),
         world_root: genesis,
         prior_roster: initial.admitted,
         genesis: root,
@@ -1059,8 +1061,13 @@ pub fn advance(
         }
     };
     let mut roles = history.roles;
+    let mut direct = history.direct;
     let roots = match execution_state::detached(fields) {
         Some(count) => {
+            let paged = role_archive::reopen_direct(directory, cut.tip.result_hash, &mut direct);
+            if !paged {
+                return None;
+            }
             let checked = role_archive::reopen(
                 directory,
                 cut.tip.result_hash,
@@ -1079,7 +1086,7 @@ pub fn advance(
             }
         }
         None => {
-            if roles.detached_root != [0u8; 32] {
+            if roles.detached_root != [0u8; 32] || direct.accounts != 0 {
                 return None;
             }
             world_snapshot::intact(post)
@@ -1118,6 +1125,7 @@ pub fn advance(
         }
     }
     history.roles = roles;
+    history.direct = direct;
     history.world_root = post;
     history.prior_roster = current.admitted;
     history.parent.tip = cut.tip;
@@ -1128,6 +1136,7 @@ pub fn advance(
     history.delayed_len = archive.roles.skipped_len as u32;
     Some(Committed {
         roles: roles,
+        direct: direct,
         authority: current,
         tip: cut.tip,
         certificate: cut.certificate,

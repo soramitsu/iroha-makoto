@@ -6,6 +6,10 @@ use sumeragi::VoteKind;
 use payload::Layout;
 use transaction_history::Status;
 use transfer_input::RefusalKind;
+
+// A State detaches once its direct sets pass 1 MiB, so the inline State never
+// carries more of them than that; the role count alone could keep it inline.
+const DETACH_DIRECT: u64 = 1048576;
 // All eight required originals have nonempty encodings, including empty vectors.
 fn input(name: &[u8], buffer: &mut [u8]) -> usize
     uses io
@@ -504,6 +508,7 @@ fn execute(
     let mut cached: Option<execution_state::Inputs> = None;
     let mut expected_world = parent_root;
     let mut restored_roles = role_rows::empty(role_file);
+    let mut restored_direct = direct_rows::empty(role_file);
     let mut expected_hash = parent_hash;
     let fresh_successor = match round {
         Some(anchor) => resuming,
@@ -556,6 +561,7 @@ fn execute(
                     leader: v.leader,
                 });
                 restored_roles = v.roles;
+                restored_direct = v.direct;
                 expected_world = v.post_world;
                 cached = Some(v.state_inputs);
                 resuming = true;
@@ -642,6 +648,7 @@ fn execute(
             leader: previous.parent_leader,
         });
         restored_roles = previous.roles;
+        restored_direct = previous.direct;
         expected_world = previous.post_world;
         expected_hash = previous.identity.hash;
         cached = Some(previous.state_inputs);
@@ -763,10 +770,13 @@ fn execute(
             Some(count) => {
                 if restored_roles.detached_root != expected_world
                     || restored_roles.rows != count
-                    || ledger.originals.roles.rows != 0 {
+                    || ledger.originals.roles.rows != 0
+                    || ledger.originals.direct.accounts != 0 {
                     return 19;
                 }
                 ledger.originals.roles = restored_roles;
+                // A detached State keeps its direct sets in pages, not inline.
+                ledger.originals.direct = restored_direct;
                 let restored = role_archive::join(
                     &restored_roles,
                     &world,
@@ -788,6 +798,8 @@ fn execute(
         },
         None => {}
     }
+    // Page only what this execution changes.
+    ledger.originals.direct = direct_rows::begin(&ledger.originals.direct);
     if ledger.parent_height != height - 1 {
         return 19;
     }
@@ -1822,7 +1834,9 @@ fn execute(
     // Keep small snapshots self-contained. Once detached, the remaining
     // World excludes both tables even if the next operation removes a role.
     let was_detached = parent_roles.detached_root != [0u8; 32];
-    let detached = was_detached || (round != None && ledger.originals.roles.rows > 64);
+    let detached = was_detached
+        || (round != None
+            && (ledger.originals.roles.rows > 64 || ledger.originals.direct.bytes > DETACH_DIRECT));
     let mut edits = ledger.originals.roles;
     if detached {
         edits = role_rows::empty(role_file);
@@ -2093,7 +2107,20 @@ fn execute(
                         return 19;
                     }
                 };
-                let pages = if detached { Some(ledger.originals.roles) } else { None };
+                // The first detached State pages every direct set.
+                let direct_pages = if was_detached {
+                    ledger.originals.direct
+                } else {
+                    direct_rows::dump_all(&ledger.originals.direct)
+                };
+                let pages = if detached {
+                    Some(role_archive::Pages {
+                        roles: ledger.originals.roles,
+                        direct: direct_pages,
+                    })
+                } else {
+                    None
+                };
                 match session_commit {
                     Some(c) => {
                         let saved = round_store::publish_locked(

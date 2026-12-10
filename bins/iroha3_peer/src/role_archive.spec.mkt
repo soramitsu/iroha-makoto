@@ -2,7 +2,17 @@
 /// retain only changed keys, in immutable pages named by the certified result.
 /// The history walk applies each page to private roots and checks the combined
 /// World before advancing. An interrupted writer can retry under the same lock.
-pub fn publish(dir: usize, directory: i64, result_id: [u8; 32], store: &role_rows::Store) -> bool
+/// Direct permission sets follow the same rule in their own pages: the first detached
+/// State retains every set, later States only the records that changed.
+#[derive(Copy)]
+pub struct Pages {
+    pub roles: role_rows::Store,
+    pub direct: direct_rows::Store,
+}
+pub fn publish(dir: usize, directory: i64, result_id: [u8; 32], detached: &Pages) -> bool
+    uses io;
+/// Apply the direct-set pages of one result to the store and start a new change list.
+pub fn reopen_direct(dir: usize, result_id: [u8; 32], store: &mut direct_rows::Store) -> bool
     uses io;
 pub fn reopen(
     dir: usize,

@@ -31,6 +31,10 @@ fn main() -> u8
     if broad != 0 {
         return 50 + broad;
     }
+    let listed = paged();
+    if listed != 0 {
+        return 60 + listed;
+    }
     println();
     0
 }
@@ -897,6 +901,183 @@ fn wide_run(
     let closed = os_close(fd);
     if closed != 0 {
         return 11;
+    }
+    0
+}
+
+fn grant(store: &mut direct_rows::Store, account: u8, value: usize, remove: bool) -> bool
+    uses io
+{
+    let mut buf = [0u8; 128];
+    let r = numbered(value, &mut buf);
+    let changed = direct_rows::change(&mut store, [account; 32], &buf, r, remove);
+    changed == Some(Status::Applied)
+}
+
+// Replay every listed change of source onto target; return the changes and their tags.
+fn replay_all(source: &direct_rows::Store, target: &mut direct_rows::Store, tags: &mut [u8]) -> Option<usize>
+    uses io
+{
+    let mut out = [0u8; 4096];
+    let mut c = direct_rows::changes(&source);
+    let mut n: usize = 0;
+    while n < 10000
+        decreases 10000 - n
+    {
+        let got = direct_rows::next_change(&source, &mut c, &mut out);
+        let change = match got {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if change.tag == direct_rows::END {
+            return Some(n);
+        }
+        let applied = direct_rows::replay(&mut target, change.tag, change.account, &out, change.record);
+        if !applied {
+            return None;
+        }
+        if n < tags.len() {
+            tags[n] = change.tag;
+        }
+        n += 1;
+    }
+    None
+}
+
+fn same_sets(a: &direct_rows::Store, b: &direct_rows::Store) -> bool
+    uses io
+{
+    let mut account: usize = 1;
+    while account < 12
+        decreases 12 - account
+    {
+        let key = [account as u8; 32];
+        let x = direct_rows::value(&a, key);
+        let y = direct_rows::value(&b, key);
+        let agree = match x {
+            Some(p) => match y {
+                Some(q) => p.count == q.count && p.digest == q.digest && (p.root == 0) == (q.root == 0),
+                None => false,
+            },
+            None => false,
+        };
+        if !agree {
+            return false;
+        }
+        account += 1;
+    }
+    true
+}
+
+// The net changes since begin, replayed on the opening sets, give the closing sets,
+// and the full listing rebuilds every set from nothing.
+fn paged() -> u8
+    uses io
+{
+    let fd = os_tempfile();
+    assert fd > 0;
+    let mut store = direct_rows::empty(fd);
+    let mut account: u8 = 1;
+    while account <= 6
+        decreases 7 - account
+    {
+        let mut v: usize = 0;
+        while v < account as usize
+            decreases account as usize - v
+        {
+            let ok = grant(&mut store, account, v, false);
+            if !ok {
+                return 1;
+            }
+            v += 1;
+        }
+        account += 1;
+    }
+    let opening = direct_rows::begin(&store);
+    store = opening;
+    // Account 1 loses its record, 2 gains 51 (50 comes and goes), 3 is cleared,
+    // 4 is cleared and gains 7, 5 loses 0 and gains it back, 9 gains two records.
+    // Who, which record, and 0 grant, 1 revoke, 2 clear.
+    let who_of = [1u8, 2u8, 2u8, 2u8, 3u8, 4u8, 4u8, 5u8, 5u8];
+    let value_of = [0usize, 50usize, 51usize, 50usize, 0usize, 0usize, 7usize, 0usize, 0usize];
+    let kind_of = [1u8, 0u8, 0u8, 1u8, 2u8, 2u8, 0u8, 1u8, 0u8];
+    let mut s: usize = 0;
+    while s < 9
+        decreases 9 - s
+    {
+        let who = who_of[s];
+        let value = value_of[s];
+        let kind = kind_of[s];
+        let ok = if kind == 2 {
+            let cleared = direct_rows::clear(&mut store, [who; 32]);
+            cleared
+        } else {
+            let changed = grant(&mut store, who, value, kind == 1);
+            changed
+        };
+        if !ok {
+            return 2;
+        }
+        s += 1;
+    }
+    let nine = grant(&mut store, 9, 3, false);
+    let ninth = grant(&mut store, 9, 4, false);
+    if !nine || !ninth {
+        return 2;
+    }
+    // A checkpoint taken before a change lists nothing for it.
+    let kept = store;
+    let undone = grant(&mut store, 6, 99, false);
+    if !undone {
+        return 3;
+    }
+    store = kept;
+    let mut replayed = opening;
+    let mut tags = [0u8; 16];
+    let listed = replay_all(&store, &mut replayed, &mut tags);
+    let n = match listed {
+        Some(v) => v,
+        None => {
+            return 4;
+        }
+    };
+    let add = direct_rows::ADD;
+    let expected = [direct_rows::REMOVE, add, direct_rows::CLEAR, direct_rows::CLEAR, add, add, add];
+    if n != 7 {
+        return 5;
+    }
+    let mut i: usize = 0;
+    while i < 7
+        decreases 7 - i
+    {
+        if tags[i] != expected[i] {
+            return 6;
+        }
+        i += 1;
+    }
+    if !same_sets(&store, &replayed) || same_sets(&opening, &replayed) || replayed.bytes != store.bytes {
+        return 7;
+    }
+    let mut rebuilt = direct_rows::empty(fd);
+    let full = direct_rows::dump_all(&store);
+    let mut all = [0u8; 64];
+    let dumped = replay_all(&full, &mut rebuilt, &mut all);
+    // 0 + 3 + 0 + 1 + 5 + 6 + 2 records remain.
+    if dumped != Some(17usize) || !same_sets(&store, &rebuilt) || rebuilt.bytes != store.bytes {
+        return 8;
+    }
+    // Nothing changed since a new begin.
+    let quiet = direct_rows::begin(&store);
+    let mut copy = quiet;
+    let none = replay_all(&quiet, &mut copy, &mut all);
+    if none != Some(0usize) {
+        return 9;
+    }
+    let closed = os_close(fd);
+    if closed != 0 {
+        return 10;
     }
     0
 }

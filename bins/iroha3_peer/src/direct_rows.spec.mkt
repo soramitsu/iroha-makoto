@@ -7,7 +7,39 @@ use payload::Span;
 pub struct Store {
     pub fd: i64,
     pub accounts: usize,
+    /// Changes since begin: (account, record hash) maps to the record, and
+    /// (account, zero) marks an account whose whole set was dropped.
+    journal: usize,
+    /// The accounts root at begin.
+    prior: usize,
+    /// Page every set in full at the next published State.
+    dump: bool,
+    /// The encoded size of all sets: each record and its compact length.
+    pub bytes: u64,
 }
+/// One net change of a set since begin, in (account, record hash) order. A clear is
+/// followed by an addition for each record the account holds now.
+#[derive(Copy)]
+pub struct Change {
+    pub tag: u8,
+    pub account: [u8; 32],
+    /// The record in the caller's buffer, for an addition or removal.
+    pub record: Span,
+}
+#[derive(Copy)]
+pub struct Changes {
+    journal: role_rows::Cursor,
+    accounts: role_rows::Cursor,
+    walking: bool,
+    walk: Walk,
+    account: [u8; 32],
+    skip: [u8; 32],
+    ended: bool,
+}
+pub const END: u8 = 0;
+pub const ADD: u8 = 1;
+pub const REMOVE: u8 = 2;
+pub const CLEAR: u8 = 3;
 /// Tree nodes are 88 bytes: the record extent, both children, the subtree count, the
 /// subtree size of the encoded set entries, the height, and the name and JSON text spans
 /// relative to the record start. Children precede their parent in the file.
@@ -106,4 +138,18 @@ pub fn save(store: &Store, out: &mut [u8], at: usize) -> Option<usize>
 /// Restore one tag-9 row at data[at..end], refusing unordered or repeated records,
 /// trailing bytes, and an account that already has a set. Returns the end of the row.
 pub fn restore_row(store: &mut Store, data: &[u8], at: usize, end: usize) -> Option<usize>
+    uses io;
+/// Record changes against the current sets from here: the next published State pages
+/// only what changes after this point.
+pub fn begin(store: &Store) -> Store;
+/// Page every set in full at the next published State, the first one kept detached.
+pub fn dump_all(store: &Store) -> Store;
+/// Start listing the net changes since begin (every record after dump_all).
+pub fn changes(store: &Store) -> Changes;
+/// The next net change; tag END ends the list. A record is loaded at the start of out.
+pub fn next_change(store: &Store, c: &mut Changes, out: &mut [u8]) -> Option<Change>
+    uses io;
+/// Apply one paged change: ADD and REMOVE change one record of data[record], CLEAR
+/// drops the account's set.
+pub fn replay(store: &mut Store, tag: u8, account: [u8; 32], data: &[u8], record: Span) -> bool
     uses io;
