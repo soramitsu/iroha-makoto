@@ -1846,6 +1846,21 @@ fn execute(
             return 19;
         }
     };
+    // Account rows and direct sets touch their own tables, in pages of bounded size.
+    let accounts_applied = account_changes::apply(
+        &executed.registry,
+        &mut world,
+        world_size,
+        &mut intermediate,
+        &mut bank,
+        &mut successor,
+    );
+    world_size = match accounts_applied {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
     if export || phase == Phase::Block {
         let encoded = materialize(
             &world,

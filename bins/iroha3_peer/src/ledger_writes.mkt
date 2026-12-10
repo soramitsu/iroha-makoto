@@ -452,13 +452,7 @@ pub fn derive(
         };
         i += 1;
     }
-    let account_outcome = account_changes::changes(&registry, &mut before, &mut after, writes);
-    writes = match account_outcome {
-        Some(n) => n,
-        None => {
-            return None;
-        }
-    };
+    // Account rows and direct sets reach the World in pages; see account_changes::apply.
     capture = candidate;
     next.originals = registry.values;
     let closed = transfer_effects::close_accounts(&mut next, &registry);
@@ -471,6 +465,7 @@ pub fn derive(
         writes: writes,
         rejected_instruction: rejected,
         removed: registry.removed,
+        registry: registry,
     })
 }
 

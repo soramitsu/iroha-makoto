@@ -898,7 +898,7 @@ fn transaction(
 ) -> Option<LocalOutcome>
     uses io
 {
-    if account_changes::deleted(&registry, batch.authority) {
+    if account_changes::deleted(&registry, batch.authority) != Some(false) {
         return None;
     }
     match transfer_input::settled_verdict(batch) {
@@ -946,9 +946,9 @@ fn transaction(
         let mut price = 0u64;
         match asset_amount_isi::decode(&data, wrapped) {
             Some(leg) => {
-                if account_changes::deleted(&registrations, leg.asset.holder)
+                if account_changes::deleted(&registrations, leg.asset.holder) != Some(false)
                     || (leg.kind == Kind::Transfer
-                        && account_changes::deleted(&registrations, leg.recipient)) {
+                        && account_changes::deleted(&registrations, leg.recipient) != Some(false)) {
                     return None;
                 }
                 price = asset_amount_isi::gas(leg);
@@ -3319,7 +3319,13 @@ pub fn close_accounts(ledger: &mut Ledger, registry: &account_changes::Overlay) 
         decreases ledger.accounts - i
     {
         let key = key_at(&ledger, i);
-        if account_changes::deleted(&registry, key) {
+        let removed = match account_changes::deleted(&registry, key) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if removed {
             if balance(&ledger.holdings, i) != None || balance(&ledger.fee_holdings, i) != None {
                 return false;
             }

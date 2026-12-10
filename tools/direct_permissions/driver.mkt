@@ -22,6 +22,15 @@ fn main() -> u8
     if migrated != 0 {
         return 30 + migrated;
     }
+    // Wider than the former 128-account overlay, then wider than one 512-claim batch.
+    let narrow = wide(129);
+    if narrow != 0 {
+        return 40 + narrow;
+    }
+    let broad = wide(1000);
+    if broad != 0 {
+        return 50 + broad;
+    }
     println();
     0
 }
@@ -641,4 +650,253 @@ fn legacy_row(out: &mut [u8], at: usize, account: [u8; 32], set: &[u8], size: us
         j += 1;
     }
     at + 35 + size
+}
+
+fn wide_key(i: usize) -> [u8; 32] {
+    let mut key = [3u8; 32];
+    key[0] = (i / 256) as u8;
+    key[1] = (i % 256) as u8;
+    key
+}
+
+// The world.account_permissions row of each account in [0, n) whose set in store is not empty.
+fn permission_world(
+    store: &direct_rows::Store,
+    n: usize,
+    world: &mut [u8],
+    root: &mut [u8; 32],
+    names: &mut [u8],
+    rows: &mut [u8],
+    order: &mut [u8],
+    work: &mut [u8],
+) -> Option<usize>
+    uses io
+{
+    let field = b"world.account_permissions";
+    let mut claim = [0u8; 96];
+    let mut count: usize = 0;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let h = match direct_rows::value(&store, wide_key(i)) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if h.root != 0 {
+            let made = direct_rows::claim(&store, wide_key(i), &mut claim, 0);
+            if !made {
+                return None;
+            }
+            let mut key = [0u8; 32];
+            let mut value = [0u8; 32];
+            let mut j: usize = 0;
+            while j < 32
+                decreases 32 - j
+            {
+                key[j] = claim[32 + j];
+                value[j] = claim[64 + j];
+                j += 1;
+            }
+            let ok = world_snapshot::source_row(
+                &mut names,
+                &mut rows,
+                count,
+                &field,
+                field.len(),
+                Some(key),
+                value,
+            );
+            if !ok {
+                return None;
+            }
+            count += 1;
+        }
+        i += 1;
+    }
+    world_snapshot::construct(
+        asset_rows::baseline_schema(),
+        &names,
+        &rows,
+        count,
+        &mut order,
+        &mut work,
+        &mut world,
+        &mut root,
+    )
+}
+
+fn wide(n: usize) -> u8
+    uses io
+{
+    if n > 1000 {
+        return 12;
+    }
+    let verdict = wide_run(
+        n,
+        &mut scratch_bytes(4194304),
+        &mut scratch_bytes(4194304),
+        &mut scratch_bytes(4194304),
+        &mut scratch_bytes(4194304),
+        &mut scratch_bytes(196608),
+        &mut scratch_bytes(98304),
+        &mut scratch_bytes(8192),
+    );
+    verdict
+}
+
+// Mark n accounts whose direct sets change outside any instruction that names them, as
+// a removal's cleanup does, and apply the deltas to the World in pages. The result must
+// be the World built directly from the closing sets. Even accounts lose their only
+// record, odd accounts gain one, and every third account is marked twice.
+fn wide_run(
+    n: usize,
+    opening: &mut [u8],
+    expected: &mut [u8],
+    output: &mut [u8],
+    work: &mut [u8],
+    names: &mut [u8],
+    rows: &mut [u8],
+    order: &mut [u8],
+) -> u8
+    uses io
+{
+    let fd = os_tempfile();
+    assert fd > 0;
+    let mut before = ledger_originals::empty();
+    before.roles = role_rows::empty(fd);
+    before.direct = direct_rows::empty(fd);
+    let mut buffer = [0u8; 128];
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        if i % 2 == 0 {
+            let token = numbered(i % 9000, &mut buffer);
+            let added = direct_rows::change(&mut before.direct, wide_key(i), &buffer, token, false);
+            if added != Some(Status::Applied) {
+                return 1;
+            }
+        }
+        i += 1;
+    }
+    let mut root = [0u8; 32];
+    let built = permission_world(
+        &before.direct,
+        n,
+        &mut opening,
+        &mut root,
+        &mut names,
+        &mut rows,
+        &mut order,
+        &mut work,
+    );
+    let size = match built {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    let mut after = before;
+    i = 0;
+    while i < n
+        decreases n - i
+    {
+        let token = numbered(i % 9000, &mut buffer);
+        let changed = direct_rows::change(&mut after.direct, wide_key(i), &buffer, token, i % 2 == 0);
+        if changed != Some(Status::Applied) {
+            return 3;
+        }
+        i += 1;
+    }
+    let mut staged = account_changes::empty();
+    staged.before_values = before;
+    staged.values = after;
+    let checkpoint = staged;
+    i = 0;
+    while i < n
+        decreases n - i
+    {
+        let marked = account_changes::mark_permission(&mut staged, wide_key(i));
+        if !marked {
+            return 4;
+        }
+        if i % 3 == 0 {
+            let again = account_changes::mark_permission(&mut staged, wide_key(i));
+            if !again {
+                return 4;
+            }
+        }
+        i += 1;
+    }
+    if account_changes::accounts(&staged) != n
+        || account_changes::accounts(&checkpoint) != 0
+        || account_changes::deleted(&staged, wide_key(n - 1)) != Some(false)
+        || account_changes::deleted(&checkpoint, wide_key(0)) != Some(false) {
+        return 5;
+    }
+    let mut advanced = root;
+    let applied = account_changes::apply(
+        &staged,
+        &mut opening,
+        size,
+        &mut advanced,
+        &mut work,
+        &mut output,
+    );
+    let closing_size = match applied {
+        Some(v) => v,
+        None => {
+            return 6;
+        }
+    };
+    let mut expected_root = [0u8; 32];
+    let rebuilt = permission_world(
+        &after.direct,
+        n,
+        &mut expected,
+        &mut expected_root,
+        &mut names,
+        &mut rows,
+        &mut order,
+        &mut work,
+    );
+    let expected_size = match rebuilt {
+        Some(v) => v,
+        None => {
+            return 7;
+        }
+    };
+    if expected_size != closing_size || expected_root != advanced || advanced == root {
+        return 8;
+    }
+    let mut j: usize = 0;
+    while j < closing_size
+        decreases closing_size - j
+    {
+        if opening[j] != expected[j] {
+            return 9;
+        }
+        j += 1;
+    }
+    // The checkpoint taken before marking changes nothing.
+    let mut untouched = expected_root;
+    let unchanged = account_changes::apply(
+        &checkpoint,
+        &mut expected,
+        expected_size,
+        &mut untouched,
+        &mut work,
+        &mut output,
+    );
+    if unchanged != Some(expected_size) || untouched != expected_root {
+        return 10;
+    }
+    let closed = os_close(fd);
+    if closed != 0 {
+        return 11;
+    }
+    0
 }

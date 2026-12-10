@@ -197,4 +197,5 @@ pub fn select_currency(
 ) -> Option<usize>;
 
 /// Compact only after deriving World rows in the opening account order.
-pub fn close_accounts(ledger: &mut Ledger, registry: &account_changes::Overlay) -> bool;
+pub fn close_accounts(ledger: &mut Ledger, registry: &account_changes::Overlay) -> bool
+    uses io;

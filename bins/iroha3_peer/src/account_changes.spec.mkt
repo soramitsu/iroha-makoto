@@ -1,22 +1,39 @@
 /// Original and transaction-local account membership for all registration targets.
+/// Every account the block names or whose direct set a removal cleans is a slot in the
+/// role file, so the number of accounts one block can change has no fixed bound. The
+/// slot and signer roots are persistent: copying the overlay checkpoints a transaction.
 #[derive(Copy)]
 pub struct Overlay {
     pub before_values: ledger_originals::Book,
     pub values: ledger_originals::Book,
     pub removed: ordinary_events::Removed,
     count: usize,
-    checked: [bool; 128],
-    monetary: [u8; 128],
-    permissions: [bool; 128],
+    slots: usize,
+    signers: usize,
     roles_verified: bool,
     removed_domain: [u8; 32],
     domain_value: [u8; 32],
     asset_signers: [bool; 128],
     pub chain: u32,
-    keys: [u8; 4096],
-    original: [bool; 128],
-    current: [bool; 128],
 }
+
+/// One account's flags: details checked, opening direct set authenticated, present in
+/// the opening World, present now, the removal fee policy, and the world.accounts key
+/// hash (zero for a holder that only a removal's cleanup touches).
+#[derive(Copy)]
+struct Slot {
+    checked: bool,
+    permissions: bool,
+    original: bool,
+    current: bool,
+    monetary: u8,
+    hash: [u8; 32],
+}
+
+/// The most claims one World verification, value read or page materialization takes.
+pub const CLAIM_BATCH: usize = 512;
+/// The most claims one page of account changes holds before it is materialized.
+pub const PAGE: usize = 256;
 
 pub fn resource(
     staged: &mut Overlay,
@@ -60,10 +77,29 @@ pub fn register(
     staged: &mut Overlay,
     data: &[u8],
     op: account_registration::Registration,
-) -> Option<u8>;
+) -> Option<u8>
+    uses io;
 
-/// Emit the first insertion of each surviving plain account exactly once.
-pub fn changes(staged: &Overlay, before: &mut [u8], after: &mut [u8], start: usize) -> Option<usize>
+/// Apply the removed domain, each changed account row and each changed direct set to
+/// the World in pages of at most PAGE claims, each authenticated against the previous
+/// page's snapshot. world[..used] and root advance to the successor; returns its size.
+/// These positions are disjoint from every other claim of the block.
+pub fn apply(
+    staged: &Overlay,
+    world: &mut [u8],
+    used: usize,
+    root: &mut [u8; 32],
+    scratch: &mut [u8],
+    output: &mut [u8],
+) -> Option<usize>
+    uses io;
+
+/// The number of accounts the overlay holds.
+pub fn accounts(staged: &Overlay) -> usize;
+
+/// Publish the account's direct-set delta although no instruction of the block names it:
+/// a removal's cleanup changed its set. Its account row is left alone.
+pub fn mark_permission(staged: &mut Overlay, key: [u8; 32]) -> bool
     uses io;
 
 pub fn set_value(
@@ -138,4 +174,6 @@ pub struct CurrencyLinks {
     pub clear: bool,
 }
 
-pub fn deleted(staged: &Overlay, key: [u8; 32]) -> bool;
+/// Whether a transaction of this block removed the account. None for an unreadable overlay.
+pub fn deleted(staged: &Overlay, key: [u8; 32]) -> Option<bool>
+    uses io;

@@ -4,7 +4,10 @@ The reference interpreter has no files, so the peer's unit tests cannot open the
 role file. This builds the peer with driver.mkt as its entry point (a checked
 build) and runs it. The checks compare the store's World value hash with the
 former 16,384-byte encoder for a small set, grow one set past 511 records and
-16,384 bytes, hold a single 20 KiB record, and restore a saved snapshot.
+16,384 bytes, hold a single 20 KiB record, and restore a saved snapshot. They
+also mark 129 and then 1,000 accounts whose sets change, more than the block
+overlay's former 128 accounts and one World update's 512 claims, apply the
+deltas in pages, and require the World built directly from the closing sets.
 """
 import argparse
 from pathlib import Path
@@ -35,4 +38,5 @@ if __name__ == "__main__":
         status = subprocess.run([build(args.kamotsu, Path(temp))]).returncode
         assert status == 0, f"direct store check failed with {status}"
         print("Direct permission sets: compact-set hashes, growth past 511 records and 16 KiB, "
-              "a 20 KiB record, checkpoints, snapshot restore and kind-1 rows of older States agree.")
+              "a 20 KiB record, checkpoints, snapshot restore and kind-1 rows of older States agree; "
+              "129 and 1,000 changed accounts reach the expected World in pages.")

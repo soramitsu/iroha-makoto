@@ -17,6 +17,9 @@ pub struct Projection {
     pub removed: ordinary_events::Removed,
     /// One-based original position for a typed account refusal; zero for all other outcomes.
     pub rejected_instruction: ordinary_results::Failures,
+    /// The closing account overlay, whose account and direct-set changes the caller
+    /// applies to the World in pages before the remaining writes.
+    pub registry: account_changes::Overlay,
 }
 
 /// Authenticate balances, definitions, parameters, account registration targets, executor and custody
