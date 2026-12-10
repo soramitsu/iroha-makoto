@@ -1375,9 +1375,13 @@ fn execute(
         }
         Some(plan) => {
             let expected = if plan.measurement.completion == Completion::AliasDenied {
-                181u8
+                decision_code::DEPLOYMENT_ALIAS_DENIED
             } else if plan.measurement.completion == Completion::ArtifactRefused {
-                if plan.measurement.refusal.kind == RefusalKind::CodeCap { 187u8 } else { 186u8 }
+                if plan.measurement.refusal.kind == RefusalKind::CodeCap {
+                    decision_code::CODE_CAP_EXCEEDED
+                } else {
+                    decision_code::ARTIFACT_REFUSED
+                }
             } else {
                 1u8
             };

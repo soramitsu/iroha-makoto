@@ -564,10 +564,10 @@ pub fn register(
         }
     };
     if op.restricted {
-        return Some(132u8);
+        return Some(decision_code::ACCOUNT_RESERVED_METADATA);
     }
     if staged.current[i] {
-        return Some(131u8);
+        return Some(decision_code::ACCOUNT_REPEATED);
     }
     // AccountValue is the exact tail of NewAccount after its framed id.
     // Preserve that original across the same transaction and restart.
@@ -615,10 +615,14 @@ pub fn set_value(
         }
     };
     if !allowed {
-        return if change.remove { Some(135u8) } else { Some(133u8) };
+        return if change.remove {
+            Some(decision_code::METADATA_REMOVE_DENIED)
+        } else {
+            Some(decision_code::METADATA_SET_DENIED)
+        };
     }
     if change.native {
-        return Some(134u8);
+        return Some(decision_code::METADATA_NATIVE_KEY);
     }
     if !staged.current[i] {
         return None;
@@ -641,7 +645,7 @@ pub fn set_value(
                     }
                 };
                 if original.start == original.end {
-                    return Some(136u8);
+                    return Some(decision_code::METADATA_KEY_MISSING);
                 }
                 // Only the erased original is copied across the mutable ledger borrow.
                 let n = original.end - original.start;
@@ -669,7 +673,7 @@ pub fn set_value(
         }
         None => {
             if change.remove {
-                return Some(136u8);
+                return Some(decision_code::METADATA_KEY_MISSING);
             }
             let initial = account_details::initial();
             length = account_details::set(
@@ -876,7 +880,7 @@ pub fn amendment_gate(
         return None;
     }
     let mut manager = false;
-    if policy == 166 {
+    if policy == decision_code::CODE_MANAGEMENT_DENIED {
         let required = b"\x24\x23CanGrantSmartContractCodeManagement\x06\x05\x04null";
         manager = match ledger_roles::holds_permission(
             &staged.values,
@@ -938,7 +942,7 @@ pub fn change_permission(
         return None;
     }
     if !allowed {
-        return Some(141u8);
+        return Some(decision_code::PERMISSION_DENIED);
     }
     if !staged.current[slot] {
         return None;
@@ -975,8 +979,8 @@ pub fn change_permission(
         }
     };
     match done.status {
-        Status::Duplicate => Some(139u8),
-        Status::Missing => Some(140u8),
+        Status::Duplicate => Some(decision_code::PERMISSION_REPEATED),
+        Status::Missing => Some(decision_code::PERMISSION_MISSING),
         Status::Applied => {
             let mut kept = false;
             if done.size == 8 {
@@ -1081,7 +1085,7 @@ pub fn resource(
     accounts: usize,
 ) -> Option<u8> {
     if op.kind == ResourceKind::RegisterDomain {
-        return Some(185u8);
+        return Some(decision_code::DOMAIN_REGISTRATION_GENESIS_ONLY);
     }
     if !staged.roles_verified {
         return None;
@@ -1160,10 +1164,14 @@ pub fn resource(
         }
     };
     if links.owned != [0u8; 16] {
-        return Some(188u8);
+        return Some(decision_code::ACCOUNT_OWNS_DEFINITION);
     }
     if !domain && staged.monetary[target] != 1 {
-        return if staged.monetary[target] == 189 { Some(189u8) } else { None };
+        return if staged.monetary[target] == decision_code::ACCOUNT_IS_FEE_SINK {
+            Some(decision_code::ACCOUNT_IS_FEE_SINK)
+        } else {
+            None
+        };
     }
     if !links.clear {
         return None;

@@ -53,8 +53,12 @@ def compare(result, source, height, state):
 
 
 def verdict(result, case, source, height, state):
+    # Rust's labels are translated to the peer's registry codes; an unknown
+    # label raises before any verdict is recorded.
+    expected = [ccs.peer_decision(label) for label in case["decisions"]]
     row = {"exit": result.returncode, "peer_outcomes": outcomes(result.stdout),
-           "rust_decisions": case["decisions"], "stderr": result.stderr[-400:]}
+           "rust_decisions": case["decisions"], "peer_expected": expected,
+           "stderr": result.stderr[-400:]}
     if trap(result):
         row["verdict"] = f"TRAP exit {result.returncode}"
         return row, None
@@ -62,7 +66,7 @@ def verdict(result, case, source, height, state):
         row["verdict"] = f"local refusal exit {result.returncode}"
         return row, None
     mismatched, membership = compare(result, source, height, state)
-    if row["peer_outcomes"] and row["peer_outcomes"] != case["decisions"]:
+    if row["peer_outcomes"] and row["peer_outcomes"] != expected:
         mismatched.append("decision code")
     row["verdict"] = "matched" if not mismatched else "mismatch: " + ", ".join(mismatched)
     return row, membership
@@ -109,14 +113,17 @@ def main():
     for kind in kinds:
         try:
             report = classify(peer, root / kind, work / kind)
+        except ccs.UnknownRustLabel:
+            raise  # an untranslated Rust label stops the whole classification
         except Exception as error:  # a classifier failure is reported, not hidden
             report = {"kind": kind, "error": f"{type(error).__name__}: {error}"}
         reports.append(report)
         h2 = report.get("h2", {})
         h3 = report.get("h3", {})
+        # peer outcomes, then the expected codes translated from Rust's labels
         print(kind, "|", h2.get("verdict", report.get("error")), h2.get("peer_outcomes"),
-              h2.get("rust_decisions"), "|", h3.get("verdict", "-"), h3.get("peer_outcomes", ""),
-              h3.get("rust_decisions", ""), flush=True)
+              h2.get("peer_expected"), "|", h3.get("verdict", "-"), h3.get("peer_outcomes", ""),
+              h3.get("peer_expected", ""), flush=True)
     (work / "classification.json").write_text(json.dumps(reports, indent=1))
     traps = [r for r in reports if any(str(r.get(h, {}).get("verdict", "")).startswith("TRAP")
                                        for h in ("h2", "h3"))]

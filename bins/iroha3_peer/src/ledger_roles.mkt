@@ -33,7 +33,7 @@ fn assignment(
         match role_rows::space(&book.roles, member) {
             Some(ok) => {
                 if !ok {
-                    return Some(184u8);
+                    return Some(decision_code::ACCOUNT_ROLE_LIMIT);
                 }
             }
             None => {
@@ -92,7 +92,7 @@ fn install_row(
         }
     };
     if n == 0 {
-        return Some(191u8);
+        return Some(decision_code::ROLE_PERMISSION_LIMIT);
     }
     let original = Span { start: 0, end: n };
     let mut fields = reader(&stored, original);
@@ -400,7 +400,7 @@ fn change_member(
         }
     };
     if role.end == 0 {
-        return Some(149u8);
+        return Some(decision_code::ROLE_GRANT_NONMEMBER);
     }
     let held = match holds(&book, key, signer) {
         Some(v) => v,
@@ -503,7 +503,7 @@ fn edit(
             }
         };
         if next > 65536 {
-            return Some(191u8);
+            return Some(decision_code::ROLE_PERMISSION_LIMIT);
         }
     }
     let made = grant_history::rewrite_role(
