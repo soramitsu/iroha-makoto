@@ -253,20 +253,15 @@ pub fn permissions(
     if fields.ok { Some(set) } else { None }
 }
 pub fn holds_permission(book: &Book, data: &[u8], token: Span, signer: [u8; 32]) -> Option<bool> {
-    match ledger_originals::get(&book, signer, 1) {
-        Some(set) => {
-            match grant_history::has_permission(&book.wire, set, &data, token) {
-                Some(v) => {
-                    if v {
-                        return Some(true);
-                    }
-                }
-                None => {
-                    return None;
-                }
+    match direct_rows::contains(&book.direct, signer, &data, token) {
+        Some(v) => {
+            if v {
+                return Some(true);
             }
         }
-        None => {}
+        None => {
+            return None;
+        }
     }
 
     let outcome = inherited(&book, &data, token, signer, &mut scratch_bytes(66560));
@@ -534,13 +529,18 @@ fn edit(
 fn manages(book: &Book, signer: [u8; 32], bytes: &mut [u8]) -> Option<bool>
     uses io
 {
-    match ledger_originals::get(&book, signer, 1) {
+    // The direct records fit the role buffer only up to its size, so scan them
+    // in a buffer of their own.
+    let direct = direct_manager(&book, signer, &mut scratch_bytes(1056768));
+    match direct {
         Some(v) => {
-            if grant_history::has_manager(&book.wire, v) {
+            if v {
                 return Some(true);
             }
         }
-        None => {}
+        None => {
+            return None;
+        }
     }
     let mut cursor = role_rows::first(signer);
     let mut left: usize = 65;
@@ -563,6 +563,43 @@ fn manages(book: &Book, signer: [u8; 32], bytes: &mut [u8]) -> Option<bool>
         left -= 1;
     }
     None
+}
+fn direct_manager(book: &Book, signer: [u8; 32], bytes: &mut [u8]) -> Option<bool>
+    uses io
+{
+    let h = match direct_rows::header(&book.direct, signer) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let opened = direct_rows::walk(&book.direct, signer);
+    let mut w = match opened {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut left = h.count;
+    while left > 0
+        decreases left
+    {
+        let got = direct_rows::next(&book.direct, &mut w, &mut bytes);
+        let set = match got {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if set.end == 0 {
+            return None;
+        }
+        if grant_history::has_manager(&bytes, set) {
+            return Some(true);
+        }
+        left -= 1;
+    }
+    Some(false)
 }
 pub fn lifecycle(
     book: &mut Book,

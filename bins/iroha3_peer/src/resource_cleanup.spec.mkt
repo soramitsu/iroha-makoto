@@ -27,16 +27,19 @@ pub fn complete_grants(
     root: [u8; 32],
     keys: &[u8],
     accounts: usize,
-) -> bool;
+) -> bool
+    uses io;
+/// Remove the account's own set, or every record of another account's set that
+/// names the removed resource. The opening sets are read from prior.
 pub fn direct(
     book: &mut Book,
     prior: &Book,
     data: &[u8],
     op: Change,
     key: [u8; 32],
-    start: Span,
     chain: u32,
-) -> Option<bool>;
+) -> Option<bool>
+    uses io;
 /// Stream all roles to find references, retaining only the current bounded
 /// role and path copies. Remove matching raw permissions and their epochs.
 /// Account removal also silently detaches its assignment prefix.

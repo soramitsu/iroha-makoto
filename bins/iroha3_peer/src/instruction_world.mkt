@@ -752,6 +752,11 @@ fn execute(
             original_ledger
         }
     };
+    // An opening without a retained snapshot starts with no direct sets; give
+    // the direct store this execution's role file.
+    if ledger.originals.direct.fd < 0 && ledger.originals.direct.accounts == 0 {
+        ledger.originals.direct = direct_rows::empty(role_file);
+    }
     let mut opening_roots = world_snapshot::intact(expected_world);
     match cached {
         Some(fields) => match execution_state::detached(fields) {

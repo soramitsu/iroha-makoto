@@ -257,7 +257,9 @@ fn alias_authority(
     alias: Span,
     key: [u8; 32],
     book: &ledger_originals::Book,
-) -> Option<bool> {
+) -> Option<bool>
+    uses io
+{
     let name = match payload::read_string(&data, alias.start, alias.end, Layout::Compact) {
         Some(v) => v,
         None => {
@@ -292,12 +294,15 @@ fn alias_authority(
         i += 1;
     }
     // The caller verifies this whole set under the predecessor World.
-    let original = match ledger_originals::get(&book, key, 1) {
+    let held = match direct_rows::header(&book.direct, key) {
         Some(v) => v,
         None => {
-            return Some(false);
+            return None;
         }
     };
+    if held.root == 0 {
+        return Some(false);
+    }
     let prefix = b"{\"scope\":{\"scope\":\"alias\",\"value\":{\"canonical_name\":{\"dataspace\":\"universal\",\"domain\":null,\"label\":\"";
     let tail = b"\"},\"dataspace_id\":0}}}";
     let grant = b"CanManageAccountAlias";
@@ -340,17 +345,56 @@ fn alias_authority(
             return None;
         }
     };
-    match grant_history::has_permission(&book.wire, original, &wire, body(n)) {
+    match direct_rows::contains(&book.direct, key, &wire, body(n)) {
         Some(found) => {
             if found {
                 return Some(true);
             }
             // A different CanManageAccountAlias might grant a broader scope.
             // Only issue a denial when the set contains no such token.
-            if no_alias_token(&book.wire, original) { Some(false) } else { None }
+            let other = alias_tokens(&book, key, held.count, &mut scratch_bytes(1056768));
+            if other == Some(false) { Some(false) } else { None }
         }
         None => None,
     }
+}
+
+// Whether any direct record of the account is a CanManageAccountAlias.
+fn alias_tokens(
+    book: &ledger_originals::Book,
+    key: [u8; 32],
+    total: u64,
+    bytes: &mut [u8],
+) -> Option<bool>
+    uses io
+{
+    let opened = direct_rows::walk(&book.direct, key);
+    let mut w = match opened {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut left = total;
+    while left > 0
+        decreases left
+    {
+        let got = direct_rows::next(&book.direct, &mut w, &mut bytes);
+        let set = match got {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if set.end == 0 {
+            return None;
+        }
+        if !no_alias_token(&bytes, set) {
+            return Some(true);
+        }
+        left -= 1;
+    }
+    Some(false)
 }
 
 fn no_alias_token(data: &[u8], original: Span) -> bool {

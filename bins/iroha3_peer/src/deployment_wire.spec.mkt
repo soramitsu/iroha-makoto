@@ -38,7 +38,8 @@ pub fn stage(
     used: usize,
     root: [u8; 32],
     book: &ledger_originals::Book,
-) -> Option<Plan>;
+) -> Option<Plan>
+    uses io;
 /// Rust's artifact verifier refused the deployed image at the first deployment
 /// instruction (transfer_input::ArtifactRefusal). As for a missing alias
 /// grant, the transaction pays all three instructions and every write and

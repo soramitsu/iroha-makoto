@@ -1,0 +1,507 @@
+use payload::Span;
+use payload::Layout;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+use grant_history::Status;
+
+// Native checks of the file-backed direct permission store (direct_rows). The
+// interpreter has no files, so check.py builds the peer with this entry point.
+fn main() -> u8
+    uses io
+{
+    let grown = growth();
+    if grown != 0 {
+        return 10 + grown;
+    }
+    let restarted = restart();
+    if restarted != 0 {
+        return 20 + restarted;
+    }
+    println();
+    0
+}
+
+#[derive(Copy)]
+struct Parts {
+    name: Span,
+    json: Span,
+}
+
+fn parts(data: &[u8], token: Span) -> Option<Parts> {
+    let mut a = reader(&data, token);
+    let id = field(&data, &mut a);
+    let wrapped = field(&data, &mut a);
+    if !done(&a) {
+        return None;
+    }
+    let name = match payload::read_string(&data, id.start, id.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut x = reader(&data, wrapped);
+    let text = field(&data, &mut x);
+    if !done(&x) || name.end != id.end {
+        return None;
+    }
+    let json = match payload::read_string(&data, text.start, text.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if json.end != text.end { None } else { Some(Parts { name: name, json: json }) }
+}
+
+fn memory_compare(data: &[u8], a: Span, b: Span) -> u8 {
+    let n = a.end - a.start;
+    let m = b.end - b.start;
+    let mut i: usize = 0;
+    while i < n && i < m
+        decreases n - i
+    {
+        if data[a.start + i] < data[b.start + i] {
+            return 0;
+        }
+        if data[a.start + i] > data[b.start + i] {
+            return 2;
+        }
+        i += 1;
+    }
+    if n < m { 0 } else if n > m { 2 } else { 1 }
+}
+
+fn ascending(data: &[u8], previous: Parts, key: Parts) -> bool {
+    let first = memory_compare(&data, previous.name, key.name);
+    first == 0 || (first == 1 && memory_compare(&data, previous.json, key.json) == 0)
+}
+
+// A CanTransferAsset record with this JSON text, in a signed instruction's layout.
+fn record(json: &[u8], n: usize, out: &mut [u8]) -> Span {
+    let name = b"CanTransferAsset";
+    let empty = Span { start: 0, end: 0 };
+    let text = n as u64 + payload::length_size(Layout::Compact, n as u64) as u64;
+    let outer = text + payload::length_size(Layout::Compact, text) as u64;
+    let sizes = [17u64, 16u64, outer, text, n as u64];
+    let mut at: usize = 0;
+    let mut k: usize = 0;
+    while k < 5
+        decreases 5 - k
+    {
+        let c = payload::write_length(&mut out, at, Layout::Compact, sizes[k]);
+        at = match c {
+            Some(v) => v,
+            None => {
+                return empty;
+            }
+        };
+        if k == 1 {
+            let mut i: usize = 0;
+            while i < 16
+                decreases 16 - i
+            {
+                out[at + i] = name[i];
+                i += 1;
+            }
+            at += 16;
+        }
+        k += 1;
+    }
+    if n > json.len() || at + n > out.len() {
+        return empty;
+    }
+    let mut j: usize = 0;
+    while j < n
+        decreases n - j
+    {
+        out[at + j] = json[j];
+        j += 1;
+    }
+    Span { start: 0, end: at + n }
+}
+
+// {"a":"<decimal>"} for a value below 10,000, so records differ in length.
+fn numbered(value: usize, out: &mut [u8]) -> Span {
+    let mut json = [0u8; 16];
+    let head = b"{\"a\":\"";
+    let mut at: usize = 0;
+    while at < head.len()
+        decreases head.len() - at
+    {
+        json[at] = head[at];
+        at += 1;
+    }
+    let used = if value < 10 {
+        1usize
+    } else if value < 100 {
+        2usize
+    } else if value < 1000 {
+        3usize
+    } else {
+        4usize
+    };
+    let mut d: usize = 0;
+    let mut scale: usize = 1;
+    while d + 1 < used
+        decreases used - d
+    {
+        scale = scale * 10;
+        d += 1;
+    }
+    d = 0;
+    while d < used
+        decreases used - d
+    {
+        json[at] = 48 + ((value / scale) % 10) as u8;
+        scale = scale / 10;
+        at += 1;
+        d += 1;
+    }
+    json[at] = 34;
+    json[at + 1] = 125;
+    at += 2;
+    record(&json, at, &mut out)
+}
+
+// Whether the record in a[..] follows the record in b[..] under Permission order.
+fn follows(b: &[u8], earlier: Span, a: &[u8], later: Span) -> bool {
+    let mut both = [0u8; 256];
+    let n = earlier.end - earlier.start;
+    let m = later.end - later.start;
+    if n > 128 || m > 128 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        both[i] = b[earlier.start + i];
+        i += 1;
+    }
+    i = 0;
+    while i < m
+        decreases m - i
+    {
+        both[128 + i] = a[later.start + i];
+        i += 1;
+    }
+    let x = parts(&both, Span { start: 0, end: n });
+    let y = parts(&both, Span { start: 128, end: 128 + m });
+    match x {
+        Some(p) => match y {
+            Some(q) => ascending(&both, p, q),
+            None => false,
+        },
+        None => false,
+    }
+}
+
+fn growth() -> u8
+    uses io
+{
+    let fd = os_tempfile();
+    assert fd > 0;
+    let mut store = direct_rows::empty(fd);
+    let account = [7u8; 32];
+    let other = [9u8; 32];
+    // Small enough for the former 16,384-byte encoder: compare with it directly.
+    let mut encoded = [0u8; 16384];
+    let mut next_encoded = [0u8; 16384];
+    let mut size: usize = 8;
+    let mut buffer = [0u8; 128];
+    let mut i: usize = 0;
+    while i < 90
+        decreases 90 - i
+    {
+        let token = numbered((i * 37) % 90, &mut buffer);
+        let changed = direct_rows::change(&mut store, account, &buffer, token, false);
+        assert changed == Some(Status::Applied);
+        let former = grant_history::update_permissions(
+            &encoded,
+            Span { start: 0, end: size },
+            &buffer,
+            token,
+            false,
+            &mut next_encoded,
+        );
+        let m = match former {
+            Some(v) => v,
+            None => {
+                return 1;
+            }
+        };
+        assert m.status == Status::Applied;
+        size = m.size;
+        let mut k: usize = 0;
+        while k < size
+            decreases size - k
+        {
+            encoded[k] = next_encoded[k];
+            k += 1;
+        }
+        i += 1;
+    }
+    let expected = world_snapshot::value_hash(&encoded, 0, size);
+    let sealed = direct_rows::value(&store, account);
+    let h = match sealed {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    assert h.count == 90 && h.bytes + 8 == size as u64 && Some(h.digest) == expected;
+    let mut claims = [0u8; 192];
+    let made = direct_rows::claim(&store, account, &mut claims, 0);
+    let mut former_claims = [0u8; 192];
+    let former_made = supply_authority::permission_row(
+        &mut former_claims,
+        0,
+        account,
+        &encoded,
+        Span { start: 0, end: size },
+    );
+    let absent = direct_rows::claim(&store, other, &mut claims, 1);
+    let empty_set = [0u8; 8];
+    let former_absent = supply_authority::permission_row(
+        &mut former_claims,
+        1,
+        other,
+        &empty_set,
+        Span { start: 0, end: 8 },
+    );
+    assert made && former_made && absent && former_absent && claims == former_claims;
+    let token = numbered(44, &mut buffer);
+    let again = direct_rows::change(&mut store, account, &buffer, token, false);
+    let elsewhere = direct_rows::contains(&store, other, &buffer, token);
+    let here = direct_rows::contains(&store, account, &buffer, token);
+    assert again == Some(Status::Duplicate) && elsewhere == Some(false) && here == Some(true);
+    // Past 511 records and 16,384 bytes in one set.
+    let mut j: usize = 90;
+    while j < 1200
+        decreases 1200 - j
+    {
+        let grown_token = numbered((j * 7919) % 1110 + 2000, &mut buffer);
+        let changed = direct_rows::change(&mut store, account, &buffer, grown_token, false);
+        assert changed == Some(Status::Applied);
+        j += 1;
+    }
+    let grown = direct_rows::header(&store, account);
+    let g = match grown {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    assert g.count == 1200 && g.bytes > 16384 && !g.valid;
+    // The walk is strictly ascending and visits every record once.
+    let opened = direct_rows::walk(&store, account);
+    let mut w = match opened {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let mut current = [0u8; 128];
+    let mut previous = [0u8; 128];
+    let mut last = Span { start: 0, end: 0 };
+    let mut seen: usize = 0;
+    let mut ended = false;
+    while !ended && seen <= 1200
+        decreases 1201 - seen
+    {
+        let got = direct_rows::next(&store, &mut w, &mut current);
+        let set = match got {
+            Some(v) => v,
+            None => {
+                return 1;
+            }
+        };
+        if set.end == 0 {
+            ended = true;
+        } else {
+            let span = Span { start: 9, end: set.end };
+            if last.end > 0 {
+                let ordered = follows(&previous, last, &current, span);
+                assert ordered;
+            }
+            previous = current;
+            last = span;
+            seen += 1;
+        }
+    }
+    assert ended && seen == 1200;
+    // Remove everything added above the first 90; the hash returns to the compact set's.
+    let mut r: usize = 90;
+    while r < 1200
+        decreases 1200 - r
+    {
+        let gone = numbered((r * 7919) % 1110 + 2000, &mut buffer);
+        let removed = direct_rows::change(&mut store, account, &buffer, gone, true);
+        assert removed == Some(Status::Applied);
+        r += 1;
+    }
+    let missing_token = numbered(2001, &mut buffer);
+    let missing = direct_rows::change(&mut store, account, &buffer, missing_token, true);
+    let back = direct_rows::value(&store, account);
+    assert missing == Some(Status::Missing);
+    match back {
+        Some(v) => {
+            assert v.count == 90 && Some(v.digest) == expected;
+        }
+        None => {
+            assert false;
+        }
+    }
+    let closed = os_close(fd);
+    assert closed == 0;
+    0
+}
+
+fn restart() -> u8
+    uses io
+{
+    let fd = os_tempfile();
+    assert fd > 0;
+    let mut store = direct_rows::empty(fd);
+    let first = [3u8; 32];
+    let second = [5u8; 32];
+    // One CanTransferAsset whose extra member alone exceeds the former buffers.
+    let mut json = [0u8; 20500];
+    let head = b"{\"asset\":\"x\",\"extra\":\"";
+    let mut at: usize = 0;
+    while at < head.len()
+        decreases head.len() - at
+    {
+        json[at] = head[at];
+        at += 1;
+    }
+    while at < 20480
+        decreases 20480 - at
+    {
+        json[at] = 120;
+        at += 1;
+    }
+    json[at] = 34;
+    json[at + 1] = 125;
+    at += 2;
+    let mut large = [0u8; 20600];
+    let big = record(&json, at, &mut large);
+    let added = direct_rows::change(&mut store, first, &large, big, false);
+    assert big.end > 20480 && added == Some(Status::Applied);
+    // The singleton set of that record hashes as written in one buffer.
+    let mut single = [0u8; 20700];
+    let counted = payload::write_word(&mut single, 0, 8, 1);
+    let framed = payload::write_length(&mut single, 8, Layout::Compact, big.end as u64);
+    let body = match framed {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let mut k: usize = 0;
+    while k < big.end
+        decreases big.end - k
+    {
+        single[body + k] = large[k];
+        k += 1;
+    }
+    let expected = world_snapshot::value_hash(&single, 0, body + big.end);
+    let sealed = direct_rows::value(&store, first);
+    match sealed {
+        Some(v) => {
+            assert counted == Some(8usize) && v.count == 1 && Some(v.digest) == expected;
+        }
+        None => {
+            assert false;
+        }
+    }
+    let mut buffer = [0u8; 128];
+    let mut i: usize = 0;
+    while i < 600
+        decreases 600 - i
+    {
+        let token = numbered(i, &mut buffer);
+        let a = direct_rows::change(&mut store, second, &buffer, token, false);
+        assert a == Some(Status::Applied);
+        if i % 3 == 0 {
+            let b = direct_rows::change(&mut store, first, &buffer, token, false);
+            assert b == Some(Status::Applied);
+        }
+        i += 1;
+    }
+    let before_first = direct_rows::value(&store, first);
+    let before_second = direct_rows::value(&store, second);
+    // A checkpoint is a copy: changes after it leave the copy unchanged.
+    let checkpoint = store;
+    let token = numbered(1, &mut buffer);
+    let dropped = direct_rows::change(&mut store, second, &buffer, token, true);
+    let kept = direct_rows::contains(&checkpoint, second, &buffer, token);
+    let gone = direct_rows::contains(&store, second, &buffer, token);
+    assert dropped == Some(Status::Applied) && kept == Some(true) && gone == Some(false);
+    let mut out = [0u8; 65535];
+    let saved = direct_rows::save(&checkpoint, &mut out, 0);
+    let end = match saved {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let fresh_fd = os_tempfile();
+    assert fresh_fd > 0;
+    let mut restored = direct_rows::empty(fresh_fd);
+    let mut pos: usize = 0;
+    let mut rows: usize = 0;
+    while pos < end && rows < 3
+        decreases 3 - rows
+    {
+        let row = direct_rows::restore_row(&mut restored, &out, pos, end);
+        pos = match row {
+            Some(v) => v,
+            None => {
+                return 1;
+            }
+        };
+        rows += 1;
+    }
+    assert pos == end && rows == 2;
+    let after_first = direct_rows::header(&restored, first);
+    let after_second = direct_rows::header(&restored, second);
+    let bf = match before_first {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let bs = match before_second {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let af = match after_first {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let later_second = match after_second {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    assert af.valid
+        && later_second.valid
+        && af.digest == bf.digest
+        && later_second.digest == bs.digest;
+    assert af.count == 201 && later_second.count == 600;
+    // A repeated row and a reordered record are refused.
+    let repeated = direct_rows::restore_row(&mut restored, &out, 0, end);
+    assert repeated == None;
+    let closed = os_close(fd);
+    let closed_fresh = os_close(fresh_fd);
+    assert closed == 0 && closed_fresh == 0;
+    0
+}

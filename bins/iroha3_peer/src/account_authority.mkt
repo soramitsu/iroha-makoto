@@ -54,10 +54,9 @@ pub fn bootstrap(
                             &output,
                             n,
                         ) {
-                        let kept = ledger_originals::set(
-                            &mut book,
+                        let kept = direct_rows::add_set(
+                            &mut book.direct,
                             key,
-                            1,
                             &output,
                             Span { start: 0, end: n },
                         );
@@ -79,25 +78,10 @@ pub fn matches(
     book: &ledger_originals::Book,
     signer: [u8; 32],
 ) -> bool {
-    let mut set = [0u8; 16384];
-    let mut n: usize = 8;
-    match ledger_originals::get(&book, signer, 1) {
-        Some(s) => {
-            n = s.end - s.start;
-            if n > set.len() {
-                return false;
-            }
-            let mut i: usize = 0;
-            while i < n
-                decreases n - i
-            {
-                set[i] = book.wire[s.start + i];
-                i += 1;
-            }
-        }
-        None => {}
-    }
-    supply_authority::permissions_original(&world, size, root, signer, &set, n)
+    // The direct store keeps each set in canonical order with its value hash.
+    let mut claim = [0u8; 96];
+    let made = direct_rows::claim(&book.direct, signer, &mut claim, 0);
+    made && world_snapshot::verify(&world, size, asset_rows::baseline_schema(), root, &claim, 1)
 }
 pub fn allows(
     book: &ledger_originals::Book,
@@ -108,17 +92,63 @@ pub fn allows(
     if signer == target {
         return Some(true);
     }
-    match ledger_originals::get(&book, signer, 1) {
-        Some(s) => {
-            if account_details::permission(&book.wire, s, target, chain) {
+    let held = direct(&book, signer, target, chain, &mut scratch_bytes(1056768));
+    match held {
+        Some(v) => {
+            if v {
                 return Some(true);
             }
         }
-        None => {}
+        None => {
+            return None;
+        }
     }
-
     let allowed = inherited(&book, signer, target, chain, &mut scratch_bytes(66560));
     allowed
+}
+// Scan the signer's direct set one record at a time; it has no size bound.
+fn direct(
+    book: &ledger_originals::Book,
+    signer: [u8; 32],
+    target: [u8; 32],
+    chain: u32,
+    bytes: &mut [u8],
+) -> Option<bool>
+    uses io
+{
+    let h = match direct_rows::header(&book.direct, signer) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let opened = direct_rows::walk(&book.direct, signer);
+    let mut w = match opened {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut left = h.count;
+    while left > 0
+        decreases left
+    {
+        let got = direct_rows::next(&book.direct, &mut w, &mut bytes);
+        let set = match got {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if set.end == 0 {
+            return None;
+        }
+        if account_details::permission(&bytes, set, target, chain) {
+            return Some(true);
+        }
+        left -= 1;
+    }
+    Some(false)
 }
 fn inherited(
     book: &ledger_originals::Book,
@@ -203,21 +233,6 @@ pub fn permission_row(
     claims: &mut [u8],
     at: usize,
 ) -> bool {
-    match ledger_originals::get(&book, key, 1) {
-        Some(s) => {
-            let ok = supply_authority::permission_row(&mut claims, at, key, &book.wire, s);
-            ok
-        }
-        None => {
-            let empty = [0u8; 8];
-            let ok = supply_authority::permission_row(
-                &mut claims,
-                at,
-                key,
-                &empty,
-                Span { start: 0, end: 8 },
-            );
-            ok
-        }
-    }
+    let ok = direct_rows::claim(&book.direct, key, &mut claims, at);
+    ok
 }

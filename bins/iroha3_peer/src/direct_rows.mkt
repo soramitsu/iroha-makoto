@@ -1,0 +1,1174 @@
+use payload::Layout;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+use compact_record::count;
+use grant_history::Status;
+use role_index::pair;
+
+// An AVL tree of n nodes is at most 1.4405 log2(n + 2) high, below 93 for n < 2^64.
+// Recursion and walks carry this budget so that a damaged file cannot loop.
+pub fn empty(fd: i64) -> Store {
+    Store { fd: fd, accounts: 0 }
+}
+
+fn read(fd: i64, pos: usize) -> Option<Node>
+    uses io
+{
+    if pos == 0 || pos > usize::MAX - 88 {
+        return None;
+    }
+    let mut bytes = [0u8; 88];
+    let ok = role_index::load(fd, Span { start: pos - 1, end: pos + 87 }, &mut bytes, 0);
+    if !ok {
+        return None;
+    }
+    let mut words = [0u64; 11];
+    let mut i: usize = 0;
+    while i < 11
+        decreases 11 - i
+    {
+        words[i] = match compact_record::word(&bytes, Span { start: i * 8, end: i * 8 + 8 }, 8) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        i += 1;
+    }
+    let limit = usize::MAX as u64;
+    if words[0] >= limit
+        || words[1] == 0
+        || words[1] >= limit - words[0]
+        || words[2] >= pos as u64
+        || words[3] >= pos as u64
+        || words[4] == 0
+        || words[6] == 0
+        || words[6] > 96
+        || words[7] > words[8]
+        || words[8] > words[1]
+        || words[9] > words[10]
+        || words[10] > words[1] {
+        return None;
+    }
+    Some(Node {
+        record: words[0] as usize,
+        length: words[1] as usize,
+        left: words[2] as usize,
+        right: words[3] as usize,
+        count: words[4],
+        bytes: words[5],
+        height: words[6],
+        name: Span { start: words[7] as usize, end: words[8] as usize },
+        json: Span { start: words[9] as usize, end: words[10] as usize },
+    })
+}
+
+fn write(fd: i64, node: Node) -> Option<usize>
+    uses io
+{
+    let words = [
+        node.record as u64,
+        node.length as u64,
+        node.left as u64,
+        node.right as u64,
+        node.count,
+        node.bytes,
+        node.height,
+        node.name.start as u64,
+        node.name.end as u64,
+        node.json.start as u64,
+        node.json.end as u64,
+    ];
+    let mut bytes = [0u8; 88];
+    let mut i: usize = 0;
+    while i < 11
+        decreases 11 - i
+    {
+        let at = payload::write_word(&mut bytes, i * 8, 8, words[i]);
+        if at != Some(i * 8 + 8) {
+            return None;
+        }
+        i += 1;
+    }
+    let stored = role_index::append(fd, &bytes, Span { start: 0, end: 88 });
+    match stored {
+        Some(v) => Some(v.start + 1),
+        None => None,
+    }
+}
+
+// The name and JSON text of a Permission record, exactly as grant_history orders it.
+fn parts(data: &[u8], token: Span) -> Option<Parts> {
+    if token.start >= token.end || token.end > data.len() {
+        return None;
+    }
+    let mut a = reader(&data, token);
+    let id = field(&data, &mut a);
+    let wrapped = field(&data, &mut a);
+    if !done(&a) {
+        return None;
+    }
+    let name = match payload::read_string(&data, id.start, id.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut x = reader(&data, wrapped);
+    let text = field(&data, &mut x);
+    if !done(&x) || name.end != id.end {
+        return None;
+    }
+    let json = match payload::read_string(&data, text.start, text.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if json.end != text.end {
+        return None;
+    }
+    Some(Parts { name: name, json: json })
+}
+
+fn entry_size(length: usize) -> u64 {
+    (payload::length_size(Layout::Compact, length as u64) + length) as u64
+}
+
+// Compare data[mem] with the file bytes at file: 0 below, 1 equal, 2 above.
+fn compare_extent(fd: i64, file: Span, data: &[u8], mem: Span) -> Option<u8>
+    uses io
+{
+    if file.start > file.end || mem.start > mem.end || mem.end > data.len() {
+        return None;
+    }
+    let n = mem.end - mem.start;
+    let m = file.end - file.start;
+    let shared = if n < m { n } else { m };
+    let mut chunk = [0u8; 4096];
+    let mut done_bytes: usize = 0;
+    while done_bytes < shared
+        decreases shared - done_bytes
+    {
+        let width = if shared - done_bytes < 4096 { shared - done_bytes } else { 4096usize };
+        let part = Span { start: file.start + done_bytes, end: file.start + done_bytes + width };
+        let ok = role_index::load(fd, part, &mut chunk, 0);
+        if !ok {
+            return None;
+        }
+        let mut i: usize = 0;
+        while i < width
+            decreases width - i
+        {
+            let a = data[mem.start + done_bytes + i];
+            if a < chunk[i] {
+                return Some(0u8);
+            }
+            if a > chunk[i] {
+                return Some(2u8);
+            }
+            i += 1;
+        }
+        done_bytes += width;
+    }
+    if n < m { Some(0u8) } else if n > m { Some(2u8) } else { Some(1u8) }
+}
+
+fn compare(fd: i64, node: Node, data: &[u8], key: Parts) -> Option<u8>
+    uses io
+{
+    let name = Span { start: node.record + node.name.start, end: node.record + node.name.end };
+    let first = match compare_extent(fd, name, &data, key.name) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if first != 1 {
+        return Some(first);
+    }
+    let json = Span { start: node.record + node.json.start, end: node.record + node.json.end };
+    compare_extent(fd, json, &data, key.json)
+}
+
+fn memory_compare(data: &[u8], a: Span, b: Span) -> u8 {
+    let n = a.end - a.start;
+    let m = b.end - b.start;
+    let mut i: usize = 0;
+    while i < n && i < m
+        decreases n - i
+    {
+        if data[a.start + i] < data[b.start + i] {
+            return 0;
+        }
+        if data[a.start + i] > data[b.start + i] {
+            return 2;
+        }
+        i += 1;
+    }
+    if n < m { 0 } else if n > m { 2 } else { 1 }
+}
+
+fn ascending(data: &[u8], previous: Parts, key: Parts) -> bool {
+    let first = memory_compare(&data, previous.name, key.name);
+    first == 0 || (first == 1 && memory_compare(&data, previous.json, key.json) == 0)
+}
+
+fn summary(fd: i64, pos: usize) -> Option<Summary>
+    uses io
+{
+    if pos == 0 {
+        return Some(Summary { count: 0, bytes: 0, height: 0 });
+    }
+    match read(fd, pos) {
+        Some(n) => Some(Summary { count: n.count, bytes: n.bytes, height: n.height }),
+        None => None,
+    }
+}
+
+// Write base with these children and recomputed aggregates.
+fn make(fd: i64, base: Node, left: usize, right: usize) -> Option<usize>
+    uses io
+{
+    let l = match summary(fd, left) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let r = match summary(fd, right) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let own = entry_size(base.length);
+    if l.count >= u64::MAX - r.count
+        || l.bytes > u64::MAX - r.bytes
+        || own > u64::MAX - l.bytes - r.bytes {
+        return None;
+    }
+    let mut node = base;
+    node.left = left;
+    node.right = right;
+    node.count = l.count + r.count + 1;
+    node.bytes = l.bytes + r.bytes + own;
+    node.height = if l.height > r.height { l.height + 1 } else { r.height + 1 };
+    write(fd, node)
+}
+
+// Rebalance base over two AVL subtrees whose heights differ by at most two.
+fn balance(fd: i64, base: Node, left: usize, right: usize) -> Option<usize>
+    uses io
+{
+    let l = match summary(fd, left) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let r = match summary(fd, right) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if l.height > r.height + 1 {
+        let child = match read(fd, left) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let outer = match summary(fd, child.left) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let inner = match summary(fd, child.right) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if outer.height >= inner.height {
+            let lowered = match make(fd, base, child.right, right) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            return make(fd, child, child.left, lowered);
+        }
+        let pivot = match read(fd, child.right) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let a = match make(fd, child, child.left, pivot.left) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let b = match make(fd, base, pivot.right, right) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        return make(fd, pivot, a, b);
+    }
+    if r.height > l.height + 1 {
+        let child = match read(fd, right) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let outer = match summary(fd, child.right) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let inner = match summary(fd, child.left) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if outer.height >= inner.height {
+            let lowered = match make(fd, base, left, child.left) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            return make(fd, child, lowered, child.right);
+        }
+        let pivot = match read(fd, child.left) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let a = match make(fd, base, left, pivot.left) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let b = match make(fd, child, pivot.right, child.right) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        return make(fd, pivot, a, b);
+    }
+    make(fd, base, left, right)
+}
+
+fn found(fd: i64, root: usize, data: &[u8], key: Parts) -> Option<bool>
+    uses io
+{
+    let mut pos = root;
+    let mut budget: usize = 128;
+    while pos > 0 && budget > 0
+        decreases budget
+    {
+        let node = match read(fd, pos) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let order = match compare(fd, node, &data, key) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if order == 1 {
+            return Some(true);
+        }
+        pos = if order == 0 { node.left } else { node.right };
+        budget -= 1;
+    }
+    if pos == 0 { Some(false) } else { None }
+}
+
+// Insert an absent record below pos.
+fn insert(fd: i64, pos: usize, fresh: Node, data: &[u8], key: Parts, budget: usize) -> Option<usize>
+    uses io
+    decreases budget
+{
+    if pos == 0 {
+        return write(fd, fresh);
+    }
+    if budget == 0 {
+        return None;
+    }
+    let node = match read(fd, pos) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let order = match compare(fd, node, &data, key) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if order == 1 {
+        return None;
+    }
+    if order == 0 {
+        let left = match insert(fd, node.left, fresh, &data, key, budget - 1) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        return balance(fd, node, left, node.right);
+    }
+    let right = match insert(fd, node.right, fresh, &data, key, budget - 1) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    balance(fd, node, node.left, right)
+}
+
+// Detach the smallest record below a non-empty pos.
+fn take_min(fd: i64, pos: usize, budget: usize) -> Option<Taken>
+    uses io
+    decreases budget
+{
+    if budget == 0 || pos == 0 {
+        return None;
+    }
+    let node = match read(fd, pos) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if node.left == 0 {
+        return Some(Taken { node: node, root: node.right });
+    }
+    let taken = match take_min(fd, node.left, budget - 1) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let root = match balance(fd, node, taken.root, node.right) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Taken { node: taken.node, root: root })
+}
+
+// Remove a present record below pos.
+fn delete(fd: i64, pos: usize, data: &[u8], key: Parts, budget: usize) -> Option<usize>
+    uses io
+    decreases budget
+{
+    if budget == 0 || pos == 0 {
+        return None;
+    }
+    let node = match read(fd, pos) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let order = match compare(fd, node, &data, key) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if order == 0 {
+        let left = match delete(fd, node.left, &data, key, budget - 1) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        return balance(fd, node, left, node.right);
+    }
+    if order == 2 {
+        let right = match delete(fd, node.right, &data, key, budget - 1) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        return balance(fd, node, node.left, right);
+    }
+    if node.left == 0 {
+        return Some(node.right);
+    }
+    if node.right == 0 {
+        return Some(node.left);
+    }
+    let taken = match take_min(fd, node.right, budget - 1) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    balance(fd, taken.node, node.left, taken.root)
+}
+
+fn index_key(account: [u8; 32]) -> [u8; 64] {
+    pair(account, [0u8; 32])
+}
+
+pub fn header(store: &Store, account: [u8; 32]) -> Option<Header> {
+    let none = Header { root: 0, count: 0, bytes: 0, valid: true, digest: [0u8; 32] };
+    if store.accounts == 0 {
+        return Some(none);
+    }
+    let part = match role_index::get(store.fd, store.accounts, index_key(account)) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if part.end == 0 {
+        return Some(none);
+    }
+    if part.end - part.start != 64 {
+        return None;
+    }
+    let mut bytes = [0u8; 64];
+    let ok = role_index::load(store.fd, part, &mut bytes, 0);
+    if !ok {
+        return None;
+    }
+    let mut words = [0u64; 4];
+    let mut k: usize = 0;
+    while k < 4
+        decreases 4 - k
+    {
+        words[k] = match compact_record::word(&bytes, Span { start: k * 8, end: k * 8 + 8 }, 8) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        k += 1;
+    }
+    if words[0] == 0 || words[0] >= usize::MAX as u64 || words[1] == 0 || words[3] > 1 {
+        return None;
+    }
+    let mut h = none;
+    h.root = words[0] as usize;
+    h.count = words[1];
+    h.bytes = words[2];
+    h.valid = words[3] == 1;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        h.digest[i] = bytes[32 + i];
+        i += 1;
+    }
+    Some(h)
+}
+
+fn set_header(store: &mut Store, account: [u8; 32], h: Header) -> bool
+    uses io
+{
+    let key = index_key(account);
+    if h.root == 0 {
+        if store.accounts == 0 {
+            return true;
+        }
+        let erased = role_index::put(store.fd, store.accounts, key, Span { start: 0, end: 0 });
+        store.accounts = match erased {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        return true;
+    }
+    let mut bytes = [0u8; 64];
+    let a = payload::write_word(&mut bytes, 0, 8, h.root as u64);
+    let b = payload::write_word(&mut bytes, 8, 8, h.count);
+    let c = payload::write_word(&mut bytes, 16, 8, h.bytes);
+    let d = payload::write_word(&mut bytes, 24, 8, if h.valid { 1u64 } else { 0u64 });
+    if a != Some(8usize) || b != Some(16usize) || c != Some(24usize) || d != Some(32usize) {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        bytes[32 + i] = h.digest[i];
+        i += 1;
+    }
+    let part = match role_index::append(store.fd, &bytes, Span { start: 0, end: 64 }) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let placed = role_index::put(store.fd, store.accounts, key, part);
+    store.accounts = match placed {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    true
+}
+
+fn rooted(fd: i64, root: usize) -> Option<Header>
+    uses io
+{
+    let s = match summary(fd, root) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Header { root: root, count: s.count, bytes: s.bytes, valid: false, digest: [0u8; 32] })
+}
+
+pub fn contains(store: &Store, account: [u8; 32], data: &[u8], token: Span) -> Option<bool> {
+    let key = match parts(&data, token) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let h = match header(&store, account) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    found(store.fd, h.root, &data, key)
+}
+
+pub fn change(
+    store: &mut Store,
+    account: [u8; 32],
+    data: &[u8],
+    token: Span,
+    remove: bool,
+) -> Option<Status> {
+    let key = match parts(&data, token) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let h = match header(&store, account) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let present = match found(store.fd, h.root, &data, key) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if present != remove {
+        return if remove { Some(Status::Missing) } else { Some(Status::Duplicate) };
+    }
+    let mut root: usize = 0;
+    if remove {
+        root = match delete(store.fd, h.root, &data, key, 128) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+    } else {
+        let record = match role_index::append(store.fd, &data, token) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let fresh = Node {
+            record: record.start,
+            length: token.end - token.start,
+            left: 0,
+            right: 0,
+            count: 1,
+            bytes: entry_size(token.end - token.start),
+            height: 1,
+            name: Span { start: key.name.start - token.start, end: key.name.end - token.start },
+            json: Span { start: key.json.start - token.start, end: key.json.end - token.start },
+        };
+        root = match insert(store.fd, h.root, fresh, &data, key, 128) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+    }
+    let next = match rooted(store.fd, root) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if (remove && h.count == 0) || (!remove && h.count == u64::MAX) {
+        return None;
+    }
+    let expected = if remove { h.count - 1 } else { h.count + 1 };
+    if next.count != expected {
+        return None;
+    }
+    let placed = set_header(&mut store, account, next);
+    if placed { Some(Status::Applied) } else { None }
+}
+
+pub fn clear(store: &mut Store, account: [u8; 32]) -> bool {
+    let none = Header { root: 0, count: 0, bytes: 0, valid: true, digest: [0u8; 32] };
+    let ok = set_header(&mut store, account, none);
+    ok
+}
+
+fn push_left(fd: i64, w: &mut Walk, start: usize) -> bool
+    uses io
+{
+    let mut pos = start;
+    let mut budget: usize = 96;
+    while pos > 0 && budget > 0
+        decreases budget
+    {
+        if w.depth >= 96 {
+            return false;
+        }
+        let node = match read(fd, pos) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        w.stack[w.depth] = pos;
+        w.depth += 1;
+        pos = node.left;
+        budget -= 1;
+    }
+    pos == 0
+}
+
+pub fn walk(store: &Store, account: [u8; 32]) -> Option<Walk> {
+    let h = match header(&store, account) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut w = Walk { stack: [0usize; 96], depth: 0, left: h.count };
+    let ok = push_left(store.fd, &mut w, h.root);
+    if ok { Some(w) } else { None }
+}
+
+// Pop the next node of the walk; a zero record length ends it.
+fn step(fd: i64, w: &mut Walk) -> Option<Node>
+    uses io
+{
+    let end = Node {
+        record: 0,
+        length: 0,
+        left: 0,
+        right: 0,
+        count: 0,
+        bytes: 0,
+        height: 0,
+        name: Span { start: 0, end: 0 },
+        json: Span { start: 0, end: 0 },
+    };
+    if w.depth == 0 {
+        return if w.left == 0 { Some(end) } else { None };
+    }
+    if w.left == 0 {
+        return None;
+    }
+    w.depth -= 1;
+    let node = match read(fd, w.stack[w.depth]) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let ok = push_left(fd, &mut w, node.right);
+    if !ok {
+        return None;
+    }
+    w.left -= 1;
+    Some(node)
+}
+
+pub fn next(store: &Store, w: &mut Walk, out: &mut [u8]) -> Option<Span> {
+    let node_read = step(store.fd, &mut w);
+    let node = match node_read {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if node.length == 0 {
+        return Some(Span { start: 0, end: 0 });
+    }
+    let counted = payload::write_word(&mut out, 0, 8, 1);
+    if counted != Some(8usize) {
+        return None;
+    }
+    let at_read = payload::write_length(&mut out, 8, Layout::Compact, node.length as u64);
+    let at = match at_read {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if node.length > out.len() - at {
+        return None;
+    }
+    let part = Span { start: node.record, end: node.record + node.length };
+    let ok = role_index::load(store.fd, part, &mut out, at);
+    if ok { Some(Span { start: 0, end: at + node.length }) } else { None }
+}
+
+fn feed_file(fd: i64, h: &mut blake2::Stream, part: Span) -> bool
+    uses io
+{
+    let mut chunk = [0u8; 4096];
+    let mut at = part.start;
+    while at < part.end
+        decreases part.end - at
+    {
+        let width = if part.end - at < 4096 { part.end - at } else { 4096usize };
+        let ok = role_index::load(fd, Span { start: at, end: at + width }, &mut chunk, 0);
+        if !ok {
+            return false;
+        }
+        let fed = world_snapshot::value_feed(&mut h, &chunk, 0, width);
+        if !fed {
+            return false;
+        }
+        at += width;
+    }
+    true
+}
+
+pub fn value(store: &Store, account: [u8; 32]) -> Option<Header> {
+    let mut h = match header(&store, account) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if h.root == 0 || h.valid {
+        return Some(h);
+    }
+    if h.bytes > u64::MAX - 8 {
+        return None;
+    }
+    let mut stream = world_snapshot::value_begin();
+    let mut prefix = [0u8; 10];
+    let counted = payload::write_word(&mut prefix, 0, 8, h.count);
+    if counted != Some(8usize) {
+        return None;
+    }
+    let started = world_snapshot::value_feed(&mut stream, &prefix, 0, 8);
+    if !started {
+        return None;
+    }
+    let mut w = match walk(&store, account) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut fed: u64 = 8;
+    let mut left = h.count;
+    while left > 0
+        decreases left
+    {
+        let node_read = step(store.fd, &mut w);
+        let node = match node_read {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if node.length == 0 {
+            return None;
+        }
+        let n_read = payload::write_length(&mut prefix, 0, Layout::Compact, node.length as u64);
+        let n = match n_read {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let fed_prefix = world_snapshot::value_feed(&mut stream, &prefix, 0, n);
+        if !fed_prefix {
+            return None;
+        }
+        let part = Span { start: node.record, end: node.record + node.length };
+        let fed_record = feed_file(store.fd, &mut stream, part);
+        if !fed_record {
+            return None;
+        }
+        fed += entry_size(node.length);
+        left -= 1;
+    }
+    let last_read = step(store.fd, &mut w);
+    let last = match last_read {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if last.length != 0 || fed != 8 + h.bytes {
+        return None;
+    }
+    h.digest = world_snapshot::value_end(&stream, fed);
+    h.valid = true;
+    Some(h)
+}
+
+pub fn claim(store: &Store, account: [u8; 32], claims: &mut [u8], index: usize) -> bool {
+    let h = match value(&store, account) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let digest = if h.root == 0 { None } else { Some(h.digest) };
+    supply_authority::permission_value_row(&mut claims, index, account, digest)
+}
+
+pub fn next_account(store: &Store, cursor: &mut role_rows::Cursor) -> Option<[u8; 32]> {
+    if store.accounts == 0 {
+        return Some([0u8; 32]);
+    }
+    let row_read = role_rows::next(store.fd, store.accounts, &mut cursor);
+    let row = match row_read {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if row.value.end == 0 {
+        return Some([0u8; 32]);
+    }
+    let account = genesis_foundation::hash(&row.key, 0);
+    if account == [0u8; 32] { None } else { Some(account) }
+}
+
+pub fn add_set(store: &mut Store, account: [u8; 32], data: &[u8], set: Span) -> bool {
+    let mut r = reader(&data, set);
+    let n = count(&data, &mut r);
+    if !r.ok || n > set.end - set.start {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let token = field(&data, &mut r);
+        if !r.ok {
+            return false;
+        }
+        let changed = change(&mut store, account, &data, token, false);
+        if changed != Some(Status::Applied) {
+            return false;
+        }
+        i += 1;
+    }
+    done(&r)
+}
+
+pub fn save(store: &Store, out: &mut [u8], at: usize) -> Option<usize> {
+    let mut pos = at;
+    let mut cursor = role_rows::first([0u8; 32]);
+    let mut more = true;
+    let mut accounts: usize = 0;
+    while more && accounts < usize::MAX
+        decreases usize::MAX - accounts
+    {
+        let account_read = next_account(&store, &mut cursor);
+        let account = match account_read {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if account == [0u8; 32] {
+            more = false;
+        } else {
+            let written = save_row(&store, account, &mut out, pos);
+            pos = match written {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            accounts += 1;
+        }
+    }
+    if more { None } else { Some(pos) }
+}
+
+// Tag 9, the account key, a 4-byte body length, and the set's World encoding.
+fn save_row(store: &Store, account: [u8; 32], out: &mut [u8], at: usize) -> Option<usize>
+    uses io
+{
+    let h = match header(&store, account) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if h.root == 0 || at > out.len() || out.len() - at < 45 {
+        return None;
+    }
+    out[at] = 9;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        out[at + 1 + i] = account[i];
+        i += 1;
+    }
+    let counted = payload::write_word(&mut out, at + 37, 8, h.count);
+    if counted != Some(at + 45) {
+        return None;
+    }
+    let mut pos = at + 45;
+    let opened = walk(&store, account);
+    let mut w = match opened {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut left = h.count;
+    while left > 0
+        decreases left
+    {
+        let node_read = step(store.fd, &mut w);
+        let node = match node_read {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let sized = payload::write_length(&mut out, pos, Layout::Compact, node.length as u64);
+        let body = match sized {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if node.length == 0 || body > out.len() || node.length > out.len() - body {
+            return None;
+        }
+        let part = Span { start: node.record, end: node.record + node.length };
+        let ok = role_index::load(store.fd, part, &mut out, body);
+        if !ok {
+            return None;
+        }
+        pos = body + node.length;
+        left -= 1;
+    }
+    let size = pos - at - 37;
+    if size as u64 != 8 + h.bytes || size > 4294967295 {
+        return None;
+    }
+    let framed = payload::write_word(&mut out, at + 33, 4, size as u64);
+    if framed == Some(at + 37) { Some(pos) } else { None }
+}
+
+pub fn restore_row(store: &mut Store, data: &[u8], at: usize, end: usize) -> Option<usize> {
+    if at > end || end > data.len() || end - at < 45 || data[at] != 9 {
+        return None;
+    }
+    let account = genesis_foundation::hash(&data, at + 1);
+    let size = match compact_record::word(&data, Span { start: at + 33, end: at + 37 }, 4) {
+        Some(v) => v as usize,
+        None => {
+            return None;
+        }
+    };
+    let prior = match header(&store, account) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if account == [0u8; 32] || prior.root != 0 || size < 8 || size > end - at - 37 {
+        return None;
+    }
+    let set = Span { start: at + 37, end: at + 37 + size };
+    let mut r = reader(&data, set);
+    let n = count(&data, &mut r);
+    if !r.ok || n == 0 || n > size {
+        return None;
+    }
+    let mut previous = Parts { name: Span { start: 0, end: 0 }, json: Span { start: 0, end: 0 } };
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let token = field(&data, &mut r);
+        if !r.ok {
+            return None;
+        }
+        let key = match parts(&data, token) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if i > 0 && !ascending(&data, previous, key) {
+            return None;
+        }
+        previous = key;
+        let changed = change(&mut store, account, &data, token, false);
+        if changed != Some(Status::Applied) {
+            return None;
+        }
+        i += 1;
+    }
+    if !done(&r) {
+        return None;
+    }
+    let sealed = match value(&store, account) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    // The stored row is the World encoding, so its hash must equal the sealed one.
+    let whole = world_snapshot::value_hash(&data, set.start, set.end);
+    if whole != Some(sealed.digest) {
+        return None;
+    }
+    let placed = set_header(&mut store, account, sealed);
+    if placed { Some(set.end) } else { None }
+}

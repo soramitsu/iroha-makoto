@@ -80,7 +80,8 @@ def book_records(book, kind):
         start = at
         if book[start] == 6:
             at += 65
-        elif book[start] == 3:
+        elif book[start] in (3, 9):
+            # Role rows and direct permission sets carry a four-byte length.
             at += 37 + int.from_bytes(book[start + 33:start + 37], "little")
         else:
             at += 35 + int.from_bytes(book[start + 33:start + 35], "little")
@@ -359,6 +360,8 @@ def check_limit(profile, book, case):
     entry = len(compact((case / "alpha.bare").read_bytes())) + 32
     used = sum(35 + packed(a, b) for a, b in role_records(book))
     used += sum(b - a for kind in (0, 1, 2, 4, 5) for a, b in book_records(book, kind))
+    # A direct set was a row with a two-byte length before it moved to the role file.
+    used += sum(b - a - 2 for a, b in book_records(book, 9))
     total = used + entry - prior
     assert prior <= 16384 and used <= 32768
     assert (entry > 16384, total > 32768) == (profile == "role_entry_limit", profile == "role_book_limit")
@@ -690,7 +693,7 @@ def check(peer, fixtures, work, profile, former_permissions=None):
                 require_refusal(run("draft-round", *anchor, altered, app, draft), "altered account metadata", 19)
                 assert not list(draft.iterdir())
                 print("H11 refused altered account metadata.")
-            a, b = next((a, b) for a, b in book_records(book, 1) if b"CanUnregisterAccount" in book[a:b])
+            a, b = next((a, b) for a, b in book_records(book, 9) if b"CanUnregisterAccount" in book[a:b])
             parts[3] = book[:a] + book[a:b].replace(b"CanUnregisterAccount", b"CanUnregisterAccounX") + book[b:]
             parent.write_bytes(reframe(parent.read_bytes(), compact(*parts)))
             require_refusal(run("draft-round", *anchor, altered, app, draft), "altered direct grant", 18)

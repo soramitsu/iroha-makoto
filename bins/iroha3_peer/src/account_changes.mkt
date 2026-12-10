@@ -132,7 +132,9 @@ fn permission_context(
     size: usize,
     root: [u8; 32],
     signer: [u8; 32],
-) -> bool {
+) -> bool
+    uses io
+{
     if !governed_context {
         let decoded = root_fee_policy::account_context(&parameters, params);
         let native = match decoded {
@@ -828,17 +830,62 @@ pub fn asset_allowed(
         definition: leg.asset.definition,
         chain: staged.chain,
     };
-    match ledger_originals::get(&staged.values, signer, 1) {
-        Some(s) => {
-            if supply_permission::contains(&staged.values.wire, s, target) {
+    let held = direct_asset(&staged, signer, target, &mut scratch_bytes(1056768));
+    match held {
+        Some(v) => {
+            if v {
                 return Some(true);
             }
         }
-        None => {}
+        None => {
+            return None;
+        }
     }
-
     let allowed = inherited(&staged, signer, target, &mut scratch_bytes(66560));
     allowed
+}
+fn direct_asset(
+    staged: &Overlay,
+    signer: [u8; 32],
+    target: supply_permission::Target,
+    bytes: &mut [u8],
+) -> Option<bool>
+    uses io
+{
+    let store = staged.values.direct;
+    let h = match direct_rows::header(&store, signer) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let opened = direct_rows::walk(&store, signer);
+    let mut w = match opened {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut left = h.count;
+    while left > 0
+        decreases left
+    {
+        let got = direct_rows::next(&store, &mut w, &mut bytes);
+        let set = match got {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if set.end == 0 {
+            return None;
+        }
+        if supply_permission::contains(&bytes, set, target) {
+            return Some(true);
+        }
+        left -= 1;
+    }
+    Some(false)
 }
 fn inherited(
     staged: &Overlay,
@@ -947,55 +994,24 @@ pub fn change_permission(
     if !staged.current[slot] {
         return None;
     }
-    let mut output = [0u8; 16384];
-    let mut mutation: Option<grant_history::Mutation> = None;
-    match ledger_originals::get(&staged.values, change.target, 1) {
-        Some(v) => {
-            mutation = grant_history::update_permissions(
-                &staged.values.wire,
-                v,
-                &data,
-                change.token,
-                change.remove,
-                &mut output,
-            );
-        }
-        None => {
-            let empty = [0u8; 8];
-            mutation = grant_history::update_permissions(
-                &empty,
-                payload::Span { start: 0, end: 8 },
-                &data,
-                change.token,
-                change.remove,
-                &mut output,
-            );
-        }
-    }
-    let done = match mutation {
+    // The direct set lives in the role file and has no size bound of its own.
+    let mutation = direct_rows::change(
+        &mut staged.values.direct,
+        change.target,
+        &data,
+        change.token,
+        change.remove,
+    );
+    let status = match mutation {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    match done.status {
+    match status {
         Status::Duplicate => Some(decision_code::PERMISSION_REPEATED),
         Status::Missing => Some(decision_code::PERMISSION_MISSING),
-        Status::Applied => {
-            let mut kept = false;
-            if done.size == 8 {
-                kept = ledger_originals::remove(&mut staged.values, change.target, 1);
-            } else {
-                kept = ledger_originals::set(
-                    &mut staged.values,
-                    change.target,
-                    1,
-                    &output,
-                    payload::Span { start: 0, end: done.size },
-                );
-            }
-            if kept { Some(1u8) } else { None }
-        }
+        Status::Applied => Some(1u8),
     }
 }
 
@@ -1187,44 +1203,50 @@ pub fn resource(
         return None;
     }
     let chain = staged.chain;
+    // The copy keeps the opening sets readable while the staged sets change.
     let prior = staged.values;
-    let mut at: usize = 0;
-    while at < prior.size
-        decreases prior.size - at
+    let mut cursor = role_rows::first([0u8; 32]);
+    let mut more = true;
+    let mut visited: usize = 0;
+    while more && visited < usize::MAX
+        decreases usize::MAX - visited
     {
-        let next = ledger_originals::next(&prior, &mut at, 1);
-        match next {
-            Some(s) => {
-                let key = genesis_foundation::hash(&prior.wire, s.start - 34);
-                let decision = resource_cleanup::direct(
-                    &mut staged.values,
-                    &prior,
-                    &data,
-                    op,
-                    key,
-                    s,
-                    chain,
-                );
-                match decision {
-                    Some(changed) => {
-                        if changed {
-                            let placed = mark_permission(&mut staged, key);
-                            if !placed {
-                                return None;
-                            }
+        let next = direct_rows::next_account(&prior.direct, &mut cursor);
+        let key = match next {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if key == [0u8; 32] {
+            more = false;
+        } else {
+            let decision = resource_cleanup::direct(
+                &mut staged.values,
+                &prior,
+                &data,
+                op,
+                key,
+                chain,
+            );
+            match decision {
+                Some(changed) => {
+                    if changed {
+                        let placed = mark_permission(&mut staged, key);
+                        if !placed {
+                            return None;
                         }
                     }
-                    None => {
-                        return None;
-                    }
                 }
-            }
-            None => {
-                if at != prior.size {
+                None => {
                     return None;
                 }
             }
+            visited += 1;
         }
+    }
+    if more {
+        return None;
     }
     let cleaned = resource_cleanup::roles(&mut staged.values, &data, op, chain);
     if !cleaned {

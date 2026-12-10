@@ -94,8 +94,58 @@ pub fn authorized(
     signer: [u8; 32],
     chain: u32,
 ) -> Option<bool> {
-    match ledger_originals::get(&book, signer, 1) {
-        Some(s) => match matching(&data, op, chain, true, &book.wire, s) {
+    let held = direct_match(&book, &data, op, signer, chain, &mut scratch_bytes(1056768));
+    match held {
+        Some(v) => {
+            if v {
+                return Some(true);
+            }
+        }
+        None => {
+            return None;
+        }
+    }
+    let decision = inherited(&book, &data, op, signer, chain, &mut scratch_bytes(66560));
+    decision
+}
+fn direct_match(
+    book: &Book,
+    data: &[u8],
+    op: Change,
+    signer: [u8; 32],
+    chain: u32,
+    bytes: &mut [u8],
+) -> Option<bool>
+    uses io
+{
+    let h = match direct_rows::header(&book.direct, signer) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let opened = direct_rows::walk(&book.direct, signer);
+    let mut w = match opened {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut left = h.count;
+    while left > 0
+        decreases left
+    {
+        let got = direct_rows::next(&book.direct, &mut w, &mut bytes);
+        let set = match got {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if set.end == 0 {
+            return None;
+        }
+        match matching(&data, op, chain, true, &bytes, set) {
             Some(t) => {
                 if t.end > 0 {
                     return Some(true);
@@ -104,11 +154,10 @@ pub fn authorized(
             None => {
                 return None;
             }
-        },
-        None => {}
+        }
+        left -= 1;
     }
-    let decision = inherited(&book, &data, op, signer, chain, &mut scratch_bytes(66560));
-    decision
+    Some(false)
 }
 fn inherited(
     book: &Book,
@@ -158,32 +207,30 @@ pub fn complete_grants(
     keys: &[u8],
     accounts: usize,
 ) -> bool {
-    let mut at: usize = 0;
+    let mut cursor = role_rows::first([0u8; 32]);
+    let mut more = true;
     let mut n = 0u32;
-    while at < book.size
-        decreases book.size - at
+    while more && n < u32::MAX
+        decreases u32::MAX - n
     {
-        let found = ledger_originals::next(&book, &mut at, 1);
-        match found {
-            Some(s) => {
-                if s.end - s.start <= 8
-                    || !account_authority::matches(
-                        &world,
-                        size,
-                        root,
-                        &book,
-                        hash(&book.wire, s.start - 34),
-                    ) {
-                    return false;
-                }
-                n += 1;
-            }
+        let found = direct_rows::next_account(&book.direct, &mut cursor);
+        let key = match found {
+            Some(v) => v,
             None => {
-                if at != book.size {
-                    return false;
-                }
+                return false;
             }
+        };
+        if key == [0u8; 32] {
+            more = false;
+        } else {
+            if !account_authority::matches(&world, size, root, &book, key) {
+                return false;
+            }
+            n += 1;
         }
+    }
+    if more {
+        return false;
     }
     let mut claim = [0u8; 96];
     let name = b"world.account_permissions";
@@ -217,7 +264,11 @@ pub fn complete_grants(
         decreases accounts - i
     {
         let key = hash(&keys, i * 32);
-        if ledger_originals::get(&book, key, 1) == None {
+        let absent = match direct_rows::header(&book.direct, key) {
+            Some(h) => h.root == 0,
+            None => false,
+        };
+        if absent {
             let exact = supply_authority::permission_row(&mut claim, 0, key, &bytes, seed);
             if exact && world_snapshot::verify(&world, size, schema, root, &claim, 1) {
                 return true;
@@ -234,61 +285,71 @@ pub fn direct(
     data: &[u8],
     op: Change,
     key: [u8; 32],
-    start: Span,
     chain: u32,
 ) -> Option<bool> {
     if op.kind == ResourceKind::RemoveAccount && key == op.key {
-        let removed = ledger_originals::remove(&mut book, key, 1);
+        let removed = direct_rows::clear(&mut book.direct, key);
         return if removed { Some(true) } else { None };
     }
-    let mut current = [0u8; 16384];
-    let mut next = [0u8; 16384];
-    let n = ledger_originals::copy(&prior.wire, start, &mut current);
-    if n == 0 {
-        return None;
-    }
-    let mut size = n;
-    while size > 8
-        decreases size
-    {
-        let set = Span { start: 0, end: size };
-        let token = match matching(&data, op, chain, false, &current, set) {
-            Some(s) => s,
-            None => {
-                return None;
-            }
-        };
-        if token.end == 0 {
-            if size == n {
-                return Some(false);
-            }
-            let placed = ledger_originals::set(&mut book, key, 1, &current, set);
-            return if placed { Some(true) } else { None };
+    let cleaned = associated(&mut book, &prior, &data, op, key, chain, &mut scratch_bytes(1056768));
+    cleaned
+}
+// Walk the opening set and remove each associated record from the staged set.
+fn associated(
+    book: &mut Book,
+    prior: &Book,
+    data: &[u8],
+    op: Change,
+    key: [u8; 32],
+    chain: u32,
+    bytes: &mut [u8],
+) -> Option<bool>
+    uses io
+{
+    let h = match direct_rows::header(&prior.direct, key) {
+        Some(v) => v,
+        None => {
+            return None;
         }
-        let changed = grant_history::update_permissions(
-            &current,
-            set,
-            &current,
-            token,
-            true,
-            &mut next,
-        );
-        let m = match changed {
+    };
+    let opened = direct_rows::walk(&prior.direct, key);
+    let mut w = match opened {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut changed = false;
+    let mut left = h.count;
+    while left > 0
+        decreases left
+    {
+        let got = direct_rows::next(&prior.direct, &mut w, &mut bytes);
+        let set = match got {
             Some(v) => v,
             None => {
                 return None;
             }
         };
-        if m.status != Status::Applied || m.size >= size {
+        if set.end == 0 {
             return None;
         }
-        size = ledger_originals::copy(&next, Span { start: 0, end: m.size }, &mut current);
-        if size < 8 {
-            return None;
+        let token = match matching(&data, op, chain, false, &bytes, set) {
+            Some(s) => s,
+            None => {
+                return None;
+            }
+        };
+        if token.end > 0 {
+            let removed = direct_rows::change(&mut book.direct, key, &bytes, token, true);
+            if removed != Some(Status::Applied) {
+                return None;
+            }
+            changed = true;
         }
+        left -= 1;
     }
-    let removed = ledger_originals::remove(&mut book, key, 1);
-    if removed { Some(true) } else { None }
+    Some(changed)
 }
 
 pub fn roles(book: &mut Book, data: &[u8], op: Change, chain: u32) -> bool {

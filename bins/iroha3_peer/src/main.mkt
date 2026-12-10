@@ -1,6 +1,7 @@
 mod role_index;
 mod role_archive;
 mod role_rows;
+mod direct_rows;
 use contract_context::ContractReceipt;
 mod cut_wire;
 use cut_wire::Pins;

@@ -9,14 +9,16 @@ pub fn bootstrap(
     world: &[u8],
     size: usize,
     root: [u8; 32],
-);
+)
+    uses io;
 pub fn matches(
     world: &[u8],
     size: usize,
     root: [u8; 32],
     book: &ledger_originals::Book,
     signer: [u8; 32],
-) -> bool;
+) -> bool
+    uses io;
 pub fn allows(
     book: &ledger_originals::Book,
     signer: [u8; 32],
@@ -39,4 +41,5 @@ pub fn permission_row(
     key: [u8; 32],
     claims: &mut [u8],
     at: usize,
-) -> bool;
+) -> bool
+    uses io;

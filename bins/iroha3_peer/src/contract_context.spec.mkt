@@ -118,7 +118,8 @@ pub fn deployment(
     root: [u8; 32],
     book: &ledger_originals::Book,
     refusal: &mut contract_effects::Refusal,
-) -> Option<deployment_wire::Plan>;
+) -> Option<deployment_wire::Plan>
+    uses io;
 
 /// Admit one signed image offline, as a deployment would, and print the
 /// verdict: accepted, refused (hints or cycles) or a local refusal. Reads

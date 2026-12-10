@@ -293,6 +293,7 @@ pub fn replay(role_file: i64, data: &[u8], program: &Program) -> Option<Inventor
     };
     let mut originals = ledger_originals::empty();
     originals.roles = role_rows::empty(role_file);
+    originals.direct = direct_rows::empty(role_file);
     let mut inventory = Inventory {
         roles: originals,
         accounts: 1,

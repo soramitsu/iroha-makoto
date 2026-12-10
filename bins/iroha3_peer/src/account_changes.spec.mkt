@@ -63,12 +63,8 @@ pub fn register(
 ) -> Option<u8>;
 
 /// Emit the first insertion of each surviving plain account exactly once.
-pub fn changes(
-    staged: &Overlay,
-    before: &mut [u8],
-    after: &mut [u8],
-    start: usize,
-) -> Option<usize>;
+pub fn changes(staged: &Overlay, before: &mut [u8], after: &mut [u8], start: usize) -> Option<usize>
+    uses io;
 
 pub fn set_value(
     staged: &mut Overlay,
