@@ -267,8 +267,35 @@ fn normalize(data: &mut [u8]) -> u8
         Some(v) => grant_history::amendment_policy(&normalized, v),
         None => grant_history::amendment_diagnostic(&data, Span { start: 0, end: size }),
     };
-    match grant_history::amendment_gate(true, policy, false, false) {
+    let verdict = match grant_history::amendment_gate(true, policy, false, false) {
         Some(v) => v,
         None => 0,
+    };
+    // A payload refusal commits the text, so print it for comparison with
+    // the Rust Initial executor's own text. The exit code alone cannot show
+    // a wrong refusal reason.
+    if verdict == decision_code::TRANSFER_PERMISSION_PAYLOAD {
+        let mut text = [0u8; 4096];
+        let written = grant_history::transfer_payload_text(
+            &data,
+            Span { start: 0, end: size },
+            &mut text,
+        );
+        let n = match written {
+            Some(v) => v,
+            None => {
+                return 204;
+            }
+        };
+        let mut j: usize = 0;
+        while j < n
+            decreases n - j
+        {
+            print_uint(text[j] as u64);
+            print_str(" ");
+            j += 1;
+        }
+        println();
     }
+    verdict
 }

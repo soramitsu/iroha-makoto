@@ -1,5 +1,6 @@
 """Compare Initial's role gates and detached originals from --role-amendments."""
 import argparse
+import importlib.util
 import json
 from pathlib import Path
 import shutil
@@ -10,6 +11,13 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from check_separate_assets import compact, fields, marked, permission_digest, role_projection
+
+# The transfer payload conformance driver links Rust's Initial normalization.
+_spec = importlib.util.spec_from_file_location(
+    "transfer_payload_check", HERE.parents[1] / "libraries/iroha_core/conformance/transfer_payload/check.py")
+_module = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_module)
+rust_reference = _module.rust_reference
 
 
 def build(kamotsu, work):
@@ -23,7 +31,33 @@ def build(kamotsu, work):
     return work / "target/debug/iroha3_peer"
 
 
-def check(binary, fixtures, scratch):
+def payload_texts(deps, probes, scratch):
+    """Rust's Initial normalization of every CanTransferAsset probe: None when it decodes."""
+    reference = scratch / "transfer-reference"
+    rust_reference(deps.resolve(), reference)
+    documents = {}
+    for line in probes:
+        name, _, encoded = line.split()
+        if name == "CanTransferAsset":
+            source = bytes.fromhex(encoded)
+            _, payload = fields(source, 0, len(source), 2)
+            text, = fields(payload, 0, len(payload), 1)
+            document, = fields(text, 0, len(text), 1)
+            documents[encoded] = document.decode()
+    raws = list(documents.values())
+    # Split on newlines only: U+0085, U+2028 and U+2029 are payload characters.
+    answers = subprocess.run([reference], input="\n".join(raws) + "\n", capture_output=True, text=True,
+                             check=True).stdout.split("\n")[:-1]
+    assert len(answers) == len(raws), "the Rust reference skipped a payload"
+    texts = {}
+    for (encoded, raw), answer in zip(documents.items(), answers, strict=True):
+        kind, echoed, *rest = answer.split("\t")
+        assert kind in ("OK", "ERR") and echoed == raw, answer
+        texts[encoded] = rest[1] if kind == "ERR" else None
+    return texts
+
+
+def check(binary, fixtures, scratch, deps):
     opening = fixtures / "amend-opening"
     info = json.loads((opening / "manifest.json").read_bytes())
     assert info["decisions"] == [1, 150]
@@ -36,21 +70,29 @@ def check(binary, fixtures, scratch):
     probes = (fixtures / "normalization.txt").read_text().splitlines()
     decisions = {}
     token = scratch / "token"
+    rust_texts = payload_texts(deps, probes, scratch)
     payload_refusals = 0
     for line in probes:
         name, expected, encoded = line.split()
         decisions.setdefault(name, set()).add(int(expected))
         token.write_bytes(bytes.fromhex(encoded))
-        actual = subprocess.run([binary, "n", opening / "parameters.bare", token])
-        if name == "CanTransferAsset" and expected == "0" and actual.returncode == 169:
-            # The generator labels only the null-payload text 169 and any other
-            # NotPermitted text 0. Makoto decides this payload refusal with
-            # Rust's text, which libraries/iroha_core/conformance/transfer_payload
-            # compares byte for byte (JSON numbers included).
+        actual = subprocess.run([binary, "n", opening / "parameters.bare", token], capture_output=True)
+        if name == "CanTransferAsset" and rust_texts[encoded] is not None:
+            # Initial decodes the payload before anything else and commits
+            # NotPermitted with this text. The generator labels only the
+            # null-payload text 169 and any other NotPermitted text 0, so
+            # the label alone cannot show a wrong refusal: compare the text.
+            assert expected in ("0", "169"), line
+            assert actual.returncode == 169, (line, actual.returncode)
+            written = bytes(int(b) for b in actual.stdout.split()).decode()
+            assert written == rust_texts[encoded], (line, written, rust_texts[encoded])
             payload_refusals += 1
             continue
         assert actual.returncode == int(expected), (line, actual.returncode)
-    assert payload_refusals == 1, payload_refusals
+        assert actual.returncode != 169 and not actual.stdout, line
+    # The null payload and the number 7.
+    assert payload_refusals == 2, payload_refusals
+    print(f"{payload_refusals} CanTransferAsset payload refusals commit Rust's exact Initial text.")
     # Zero means the executor took another diagnostic path. The peer must
     # withhold a possession verdict for that input.
     assert decisions["UnknownRoleToken"] == {0}
@@ -92,8 +134,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kamotsu", required=True, type=Path)
     parser.add_argument("--fixtures", required=True, type=Path)
+    parser.add_argument("--deps", required=True, type=Path,
+                        help="the deps directory of a Rust build containing iroha_executor_data_model")
     args = parser.parse_args()
     # Keep the peer manifest's relative library paths valid.
     with tempfile.TemporaryDirectory(dir=HERE.parents[1] / "bins") as temp:
         work = Path(temp)
-        check(build(args.kamotsu, work), args.fixtures, work)
+        check(build(args.kamotsu, work), args.fixtures, work, args.deps)
