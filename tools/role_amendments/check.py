@@ -36,12 +36,21 @@ def check(binary, fixtures, scratch):
     probes = (fixtures / "normalization.txt").read_text().splitlines()
     decisions = {}
     token = scratch / "token"
+    payload_refusals = 0
     for line in probes:
         name, expected, encoded = line.split()
         decisions.setdefault(name, set()).add(int(expected))
         token.write_bytes(bytes.fromhex(encoded))
         actual = subprocess.run([binary, "n", opening / "parameters.bare", token])
+        if name == "CanTransferAsset" and expected == "0" and actual.returncode == 169:
+            # The generator labels only the null-payload text 169 and any other
+            # NotPermitted text 0. Makoto decides this payload refusal with
+            # Rust's text, which libraries/iroha_core/conformance/transfer_payload
+            # compares byte for byte (JSON numbers included).
+            payload_refusals += 1
+            continue
         assert actual.returncode == int(expected), (line, actual.returncode)
+    assert payload_refusals == 1, payload_refusals
     # Zero means the executor took another diagnostic path. The peer must
     # withhold a possession verdict for that input.
     assert decisions["UnknownRoleToken"] == {0}

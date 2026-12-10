@@ -792,6 +792,12 @@ fn permission_change(
             };
         }
     } else if change.kind == GrantKind::Direct {
+        // Initial decodes a CanTransferAsset payload before any authority
+        // check, for a grant and a revocation alike.
+        let failure = grant_history::amendment_diagnostic(&data, change.token);
+        if failure == decision_code::TRANSFER_PERMISSION_PAYLOAD {
+            return Some(failure);
+        }
         allowed = match delegation(
             &world,
             world_size,
