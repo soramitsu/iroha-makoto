@@ -1,0 +1,78 @@
+use transfer_effects::Ledger;
+
+/// Ordinary ledger inputs authenticated against the predecessor World.
+#[derive(Copy)]
+pub struct Opening {
+    ledger: Ledger,
+    registry: account_changes::Overlay,
+    pub other_supplies: asset_totals::Table,
+}
+
+/// Number of local transaction verdicts and distinct changed World positions.
+#[derive(Copy)]
+pub struct Projection {
+    pub transactions: usize,
+    pub writes: usize,
+    /// Prior typed values for successful metadata removals in native event order.
+    pub removed: ordinary_events::Removed,
+    /// One-based original position for a typed account refusal; zero for all other outcomes.
+    pub rejected_instruction: ordinary_results::Failures,
+    /// The closing account overlay, whose account and direct-set changes the caller
+    /// applies to the World in pages before the remaining writes.
+    pub registry: account_changes::Overlay,
+}
+
+/// Authenticate balances, definitions, parameters, account registration targets, executor and custody
+/// for the ordinary Global asset slice. The contract-key list is the original compact
+/// Vec<StatePath> from the same predecessor. The caller independently trusts its World root.
+pub fn authenticate(
+    ledger: &Ledger,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params_size: usize,
+    contract_keys: &[u8],
+    keys_size: usize,
+    proposal: &[u8],
+    proposal_used: usize,
+    network: [u8; 32],
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<Opening>
+    uses io;
+
+/// Authenticate each signed transaction, execute its ordinary batch and direct fee, and derive
+/// its net business World writes. Each pair of 96-byte records has one table digest, one typed
+/// key digest and an exact before/after value digest (zero denotes absence). The caller may
+/// consume the buffers only on Some. Shared fee holdings, repeated writes and rolled-back
+/// instructions produce at most one final write per position. Definition originals must match
+/// the authenticated predecessor, including all fields outside the locally computed total.
+pub fn derive(
+    world: &[u8],
+    world_size: usize,
+    world_root: [u8; 32],
+    installation: Option<initial_beacon::Effect>,
+    opening: &Opening,
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    definition: &[u8],
+    definition_size: usize,
+    fee_definition: &[u8],
+    fee_size: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+    verdicts: &mut [u8],
+    kinds: &mut [u8],
+    created: &mut [u8],
+    capture: &mut Option<execution_journal::Capture>,
+    tape: &mut [u8],
+    groups: &mut transfer_transcripts::Groups,
+    transcript_slots: &mut [u8],
+    closing: &mut Ledger,
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<Projection>
+    uses io;
+
+/// Fill the materializer's path originals from the authenticated position of each ledger write.
+pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool;

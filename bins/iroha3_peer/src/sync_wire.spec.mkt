@@ -11,6 +11,7 @@ pub struct Header {
     pub availability_digest: [u8; 32],
     pub payload_len: u32,
     pub proposer: u32,
+    pub control_size: usize,
     pub block_hash: [u8; 32],
 }
 
@@ -57,3 +58,119 @@ pub fn chunk_from(
 
 /// Domain-separated marked BLAKE2b-256 of the exact original row or payload bytes.
 pub fn domain_hash(domain: &[u8], data: &[u8], span: Span) -> Option<[u8; 32]>;
+
+/// A fresh Global height-two, view-zero round proposal authenticated by the
+/// expected leader. Its original availability table still needs full verification.
+#[derive(Copy)]
+pub struct OpeningProposal {
+    pub timeout: Span,
+    pub original: Span,
+    pub core: Header,
+    pub signature: [u8; 96],
+    pub table: Span,
+}
+
+pub fn opening_proposal(
+    data: &[u8],
+    used: usize,
+    expected: Context,
+    parent: [u8; 32],
+    previous: [u8; 32],
+    seats: usize,
+    leader: u32,
+    leader_key: [u8; 48],
+    max_block_bytes: u32,
+) -> Option<OpeningProposal>;
+
+/// Open a canonical post-H2 proposal at view zero. Verify its actual parent
+/// attachment under the independently established parent roster and its elected leader
+/// signature over the full fresh statement. The caller verifies all availability rows.
+pub fn following_proposal(
+    data: &[u8],
+    used: usize,
+    expected: Context,
+    parent: [u8; 32],
+    previous: [u8; 32],
+    seats: usize,
+    leader: u32,
+    leader_key: [u8; 48],
+    max_block_bytes: u32,
+    prior: qc_wire::AdmittedRoster,
+) -> Option<OpeningProposal>;
+
+/// Read the offered height from a canonically framed proposal. It only identifies
+/// which immutable predecessor files to open; verify the signed proposal under
+/// the independently derived committee before using its contents.
+pub fn proposal_height(data: &[u8], used: usize) -> Option<u64>;
+
+/// Decode the original typed vote or its complete compact Sumeragi WireMessage.
+/// Committee, phase, signature and local execution checks belong to vote intake.
+pub fn vote(data: &[u8], used: usize) -> Option<qc_wire::SignedVote>;
+/// Decode the original typed QC or the canonical network certificate variant.
+pub fn certificate(data: &[u8], used: usize) -> Option<qc_wire::Certificate>;
+/// Encode a typed vote or QC as a compact Sumeragi network message for transmission.
+pub fn control(data: &[u8], used: usize, out: &mut [u8]) -> Option<usize>;
+
+/// Authenticate the exact nonzero fresh origin stored beside a committed marker.
+/// A timeout without a carried PrepareQC and the matching parent certificate
+/// (absent only at H2) are part of the elected author's signed preimage.
+pub fn historical_proposal(
+    data: &[u8],
+    used: usize,
+    authority: &ordinary_topology::Initial,
+    prior: Option<qc_wire::AdmittedRoster>,
+    parent: [u8; 32],
+    previous: [u8; 32],
+    origin: u64,
+) -> Option<OpeningProposal>;
+/// The canonical skipped keys must equal L(h,0)..L(h,min(origin,a)-1) in order.
+pub fn skips_match(
+    data: &[u8],
+    original: Span,
+    roles: &round_parent::Roles,
+    roster: &qc_wire::AdmittedRoster,
+) -> bool;
+
+/// Read the untrusted offered view to select the independently derived leader.
+/// The signed original, timeout and parent certificate must still authenticate.
+pub fn proposal_view(data: &[u8], used: usize) -> Option<u64>;
+#[derive(Copy)]
+pub struct Origin {
+    pub proposal: OpeningProposal,
+    pub proxy_tail: u32,
+    pub leader: u32,
+    pub set_a: u32,
+}
+/// Authenticate the elected fresh original at its claimed view: view zero has no
+/// timeout, higher views require an exact previous-view TC without a carried lock.
+pub fn fresh_origin(
+    data: &[u8],
+    used: usize,
+    authority: &ordinary_topology::Initial,
+    prior: Option<qc_wire::AdmittedRoster>,
+    parent: [u8; 32],
+    previous: [u8; 32],
+    origin: u64,
+) -> Option<Origin>;
+
+/// Read a canonical current-instance stock range request.
+#[derive(Copy)]
+pub struct Requested {
+    pub height: u64,
+    pub count: u16,
+}
+pub fn requested(data: &[u8], used: usize, instance: &[u8; 32]) -> Option<Requested>;
+pub fn empty_response(instance: &[u8; 32], out: &mut [u8]) -> Option<usize>;
+/// Encode one committed block and its authenticated original availability as a stock SyncResponse.
+pub fn committed_response(
+    instance: &[u8; 32],
+    original: &[u8],
+    used: usize,
+    header: Span,
+    table: Span,
+    certificate: &qc_wire::Certificate,
+    out: &mut [u8],
+) -> Option<usize>;
+
+/// Open the exact control bytes of an already authenticated Core block header.
+pub fn witness(data: &[u8], span: Span) -> Option<Span>;

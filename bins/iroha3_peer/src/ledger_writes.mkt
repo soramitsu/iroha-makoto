@@ -1,0 +1,607 @@
+fn no_metadata(claims: &mut [u8], at: usize, id: [u8; 16], key: [u8; 32]) -> bool {
+    let mut row = [0u8; 96];
+    let encoded = asset_rows::balance_claim(&mut row, 0, id, key, None);
+    if !encoded {
+        return false;
+    }
+    // Both tables use Rust's bare global AssetId as their semantic key.
+    let mut asset = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        asset[i] = row[32 + i];
+        i += 1;
+    }
+    let table = b"world.asset_metadata";
+    let placed = world_snapshot::claim(&mut claims, at, &table, asset, None);
+    placed
+}
+
+fn ordinary_accounts(ledger: &Ledger, world: &[u8], used: usize, root: [u8; 32]) -> bool {
+    // 128 accounts, up to two distinct global buckets each, plus seven executor/trigger claims.
+    let mut claims = [0u8; 37536];
+    let data = b"triggers.data";
+    let time = b"triggers.time";
+    let pipeline = b"triggers.pipeline";
+    let calls = b"triggers.by_call";
+    let contracts = b"triggers.contracts";
+    let c10 = b"world.c10_triggers";
+    let executor = asset_rows::initial_executor(&mut claims, 0);
+    let a = world_snapshot::table_count(&mut claims, 1, &data, 0);
+    let b = world_snapshot::table_count(&mut claims, 2, &time, 0);
+    let c = world_snapshot::table_count(&mut claims, 3, &pipeline, 0);
+    let d = world_snapshot::table_count(&mut claims, 4, &calls, 0);
+    let e = world_snapshot::table_count(&mut claims, 5, &contracts, 0);
+    let f = world_snapshot::table_count(&mut claims, 6, &c10, 0);
+    if !(executor && a && b && c && d && e && f) {
+        return false;
+    }
+    let mut count: usize = 7;
+    let mut i: usize = 0;
+    while i < ledger.accounts
+        decreases ledger.accounts - i
+    {
+        let key = transfer_effects::key_at(&ledger, i);
+        // A zero-balance deletion also removes the asset's metadata in Rust.
+        // Prove absence before execution, including for rows deleted then recreated in a batch.
+        let ordinary = account_authority::row(&ledger.originals, key, &mut claims, count);
+        let selected = no_metadata(&mut claims, count + 1, ledger.definition, key);
+        if !ordinary || !selected {
+            return false;
+        }
+        count += 2;
+        if ledger.fees.asset != ledger.definition {
+            let fee = no_metadata(&mut claims, count, ledger.fees.asset, key);
+            if !fee {
+                return false;
+            }
+            count += 1;
+        }
+        i += 1;
+    }
+    world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, count)
+}
+
+pub fn authenticate(
+    ledger: &Ledger,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params_size: usize,
+    contract_keys: &[u8],
+    keys_size: usize,
+    proposal: &[u8],
+    proposal_used: usize,
+    network: [u8; 32],
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<Opening> {
+    if ledger.accounts == 0 || ledger.accounts > 128 {
+        return None;
+    }
+    let mut state: Ledger = ledger;
+    // Resolve the actual fee currency/rates from the authenticated supplied bytes.
+    let bound = transfer_effects::bind_parameters(&mut state, &parameters, params_size);
+    if !bound
+        || !transfer_effects::balances_proven(&state, &world, used, root)
+        || !ordinary_accounts(&state, &world, used, root)
+        || !supply_custody::verify(
+            &world,
+            used,
+            root,
+            &parameters,
+            params_size,
+            &contract_keys,
+            keys_size,
+        ) {
+        return None;
+    }
+    let registry = match account_changes::prepare(
+        &proposal,
+        proposal_used,
+        network,
+        &world,
+        used,
+        root,
+        &parameters,
+        params_size,
+        &state.originals,
+        state.chain_discriminant,
+        &state.keys,
+        state.accounts,
+        state.definition,
+        transfer_effects::definition_owner(&state),
+        measured,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let touched = match genesis_assets::currencies(&proposal, proposal_used, network, measured) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut other = asset_totals::empty();
+    let mut i: usize = 0;
+    while i < touched.count
+        decreases touched.count - i
+    {
+        let id = match asset_totals::id_at(&touched, i) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if id != state.definition && id != state.fees.asset {
+            let original = match transfer_effects::parked(&state, &state.originals, id) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let selected = match transfer_effects::as_selected(&state, &original) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if !transfer_effects::balances_proven(&selected, &world, used, root)
+                || !ordinary_accounts(&selected, &world, used, root)
+                || !fastpq_source::verify_incarnations(
+                    &world,
+                    used,
+                    root,
+                    id,
+                    original.incarnation,
+                    id,
+                    original.incarnation,
+                )
+                || ordinary_events::event_supply(&original.original, original.used, id)
+                    != Some(original.supply) {
+                return None;
+            }
+            let inserted = asset_totals::seed(
+                &mut other,
+                id,
+                original.supply,
+                transfer_effects::budget(&selected, false),
+            );
+            if !inserted {
+                return None;
+            }
+        }
+        i += 1;
+    }
+    Some(Opening { ledger: state, registry: registry, other_supplies: other })
+}
+
+fn balance_writes(
+    parent: &Ledger,
+    next: &Ledger,
+    fees: bool,
+    before: &mut [u8],
+    after: &mut [u8],
+    start: usize,
+) -> Option<usize> {
+    let id = if fees { parent.fees.asset } else { parent.definition };
+    let mut at = start;
+    let mut i: usize = 0;
+    while i < parent.accounts
+        decreases parent.accounts - i
+    {
+        let prior = if fees {
+            transfer_effects::fee_balance(&parent, i)
+        } else {
+            transfer_effects::selected_balance(&parent, i)
+        };
+        let value = if fees {
+            transfer_effects::fee_balance(&next, i)
+        } else {
+            transfer_effects::selected_balance(&next, i)
+        };
+        if prior != value {
+            let key = transfer_effects::key_at(&parent, i);
+            let previous = asset_rows::balance_claim(&mut before, at, id, key, prior);
+            let updated = asset_rows::balance_claim(&mut after, at, id, key, value);
+            if !previous || !updated {
+                return None;
+            }
+            at += 1;
+        }
+        i += 1;
+    }
+    Some(at)
+}
+
+fn write_definition(
+    parent: &Ledger,
+    next: &Ledger,
+    fees: bool,
+    original: &[u8],
+    used: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+    at: usize,
+) -> Option<usize> {
+    let id = if fees { parent.fees.asset } else { parent.definition };
+    let initial = transfer_effects::total(&parent, fees);
+    let total = transfer_effects::total(&next, fees);
+    let row = transfer_effects::definition_row(&parent, fees);
+    let mut checked = [0u8; 96];
+    let rebuilt = fee_supply::claim_total(&mut checked, 0, &original, used, id, initial);
+    if fee_supply::opening(&original, used, id) != Some(initial) || !rebuilt || checked != row {
+        return None;
+    }
+    let budget = transfer_effects::budget(&next, fees);
+    if total == initial && budget == transfer_effects::budget(&parent, fees) {
+        return Some(at);
+    }
+    let mut successor = [0u8; 16384];
+    let encoded_result = fee_supply::materialize_issuance(
+        &original,
+        used,
+        id,
+        total,
+        budget,
+        &mut successor,
+    );
+    let size = match encoded_result {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let updated = fee_supply::claim_total(&mut after, at, &successor, size, id, total);
+    if at >= before.len() / 96 || !updated {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < 96
+        decreases 96 - i
+    {
+        before[96 * at + i] = row[i];
+        i += 1;
+    }
+    Some(at + 1)
+}
+
+fn asset_writes(
+    parent: &Ledger,
+    next: &Ledger,
+    fees: bool,
+    original: &[u8],
+    used: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+    start: usize,
+) -> Option<usize> {
+    let holdings = balance_writes(&parent, &next, fees, &mut before, &mut after, start);
+    let at = match holdings {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    let final_count = write_definition(
+        &parent,
+        &next,
+        fees,
+        &original,
+        used,
+        &mut before,
+        &mut after,
+        at,
+    );
+    final_count
+}
+
+pub fn derive(
+    world: &[u8],
+    world_size: usize,
+    world_root: [u8; 32],
+    installation: Option<initial_beacon::Effect>,
+    opening: &Opening,
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    definition: &[u8],
+    definition_size: usize,
+    fee_definition: &[u8],
+    fee_size: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+    verdicts: &mut [u8],
+    kinds: &mut [u8],
+    created: &mut [u8],
+    capture: &mut Option<execution_journal::Capture>,
+    tape: &mut [u8],
+    groups: &mut transfer_transcripts::Groups,
+    transcript_slots: &mut [u8],
+    closing: &mut Ledger,
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<Projection> {
+    let parent = opening.ledger;
+    let mut next = parent;
+    let mut registry = opening.registry;
+    let mut rejected = ordinary_results::empty_failures();
+    let mut candidate = capture;
+    let execution = transfer_effects::apply_selected(
+        &world,
+        world_size,
+        world_root,
+        installation,
+        &mut next,
+        &proposal,
+        used,
+        network,
+        &mut verdicts,
+        &mut kinds,
+        &mut created,
+        &mut candidate,
+        &mut tape,
+        &mut groups,
+        &mut transcript_slots,
+        &mut registry,
+        &mut rejected,
+        measured,
+    );
+    let count = match execution {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    let rows = asset_writes(
+        &parent,
+        &next,
+        false,
+        &definition,
+        definition_size,
+        &mut before,
+        &mut after,
+        0,
+    );
+    let selected = match rows {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    let mut writes = selected;
+    if parent.definition != parent.fees.asset {
+        // Separate direct-fee burns require the ordinary unbound payer policy.
+        if issuer_policy::permits_unbound_transfer(&fee_definition, fee_size) != Some(true) {
+            return None;
+        }
+        let fee_rows = asset_writes(
+            &parent,
+            &next,
+            true,
+            &fee_definition,
+            fee_size,
+            &mut before,
+            &mut after,
+            selected,
+        );
+        writes = match fee_rows {
+            Some(n) => n,
+            None => {
+                return None;
+            }
+        };
+    } else if world_snapshot::value_hash(&definition, 0, definition_size)
+        != world_snapshot::value_hash(&fee_definition, 0, fee_size) {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < opening.other_supplies.count
+        decreases opening.other_supplies.count - i
+    {
+        let id = match asset_totals::id_at(&opening.other_supplies, i) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let original = match transfer_effects::parked(&parent, &parent.originals, id) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let final_asset = match transfer_effects::parked(&next, &registry.values, id) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if final_asset.incarnation != original.incarnation {
+            return None;
+        }
+        let prior = match transfer_effects::as_selected(&parent, &original) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let closing_asset = match transfer_effects::as_selected(&next, &final_asset) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let changed = asset_writes(
+            &prior,
+            &closing_asset,
+            false,
+            &original.original,
+            original.used,
+            &mut before,
+            &mut after,
+            writes,
+        );
+        writes = match changed {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        i += 1;
+    }
+    // Account rows and direct sets reach the World in pages; see account_changes::apply.
+    capture = candidate;
+    next.originals = registry.values;
+    let closed = transfer_effects::close_accounts(&mut next, &registry);
+    if !closed {
+        return None;
+    }
+    closing = next;
+    Some(Projection {
+        transactions: count,
+        writes: writes,
+        rejected_instruction: rejected,
+        removed: registry.removed,
+        registry: registry,
+    })
+}
+
+// Materialize only the named business table positions produced by this executor.
+pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool {
+    if count > before.len() / 96 || count > names.len() / 193 {
+        return false;
+    }
+    let assets = b"world.assets";
+    let definitions = b"world.asset_definitions";
+    let accounts = b"world.accounts";
+    let permissions = b"world.account_permissions";
+    let roles = b"world.account_roles";
+    let definitions_of_roles = b"world.roles";
+    let domains = b"world.domains";
+    let mut tables = [0u8; 672];
+    let a = world_snapshot::table_count(&mut tables, 0, &assets, 0);
+    let d = world_snapshot::table_count(&mut tables, 1, &definitions, 0);
+    let k = world_snapshot::table_count(&mut tables, 2, &accounts, 0);
+    let g = world_snapshot::table_count(&mut tables, 3, &permissions, 0);
+    let r = world_snapshot::table_count(&mut tables, 4, &roles, 0);
+    let t = world_snapshot::table_count(&mut tables, 5, &definitions_of_roles, 0);
+    let u = world_snapshot::table_count(&mut tables, 6, &domains, 0);
+    if !a || !d || !k || !g || !r || !t || !u {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let mut asset = true;
+        let mut definition = true;
+        let mut account = true;
+        let mut domain = true;
+        let mut permission = true;
+        let mut membership = true;
+        let mut role = true;
+        let mut j: usize = 0;
+        while j < 32
+            decreases 32 - j
+        {
+            asset = asset && before[i * 96 + j] == tables[j];
+            definition = definition && before[i * 96 + j] == tables[96 + j];
+            account = account && before[i * 96 + j] == tables[192 + j];
+            domain = domain && before[i * 96 + j] == tables[576 + j];
+            permission = permission && before[i * 96 + j] == tables[288 + j];
+            membership = membership && before[i * 96 + j] == tables[384 + j];
+            role = role && before[i * 96 + j] == tables[480 + j];
+            j += 1;
+        }
+        if asset {
+            let ok = world_snapshot::field_name(&mut names, i, &assets);
+            if !ok {
+                return false;
+            }
+        } else if definition {
+            let ok = world_snapshot::field_name(&mut names, i, &definitions);
+            if !ok {
+                return false;
+            }
+        } else if account {
+            let ok = world_snapshot::field_name(&mut names, i, &accounts);
+            if !ok {
+                return false;
+            }
+        } else if role {
+            let ok = world_snapshot::field_name(&mut names, i, &definitions_of_roles);
+            if !ok {
+                return false;
+            }
+        } else if membership {
+            let ok = world_snapshot::field_name(&mut names, i, &roles);
+            if !ok {
+                return false;
+            }
+        } else if domain {
+            let ok = world_snapshot::field_name(&mut names, i, &domains);
+            if !ok {
+                return false;
+            }
+        } else if permission {
+            let ok = world_snapshot::field_name(&mut names, i, &permissions);
+            if !ok {
+                return false;
+            }
+        } else {
+            let named = deployment_wire::field_name(&before, i, &mut names);
+            if !named {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+#[test]
+fn a_net_transfer_derives_one_removal_and_one_insertion() {
+    let initial = b"{\"definition\":\"00112233445546778899aabbccddeeff\",\"parent_result\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"parent_height\":2,\"max_scale\":2,\"parent_hash\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"accounts\":[{\"balance\":\"7\",\"key\":\"1111111111111111111111111111111111111111111111111111111111111111\"},{\"balance\":null,\"key\":\"2222222222222222222222222222222222222222222222222222222222222222\"}]}";
+    let closing = b"{\"definition\":\"00112233445546778899aabbccddeeff\",\"parent_result\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"parent_height\":2,\"max_scale\":2,\"parent_hash\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"accounts\":[{\"balance\":null,\"key\":\"1111111111111111111111111111111111111111111111111111111111111111\"},{\"balance\":\"7\",\"key\":\"2222222222222222222222222222222222222222222222222222222222222222\"}]}";
+    let parent = match transfer_effects::opening(&initial, initial.len()) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let next = match transfer_effects::opening(&closing, closing.len()) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let mut before = [0u8; 192];
+    let mut after = [0u8; 192];
+    let n = balance_writes(&parent, &next, false, &mut before, &mut after, 0);
+    let mut expected_before = [0u8; 192];
+    let mut expected_after = [0u8; 192];
+    let first = [17u8; 32];
+    let second = [34u8; 32];
+    let seven = Some(quantity::from_u64(7));
+    let a = asset_rows::balance_claim(&mut expected_before, 0, parent.definition, first, seven);
+    let b = asset_rows::balance_claim(&mut expected_before, 1, parent.definition, second, None);
+    let c = asset_rows::balance_claim(&mut expected_after, 0, parent.definition, first, None);
+    let d = asset_rows::balance_claim(&mut expected_after, 1, parent.definition, second, seven);
+    assert a
+        && b
+        && c
+        && d
+        && n == Some(2usize)
+        && before == expected_before
+        && after == expected_after;
+    let mut empty = [0u8; 0];
+    let mut spare = [0u8; 0];
+    let unchanged = balance_writes(&parent, &parent, false, &mut empty, &mut spare, 0);
+    let small = balance_writes(&parent, &next, false, &mut empty, &mut spare, 0);
+    assert unchanged == Some(0usize) && small == None;
+}

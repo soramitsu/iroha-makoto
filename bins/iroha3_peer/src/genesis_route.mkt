@@ -1,0 +1,186 @@
+use payload::Span;
+use compact_record::Reader;
+
+fn equal(data: &[u8], s: Span, bytes: &[u8]) -> bool {
+    if s.start > s.end || s.end > data.len() || s.end - s.start != bytes.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < bytes.len()
+        decreases bytes.len() - i
+    {
+        if data[s.start + i] != bytes[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// NexusAmxContextWriter's tag and value are prefixed with LE u32 and u64 respectively.
+fn part(data: &[u8], r: &mut Reader, width: usize) -> Span {
+    let bad = Span { start: 0, end: 0 };
+    if !r.ok {
+        return bad;
+    }
+    let size = match payload::read_word(&data, r.at, r.end, width) {
+        Some(v) => v,
+        None => {
+            r.ok = false;
+            return bad;
+        }
+    };
+    if size.value > (r.end - size.next) as u64 {
+        r.ok = false;
+        return bad;
+    }
+    r.at = size.next + size.value as usize;
+    Span { start: size.next, end: r.at }
+}
+
+fn value(data: &[u8], r: &mut Reader, tag: &[u8]) -> Span {
+    let key = part(&data, &mut r, 4);
+    if !equal(&data, key, &tag) {
+        r.ok = false;
+    }
+    let bytes = part(&data, &mut r, 8);
+    bytes
+}
+
+fn word(data: &[u8], r: &mut Reader, tag: &[u8], width: usize) -> Option<u64> {
+    let span = value(&data, &mut r, &tag);
+    if !r.ok {
+        return None;
+    }
+    compact_record::word(&data, span, width)
+}
+
+fn wrapped_zero(data: &[u8], s: Span, width: usize) -> bool {
+    let mut r = compact_record::reader(&data, s);
+    let number = compact_record::field(&data, &mut r);
+    compact_record::done(&r) && compact_record::word(&data, number, width) == Some(0u64)
+}
+
+pub fn primary(data: &[u8], used: usize, expected: [u8; 32]) -> Option<[u8; 32]> {
+    let domain = b"sumeragi:nexus-amx-context\0v1";
+    if used < domain.len()
+        || used > 1048576
+        || used > data.len()
+        || !equal(&data, Span { start: 0, end: domain.len() }, &domain)
+        || iroha_hash::hash_prefix(&data, used) != expected {
+        return None;
+    }
+    let mut r = compact_record::reader(&data, Span { start: domain.len(), end: used });
+    let catalog = b"nexus.lane_catalog.lane_count";
+    let bound = word(&data, &mut r, &catalog, 4);
+    let lanes = b"nexus.lane_catalog.lanes";
+    let records = value(&data, &mut r, &lanes);
+    let mut list = compact_record::reader(&data, records);
+    let n = compact_record::count(&data, &mut list);
+    let item = compact_record::field(&data, &mut list);
+    let retained = b"nexus.lane_lifecycle.count";
+    let count = word(&data, &mut r, &retained, 8);
+    if bound != Some(1u64)
+        || n != 1
+        || !compact_record::done(&list)
+        || item.start == item.end
+        || count != Some(1u64) {
+        return None;
+    }
+    let lane = b"nexus.lane_lifecycle.lane_id";
+    let id = value(&data, &mut r, &lane);
+    let generation = b"nexus.lane_lifecycle.generation";
+    let generation_number = word(&data, &mut r, &generation, 8);
+    let incarnation = b"nexus.lane_lifecycle.incarnation";
+    let hash = value(&data, &mut r, &incarnation);
+    let activation = b"nexus.lane_lifecycle.activation_height";
+    let height = word(&data, &mut r, &activation, 8);
+    if !r.ok
+        || !wrapped_zero(&data, id, 4)
+        || generation_number != Some(0u64)
+        || height != Some(0u64)
+        || hash.end - hash.start != 32
+        || data[hash.end - 1] & 1 != 1 {
+        return None;
+    }
+    let dataspaces = b"nexus.dataspace_catalog.count";
+    let decoded = word(&data, &mut r, &dataspaces, 8);
+    let spaces = match decoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let ds_id = b"nexus.dataspace.id";
+    let ds_alias = b"nexus.dataspace.alias";
+    let tolerance = b"nexus.dataspace.fault_tolerance";
+    let mut i = 0u64;
+    while i < spaces && r.ok
+        decreases spaces - i
+    {
+        let id = value(&data, &mut r, &ds_id);
+        let alias = value(&data, &mut r, &ds_alias);
+        let f = value(&data, &mut r, &tolerance);
+        i += 1;
+    }
+    let dest = b"nexus.routing.default_lane";
+    let root = b"nexus.routing.default_dataspace";
+    let rules = b"nexus.routing.rule_count";
+    let dest_id = value(&data, &mut r, &dest);
+    let root_id = value(&data, &mut r, &root);
+    let size = word(&data, &mut r, &rules, 8);
+    if !r.ok
+        || size != Some(0u64)
+        || !wrapped_zero(&data, dest_id, 4)
+        || !wrapped_zero(&data, root_id, 8) {
+        return None;
+    }
+    // Subsequent Nexus policy fields have their own typed consumers. Their
+    // complete original bytes are included in the checked genesis fingerprint.
+    let mut result_hash = [0u8; 32];
+    let mut k: usize = 0;
+    while k < 32
+        decreases 32 - k
+    {
+        result_hash[k] = data[hash.start + k];
+        k += 1;
+    }
+    Some(result_hash)
+}
+
+pub fn static_lane(data: &[u8], used: usize, expected: [u8; 32]) -> Option<Span> {
+    if primary(&data, used, expected) == None {
+        return None;
+    }
+    let domain = b"sumeragi:nexus-amx-context\0v1";
+    let lanes = b"nexus.lane_catalog.lanes";
+    let autoscale = b"nexus.autoscale.enabled";
+    let mut r = compact_record::reader(&data, Span { start: domain.len(), end: used });
+    let mut lane = Span { start: 0, end: 0 };
+    let mut fixed = false;
+    while r.ok && r.at < r.end
+        decreases r.end - r.at
+    {
+        let tag = part(&data, &mut r, 4);
+        let bytes = part(&data, &mut r, 8);
+        if equal(&data, tag, &lanes) {
+            if lane.start != 0 {
+                return None;
+            }
+            let mut list = compact_record::reader(&data, bytes);
+            let n = compact_record::count(&data, &mut list);
+            let item = compact_record::field(&data, &mut list);
+            if n != 1 || !compact_record::done(&list) {
+                return None;
+            }
+            lane = item;
+        }
+        if equal(&data, tag, &autoscale) {
+            if fixed || compact_record::word(&data, bytes, 1) != Some(0u64) {
+                return None;
+            }
+            fixed = true;
+        }
+    }
+    if fixed && lane.start != 0 && compact_record::done(&r) { Some(lane) } else { None }
+}

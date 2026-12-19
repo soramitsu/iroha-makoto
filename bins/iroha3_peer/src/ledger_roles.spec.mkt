@@ -1,0 +1,151 @@
+// Cost model for the ordinary Ed25519 validator
+//
+// Let B be the compact size of one role, P its permission count, H the
+// signer's role count, M the affected role's members and T all role tokens.
+// B fits in 66,560 bytes, P in 1,024 and H in 64. No bound on total roles
+// or assignments enters admission. Each index lookup or update follows at
+// most 512 bits. Updating copies the changed path in private file storage.
+//
+// * Register normalizes each of N submitted seeds and inserts distinct
+//   results into an ordered candidate. This costs O(N P) comparisons and
+//   up to O(N B) bytes moved, in addition to reading the submitted values.
+//   It writes the stamped role and one assignment. A role rewrite rechecks
+//   its charge and builds the ordered projection for that role.
+// * Exact inherited authority reads at most H originals, one at a time,
+//   scanning at most P tokens in each. Membership grant or revoke can
+//   repeat this for each token delegated. Capacity checks visit only the
+//   recipient prefix. Assignment updates write both index directions.
+// * A permission amendment scans and merges one role and its epochs. Event
+//   and rejection encoding also read the echoed instruction bytes. Removing
+//   a role walks M assignments in order and streams M revocation leaves.
+//   Transaction checkpoints copy index roots and the 1,024 LtHash lanes.
+// * Each changed World key removes its previous LtHash contribution before
+//   adding its successor. The ordered FASTPQ pass streams T tuples grouped
+//   by bare RoleId hash, with at most 73,728 tuple bytes in memory at once.
+//   A role-local insertion sort can take quadratic comparisons in P.
+// * Up to 64 rows may travel inline. Crossing this packing threshold writes
+//   one complete role checkpoint. Subsequent States store ordered net edits
+//   in immutable pages of at most 66,598 bytes under the result hash. A
+//   role record costs 37+B bytes, a member 65, tombstones 33 or 65, and
+//   each page one continuation byte. The wire marker publishes last.
+//   Restart follows the existing certified history and applies each edit
+//   once. Consecutive ordinary participant rounds reuse the verified
+//   parent index. A cold invocation and recovery across an epoch pulse
+//   walk the certified prefix. Recovery therefore costs the sum of
+//   historical edits, including deletions. Each prefix lookup is bounded
+//   by the key width even when one role has many members.
+//   The private file retains old trie paths until the history closes.
+//   A path copy costs at most 513 nodes of 88 bytes per index, plus
+//   the indexed payload. Deletion also writes one event digest per
+//   former assignee. Scratch for an individual role is independent of M.
+//   Unrelated World tables and standalone single-file exports retain their
+//   enclosing snapshot limits.
+
+use ledger_originals::Book;
+use payload::Span;
+
+/// Genesis stamps each registered permission at height one and assigns the role
+/// to its initial grantee. A later Grant<RoleId, Account> adds a distinct member.
+pub fn register(book: &mut Book, data: &[u8], registration: Span) -> Option<[u8; 32]>
+    uses io;
+pub fn assign(book: &mut Book, data: &[u8], op: Span) -> Option<[u8; 32]>
+    uses io;
+/// Emit both complete World tables from the same originals used after restart.
+pub fn append(book: &Book, names: &mut [u8], rows: &mut [u8], start: usize) -> Option<usize>
+    uses io;
+/// Authenticate every role and membership and both table counts before deciding
+/// either a positive or negative permission lookup. Duplicate keys cannot cover omissions.
+pub fn verify(book: &Book, world: &[u8], size: usize, root: [u8; 32]) -> bool
+    uses io;
+/// Iterate over a signer's inherited permission sets in the verified account index.
+/// Start at the signer prefix. An empty span ends the iteration. Direct grants live separately in the ordinary originals arena.
+pub fn permissions(
+    book: &Book,
+    signer: [u8; 32],
+    cursor: &mut role_rows::Cursor,
+    bytes: &mut [u8],
+) -> Option<Span>
+    uses io;
+
+/// Search direct and inherited permissions by exact stored name and payload.
+pub fn holds_permission(book: &Book, data: &[u8], token: Span, signer: [u8; 32]) -> Option<bool>
+    uses io;
+
+/// Resolve authority and target membership against the staged book in instruction
+/// order. Reassignment requires authority over every normalized permission. Unsupported authorization rules stop execution.
+pub fn change(
+    book: &mut Book,
+    data: &[u8],
+    op: grant_history::Grant,
+    signer: [u8; 32],
+    chain: u32,
+) -> Option<u8>
+    uses io;
+/// Look up membership in the staged, previously verified role book.
+pub fn holds(book: &Book, target: [u8; 32], signer: [u8; 32]) -> Option<bool>
+    uses io;
+/// Update one authenticated role using the signer's pre-instruction membership
+/// and permission authority. Retain sorted memberships and all surviving epochs.
+pub fn amend(
+    book: &mut Book,
+    data: &[u8],
+    op: grant_history::Grant,
+    signer: [u8; 32],
+    allowed: bool,
+    height: u64,
+) -> Option<u8>
+    uses io;
+/// Initial creates a stamped role and its initial assignment together. Removing
+/// a role deletes all assignments. Both use staged direct and inherited manager
+/// authority. Retain the ordered event hashes in the transaction index.
+pub fn lifecycle(
+    book: &mut Book,
+    data: &[u8],
+    op: grant_history::Lifecycle,
+    height: u64,
+    signer: [u8; 32],
+    seed: u8,
+    owner: bool,
+) -> Option<u8>
+    uses io;
+/// Apply disjoint role and assignment edits in authenticated pages. Intermediate
+/// snapshots are private scratch. Only the final block root is publishable.
+pub fn apply_rows(
+    parent: &role_rows::Store,
+    current: &role_rows::Store,
+    world: &mut [u8],
+    used: usize,
+    root: &mut [u8; 32],
+    scratch: &mut [u8],
+    output: &mut [u8],
+) -> Option<usize>
+    uses io;
+/// Project every authenticated role permission, including roles unrelated to any
+/// signer. Stream one group of at most 1,024 tuples at a time. Seal only after all transaction rollbacks and committed role edits.
+pub fn permission_root(book: &Book, entries: &mut [u8]) -> Option<[u8; 32]>
+    uses io;
+
+/// Feed committed lifecycle groups into the ordinary event tree at their exact instruction positions.
+pub fn event_root(
+    store: &role_rows::Store,
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    selected: [u8; 16],
+    definition: &[u8],
+    definition_size: usize,
+    fee_definition: &[u8],
+    fee_size: usize,
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    destination_created: &[u8],
+    by_instruction: bool,
+    transactions: usize,
+    parent_ms: u64,
+    block_ms: u64,
+    removed: &ordinary_events::Removed,
+    other_supplies: &asset_totals::Table,
+    event_count: &mut u64,
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<[u8; 32]>
+    uses io;

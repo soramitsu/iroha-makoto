@@ -1,0 +1,185 @@
+pub enum Phase {
+    Instructions,
+    Scheduled,
+    Block,
+}
+
+/// Execute the supported native instruction phase against an authenticated predecessor.
+/// The network, predecessor World root and Iroha header hash are trusted invocation inputs.
+/// Emit decisions and commitments only after every selected phase and any local publication succeed.
+/// Scheduled advances the native consensus window. Block additionally authenticates the
+/// prior header time and membership, computes transaction events and stages a resumable local cut.
+pub fn run(height: u64, phase: Phase) -> u8
+    uses io;
+
+/// Re-execute the proposal and publish its State and certified Kura wire once the exact CommitQC verifies.
+pub fn finalize_round() -> u8
+    uses io;
+
+/// Authenticate an original signed round message and execute its available proposal at height two.
+pub fn run_round() -> u8
+    uses io;
+
+/// Local worker capability for a complete verified execution at the selected consensus
+/// context. A signer needs the original available body as well as both vote digests.
+/// Only the worker may construct this value after verifying the full result.
+#[derive(Copy)]
+pub struct VerifiedExecution {
+    context: sumeragi::Context,
+    view: u64,
+    timeout: [u8; 1024],
+    timeout_len: usize,
+    block: [u8; 32],
+    result_digest: [u8; 32],
+    body: [u8; 32],
+    parent_commit: [u8; 512],
+    parent_commit_size: usize,
+    parent_leader: u32,
+    parent_block: [u8; 32],
+    parent_result: [u8; 32],
+    eligible: u32,
+    leader: u32,
+    proxy_tail: u32,
+    proposal_signature: [u8; 96],
+    message_digest: [u8; 32],
+    manifest_header: payload::Span,
+    manifest_table: payload::Span,
+    creation_time_ms: u64,
+    drift_ms: u64,
+}
+
+/// A successfully executed round and the authenticated committee that admitted it.
+#[derive(Copy)]
+pub struct VerifiedRound {
+    pub execution: VerifiedExecution,
+    pub roster: qc_wire::AdmittedRoster,
+}
+
+/// Read the same three opening arguments as execute-round. No receipts are printed.
+/// Write the capability only after the signed proposal and exact local result pass.
+pub fn verify_round(owner: &mut Option<VerifiedRound>) -> u8
+    uses io;
+
+/// Fresh proposal view certified by its original signature and required timeout.
+pub fn verified_view(owner: &VerifiedExecution) -> u64;
+/// Elected proxy tail for the exact authenticated origin view.
+pub fn proxy_tail(owner: &VerifiedExecution) -> u32;
+pub fn verified_context(owner: &VerifiedExecution) -> sumeragi::Context;
+pub fn verified_block(owner: &VerifiedExecution) -> [u8; 32];
+pub fn verified_result(owner: &VerifiedExecution) -> [u8; 32];
+pub fn verified_body(owner: &VerifiedExecution) -> [u8; 32];
+
+/// The two certified parent identities bound by the available proposal.
+pub fn verified_parent_block(owner: &VerifiedExecution) -> [u8; 32];
+pub fn verified_parent_result(owner: &VerifiedExecution) -> [u8; 32];
+
+/// Retrieve authorship and voter eligibility at the exact entered view.
+/// Copy the canonical Compact TimeoutCert frame authenticated with this fresh original.
+/// Return None for view zero or an undersized destination.
+pub fn copy_fresh_timeout(owner: &VerifiedExecution, out: &mut [u8]) -> Option<usize>;
+pub fn permits_prepare_view(owner: &VerifiedExecution, view: u64, seat: u32) -> bool
+    uses io;
+pub fn proposal_at(owner: &VerifiedExecution, view: u64, seat: u32) -> Option<[u8; 96]>;
+pub fn verified_prepare_seat(owner: &VerifiedExecution, view: u64, seat: u32) -> bool;
+
+/// Eligibility and local authorship specifically in the opening view-zero custody path.
+pub fn local_proposal(owner: &VerifiedExecution, seat: u32) -> Option<[u8; 96]>;
+pub fn prepare_fresh_at(owner: &VerifiedExecution, observed_ms: u64) -> bool;
+pub fn initial_prepare_seat(owner: &VerifiedExecution, seat: u32) -> bool;
+pub fn permits_first_prepare(owner: &VerifiedExecution, seat: u32) -> bool
+    uses io;
+
+/// Execute or certify the next fresh round from the local H2 wire and retained State.
+pub fn next(finalize: bool) -> u8
+    uses io;
+/// Return the verified H3 execution and committee after authenticating local history.
+pub fn verify_next_round(owner: &mut Option<VerifiedRound>) -> u8
+    uses io;
+
+/// Exact certificate retained in the locally published predecessor, when present.
+pub fn verified_parent_commit(owner: &VerifiedExecution) -> Option<qc_wire::Certificate>;
+
+/// Author of the locally certified ordinary predecessor, when present.
+pub fn verified_parent_leader(owner: &VerifiedExecution) -> Option<u32>;
+
+/// Available fresh application, fully admitted and independently executed on the
+/// retained parent. Only this worker can construct this capability.
+#[derive(Copy)]
+pub struct VerifiedCandidate {
+    pub source: draft_proposal::Candidate,
+    pub cert: [u8; 512],
+    pub cert_len: usize,
+    pub prior_leader: u32,
+    pub sha: [u8; 32],
+    execution_result: [u8; 32],
+}
+pub fn verify_author(
+    assemble: bool,
+    draft: &mut Option<VerifiedCandidate>,
+    original_body: &mut [u8],
+) -> u8
+    uses io;
+
+/// Check the supplied original against the exact length and SHA-256 of the executed body.
+pub fn candidate_body(draft: &VerifiedCandidate, bytes: &[u8]) -> Option<usize>;
+
+/// Result commitment computed by the same full worker that admits this source.
+pub fn candidate_result(candidate: &VerifiedCandidate) -> [u8; 32];
+
+/// On a cold clock rewind, a matching previous successful Prepare in this
+/// installed store can authorize reconstruction of its exact execution result.
+pub fn verify_installed(owner: &mut Option<VerifiedRound>, following: bool) -> u8
+    uses io;
+/// A complete quorum of matching incoming votes can authorize reconstruction
+/// of the certified original for certificate formation.
+pub fn verify_voters(
+    owner: &mut Option<VerifiedRound>,
+    following: bool,
+    kind: sumeragi::VoteKind,
+) -> u8
+    uses io;
+
+/// Check every byte of the available proposal previously authorized by the full worker.
+pub fn original_message(owner: &VerifiedExecution, data: &[u8], size: usize) -> bool;
+
+/// Reopen and independently execute this round, check the scoped typed CommitQC, then install State and Kura wire under the caller’s archive lock.
+pub fn publish_session(
+    following: bool,
+    cert: &qc_wire::Certificate,
+    writer: &round_store::Writer,
+) -> u8
+    uses io;
+
+/// Original compact manifest spans after authenticating the complete held ProposalMessage.
+#[derive(Copy)]
+pub struct ManifestSpans {
+    pub header: payload::Span,
+    pub table: payload::Span,
+}
+pub fn manifest(owner: &VerifiedExecution, data: &[u8], used: usize) -> Option<ManifestSpans>;
+
+/// Execute the full signed proposal delivered by the remote service against the local availability body and retained World.
+/// Membership and its arena carry what this process rebuilt for earlier parents (membership_bank::from_carry);
+/// a caller that executes a single block passes membership_bank::no_carry().
+pub fn verify_received(
+    recent: Option<next_round::Recent>,
+    membership: &mut membership_bank::Carry,
+    membership_arena: &mut [u8],
+    following: bool,
+    message: &mut [u8],
+    used: usize,
+    owner: &mut Option<VerifiedRound>,
+) -> u8
+    uses io;
+/// Reexecute the durable received proposal and publish its complete local state and certified wire under the owned writer.
+pub fn publish_received(
+    recent: Option<next_round::Recent>,
+    membership: &mut membership_bank::Carry,
+    membership_arena: &mut [u8],
+    following: bool,
+    cert: &qc_wire::Certificate,
+    writer: &round_store::Writer,
+    message: &mut [u8],
+    used: usize,
+) -> u8
+    uses io;

@@ -1,0 +1,23 @@
+// The ordinary schedule keeps generation zero through its newly derived h+2
+// slot. Native NPoS first needs a pulse at last-1 and a new committee at last.
+pub fn covers(height: u64, last: u64) -> bool {
+    height >= 2 && last >= 2 && height <= last - 2
+}
+
+#[test]
+fn ordinary_window_ends_before_pulse_and_handles_word_limit() {
+    let final_ordinary = covers(8, 10);
+    let pre_boundary = covers(9, 10);
+    let boundary = covers(10, 10);
+    let full_horizon = covers(u64::MAX - 2, u64::MAX);
+    let overflow = covers(u64::MAX - 1, u64::MAX);
+    let last = covers(u64::MAX, u64::MAX);
+    let empty = covers(2, 0);
+    assert final_ordinary;
+    assert !pre_boundary;
+    assert !boundary;
+    assert full_horizon;
+    assert !overflow;
+    assert !last;
+    assert !empty;
+}

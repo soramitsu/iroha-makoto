@@ -1,0 +1,73 @@
+fn key(id: &[u8; 32]) -> Option<[u8; 32]> {
+    let mut stored = [0u8; 33];
+    stored[0] = 32;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        stored[i + 1] = id[i];
+        i += 1;
+    }
+    world_snapshot::value_hash(&stored, 0, 33)
+}
+pub fn append(names: &mut [u8], rows: &mut [u8], at: usize, scratch: &mut [u8]) -> Option<usize> {
+    let initialized = runtime_catalog::build(&mut scratch);
+    let catalog = match initialized {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let table = b"world.runtime_definitions";
+    let cell = b"world.runtime_selection";
+    let made = runtime_catalog::selection(&catalog, &mut scratch);
+    let n = match made {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let digest = match world_snapshot::value_hash(&scratch, 40, n) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut slot = genesis_foundation::row(&mut names, &mut rows, at, &cell, None, digest);
+    let mut i: usize = 0;
+    while i < 771
+        decreases 771 - i
+    {
+        let written = runtime_catalog::descriptor(&catalog, i, &mut scratch);
+        let size = match written {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let id = match runtime_catalog::identity_at(&catalog, i) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let k = match key(&id) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let value = match world_snapshot::value_hash(&scratch, 40, size) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        slot = genesis_foundation::row(&mut names, &mut rows, slot, &table, Some(k), value);
+        if slot == usize::MAX {
+            return None;
+        }
+        i += 1;
+    }
+    Some(slot)
+}

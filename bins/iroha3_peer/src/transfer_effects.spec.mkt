@@ -8,18 +8,29 @@ pub struct Holdings {
 }
 
 #[derive(Copy)]
+pub struct AssetTerms {
+    max_scale: u32,
+    issuer_subjects: issuer_policy::Subjects,
+    owner_known: bool,
+    unscoped: bool,
+    owner: [u8; 32],
+    budget: u64,
+}
+
+#[derive(Copy)]
 pub struct Ledger {
+    pub originals: ledger_originals::Book,
     pub parent_height: u64,
     pub parent_hash: [u8; 32],
     pub parent_result: [u8; 32],
     pub definition: [u8; 16],
-    max_scale: u32,
+    terms: AssetTerms,
+    fee_terms: AssetTerms,
     pub chain_discriminant: u32,
     definition_claim: [u8; 96],
     opening_definition_hash: [u8; 32],
     parameters_claim: [u8; 96],
     pub fees: fee_receipt::Schedule,
-    issuer_subjects: issuer_policy::Subjects,
     pub keys: [u8; 4096],
     pub accounts: usize,
     holdings: Holdings,
@@ -27,9 +38,6 @@ pub struct Ledger {
     fee_definition_claim: [u8; 96],
     fee_supply: Quantity,
     selected_supply: Quantity,
-    owner_known: bool,
-    owner: [u8; 32],
-    infinite: bool,
     pub previous_root: [u8; 32],
     supply_cut: bool,
     mint_targets: [bool; 128],
@@ -45,9 +53,42 @@ pub enum Original {
 }
 
 /// Return a selected Ed25519 key in opening order.
+pub fn definition_owner(ledger: &Ledger) -> Option<[u8; 32]>;
 pub fn key_at(ledger: &Ledger, index: usize) -> [u8; 32];
 /// Read one selected opening holding in account order. The caller checks the account index.
 pub fn selected_balance(ledger: &Ledger, index: usize) -> Option<Quantity>;
+/// Read the direct-fee holding at a selected account index.
+pub fn fee_balance(ledger: &Ledger, index: usize) -> Option<Quantity>;
+/// Return the current definition's canonical issuance word.
+pub fn budget(ledger: &Ledger, fees: bool) -> u64;
+
+/// Read the current supply of the selected or fee definition.
+pub fn total(ledger: &Ledger, fees: bool) -> Quantity;
+/// Return the exact opening World row used to authenticate this definition.
+pub fn definition_row(ledger: &Ledger, fees: bool) -> [u8; 96];
+/// Apply ordinary authority-paid batches with every signer and affected account in the opening.
+/// Consume verdicts, kinds and the staged ledger only on success.
+pub fn apply_selected(
+    world: &[u8],
+    world_size: usize,
+    world_root: [u8; 32],
+    installation: Option<initial_beacon::Effect>,
+    ledger: &mut Ledger,
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    verdicts: &mut [u8],
+    kinds: &mut [u8],
+    created: &mut [u8],
+    capture: &mut Option<execution_journal::Capture>,
+    tape: &mut [u8],
+    groups: &mut transfer_transcripts::Groups,
+    transcript_slots: &mut [u8],
+    registry: &mut account_changes::Overlay,
+    rejected: &mut ordinary_results::Failures,
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<usize>
+    uses io;
 /// Stage the complete fee holdings list in opening order. The World must authenticate every value.
 pub fn bind_fee_holdings(ledger: &mut Ledger, data: &[u8], used: usize) -> bool;
 /// Validate opening fee-asset identity and supply and stage its exact World row.
@@ -70,7 +111,9 @@ pub fn opening_original_proven(
 ) -> bool;
 /// Verify the selected accounts, definition, all holdings and active Parameters against the complete World.
 pub fn balances_proven(ledger: &Ledger, world: &[u8], used: usize, root: [u8; 32]) -> bool;
-/// Run local transfers in order, compare every authenticated outcome, and authenticate the
+/// Replay ordinary transfers, supply changes and logs in signed order with atomic effects.
+/// A log leaves balances unchanged and pays for its UTF-8 message bytes. The reserved retail
+/// assessment prefix requires a separate execution context. Compare every outcome and authenticate the
 /// closing balances before releasing this height. Returns 18 for an unsupported proposal
 /// and 19 when the evidence and the computed transition disagree.
 pub fn execute(
@@ -87,4 +130,72 @@ pub fn execute(
     fee_definition: &[u8],
     fee_definition_size: usize,
 ) -> u8
+    uses io;
+
+/// Serialize the selected account keys and both holdings for local execution-state storage.
+pub fn encode_holdings(ledger: &Ledger, output: &mut [u8]) -> Option<usize>
+    uses io;
+/// Restore that local selection. The caller must bind definitions and Parameters and
+/// reauthenticate the full holding set against the trusted predecessor World.
+pub fn decode_holdings(role_file: i64, input: &[u8], used: usize, height: u64) -> Option<Ledger>
+    uses io;
+
+/// Build the entire cold account selection and both Global holdings from the signed genesis.
+/// An optional opening can select a smaller ordering; each supplied balance must agree.
+pub fn cold(
+    data: &[u8],
+    inventory: &genesis_assets::Inventory,
+    selected: usize,
+    fee: usize,
+    scale: u32,
+    network: [u8; 32],
+    result_hash: [u8; 32],
+    requested: Option<Ledger>,
+    chain: u32,
+) -> Option<Ledger>;
+
+/// A locally retained Global currency, reopened from the authenticated parent or transaction overlay.
+#[derive(Copy)]
+pub struct StoredCurrency {
+    pub id: [u8; 16],
+    pub original: [u8; 16384],
+    pub used: usize,
+    pub incarnation: [u8; 32],
+    pub supply: Quantity,
+    profile: AssetTerms,
+    amounts: Holdings,
+}
+pub fn parked(
+    ledger: &Ledger,
+    book: &ledger_originals::Book,
+    id: [u8; 16],
+) -> Option<StoredCurrency>;
+pub fn as_selected(ledger: &Ledger, currency: &StoredCurrency) -> Option<Ledger>;
+
+/// Keep the typed genesis originals for Global currencies outside the first block's working set.
+pub fn retain_genesis_currencies(
+    ledger: &mut Ledger,
+    genesis: &[u8],
+    inventory: &genesis_assets::Inventory,
+    active: usize,
+    fee: usize,
+    network: [u8; 32],
+) -> bool;
+
+/// Save the previous business currency and open the requested one with its complete local holdings.
+/// The caller authenticates both the outgoing and incoming originals against the same certified World.
+pub fn select_currency(
+    ledger: &mut Ledger,
+    requested: [u8; 16],
+    definition: &mut [u8],
+    used: usize,
+    fees: &[u8],
+    fee_size: usize,
+    incarnation: [u8; 32],
+    fee_inc: [u8; 32],
+    selected_inc: &mut [u8; 32],
+) -> Option<usize>;
+
+/// Compact only after deriving World rows in the opening account order.
+pub fn close_accounts(ledger: &mut Ledger, registry: &account_changes::Overlay) -> bool
     uses io;

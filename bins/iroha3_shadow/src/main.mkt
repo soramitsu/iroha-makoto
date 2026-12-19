@@ -1,5 +1,6 @@
 use signed_payload::Deployment;
 use kura::Tip;
+use block_wire::Decoder;
 
 // The host owns read-only file handles. Makoto chooses every slot and extent,
 // checks the Rust wire bytes and only reports a tip at a matching durable marker.
@@ -73,6 +74,27 @@ fn next_block(tip: &mut Tip, genesis: [u8; 32]) -> u8
     if extent.length < 41 || size as u64 != extent.length - 41 {
         return 6;
     }
+    // The block's transaction payloads are typed-decoded as admission decodes them
+    // (block_wire::finish_typed), which needs the frame payload in memory. The bound
+    // is the peer's proposal buffer.
+    follow(&mut tip, &mut decoder, size, &journal, &genesis, &mut scratch_bytes(16777216))
+}
+
+// Stream the frame payload through the decoder into `wire`, typed-decode its
+// transactions, and advance the tip when the block extends it.
+fn follow(
+    tip: &mut Tip,
+    decoder: &mut Decoder,
+    size: usize,
+    journal: &[u8; 32],
+    genesis: &[u8; 32],
+    wire: &mut [u8],
+) -> u8
+    uses io
+{
+    if size > wire.len() {
+        return 9;
+    }
     let mut i: usize = 0;
     while i < size
         invariant i <= size
@@ -89,9 +111,10 @@ fn next_block(tip: &mut Tip, genesis: [u8; 32]) -> u8
         if !ok {
             return 6;
         }
+        wire[i] = value;
         i += 1;
     }
-    let identity = match block_wire::finish(&decoder) {
+    let identity = match block_wire::finish_typed(&decoder, &wire, 0) {
         Some(h) => h,
         None => {
             return 6;

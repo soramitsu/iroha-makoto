@@ -1,0 +1,32 @@
+use payload::Span;
+#[derive(Copy)]
+pub struct Book {
+    pub size: usize,
+    pub wire: [u8; 32768],
+    pub roles: role_rows::Store,
+    pub direct: direct_rows::Store,
+}
+pub fn empty() -> Book;
+/// These spans index wire. Roles and memberships use separate keyed records.
+/// Keyed typed originals for AccountValue (zero), an inactive Global currency (two),
+/// a direct contract registration (four) keyed by the address World digest, or
+/// a durable state original (five) keyed by its physical StatePath World digest.
+pub fn get(book: &Book, key: [u8; 32], kind: u8) -> Option<Span>;
+/// Non-role
+/// originals share 32768 bytes with at most 16384 bytes per value. Every
+/// record has a 35-byte header. Failed replacements preserve the old record.
+/// Direct permission sets (formerly kind one) live in the direct store and are refused here.
+pub fn set(book: &mut Book, key: [u8; 32], kind: u8, source: &[u8], original: Span) -> bool;
+pub fn restore(fd: i64, input: &[u8], span: Span) -> Option<Book>
+    uses io;
+pub fn save(book: &Book, out: &mut [u8], at: usize) -> Option<usize>
+    uses io;
+
+/// Erase a keyed original.
+pub fn remove(book: &mut Book, key: [u8; 32], kind: u8) -> bool;
+
+/// Copy the exact bounded original into the caller’s buffer.
+pub fn copy(data: &[u8], s: Span, out: &mut [u8]) -> usize;
+
+/// Return the next typed payload and advance through its complete length.
+pub fn next(book: &Book, at: &mut usize, kind: u8) -> Option<Span>;

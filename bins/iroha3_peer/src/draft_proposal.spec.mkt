@@ -1,0 +1,46 @@
+/// A fresh, unsigned Sumeragi value derived from an original application and
+/// the certified parent. The signer separately requires full application
+/// admission, execution and a fresh clock before making any signature.
+/// At H2/view one, the checked timeout frame selects the leader and skipped keys.
+#[derive(Copy)]
+pub struct Candidate {
+    pub genesis_tip: checkpoint::Tip,
+    pub parent: checkpoint::Root,
+    pub authority: ordinary_topology::Initial,
+    pub core: sync_wire::Header,
+    pub timeout: [u8; 1064],
+    pub timeout_len: usize,
+    pub controls: next_round::Controls,
+    pub header: [u8; 2048],
+    pub header_size: usize,
+    pub content: [u8; 32772],
+    pub content_size: usize,
+    pub used: usize,
+    pub application: block_header::Identity,
+}
+
+/// Verify the genesis and each parent cut required by the proposed Iroha header.
+/// A required pulse must be supplied as pulse.nrt beside the input application
+/// (in the output directory for build-round). Admit its canonical signed bytes
+/// against the active key and exact retained parent before putting those same
+/// bytes in the header. Other rounds reject a supplied pulse. The following
+/// boundary derives its frozen election from authenticated originals.
+/// Return the original parent record separately when the candidate follows H2.
+/// The retained predecessor data refer to the caller's wire and State buffers.
+pub fn load(
+    role_file: i64,
+    assemble: bool,
+    genesis: [u8; 32],
+    prior: &mut Option<next_round::Committed>,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    bytes: &mut [u8],
+    app: &mut [u8],
+    message: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Candidate>
+    uses io;

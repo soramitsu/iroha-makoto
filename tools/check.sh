@@ -1,9 +1,9 @@
 #!/bin/sh
 # Verify the library pins, then format-check, build and test the node packages against them.
 #
-# usage: tools/check.sh
+# usage: tools/check.sh [--revision LIBRARY=SIGNED_REVISION ...]
 #
-# The libraries are staged from their pinned revisions (see tools/stage_pinned.py), so
+# The libraries are staged from their pinned or explicitly selected revisions (see tools/stage_pinned.py), so
 # uncommitted or branched work in libraries/<name> does not affect the result. The packages
 # are copied from the working tree of bins/. Everything is written under target/check.
 #
@@ -32,7 +32,7 @@ step() {
 }
 
 step "compiler $kamotsu"
-python3 tools/stage_pinned.py "$stage"
+python3 tools/stage_pinned.py "$stage" "$@"
 python3 tools/stage_pinned.py --live
 mkdir -p "$logs"
 

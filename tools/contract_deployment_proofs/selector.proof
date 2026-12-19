@@ -1,0 +1,7 @@
+-- @goal deployment_wire::selector#s3.termination.1 sha256:a6157df23bc796d53ada3402320269be116d4e379cd602ff1d2e3badb675932d
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal deployment_wire::selector#s8.overflow.1 sha256:23437aa3077cb099b62794ea1d68ac8009db26f6fbf353cddcac81dafd927b3c
+intros
+first | omega | (subst_vars; simp_all <;> omega)

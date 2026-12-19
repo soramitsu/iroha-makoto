@@ -1,0 +1,1646 @@
+use grant_history::GrantKind;
+use resource_lifecycle::ResourceKind;
+use asset_amount_isi::Kind;
+use grant_history::Status;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+
+pub fn empty() -> Overlay {
+    Overlay {
+        before_values: ledger_originals::empty(),
+        values: ledger_originals::empty(),
+        removed: ordinary_events::no_removals(),
+        count: 0,
+        slots: 0,
+        signers: 0,
+        roles_verified: false,
+        removed_domain: [0u8; 32],
+        domain_value: [0u8; 32],
+        asset_signers: [false; 128],
+        chain: 0,
+    }
+}
+
+pub fn accounts(staged: &Overlay) -> usize {
+    staged.count
+}
+
+fn slot_key(account: [u8; 32]) -> [u8; 64] {
+    role_index::pair(account, [0u8; 32])
+}
+
+fn decode(fd: i64, part: payload::Span) -> Option<Slot>
+    uses io
+{
+    if part.end < part.start || part.end - part.start != 34 {
+        return None;
+    }
+    let mut bytes = [0u8; 34];
+    let ok = role_index::load(fd, part, &mut bytes, 0);
+    if !ok || bytes[0] > 15 {
+        return None;
+    }
+    let flags = bytes[0];
+    let mut hash = [0u8; 32];
+    let mut j: usize = 0;
+    while j < 32
+        decreases 32 - j
+    {
+        hash[j] = bytes[2 + j];
+        j += 1;
+    }
+    Some(Slot {
+        checked: flags % 2 == 1,
+        permissions: (flags / 2) % 2 == 1,
+        original: (flags / 4) % 2 == 1,
+        current: (flags / 8) % 2 == 1,
+        monetary: bytes[1],
+        hash: hash,
+    })
+}
+
+// The account's slot; Some(None) when the overlay does not hold it.
+fn slot(overlay: &Overlay, key: [u8; 32]) -> Option<Option<Slot>>
+    uses io
+{
+    if overlay.slots == 0 {
+        return Some(None);
+    }
+    let fd = overlay.values.direct.fd;
+    let part = match role_index::get(fd, overlay.slots, slot_key(key)) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if part.end == 0 {
+        return Some(None);
+    }
+    match decode(fd, part) {
+        Some(v) => Some(Some(v)),
+        None => None,
+    }
+}
+
+// A slot the caller requires to exist.
+fn held(overlay: &Overlay, key: [u8; 32]) -> Option<Slot>
+    uses io
+{
+    match slot(&overlay, key) {
+        Some(found) => found,
+        None => None,
+    }
+}
+
+fn put_slot(overlay: &mut Overlay, key: [u8; 32], s: Slot) -> bool
+    uses io
+{
+    let fd = overlay.values.direct.fd;
+    let mut bytes = [0u8; 34];
+    let mut flags: u8 = 0;
+    if s.checked {
+        flags += 1;
+    }
+    if s.permissions {
+        flags += 2;
+    }
+    if s.original {
+        flags += 4;
+    }
+    if s.current {
+        flags += 8;
+    }
+    bytes[0] = flags;
+    bytes[1] = s.monetary;
+    let mut j: usize = 0;
+    while j < 32
+        decreases 32 - j
+    {
+        bytes[2 + j] = s.hash[j];
+        j += 1;
+    }
+    let part = match role_index::append(fd, &bytes, payload::Span { start: 0, end: 34 }) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let placed = role_index::put(fd, overlay.slots, slot_key(key), part);
+    overlay.slots = match placed {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    true
+}
+
+fn select(
+    overlay: &mut Overlay,
+    data: &[u8],
+    key: [u8; 32],
+    id: payload::Span,
+    details: bool,
+) -> bool
+    uses io
+{
+    let found = match slot(&overlay, key) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    match found {
+        Some(s) => {
+            if details && !s.checked {
+                let mut next = s;
+                next.checked = true;
+                let kept = put_slot(&mut overlay, key, next);
+                return kept;
+            }
+            return true;
+        }
+        None => {}
+    }
+    let hash = match world_snapshot::value_hash(&data, id.start, id.end) {
+        Some(h) => h,
+        None => {
+            return false;
+        }
+    };
+    if hash == [0u8; 32] || overlay.count == usize::MAX {
+        return false;
+    }
+    let fresh = Slot {
+        checked: details,
+        permissions: false,
+        original: false,
+        current: false,
+        monetary: 0,
+        hash: hash,
+    };
+    let placed = put_slot(&mut overlay, key, fresh);
+    if placed {
+        overlay.count += 1;
+    }
+    placed
+}
+
+// Verify the waiting claims against the opening World in one pass.
+fn flush(world: &[u8], size: usize, root: [u8; 32], pending: &[u8], waiting: &mut usize) -> bool {
+    if waiting == 0 {
+        return true;
+    }
+    let n = waiting;
+    waiting = 0;
+    world_snapshot::verify(&world, size, asset_rows::baseline_schema(), root, &pending, n)
+}
+
+// The registered wire ID occurs literally inside every canonical RegisterBox.
+// Skip a second signature pass for proposals that cannot contain a matching box.
+// A match only requests prefetch. Execution still requires the exact typed box and root opening.
+fn contains(data: &[u8], used: usize, name: &[u8]) -> bool {
+    if used > data.len() || used < name.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i <= used - name.len()
+        decreases used - i
+    {
+        if data[i] == name[0] {
+            let mut j: usize = 1;
+            while j < name.len() && data[i + j] == name[j]
+                decreases name.len() - j
+            {
+                j += 1;
+            }
+            if j == name.len() {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+fn permission_context(
+    staged: &mut Overlay,
+    governed_context: &mut bool,
+    verified_signer: &mut Option<[u8; 32]>,
+    pending: &mut [u8],
+    waiting: &mut usize,
+    parameters: &[u8],
+    params: usize,
+    chain: u32,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    signer: [u8; 32],
+) -> bool
+    uses io
+{
+    if !governed_context {
+        let decoded = root_fee_policy::account_context(&parameters, params);
+        let native = match decoded {
+            Some(v) => v as u32,
+            None => {
+                return false;
+            }
+        };
+        if chain < 65536 && chain != native {
+            return false;
+        }
+        staged.chain = native;
+        governed_context = true;
+    }
+    // A proposal can repeat the same authority hundreds of times. The
+    // authenticated parent and direct originals are immutable throughout prepare.
+    if verified_signer == Some(signer) {
+        return true;
+    }
+    // Each account's opening direct set is claimed once. The claims are verified
+    // against the opening World in batches before prepare returns.
+    let fd = staged.values.direct.fd;
+    if staged.signers != 0 {
+        let seen = match role_index::get(fd, staged.signers, slot_key(signer)) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if seen.end != 0 {
+            verified_signer = Some(signer);
+            return true;
+        }
+    }
+    if waiting >= 512 {
+        let verified = flush(&world, size, root, &pending, &mut waiting);
+        if !verified {
+            return false;
+        }
+    }
+    let made = direct_rows::claim(&staged.before_values.direct, signer, &mut pending, waiting);
+    if !made {
+        return false;
+    }
+    waiting += 1;
+    let marker = [1u8; 1];
+    let part = match role_index::append(fd, &marker, payload::Span { start: 0, end: 1 }) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let placed = role_index::put(fd, staged.signers, slot_key(signer), part);
+    staged.signers = match placed {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    verified_signer = Some(signer);
+    true
+}
+pub fn prepare(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params: usize,
+    book: &ledger_originals::Book,
+    chain: u32,
+    keys: &[u8],
+    accounts: usize,
+    definition: [u8; 16],
+    owner: Option<[u8; 32]>,
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<Overlay> {
+    if used > proposal.len() || !ledger_roles::verify(&book, &world, size, root) {
+        return None;
+    }
+    let register = b"iroha.register";
+    let unregister = b"iroha.unregister";
+    let metadata = b"iroha.set_key_value";
+    let removal = b"iroha.remove_key_value";
+    let grant = b"iroha.grant";
+    let revoke = b"iroha.revoke";
+    let mut staged = empty();
+    staged.roles_verified = true;
+    staged.before_values = book;
+    staged.values = book;
+    staged.chain = chain;
+    let transfer = b"iroha.transfer";
+    let mint = b"iroha.mint";
+    let burn = b"iroha.burn";
+    if !contains(&proposal, used, &transfer)
+        && !contains(&proposal, used, &mint)
+        && !contains(&proposal, used, &burn)
+        && !contains(&proposal, used, &register)
+        && !contains(&proposal, used, &unregister)
+        && !contains(&proposal, used, &metadata)
+        && !contains(&proposal, used, &removal)
+        && !contains(&proposal, used, &grant)
+        && !contains(&proposal, used, &revoke) {
+        return Some(staged);
+    }
+    let entries = match transfer_input::entries(&proposal, used) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let mut it = reader(&proposal, entries);
+    let n = compact_record::count(&proposal, &mut it);
+    if !it.ok || n > 4096 {
+        return None;
+    }
+    let mut governed_context = false;
+    let mut verified_signer: Option<[u8; 32]> = None;
+    let mut pending = [0u8; 49152];
+    let mut waiting: usize = 0;
+    let mut i: usize = 0;
+    while i < n && it.ok
+        decreases n - i
+    {
+        let entry = field(&proposal, &mut it);
+        let env = match transfer_input::envelope(&proposal, entry) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let mut batch = match transfer_input::open_measured(&proposal, env, network, measured) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        while batch.remaining > 0
+            decreases batch.remaining
+        {
+            let item = transfer_input::next_box(&proposal, &mut batch);
+            let wrapped = match item {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            match resource_lifecycle::decode(&proposal, wrapped) {
+                Some(op) => {
+                    if op.kind != ResourceKind::RegisterDomain {
+                        let native = match root_fee_policy::account_context(&parameters, params) {
+                            Some(v) => v as u32,
+                            None => {
+                                return None;
+                            }
+                        };
+                        if chain < 65536 && chain != native {
+                            return None;
+                        }
+                        staged.chain = native;
+                    }
+                    if op.kind == ResourceKind::RemoveAccount {
+                        let placed = select(&mut staged, &proposal, op.key, op.id, true);
+                        if !placed {
+                            return None;
+                        }
+                        let mut s = match held(&staged, op.key) {
+                            Some(v) => v,
+                            None => {
+                                return None;
+                            }
+                        };
+                        s.monetary = match root_fee_policy::removal(
+                            &parameters,
+                            params,
+                            staged.chain as u16,
+                            op.key,
+                        ) {
+                            Some(v) => v,
+                            None => 0u8,
+                        };
+                        let kept = put_slot(&mut staged, op.key, s);
+                        if !kept {
+                            return None;
+                        }
+                    }
+                }
+                None => {}
+            }
+            match grant_history::lifecycle(&proposal, wrapped) {
+                Some(op) => {
+                    let opened = permission_context(
+                        &mut staged,
+                        &mut governed_context,
+                        &mut verified_signer,
+                        &mut pending,
+                        &mut waiting,
+                        &parameters,
+                        params,
+                        chain,
+                        &world,
+                        size,
+                        root,
+                        batch.authority,
+                    );
+                    if !opened {
+                        return None;
+                    }
+                    if !op.remove {
+                        let owner = match account_id::ed25519_key_at(
+                            &proposal,
+                            op.owner.start,
+                            op.owner.end,
+                        ) {
+                            Some(v) => v,
+                            None => {
+                                return None;
+                            }
+                        };
+                        let selected = select(&mut staged, &proposal, owner, op.owner, false);
+                        if !selected {
+                            return None;
+                        }
+                    }
+                }
+                None => {}
+            }
+            match grant_history::grant(&proposal, wrapped) {
+                Some(change) => {
+                    if change.kind != GrantKind::Amendment {
+                        let known = select(&mut staged, &proposal, change.target, change.id, false);
+                        if !known {
+                            return None;
+                        }
+                        let mut s = match held(&staged, change.target) {
+                            Some(v) => v,
+                            None => {
+                                return None;
+                            }
+                        };
+                        if change.kind != GrantKind::Membership && !s.permissions {
+                            // The destination's opening set joins the batched claims.
+                            let opened = permission_context(
+                                &mut staged,
+                                &mut governed_context,
+                                &mut verified_signer,
+                                &mut pending,
+                                &mut waiting,
+                                &parameters,
+                                params,
+                                chain,
+                                &world,
+                                size,
+                                root,
+                                change.target,
+                            );
+                            if !opened {
+                                return None;
+                            }
+                            s.permissions = true;
+                            let kept = put_slot(&mut staged, change.target, s);
+                            if !kept {
+                                return None;
+                            }
+                        }
+                    }
+                    if change.kind == GrantKind::Amendment
+                        || change.kind == GrantKind::Membership
+                        || change.target != batch.authority {
+                        let actor = permission_context(
+                            &mut staged,
+                            &mut governed_context,
+                            &mut verified_signer,
+                            &mut pending,
+                            &mut waiting,
+                            &parameters,
+                            params,
+                            chain,
+                            &world,
+                            size,
+                            root,
+                            batch.authority,
+                        );
+                        if !actor {
+                            return None;
+                        }
+                    }
+                }
+                None => {}
+            }
+            match resource_lifecycle::account(&proposal, wrapped) {
+                Some(op) => {
+                    let ok = select(&mut staged, &proposal, op.key, op.id, false);
+                    if !ok {
+                        return None;
+                    }
+                }
+                None => match account_metadata::decode(&proposal, wrapped) {
+                    Some(change) => {
+                        let placed = select(&mut staged, &proposal, change.target, change.id, true);
+                        if !placed {
+                            return None;
+                        }
+                        if change.target != batch.authority {
+                            let checked = permission_context(
+                                &mut staged,
+                                &mut governed_context,
+                                &mut verified_signer,
+                                &mut pending,
+                                &mut waiting,
+                                &parameters,
+                                params,
+                                chain,
+                                &world,
+                                size,
+                                root,
+                                batch.authority,
+                            );
+                            if !checked {
+                                return None;
+                            }
+                        }
+                    }
+                    None => match asset_amount_isi::decode(&proposal, wrapped) {
+                        Some(leg) => {
+                            let asset_owner = if leg.asset.definition == definition {
+                                owner
+                            } else {
+                                None
+                            };
+                            if !account_authority::owns_asset(asset_owner, batch.authority, leg) {
+                                let signer = match account_authority::index(
+                                    &keys,
+                                    accounts,
+                                    batch.authority,
+                                ) {
+                                    Some(v) => v,
+                                    None => {
+                                        return None;
+                                    }
+                                };
+                                if !staged.asset_signers[signer] {
+                                    let checked = permission_context(
+                                        &mut staged,
+                                        &mut governed_context,
+                                        &mut verified_signer,
+                                        &mut pending,
+                                        &mut waiting,
+                                        &parameters,
+                                        params,
+                                        chain,
+                                        &world,
+                                        size,
+                                        root,
+                                        batch.authority,
+                                    );
+                                    if !checked {
+                                        return None;
+                                    }
+                                    staged.asset_signers[signer] = true;
+                                }
+                            }
+                        }
+                        None => {}
+                    },
+                },
+            }
+        }
+        i += 1;
+    }
+    if !done(&it) {
+        return None;
+    }
+    let verified = flush(&world, size, root, &pending, &mut waiting);
+    if !verified {
+        return None;
+    }
+    if staged.count == 0 {
+        return Some(staged);
+    }
+    // The caller authenticates Initial, the direct-fee/FX policy, every contract
+    // key, absence of retained retail data and absence of SCCP routes. A Kaigi
+    // predecessor edge can only be rebuilt from an original account rekey record.
+    let history = b"world.account_rekey_records";
+    let mut claims = [0u8; 96];
+    let zero = world_snapshot::table_count(&mut claims, 0, &history, 0);
+    let schema = asset_rows::baseline_schema();
+    if !zero
+        || !application_h2::ordinary_parameters(&parameters, params)
+        || !world_snapshot::verify(&world, size, schema, root, &claims, 1) {
+        return None;
+    }
+    let opened = open_accounts(&mut staged, &book, &world, size, root);
+    if opened { Some(staged) } else { None }
+}
+
+// Read each selected account's opening World membership, CLAIM_BATCH at a time in key
+// order. A checked account that exists must hold exactly its stored original.
+fn open_accounts(
+    staged: &mut Overlay,
+    book: &ledger_originals::Book,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+) -> bool
+    uses io
+{
+    let fd = staged.values.direct.fd;
+    let listing = staged.slots;
+    let total = staged.count;
+    let name = b"world.accounts";
+    let schema = asset_rows::baseline_schema();
+    let mut queries = [0u8; 49152];
+    let mut values = [0u8; 16384];
+    let mut keys = [0u8; 16384];
+    let mut cursor = role_rows::first([0u8; 32]);
+    let mut batch: usize = 0;
+    let mut visited: usize = 0;
+    while visited < total
+        decreases total - visited
+    {
+        let found = role_rows::next(fd, listing, &mut cursor);
+        let row = match found {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if row.value.end == 0 {
+            return false;
+        }
+        let s = match decode(fd, row.value) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let key = genesis_foundation::hash(&row.key, 0);
+        let placed = world_snapshot::present(&mut queries, batch, &name, s.hash);
+        if !placed {
+            return false;
+        }
+        let mut j: usize = 0;
+        while j < 32
+            decreases 32 - j
+        {
+            keys[batch * 32 + j] = key[j];
+            j += 1;
+        }
+        batch += 1;
+        visited += 1;
+        if batch == 512 || visited == total {
+            let read = world_snapshot::read_table_values(
+                &world,
+                size,
+                schema,
+                root,
+                &queries,
+                batch,
+                &mut values,
+            );
+            if !read {
+                return false;
+            }
+            let mut k: usize = 0;
+            while k < batch
+                decreases batch - k
+            {
+                let mut account = [0u8; 32];
+                let mut m: usize = 0;
+                while m < 32
+                    decreases 32 - m
+                {
+                    account[m] = keys[k * 32 + m];
+                    m += 1;
+                }
+                let mut entry = match held(&staged, account) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                // Real marked World digests end with an odd byte. Absence is all zero.
+                let present = values[k * 32 + 31] != 0;
+                if entry.checked && present {
+                    let mut exact = [0u8; 96];
+                    let ok = account_authority::row(&book, account, &mut exact, 0);
+                    if !ok {
+                        return false;
+                    }
+                    let mut q: usize = 0;
+                    while q < 32
+                        decreases 32 - q
+                    {
+                        if exact[64 + q] != values[k * 32 + q] {
+                            return false;
+                        }
+                        q += 1;
+                    }
+                }
+                entry.original = present;
+                entry.current = present;
+                let kept = put_slot(&mut staged, account, entry);
+                if !kept {
+                    return false;
+                }
+                k += 1;
+            }
+            batch = 0;
+        }
+    }
+    true
+}
+
+pub fn register(
+    staged: &mut Overlay,
+    data: &[u8],
+    op: account_registration::Registration,
+) -> Option<u8> {
+    let mut entry = match held(&staged, op.key) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if op.restricted {
+        return Some(decision_code::ACCOUNT_RESERVED_METADATA);
+    }
+    if entry.current {
+        return Some(decision_code::ACCOUNT_REPEATED);
+    }
+    // AccountValue is the exact tail of NewAccount after its framed id.
+    // Preserve that original across the same transaction and restart.
+    if op.id.end > op.account.end {
+        return None;
+    }
+    let value = payload::Span { start: op.id.end, end: op.account.end };
+    let initial = account_details::initial();
+    if value.end - value.start > initial.len() {
+        let kept = ledger_originals::set(&mut staged.values, op.key, 0, &data, value);
+        if !kept {
+            return None;
+        }
+    } else if ledger_originals::get(&staged.values, op.key, 0) != None {
+        return None;
+    }
+    entry.current = true;
+    let kept = put_slot(&mut staged, op.key, entry);
+    if kept { Some(1u8) } else { None }
+}
+
+pub fn set_value(
+    staged: &mut Overlay,
+    data: &[u8],
+    change: account_metadata::Change,
+    signer: [u8; 32],
+) -> Option<u8> {
+    let entry = match held(&staged, change.target) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !entry.checked {
+        return None;
+    }
+    let allowed = match account_authority::allows(
+        &staged.values,
+        signer,
+        change.target,
+        staged.chain,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !allowed {
+        return if change.remove {
+            Some(decision_code::METADATA_REMOVE_DENIED)
+        } else {
+            Some(decision_code::METADATA_SET_DENIED)
+        };
+    }
+    if change.native {
+        return Some(decision_code::METADATA_NATIVE_KEY);
+    }
+    if !entry.current {
+        return None;
+    }
+    let mut out = [0u8; 16384];
+    let mut length: Option<usize> = None;
+    match ledger_originals::get(&staged.values, change.target, 0) {
+        Some(span) => {
+            if change.remove {
+                let read = account_details::prior_value(
+                    &staged.values.wire,
+                    span,
+                    &data,
+                    change.name,
+                );
+                let original = match read {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                if original.start == original.end {
+                    return Some(decision_code::METADATA_KEY_MISSING);
+                }
+                // Only the erased original is copied across the mutable ledger borrow.
+                let n = original.end - original.start;
+                let mut value = [0u8; 1040];
+                if n > value.len() {
+                    return None;
+                }
+                let mut j: usize = 0;
+                while j < n
+                    decreases n - j
+                {
+                    value[j] = staged.values.wire[original.start + j];
+                    j += 1;
+                }
+                let kept = ordinary_events::remember(
+                    &mut staged.removed,
+                    &value,
+                    payload::Span { start: 0, end: n },
+                );
+                if !kept {
+                    return None;
+                }
+            }
+            length = account_details::set(&staged.values.wire, span, &data, change, &mut out);
+        }
+        None => {
+            if change.remove {
+                return Some(decision_code::METADATA_KEY_MISSING);
+            }
+            let initial = account_details::initial();
+            length = account_details::set(
+                &initial,
+                payload::Span { start: 0, end: initial.len() },
+                &data,
+                change,
+                &mut out,
+            );
+        }
+    }
+    let n = match length {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let stored = ledger_originals::set(
+        &mut staged.values,
+        change.target,
+        0,
+        &out,
+        payload::Span { start: 0, end: n },
+    );
+    if stored { Some(1u8) } else { None }
+}
+
+// Materialize one page of account claims over world[..used] and copy it back.
+fn page(
+    world: &mut [u8],
+    used: usize,
+    root: &mut [u8; 32],
+    before: &[u8],
+    after: &[u8],
+    names: &[u8],
+    count: usize,
+    scratch: &mut [u8],
+    output: &mut [u8],
+) -> Option<usize> {
+    let prior = root;
+    let encoded = world_snapshot::materialize(
+        &world,
+        used,
+        asset_rows::baseline_schema(),
+        prior,
+        &before,
+        &after,
+        count,
+        &names,
+        &mut scratch,
+        &mut output,
+        &mut root,
+    );
+    let size = match encoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let copied = world_snapshot::append_span(
+        &mut world,
+        0,
+        &output,
+        payload::Span { start: 0, end: size },
+    );
+    if copied != Some(size) {
+        return None;
+    }
+    Some(size)
+}
+
+pub fn apply(
+    staged: &Overlay,
+    world: &mut [u8],
+    used: usize,
+    root: &mut [u8; 32],
+    scratch: &mut [u8],
+    output: &mut [u8],
+) -> Option<usize> {
+    let mut before = [0u8; 24576];
+    let mut after = [0u8; 24576];
+    let mut names = [0u8; 49408];
+    let accounts_name = b"world.accounts";
+    let permissions_name = b"world.account_permissions";
+    let mut at: usize = 0;
+    let mut size = used;
+    if staged.removed_domain != [0u8; 32] {
+        let name = b"world.domains";
+        let was = world_snapshot::claim(
+            &mut before,
+            0,
+            &name,
+            staged.removed_domain,
+            Some(staged.domain_value),
+        );
+        let now = world_snapshot::claim(&mut after, 0, &name, staged.removed_domain, None);
+        let named = world_snapshot::field_name(&mut names, 0, &name);
+        if !was || !now || !named {
+            return None;
+        }
+        at = 1;
+    }
+    let fd = staged.values.direct.fd;
+    let total = staged.count;
+    let mut cursor = role_rows::first([0u8; 32]);
+    let mut visited: usize = 0;
+    while visited < total
+        decreases total - visited
+    {
+        let found = role_rows::next(fd, staged.slots, &mut cursor);
+        let row = match found {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if row.value.end == 0 {
+            return None;
+        }
+        let s = match decode(fd, row.value) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let key = genesis_foundation::hash(&row.key, 0);
+        // A slot adds at most two claims, so a page never overflows.
+        if s.current && (!s.original || s.checked) {
+            let made = account_authority::row(&staged.values, key, &mut after, at);
+            if !made {
+                return None;
+            }
+            let mut changed = !s.original;
+            if changed {
+                let mut j: usize = 0;
+                while j < 96
+                    decreases 96 - j
+                {
+                    before[at * 96 + j] = if j < 64 { after[at * 96 + j] } else { 0u8 };
+                    j += 1;
+                }
+            } else {
+                let placed = account_authority::row(&staged.before_values, key, &mut before, at);
+                if !placed {
+                    return None;
+                }
+                let mut j: usize = 64;
+                while j < 96
+                    decreases 96 - j
+                {
+                    changed = changed || before[at * 96 + j] != after[at * 96 + j];
+                    j += 1;
+                }
+            }
+            if changed {
+                let named = world_snapshot::field_name(&mut names, at, &accounts_name);
+                if !named {
+                    return None;
+                }
+                at += 1;
+            }
+        }
+        if s.original && !s.current {
+            let placed = account_authority::row(&staged.before_values, key, &mut before, at);
+            if !placed {
+                return None;
+            }
+            let mut j: usize = 0;
+            while j < 96
+                decreases 96 - j
+            {
+                after[96 * at + j] = if j < 64 { before[96 * at + j] } else { 0u8 };
+                j += 1;
+            }
+            let named = world_snapshot::field_name(&mut names, at, &accounts_name);
+            if !named {
+                return None;
+            }
+            at += 1;
+        }
+        if s.permissions {
+            let was = account_authority::permission_row(
+                &staged.before_values,
+                key,
+                &mut before,
+                at,
+            );
+            let now = account_authority::permission_row(&staged.values, key, &mut after, at);
+            if !was || !now {
+                return None;
+            }
+            let mut j: usize = 64;
+            let mut changed = false;
+            while j < 96
+                decreases 96 - j
+            {
+                changed = changed || before[at * 96 + j] != after[at * 96 + j];
+                j += 1;
+            }
+            if changed {
+                let named = world_snapshot::field_name(&mut names, at, &permissions_name);
+                if !named {
+                    return None;
+                }
+                at += 1;
+            }
+        }
+        visited += 1;
+        if at + 2 > 256 || (visited == total && at > 0) {
+            let paged = page(
+                &mut world,
+                size,
+                &mut root,
+                &before,
+                &after,
+                &names,
+                at,
+                &mut scratch,
+                &mut output,
+            );
+            size = match paged {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            at = 0;
+        }
+    }
+    if at > 0 {
+        let paged = page(
+            &mut world,
+            size,
+            &mut root,
+            &before,
+            &after,
+            &names,
+            at,
+            &mut scratch,
+            &mut output,
+        );
+        size = match paged {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+    }
+    Some(size)
+}
+
+pub fn asset_allowed(
+    staged: &Overlay,
+    signer_index: usize,
+    signer: [u8; 32],
+    leg: asset_amount_isi::Instruction,
+) -> Option<bool> {
+    if signer_index >= staged.asset_signers.len() || !staged.asset_signers[signer_index] {
+        return None;
+    }
+    let target = supply_permission::Target {
+        kind: leg.kind,
+        holder: leg.asset.holder,
+        definition: leg.asset.definition,
+        chain: staged.chain,
+    };
+    let held = direct_asset(&staged, signer, target, &mut scratch_bytes(1056768));
+    match held {
+        Some(v) => {
+            if v {
+                return Some(true);
+            }
+        }
+        None => {
+            return None;
+        }
+    }
+    let allowed = inherited(&staged, signer, target, &mut scratch_bytes(66560));
+    allowed
+}
+fn direct_asset(
+    staged: &Overlay,
+    signer: [u8; 32],
+    target: supply_permission::Target,
+    bytes: &mut [u8],
+) -> Option<bool>
+    uses io
+{
+    let store = staged.values.direct;
+    let h = match direct_rows::header(&store, signer) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let opened = direct_rows::walk(&store, signer);
+    let mut w = match opened {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut left = h.count;
+    while left > 0
+        decreases left
+    {
+        let got = direct_rows::next(&store, &mut w, &mut bytes);
+        let set = match got {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if set.end == 0 {
+            return None;
+        }
+        if supply_permission::contains(&bytes, set, target) {
+            return Some(true);
+        }
+        left -= 1;
+    }
+    Some(false)
+}
+fn inherited(
+    staged: &Overlay,
+    signer: [u8; 32],
+    target: supply_permission::Target,
+    bytes: &mut [u8],
+) -> Option<bool>
+    uses io
+{
+    let mut cursor = role_rows::first(signer);
+    let mut left: usize = 65;
+    while left > 0
+        decreases left
+    {
+        let found = ledger_roles::permissions(&staged.values, signer, &mut cursor, &mut bytes);
+        let set = match found {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if set.end == 0 {
+            return Some(false);
+        }
+        if supply_permission::contains(&bytes, set, target) {
+            return Some(true);
+        }
+        left -= 1;
+    }
+    None
+}
+pub fn amendment_gate(
+    staged: &Overlay,
+    change: grant_history::Grant,
+    signer: [u8; 32],
+    policy: u8,
+) -> Option<u8> {
+    if !staged.roles_verified {
+        return None;
+    }
+    let mut manager = false;
+    if policy == decision_code::CODE_MANAGEMENT_DENIED {
+        let required = b"\x24\x23CanGrantSmartContractCodeManagement\x06\x05\x04null";
+        manager = match ledger_roles::holds_permission(
+            &staged.values,
+            &required,
+            payload::Span { start: 0, end: required.len() },
+            signer,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+    }
+    let held = match ledger_roles::holds(&staged.values, change.target, signer) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    grant_history::amendment_gate(staged.roles_verified, policy, manager, held)
+}
+pub fn change_permission(
+    staged: &mut Overlay,
+    data: &[u8],
+    change: grant_history::Grant,
+    height: u64,
+    signer: [u8; 32],
+    allowed: bool,
+) -> Option<u8> {
+    if change.kind == GrantKind::Amendment {
+        if !staged.roles_verified {
+            return None;
+        }
+        let verdict = ledger_roles::amend(
+            &mut staged.values,
+            &data,
+            change,
+            signer,
+            allowed,
+            height,
+        );
+        return verdict;
+    }
+    let entry = match held(&staged, change.target) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if change.kind == GrantKind::Membership {
+        if !staged.roles_verified || !entry.current {
+            return None;
+        }
+        let chain = staged.chain;
+        let verdict = ledger_roles::change(&mut staged.values, &data, change, signer, chain);
+        return verdict;
+    }
+    if !entry.permissions {
+        return None;
+    }
+    if !allowed {
+        return Some(decision_code::PERMISSION_DENIED);
+    }
+    if !entry.current {
+        return None;
+    }
+    // The direct set lives in the role file and has no size bound of its own.
+    let mutation = direct_rows::change(
+        &mut staged.values.direct,
+        change.target,
+        &data,
+        change.token,
+        change.remove,
+    );
+    let status = match mutation {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    match status {
+        Status::Duplicate => Some(decision_code::PERMISSION_REPEATED),
+        Status::Missing => Some(decision_code::PERMISSION_MISSING),
+        Status::Applied => Some(1u8),
+    }
+}
+
+pub fn may_delegate(
+    staged: &Overlay,
+    data: &[u8],
+    token: payload::Span,
+    signer: [u8; 32],
+    definition: [u8; 16],
+    definition_owner: Option<[u8; 32]>,
+) -> Option<bool> {
+    // Initial only permits genesis to delegate CanManageRoles, even for holders.
+    if grant_history::manager(&data, token) {
+        return Some(false);
+    }
+    let issuer = match account_details::metadata_owner(&data, token, staged.chain) {
+        Some(owner) => owner == signer,
+        None => {
+            let scope = match supply_permission::scope(&data, token, staged.chain) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let needs_definition = scope.kind != Kind::Transfer || !scope.exact;
+            if needs_definition && (scope.definition != definition || definition_owner == None) {
+                return None;
+            }
+            supply_permission::issuer(scope, signer, definition_owner == Some(signer))
+        }
+    };
+    if issuer {
+        return Some(true);
+    }
+    ledger_roles::holds_permission(&staged.values, &data, token, signer)
+}
+
+pub fn lifecycle(
+    staged: &mut Overlay,
+    data: &[u8],
+    op: grant_history::Lifecycle,
+    height: u64,
+    signer: [u8; 32],
+    seed: u8,
+) -> Option<u8> {
+    if !staged.roles_verified {
+        return None;
+    }
+    let mut present = false;
+    if !op.remove {
+        let owner = match account_id::ed25519_key_at(&data, op.owner.start, op.owner.end) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let entry = match held(&staged, owner) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        present = entry.current;
+    }
+    let verdict = ledger_roles::lifecycle(
+        &mut staged.values,
+        &data,
+        op,
+        height,
+        signer,
+        seed,
+        present,
+    );
+    verdict
+}
+
+pub fn resource(
+    staged: &mut Overlay,
+    data: &[u8],
+    op: resource_lifecycle::Change,
+    signer: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    currencies: Option<CurrencyLinks>,
+    keys: &[u8],
+    accounts: usize,
+) -> Option<u8> {
+    if op.kind == ResourceKind::RegisterDomain {
+        return Some(decision_code::DOMAIN_REGISTRATION_GENESIS_ONLY);
+    }
+    if !staged.roles_verified {
+        return None;
+    }
+    let domain = op.kind == ResourceKind::RemoveDomain;
+    let mut original = [0u8; 32];
+    let mut owner = false;
+    let mut target = Slot {
+        checked: false,
+        permissions: false,
+        original: false,
+        current: false,
+        monetary: 0,
+        hash: [0u8; 32],
+    };
+    if domain {
+        if staged.removed_domain == op.key {
+            return resource_lifecycle::removal(true, false, None);
+        }
+        let mut query = [0u8; 96];
+        let mut found = [0u8; 32];
+        let name = b"world.domains";
+        let requested = world_snapshot::present(&mut query, 0, &name, op.key);
+        let opened = world_snapshot::read_table_values(
+            &world,
+            size,
+            asset_rows::baseline_schema(),
+            root,
+            &query,
+            1,
+            &mut found,
+        );
+        if !requested || !opened {
+            return None;
+        }
+        if found == [0u8; 32] {
+            return resource_lifecycle::removal(true, false, None);
+        }
+        original = found;
+        owner = match resource_cleanup::domain_owner(&keys, accounts, op.key, found) {
+            Some(key) => key == signer,
+            None => {
+                return None;
+            }
+        };
+    } else {
+        target = match held(&staged, op.key) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        owner = op.key == signer;
+    }
+    let mut allowed = Some(owner);
+    if !owner {
+        if !account_authority::matches(&world, size, root, &staged.before_values, signer) {
+            return None;
+        }
+        allowed = resource_cleanup::authorized(&staged.values, &data, op, signer, staged.chain);
+    }
+    let verdict = resource_lifecycle::removal(domain, domain || target.current, allowed);
+    if verdict != Some(1u8) {
+        return verdict;
+    }
+    if !domain {
+        match ledger_originals::get(&staged.values, op.key, 0) {
+            Some(value) => {
+                if !account_details::removable(&staged.values.wire, value) {
+                    return None;
+                }
+            }
+            None => {}
+        }
+    }
+    if !resource_cleanup::plain_dependencies(&data, &world, size, root, &keys, accounts, op) {
+        return None;
+    }
+    let links = match currencies {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if links.owned != [0u8; 16] {
+        return Some(decision_code::ACCOUNT_OWNS_DEFINITION);
+    }
+    if !domain && target.monetary != 1 {
+        return if target.monetary == decision_code::ACCOUNT_IS_FEE_SINK {
+            Some(decision_code::ACCOUNT_IS_FEE_SINK)
+        } else {
+            None
+        };
+    }
+    if !links.clear {
+        return None;
+    }
+    let removed = if domain { [0u8; 32] } else { op.key };
+    if !resource_cleanup::complete_grants(&staged.before_values, &world, size, root, removed) {
+        return None;
+    }
+    let chain = staged.chain;
+    // The copy keeps the opening sets readable while the staged sets change.
+    let prior = staged.values;
+    let mut cursor = role_rows::first([0u8; 32]);
+    let mut more = true;
+    let mut visited: usize = 0;
+    while more && visited < usize::MAX
+        decreases usize::MAX - visited
+    {
+        let next = direct_rows::next_account(&prior.direct, &mut cursor);
+        let key = match next {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if key == [0u8; 32] {
+            more = false;
+        } else {
+            let decision = resource_cleanup::direct(
+                &mut staged.values,
+                &prior,
+                &data,
+                op,
+                key,
+                chain,
+            );
+            match decision {
+                Some(changed) => {
+                    if changed {
+                        let placed = mark_permission(&mut staged, key);
+                        if !placed {
+                            return None;
+                        }
+                    }
+                }
+                None => {
+                    return None;
+                }
+            }
+            visited += 1;
+        }
+    }
+    if more {
+        return None;
+    }
+    let cleaned = resource_cleanup::roles(&mut staged.values, &data, op, chain);
+    if !cleaned {
+        return None;
+    }
+    if domain {
+        if staged.removed_domain != [0u8; 32] {
+            return None;
+        }
+        staged.removed_domain = op.key;
+        staged.domain_value = original;
+    } else {
+        let mut gone = match held(&staged, op.key) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        gone.current = false;
+        let kept = put_slot(&mut staged, op.key, gone);
+        if !kept {
+            return None;
+        }
+        if ledger_originals::get(&staged.values, op.key, 0) != None {
+            let erased = ledger_originals::remove(&mut staged.values, op.key, 0);
+            if !erased {
+                return None;
+            }
+        }
+    }
+    Some(1u8)
+}
+
+// Grant cleanup may touch holders that occur nowhere in this proposal.
+// Their account row needs no change. Only publish the direct set delta.
+pub fn mark_permission(staged: &mut Overlay, key: [u8; 32]) -> bool {
+    let found = match slot(&staged, key) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    match found {
+        Some(s) => {
+            if s.permissions {
+                return true;
+            }
+            let mut next = s;
+            next.permissions = true;
+            let kept = put_slot(&mut staged, key, next);
+            kept
+        }
+        None => {
+            if staged.count == usize::MAX {
+                return false;
+            }
+            let fresh = Slot {
+                checked: false,
+                permissions: true,
+                original: false,
+                current: false,
+                monetary: 0,
+                hash: [0u8; 32],
+            };
+            let placed = put_slot(&mut staged, key, fresh);
+            if placed {
+                staged.count += 1;
+            }
+            placed
+        }
+    }
+}
+
+pub fn deleted(staged: &Overlay, key: [u8; 32]) -> Option<bool> {
+    match slot(&staged, key) {
+        Some(found) => match found {
+            Some(s) => Some(s.original && !s.current),
+            None => Some(false),
+        },
+        None => None,
+    }
+}

@@ -1,0 +1,180 @@
+use round_machine::Committee;
+use round_machine::Settings;
+use round_machine::Tip;
+use round_machine::Headers;
+use round_machine::Machine;
+use qc_wire::AdmittedRoster;
+use qc_wire::TimeoutCertificate;
+use qc_wire::Certificate;
+use round_custody::Custody;
+
+/// The consensus round driver of a validator: `round_machine` (the sans-IO round of
+/// sumeragi.md §6, §7.4, §9) bound to `round_custody` (the durable record and the BLS key).
+/// The node's event loop calls it with the transport loop's events. It returns the loop's
+/// actions plus the application requests. Nothing it returns has been sent yet, and
+/// everything durable it implies is already durable: the driver completes and syncs every
+/// record write, then signs, then appends the sends that reveal it. The loop may transmit
+/// the actions in order as soon as a call returns.
+///
+/// Events (iroha_p2p `network::Event.kind`), one call each:
+/// | loop event | driver |
+/// | `IDLE` | `on_event`: runs the round timer if its deadline passed |
+/// | `MESSAGE(seat, class, used)` | `on_event`: the frame from the committee seat |
+/// | `PEER_UP(seat)` / `PEER_DOWN(seat)` | `on_event`: ignored (see below) |
+/// | `TIMER(id)` | `on_event`: `id == ROUND_TIMER` runs the round timer |
+///
+/// Actions, executed in the order returned (`Actions.kind[i]`):
+/// | action | loop call |
+/// | `SEND` | `send(seat, class, bytes[start..start + len])` |
+/// | `BROADCAST` | `broadcast(class, bytes[..])`: only for a vote, QC, timeout or TC addressed to every other committee seat; a narrower recipient list becomes one `SEND` per seat, in order |
+/// | `SET_TIMER` | `set_timer(timer, at)` |
+/// | `CANCEL_TIMER` | `cancel_timer(timer)` |
+/// The class is the stock `TrafficClass` of the frame's wire tag: `CONTROL` for tags 1–6, 8 and
+/// 10, `PROPOSAL` for 0 and 9, and `BULK` for 7 and 11. Times are milliseconds of the caller's
+/// clock (`os_steady_ms`). One timer id is used.
+///
+/// Application requests in the same list (`EXECUTE`, `BUILD`, `PUBLISH`, `COMMIT`, `FETCH`,
+/// `DEFECT`, `REJECTED`) are `round_machine::OutputKind`s. They go to the node's application
+/// worker, which answers through `on_executed`, `on_built`, `on_authored`, `on_body` and
+/// `on_applied`. `PUBLISH` carries the own proposal's signature and attachments in
+/// `publish_*`; the application assembles the `ProposalMessage` and its availability frame
+/// and sends them in class `PROPOSAL`.
+///
+/// Where the loop and the driver do not map one to one:
+/// - The application requests and answers above are not loop events.
+/// - `PEER_UP` does not resend. Rust's reliable routes resend after a reconnect, while here
+///   the machine's rebroadcast timer (`rebroadcast_interval`) recovers lost votes, timeouts
+///   and certificates. Every send is treated as lossy, which suits the loop's per-seat queue
+///   that is dropped when a session ends.
+/// - Status emission, block sync and payload chunks are not produced by the machine. The
+///   node must add them.
+/// - One frame per seat may be in flight. When a step sends two frames to one seat (a QC
+///   and a vote), the second may be refused by the loop and is then recovered by
+///   rebroadcast.
+///
+/// A false return halts the driver. A record could not be made durable, or the custody
+/// refused it: the node must stop signing and restart from the durable record.
+pub struct Driver {
+    machine: Machine,
+    custody: Custody,
+    halted: bool,
+    seats: usize,
+    own: u32,
+    timer_at: u64,
+}
+
+/// Parallel arrays (no arrays of structs in Makoto 0.1): action `i < count` has kind
+/// `kind[i]`, its frame at `bytes[start[i]..start[i] + len[i]]`, the seat, class, timer id and
+/// time of the loop actions, and the round fields of the application requests.
+pub struct Actions {
+    pub count: usize,
+    pub kind: [u8; 64],
+    pub seat: [u8; 64],
+    pub class: [u8; 64],
+    pub timer: [u8; 64],
+    pub at: [u64; 64],
+    pub start: [usize; 64],
+    pub len: [usize; 64],
+    pub height: [u64; 64],
+    pub view: [u64; 64],
+    pub block: [u8; 2048],
+    pub outcome: [u8; 2048],
+    pub bytes: [u8; 32768],
+    pub used: usize,
+    pub publish_signature: [u8; 96],
+    pub publish_has_justify: bool,
+    pub publish_justify: TimeoutCertificate,
+    pub publish_has_parent: bool,
+    pub publish_parent: Certificate,
+    /// An action or frame did not fit (a driver defect; nothing was dropped silently).
+    pub overflow: bool,
+}
+
+pub fn send_action() -> u8;
+pub fn broadcast_action() -> u8;
+pub fn set_timer_action() -> u8;
+pub fn cancel_timer_action() -> u8;
+/// Application request kinds: 10 + the `round_machine::OutputKind` order (Execute 14 …).
+pub fn application_action(kind: round_machine::OutputKind) -> u8;
+/// The loop's event kinds (iroha_p2p `network`): idle 0, message 1, peer up 2, peer down 3,
+/// timer 4.
+pub fn round_timer() -> u8;
+/// The traffic classes: control 0, proposal 1, bulk 2.
+pub fn traffic_class(frame: &[u8], used: usize) -> u8;
+
+pub fn new_actions() -> Actions;
+
+/// Start or restart at `tip` from the custody's durable record (§7.4 R2–R6). A restart
+/// inside a view resumes at `record_resume_view` and re-signs the recorded timeout. A driver
+/// whose record could not be read or whose first effects failed is returned halted.
+pub fn start(
+    committee: &Committee,
+    settings: &Settings,
+    roster: &AdmittedRoster,
+    custody: &Custody,
+    now: u64,
+    tip: &Tip,
+    headers: &Headers,
+    out: &mut Actions,
+) -> Driver
+    uses io;
+
+/// One loop event. `message[..used]` is the frame of a `MESSAGE`.
+pub fn on_event(
+    d: &mut Driver,
+    now: u64,
+    event: u8,
+    seat: u8,
+    timer: u8,
+    message: &[u8],
+    used: usize,
+    out: &mut Actions,
+) -> bool
+    uses io;
+
+/// Application answers (round_machine's inputs of the same names).
+pub fn on_executed(
+    d: &mut Driver,
+    now: u64,
+    block: &[u8; 32],
+    valid: bool,
+    invalid: bool,
+    outcome: &[u8; 32],
+    out: &mut Actions,
+) -> bool
+    uses io;
+pub fn on_built(
+    d: &mut Driver,
+    now: u64,
+    height: u64,
+    view: u64,
+    payload: bool,
+    out: &mut Actions,
+) -> bool
+    uses io;
+pub fn on_authored(
+    d: &mut Driver,
+    now: u64,
+    height: u64,
+    view: u64,
+    block: &[u8; 32],
+    out: &mut Actions,
+) -> bool
+    uses io;
+pub fn on_body(d: &mut Driver, now: u64, height: u64, block: &[u8; 32], out: &mut Actions) -> bool
+    uses io;
+pub fn on_applied(
+    d: &mut Driver,
+    now: u64,
+    height: u64,
+    block: &[u8; 32],
+    skipped: u32,
+    listed: u32,
+    out: &mut Actions,
+) -> bool
+    uses io;
+/// Load attestation input: whether the local builder holds work, with its time.
+pub fn on_work(d: &mut Driver, now: u64, held: bool);
+
+pub fn summary(d: &Driver) -> round_machine::Summary;
+pub fn halted(d: &Driver) -> bool;

@@ -1,0 +1,391 @@
+use catalog_encoding::field;
+use catalog_encoding::word;
+use catalog_encoding::number;
+use catalog_encoding::text;
+use catalog_encoding::raw;
+
+pub fn plain_domain(genesis: &[u8], issuer: Span, buf: &mut [u8]) -> Option<Span> {
+    let mut w = catalog_encoding::writer(buf.len());
+    let domain = b"genesis";
+    let space = b"universal";
+    text(&mut w, &mut buf, &genesis, issuer);
+    word(&mut w, &mut buf, 0, 8);
+    word(&mut w, &mut buf, 0, 1);
+    let before = w.at;
+    catalog_encoding::named(&mut w, &mut buf, &space, Span { start: 0, end: space.len() });
+    catalog_encoding::named(&mut w, &mut buf, &domain, Span { start: 0, end: domain.len() });
+
+    field(&mut w, &mut buf, before);
+    if !w.ok {
+        return None;
+    }
+
+    Some(Span { start: w.at, end: buf.len() })
+}
+
+pub fn hash(data: &[u8], at: usize) -> [u8; 32] {
+    let mut v = [0u8; 32];
+    if at > data.len() || 32 > data.len() - at {
+        return v;
+    }
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        v[i] = data[at + i];
+        i += 1;
+    }
+    v
+}
+pub fn row(
+    names: &mut [u8],
+    rows: &mut [u8],
+    at: usize,
+    name: &[u8],
+    key: Option<[u8; 32]>,
+    value: [u8; 32],
+) -> usize {
+    let ok = world_snapshot::source_row(&mut names, &mut rows, at, &name, name.len(), key, value);
+    if ok { at + 1 } else { usize::MAX }
+}
+pub fn typed(
+    names: &mut [u8],
+    rows: &mut [u8],
+    at: usize,
+    name: &[u8],
+    key_data: &[u8],
+    key: Option<Span>,
+    value_data: &[u8],
+    value: Span,
+) -> usize {
+    let mut found: Option<[u8; 32]> = None;
+    match key {
+        Some(s) => {
+            let dig = match world_snapshot::value_hash(&key_data, s.start, s.end) {
+                Some(v) => v,
+                None => {
+                    return usize::MAX;
+                }
+            };
+            found = Some(dig);
+        }
+        None => {}
+    }
+    let digest = match world_snapshot::value_hash(&value_data, value.start, value.end) {
+        Some(v) => v,
+        None => {
+            return usize::MAX;
+        }
+    };
+    let n = row(&mut names, &mut rows, at, &name, found, digest);
+    n
+}
+
+pub fn schedule(
+    genesis: &[u8],
+    used: usize,
+    program: &genesis_program::Program,
+    parameters: &[u8],
+    size: usize,
+    out: &mut [u8],
+) -> Option<usize> {
+    let policy = match genesis_consensus::initial(&genesis, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if policy.handshake.dataspace_id != 0 {
+        return None;
+    }
+    let mut epoch = [0u8; 8192];
+    let computed = genesis_epoch::encode_global(&program.roster, &policy, &mut epoch);
+    let encoded = match computed {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut params = [0u8; 50];
+    let allowed = retained_schedule::lagged_parameters(
+        &parameters,
+        size,
+        policy.handshake.layout.max_payload as u64,
+        &mut params,
+    );
+    if !allowed || encoded.last_height < 3 {
+        return None;
+    }
+    let mut w = catalog_encoding::writer(out.len());
+    let end = w.at;
+    let mut h: usize = 3;
+    while h > 0
+        decreases h
+    {
+        let slot = w.at;
+        let record = w.at;
+        text(&mut w, &mut out, &params, Span { start: 0, end: 50 });
+        text(&mut w, &mut out, &epoch, encoded.payload);
+        word(&mut w, &mut out, h as u64, 8);
+        field(&mut w, &mut out, record);
+        number(&mut w, &mut out, 0, 4);
+        field(&mut w, &mut out, slot);
+        h -= 1;
+    }
+    number(&mut w, &mut out, 3, 8);
+    field(&mut w, &mut out, end);
+    if !w.ok {
+        return None;
+    }
+    let n = out.len() - w.at;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[i] = out[w.at + i];
+        i += 1;
+    }
+    Some(n)
+}
+// This genesis projection admits a numeric sequence on every issuer transaction.
+// Canonical gaps are valid. A present zero also creates a stored sequence row.
+fn sequence(data: &[u8], tx: Span) -> Option<u64> {
+    let mut t = compact_record::reader(&data, tx);
+    let mut j: usize = 0;
+    while j < 7
+        decreases 7 - j
+    {
+        let skipped = compact_record::field(&data, &mut t);
+        j += 1;
+    }
+    let md = compact_record::field(&data, &mut t);
+    if !t.ok {
+        return None;
+    }
+    let mut r = compact_record::reader(&data, md);
+    let total = compact_record::count(&data, &mut r);
+    if !r.ok || total > r.end - r.at {
+        return None;
+    }
+    let name = b"\x0btx_sequence";
+    let mut found: Option<u64> = None;
+    j = 0;
+    while j < total
+        decreases total - j
+    {
+        let item = compact_record::field(&data, &mut r);
+        let mut pair = compact_record::reader(&data, item);
+        let key = compact_record::field(&data, &mut pair);
+        let value = compact_record::field(&data, &mut pair);
+        if !r.ok || !compact_record::done(&pair) {
+            return None;
+        }
+        if round_block::same_bytes(&data, key, &name, Span { start: 0, end: name.len() }) {
+            if found != None {
+                return None;
+            }
+            let mut outer = compact_record::reader(&data, value);
+            let json = compact_record::field(&data, &mut outer);
+            let mut inner = compact_record::reader(&data, json);
+            let digits = compact_record::field(&data, &mut inner);
+            if !compact_record::done(&outer)
+                || !compact_record::done(&inner)
+                || digits.end == digits.start
+                || digits.end - digits.start > 20 {
+                return None;
+            }
+            if digits.end - digits.start > 1 && data[digits.start] == 48 {
+                return None;
+            }
+            let mut number: u64 = 0;
+            let mut i = digits.start;
+            while i < digits.end
+                decreases digits.end - i
+            {
+                let c = data[i];
+                if c < 48 || c > 57 {
+                    return None;
+                }
+                let d = (c - 48) as u64;
+                if number > (u64::MAX - d) / 10 {
+                    return None;
+                }
+                number = 10 * number + d;
+                i += 1;
+            }
+            found = Some(number);
+        }
+        j += 1;
+    }
+    if compact_record::done(&r) { found } else { None }
+}
+fn issuer_sequence(data: &[u8], program: &genesis_program::Program) -> Option<u64> {
+    let mut previous = usize::MAX;
+    let mut current: Option<u64> = None;
+    let mut i: usize = 0;
+    while i < program.count
+        decreases program.count - i
+    {
+        let s = match genesis_program::call_body(&program, i) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if s.start != previous {
+            let next = match sequence(&data, s) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            match current {
+                Some(v) => {
+                    if next <= v {
+                        return None;
+                    }
+                }
+                None => {}
+            }
+            current = Some(next);
+            previous = s.start;
+        }
+        i += 1;
+    }
+    current
+}
+
+pub fn base(
+    genesis: &[u8],
+    used: usize,
+    program: &genesis_program::Program,
+    parameters: &[u8],
+    size: usize,
+    names: &mut [u8],
+    rows: &mut [u8],
+    schedule_out: &mut [u8],
+) -> Option<Basis> {
+    let mut buf = [0u8; 1024];
+    let mut name = [0u8; 192];
+    let empty = [0u8; 0];
+    let total = genesis_defaults::count();
+    let mut i: usize = 0;
+    while i < total
+        decreases total - i
+    {
+        let original = genesis_defaults::original(i, &mut buf);
+        let s = match original {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let named = genesis_defaults::field_name(i, &mut name);
+        let n = match named {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let dig = match world_snapshot::value_hash(&buf, s.start, s.end) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let ok = world_snapshot::source_row(&mut names, &mut rows, i, &name, n, None, dig);
+        if !ok {
+            return None;
+        }
+        i += 1;
+    }
+    let params = b"world.parameters";
+    i = typed(
+        &mut names,
+        &mut rows,
+        i,
+        &params,
+        &empty,
+        None,
+        &parameters,
+        Span { start: 0, end: size },
+    );
+    let mut claim = [0u8; 96];
+    let ok = asset_rows::initial_executor(&mut claim, 0);
+    if !ok {
+        return None;
+    }
+    let exec = b"world.executor";
+    i = row(&mut names, &mut rows, i, &exec, None, hash(&claim, 64));
+    let made = schedule(&genesis, used, &program, &parameters, size, &mut schedule_out);
+    let schedule_size = match made {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let calendar = b"world.consensus_schedule";
+    i = typed(
+        &mut names,
+        &mut rows,
+        i,
+        &calendar,
+        &empty,
+        None,
+        &schedule_out,
+        Span { start: 0, end: schedule_size },
+    );
+    let mut w = catalog_encoding::writer(buf.len());
+    let made = plain_domain(&genesis, program.issuer, &mut buf);
+    let original = match made {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let mut domain_fields = compact_record::reader(&buf, original);
+    let domain_id = compact_record::field(&buf, &mut domain_fields);
+    if !domain_fields.ok {
+        return None;
+    }
+    let domains = b"world.domains";
+    i = typed(&mut names, &mut rows, i, &domains, &buf, Some(domain_id), &buf, original);
+    let first = [8u8, 1, 0, 0, 0, 0, 0, 0, 0];
+    w = catalog_encoding::writer(buf.len());
+    word(&mut w, &mut buf, 1, 8);
+    catalog_encoding::digest(&mut w, &mut buf, &program.roster.header_hash);
+    word(&mut w, &mut buf, 1, 8);
+    let checkpoints = b"world.musubi_resolver_index_checkpoints";
+    i = typed(
+        &mut names,
+        &mut rows,
+        i,
+        &checkpoints,
+        &first,
+        Some(Span { start: 0, end: 9 }),
+        &buf,
+        Span { start: w.at, end: buf.len() },
+    );
+    let seq = match issuer_sequence(&genesis, &program) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    {
+        let sequences = b"world.tx_sequences";
+        w = catalog_encoding::writer(buf.len());
+        number(&mut w, &mut buf, seq, 8);
+        i = typed(
+            &mut names,
+            &mut rows,
+            i,
+            &sequences,
+            &genesis,
+            Some(program.issuer),
+            &buf,
+            Span { start: w.at, end: buf.len() },
+        );
+    }
+    if i == usize::MAX { None } else { Some(Basis { count: i, schedule: schedule_size }) }
+}

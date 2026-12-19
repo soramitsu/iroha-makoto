@@ -178,3 +178,110 @@ pub fn read_named(index: usize, height: u64, suffix: &[u8], out: &mut [u8]) -> O
     }
     got
 }
+
+fn matches(fd: i64, expected: &[u8], length: usize) -> bool
+    uses io
+{
+    if length > expected.len() {
+        return false;
+    }
+    let mut bytes = [0u8; 4096];
+    let mut at: usize = 0;
+    while at < length
+        invariant at <= length
+        decreases length - at
+    {
+        let remaining = length - at;
+        let want = if remaining < bytes.len() { remaining } else { bytes.len() };
+        let n = os_read(fd, &mut bytes, 0, want);
+        if n <= 0 || n as usize > want {
+            return false;
+        }
+        let mut i: usize = 0;
+        while i < n as usize
+            decreases n as usize - i
+        {
+            if expected[at + i] != bytes[i] {
+                return false;
+            }
+            i += 1;
+        }
+        at += n as usize;
+    }
+    let eof = os_read(fd, &mut bytes, 0, 1);
+    eof == 0
+}
+
+pub fn immutable(
+    dir_arg: usize,
+    directory: i64,
+    path: &[u8],
+    n: usize,
+    data: &[u8],
+    size: usize,
+) -> bool {
+    if size == 0 || size > data.len() {
+        return false;
+    }
+    let fd = os_open(&path, n, 0);
+    if fd >= 0 {
+        let same = matches(fd, &data, size);
+        let synced = same && os_sync(fd) == 0;
+        let closed = os_close(fd);
+        // A prior writer may have been interrupted immediately after linking.
+        return synced && closed == 0 && os_sync(directory) == 0;
+    }
+    let published = publish_evidence(dir_arg, directory, &path, n, &data, size);
+    published
+}
+
+fn store_original(dir_arg: usize, directory: i64, name: &[u8], data: &[u8], used: usize) -> bool
+    uses io
+{
+    let mut path = [0u8; 1024];
+    let length = named_input(dir_arg, 0, &name, &mut path);
+    match length {
+        Some(n) => {
+            let saved = immutable(dir_arg, directory, &path, n, &data, used);
+            saved
+        }
+        None => false,
+    }
+}
+
+pub fn publish_pair(
+    dir_arg: usize,
+    first: &[u8],
+    content: &[u8],
+    size: usize,
+    marker: &[u8],
+    message: &[u8],
+    used: usize,
+) -> bool {
+    let mut path = [0u8; 1024];
+    let n = os_arg(dir_arg, &mut path);
+    if n <= 0 {
+        return false;
+    }
+    let directory = os_open(&path, n as usize, 2);
+    if directory < 0 {
+        return false;
+    }
+    let lock_name = b".evidence.lock";
+    let lock_path = named_input(dir_arg, 0, &lock_name, &mut path);
+    let lock = match lock_path {
+        Some(v) => os_open(&path, v, 3),
+        None => -1i64,
+    };
+    let mut published = false;
+    if lock >= 0 {
+        let ready = store_original(dir_arg, directory, &first, &content, size);
+        if ready {
+            published = store_original(dir_arg, directory, &marker, &message, used);
+        }
+        let unlocked = os_close(lock);
+        published = published && unlocked == 0;
+    }
+    let closed = os_close(directory);
+    published && closed == 0
+}

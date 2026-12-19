@@ -1,0 +1,165 @@
+use payload::Span;
+/// Every account's direct permission set, kept in the private append-only role file so
+/// that its size is bounded only by what Rust commits. A set is a persistent AVL tree
+/// ordered as Rust orders Permission (name, then JSON text, bytewise, shorter first).
+/// Copying the store checkpoints every set; a rollback restores the copied roots, and
+/// the bytes appended since stay in the file, unreachable.
+#[derive(Copy)]
+pub struct Store {
+    pub fd: i64,
+    pub accounts: usize,
+    /// Changes since begin: (account, record hash) maps to the record, and
+    /// (account, zero) marks an account whose whole set was dropped.
+    journal: usize,
+    /// The accounts root at begin.
+    prior: usize,
+    /// Page every set in full at the next published State.
+    dump: bool,
+    /// Whether changes are journaled: from begin on. A store built by restoring rows or
+    /// replaying pages journals nothing, so the role file does not copy those records.
+    noting: bool,
+    /// The encoded size of all sets: each record and its compact length.
+    pub bytes: u64,
+}
+/// One net change of a set since begin, in (account, record hash) order. A clear is
+/// followed by an addition for each record the account holds now.
+#[derive(Copy)]
+pub struct Change {
+    pub tag: u8,
+    pub account: [u8; 32],
+    /// The record in the caller's buffer, for an addition or removal.
+    pub record: Span,
+}
+#[derive(Copy)]
+pub struct Changes {
+    journal: role_rows::Cursor,
+    accounts: role_rows::Cursor,
+    walking: bool,
+    walk: Walk,
+    account: [u8; 32],
+    skip: [u8; 32],
+    ended: bool,
+}
+pub const END: u8 = 0;
+pub const ADD: u8 = 1;
+pub const REMOVE: u8 = 2;
+pub const CLEAR: u8 = 3;
+/// Tree nodes are 88 bytes: the record extent, both children, the subtree count, the
+/// subtree size of the encoded set entries, the height, and the name and JSON text spans
+/// relative to the record start. Children precede their parent in the file.
+#[derive(Copy)]
+struct Node {
+    record: usize,
+    length: usize,
+    left: usize,
+    right: usize,
+    count: u64,
+    bytes: u64,
+    height: u64,
+    name: Span,
+    json: Span,
+}
+/// An account header names the tree root and caches the set's World value hash.
+#[derive(Copy)]
+pub struct Header {
+    pub root: usize,
+    pub count: u64,
+    pub bytes: u64,
+    pub valid: bool,
+    pub digest: [u8; 32],
+}
+/// An in-order walk over one set. The stack exceeds every AVL height below 2^64 nodes.
+#[derive(Copy)]
+pub struct Walk {
+    stack: [usize; 96],
+    depth: usize,
+    left: u64,
+}
+#[derive(Copy)]
+struct Parts {
+    name: Span,
+    json: Span,
+}
+#[derive(Copy)]
+struct Summary {
+    count: u64,
+    bytes: u64,
+    height: u64,
+}
+#[derive(Copy)]
+struct Taken {
+    node: Node,
+    root: usize,
+}
+
+pub fn empty(fd: i64) -> Store;
+/// The largest permission record a set holds: Rust's 1 MiB Json limit, a builtin name
+/// and the compact framing. A singleton set of it fits in TOKEN_BUFFER bytes.
+pub const TOKEN_BUFFER: usize = 1056768;
+/// The account's header. An absent account has the empty set (root zero).
+pub fn header(store: &Store, account: [u8; 32]) -> Option<Header>
+    uses io;
+/// Whether the set holds exactly this Permission record.
+pub fn contains(store: &Store, account: [u8; 32], data: &[u8], token: Span) -> Option<bool>
+    uses io;
+/// Insert or remove one Permission record. Duplicate and Missing change nothing.
+pub fn change(
+    store: &mut Store,
+    account: [u8; 32],
+    data: &[u8],
+    token: Span,
+    remove: bool,
+) -> Option<grant_history::Status>
+    uses io;
+/// Drop the account's whole set.
+pub fn clear(store: &mut Store, account: [u8; 32]) -> bool
+    uses io;
+/// The header with a valid World value hash, computed over the canonical encoding
+/// (eight-byte count, then each compact-length-prefixed record in order) when stale.
+pub fn value(store: &Store, account: [u8; 32]) -> Option<Header>
+    uses io;
+/// Write the account's world.account_permissions claim; an empty set claims absence.
+pub fn claim(store: &Store, account: [u8; 32], claims: &mut [u8], index: usize) -> bool
+    uses io;
+/// Begin an in-order walk over the account's set.
+pub fn walk(store: &Store, account: [u8; 32]) -> Option<Walk>
+    uses io;
+/// Load the next record as a canonical singleton set (count one, compact length, record)
+/// at the start of out. An empty span ends the walk.
+pub fn next(store: &Store, w: &mut Walk, out: &mut [u8]) -> Option<Span>
+    uses io;
+/// Store the account's World value hash in its header, so that later claims need not
+/// rehash the set. An empty set needs nothing.
+pub fn seal(store: &mut Store, account: [u8; 32]) -> bool
+    uses io;
+/// The next account at or after the cursor with a non-empty set; zero ends the scan.
+pub fn next_account(store: &Store, cursor: &mut role_rows::Cursor) -> Option<[u8; 32]>
+    uses io;
+/// Add every record of a canonical encoded set (eight-byte count, compact entries).
+pub fn add_set(store: &mut Store, account: [u8; 32], data: &[u8], set: Span) -> bool
+    uses io;
+/// Append every non-empty set as tag 9, the account key, a four-byte length and the
+/// set's World encoding (eight-byte count, compact length and record per record, in
+/// Permission order), one row per account in key order.
+pub fn save(store: &Store, out: &mut [u8], at: usize) -> Option<usize>
+    uses io;
+/// Restore one tag-9 row at data[at..end], refusing unordered or repeated records,
+/// trailing bytes, and an account that already has a set. Returns the end of the row.
+pub fn restore_row(store: &mut Store, data: &[u8], at: usize, end: usize) -> Option<usize>
+    uses io;
+/// A copy that journals nothing until the next begin, for replaying pages.
+pub fn restoring(store: &Store) -> Store;
+/// Record changes against the current sets from here: the next published State pages
+/// only what changes after this point.
+pub fn begin(store: &Store) -> Store;
+/// Page every set in full at the next published State, the first one kept detached.
+pub fn dump_all(store: &Store) -> Store;
+/// Start listing the net changes since begin (every record after dump_all).
+pub fn changes(store: &Store) -> Changes;
+/// The next net change; tag END ends the list. A record is loaded at the start of out.
+pub fn next_change(store: &Store, c: &mut Changes, out: &mut [u8]) -> Option<Change>
+    uses io;
+/// Apply one paged change: ADD and REMOVE change one record of data[record], CLEAR
+/// drops the account's set.
+pub fn replay(store: &mut Store, tag: u8, account: [u8; 32], data: &[u8], record: Span) -> bool
+    uses io;

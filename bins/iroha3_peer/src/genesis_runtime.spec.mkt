@@ -1,0 +1,2 @@
+/// Append all generated runtime definitions and the initial selected bundle to the genesis census.
+pub fn append(names: &mut [u8], rows: &mut [u8], at: usize, scratch: &mut [u8]) -> Option<usize>;

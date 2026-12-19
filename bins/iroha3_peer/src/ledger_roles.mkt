@@ -1,0 +1,1058 @@
+use grant_history::GrantKind;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+
+use role_index::pair;
+use genesis_foundation::hash;
+fn registered(book: &Book, key: [u8; 32]) -> Option<bool>
+    uses io
+{
+    match role_index::get(book.roles.fd, book.roles.roles, pair(key, [0u8; 32])) {
+        Some(v) => Some(v.end != 0),
+        None => None,
+    }
+}
+pub fn holds(book: &Book, target: [u8; 32], signer: [u8; 32]) -> Option<bool> {
+    match role_index::get(book.roles.fd, book.roles.members, pair(target, signer)) {
+        Some(v) => Some(v.end != 0),
+        None => None,
+    }
+}
+fn assignment(
+    book: &mut Book,
+    key: [u8; 32],
+    data: &[u8],
+    id: Span,
+    member: [u8; 32],
+    remove: bool,
+) -> Option<u8>
+    uses io
+{
+    if !remove {
+        match role_rows::space(&book.roles, member) {
+            Some(ok) => {
+                if !ok {
+                    return Some(decision_code::ACCOUNT_ROLE_LIMIT);
+                }
+            }
+            None => {
+                return None;
+            }
+        }
+    }
+    let ok = role_rows::assign(&mut book.roles, key, &data, id, member, remove);
+    if ok { Some(1u8) } else { None }
+}
+pub fn register(book: &mut Book, data: &[u8], registration: Span) -> Option<[u8; 32]> {
+    let op = match grant_history::registration(&data, registration) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let added = install(&mut book, &data, op, 1);
+    if added != Some(1u8) {
+        return None;
+    }
+    account_id::ed25519_key_at(&data, op.owner.start, op.owner.end)
+}
+fn install(book: &mut Book, data: &[u8], op: grant_history::Lifecycle, height: u64) -> Option<u8>
+    uses io
+{
+    let outcome = install_row(&mut book, &data, op, height, &mut scratch_bytes(66560));
+    outcome
+}
+fn install_row(
+    book: &mut Book,
+    data: &[u8],
+    op: grant_history::Lifecycle,
+    height: u64,
+    stored: &mut [u8],
+) -> Option<u8>
+    uses io
+{
+    if op.remove || op.reserved || height == 0 {
+        return None;
+    }
+    let owner = op.owner;
+    let role = op.role;
+    let member = match account_id::ed25519_key_at(&data, owner.start, owner.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+
+    let wrote = grant_history::stamped(&data, role, height, &mut stored, &mut scratch_bytes(66560));
+    let n = match wrote {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if n == 0 {
+        return Some(decision_code::ROLE_PERMISSION_LIMIT);
+    }
+    let original = Span { start: 0, end: n };
+    let mut fields = reader(&stored, original);
+    let id = field(&stored, &mut fields);
+    let key = match world_snapshot::value_hash(&stored, id.start, id.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !fields.ok || registered(&book, key) != Some(false) {
+        return None;
+    }
+    let mut staged = book;
+    let ok = role_rows::write(&mut staged.roles, key, &stored, original, false);
+    if !ok {
+        return None;
+    }
+    let verdict = assignment(&mut staged, key, &stored, id, member, false);
+    if verdict == Some(1u8) {
+        book = staged;
+    }
+    verdict
+}
+pub fn assign(book: &mut Book, data: &[u8], op: Span) -> Option<[u8; 32]> {
+    let change = match grant_history::grant(&data, op) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if change.kind != GrantKind::Membership || change.remove {
+        return None;
+    }
+    let member = change.target;
+    let id = change.token;
+    let key = match world_snapshot::value_hash(&data, id.start, id.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+
+    if registered(&book, key) != Some(true) {
+        return None;
+    }
+    let added = assignment(&mut book, key, &data, id, member, false);
+    if added == Some(1u8) { Some(member) } else { None }
+}
+
+pub fn verify(book: &Book, world: &[u8], size: usize, root: [u8; 32]) -> bool {
+    if book.roles.detached_root != [0u8; 32] {
+        let joined = role_archive::join(&book.roles, &world, size, root);
+        return match joined {
+            Some(v) => world_snapshot::full(v) == book.roles.detached_root,
+            None => false,
+        };
+    }
+    let mut rows = match world_snapshot::authenticated_rows(
+        &world,
+        size,
+        asset_rows::baseline_schema(),
+        root,
+    ) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let roles = b"world.roles";
+    let assigned = b"world.account_roles";
+    let mut matched: usize = 0;
+    while rows.start < rows.end
+        decreases rows.end - rows.start
+    {
+        let found = world_snapshot::next_row(&world, &mut rows);
+        let row = match found {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let role = operator_json::same(&world, row.name, &roles);
+        if role || operator_json::same(&world, row.name, &assigned) {
+            let tag: [u8; 32] = if role { [0u8; 32] } else { [1u8; 32] };
+            if role_rows::digest(&book.roles, pair(tag, row.key)) != Some(row.value) {
+                return false;
+            }
+            matched += 1;
+        }
+    }
+    matched == book.roles.rows
+}
+pub fn append(book: &Book, names: &mut [u8], rows: &mut [u8], start: usize) -> Option<usize> {
+    let mut cursor = role_rows::first([0u8; 32]);
+    let mut left = book.roles.rows;
+    let mut pos = start;
+    while left > 0
+        decreases left
+    {
+        let found = role_rows::next(book.roles.fd, book.roles.hashes, &mut cursor);
+        let row = match found {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if row.value.end == 0 {
+            return None;
+        }
+        let value = match role_rows::digest(&book.roles, row.key) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let key = hash(&row.key, 32);
+        if row.key[0] == 0 {
+            let name = b"world.roles";
+            pos = genesis_foundation::row(&mut names, &mut rows, pos, &name, Some(key), value);
+        } else {
+            let name = b"world.account_roles";
+            pos = genesis_foundation::row(&mut names, &mut rows, pos, &name, Some(key), value);
+        }
+        if pos == usize::MAX {
+            return None;
+        }
+        left -= 1;
+    }
+    Some(pos)
+}
+pub fn permissions(
+    book: &Book,
+    signer: [u8; 32],
+    cursor: &mut role_rows::Cursor,
+    bytes: &mut [u8],
+) -> Option<Span> {
+    let found = role_rows::member(&book.roles, true, signer, &mut cursor);
+    let key = match found {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if key == [0u8; 32] {
+        return Some(Span { start: 0, end: 0 });
+    }
+    let read = role_rows::original(&book.roles, key, &mut bytes);
+    let role = match read {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut fields = reader(&bytes, role);
+    let id = field(&bytes, &mut fields);
+    let set = field(&bytes, &mut fields);
+    if fields.ok { Some(set) } else { None }
+}
+pub fn holds_permission(book: &Book, data: &[u8], token: Span, signer: [u8; 32]) -> Option<bool> {
+    match direct_rows::contains(&book.direct, signer, &data, token) {
+        Some(v) => {
+            if v {
+                return Some(true);
+            }
+        }
+        None => {
+            return None;
+        }
+    }
+
+    let outcome = inherited(&book, &data, token, signer, &mut scratch_bytes(66560));
+    outcome
+}
+fn inherited(
+    book: &Book,
+    data: &[u8],
+    token: Span,
+    signer: [u8; 32],
+    bytes: &mut [u8],
+) -> Option<bool>
+    uses io
+{
+    let mut cursor = role_rows::first(signer);
+    let mut left: usize = 65;
+    while left > 0
+        decreases left
+    {
+        let found = permissions(&book, signer, &mut cursor, &mut bytes);
+        let set = match found {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if set.end == 0 {
+            return Some(false);
+        }
+        match grant_history::has_permission(&bytes, set, &data, token) {
+            Some(v) => {
+                if v {
+                    return Some(true);
+                }
+            }
+            None => {
+                return None;
+            }
+        }
+        left -= 1;
+    }
+    None
+}
+fn delegable(book: &Book, signer: [u8; 32], data: &[u8], role: Span, chain: u32) -> bool
+    uses io
+{
+    let mut r = reader(&data, role);
+    let id = field(&data, &mut r);
+    let set = field(&data, &mut r);
+    if !r.ok {
+        return false;
+    }
+    let mut p = reader(&data, set);
+    let n = compact_record::count(&data, &mut p);
+    if !p.ok || n > p.end - p.at {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let token = field(&data, &mut p);
+        if !p.ok {
+            return false;
+        }
+        // For an exact stored token the role itself supplies the authority.
+        // Initial strips extra transfer fields before checking delegation.
+        // A holder of the raw spelling must own the asset or also hold the
+        // normalized token. Leave other policy decisions to their own rules.
+        if account_details::metadata_owner(&data, token, chain) == None
+            && supply_permission::scope(&data, token, chain) == None {
+            let mut bytes = [0u8; 65535];
+            let normalized = grant_history::normalize_permission(&data, token, &mut bytes);
+            let value = match normalized {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            let scope = match supply_permission::scope(&bytes, value, chain) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            if !supply_permission::issuer(scope, signer, false)
+                && holds_permission(&book, &bytes, value, signer) != Some(true) {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    done(&p)
+}
+
+pub fn change(
+    book: &mut Book,
+    data: &[u8],
+    op: grant_history::Grant,
+    signer: [u8; 32],
+    chain: u32,
+) -> Option<u8> {
+    let outcome = change_member(&mut book, &data, op, signer, chain, &mut scratch_bytes(66560));
+    outcome
+}
+fn change_member(
+    book: &mut Book,
+    data: &[u8],
+    op: grant_history::Grant,
+    signer: [u8; 32],
+    chain: u32,
+    bytes: &mut [u8],
+) -> Option<u8>
+    uses io
+{
+    if op.kind != GrantKind::Membership {
+        return None;
+    }
+    let key = match world_snapshot::value_hash(&data, op.token.start, op.token.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+
+    let read = role_rows::original(&book.roles, key, &mut bytes);
+    let role = match read {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if role.end == 0 {
+        return Some(decision_code::ROLE_GRANT_NONMEMBER);
+    }
+    let held = match holds(&book, key, signer) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let present = match holds(&book, key, op.target) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if held && !delegable(&book, signer, &bytes, role, chain) {
+        return None;
+    }
+    let verdict = grant_history::membership_verdict(held, present, op.remove);
+    if verdict != 1 {
+        return Some(verdict);
+    }
+    let outcome = assignment(&mut book, key, &data, op.token, op.target, op.remove);
+    outcome
+}
+pub fn amend(
+    book: &mut Book,
+    data: &[u8],
+    op: grant_history::Grant,
+    signer: [u8; 32],
+    allowed: bool,
+    height: u64,
+) -> Option<u8> {
+    let outcome = edit(
+        &mut book,
+        &data,
+        op,
+        signer,
+        allowed,
+        height,
+        &mut scratch_bytes(66560),
+        &mut scratch_bytes(66560),
+    );
+    outcome
+}
+fn edit(
+    book: &mut Book,
+    data: &[u8],
+    op: grant_history::Grant,
+    signer: [u8; 32],
+    allowed: bool,
+    height: u64,
+    prior: &mut [u8],
+    rewritten: &mut [u8],
+) -> Option<u8>
+    uses io
+{
+    if op.kind != GrantKind::Amendment || height == 0 {
+        return None;
+    }
+    let read = role_rows::original(&book.roles, op.target, &mut prior);
+    let role = match read {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut fields = reader(&prior, role);
+    let id = field(&prior, &mut fields);
+    let permissions = field(&prior, &mut fields);
+    if !fields.ok || world_snapshot::value_hash(&prior, id.start, id.end) != Some(op.target) {
+        return None;
+    }
+    let present = match grant_history::has_permission(&prior, permissions, &data, op.token) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let held = match holds(&book, op.target, signer) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let verdict = grant_history::amendment_verdict(held, allowed, present, op.remove);
+    if verdict != 1 {
+        return Some(verdict);
+    }
+
+    if !op.remove {
+        let used = match grant_history::permission_units(&prior, permissions) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let next = match grant_history::with_permission(used, &data, op.token) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if next > 65536 {
+            return Some(decision_code::ROLE_PERMISSION_LIMIT);
+        }
+    }
+    let made = grant_history::rewrite_role(
+        &data,
+        op.token,
+        height,
+        op.remove,
+        &prior,
+        role,
+        &mut rewritten,
+        &mut scratch_bytes(66560),
+    );
+    let n = match made {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let ok = role_rows::write(
+        &mut book.roles,
+        op.target,
+        &rewritten,
+        Span { start: 0, end: n },
+        false,
+    );
+    if ok { Some(1u8) } else { None }
+}
+fn manages(book: &Book, signer: [u8; 32], bytes: &mut [u8]) -> Option<bool>
+    uses io
+{
+    // The direct records fit the role buffer only up to its size, so scan them
+    // in a buffer of their own.
+    let direct = direct_manager(&book, signer, &mut scratch_bytes(1056768));
+    match direct {
+        Some(v) => {
+            if v {
+                return Some(true);
+            }
+        }
+        None => {
+            return None;
+        }
+    }
+    let mut cursor = role_rows::first(signer);
+    let mut left: usize = 65;
+    while left > 0
+        decreases left
+    {
+        let found = permissions(&book, signer, &mut cursor, &mut bytes);
+        let set = match found {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if set.end == 0 {
+            return Some(false);
+        }
+        if grant_history::has_manager(&bytes, set) {
+            return Some(true);
+        }
+        left -= 1;
+    }
+    None
+}
+fn direct_manager(book: &Book, signer: [u8; 32], bytes: &mut [u8]) -> Option<bool>
+    uses io
+{
+    let h = match direct_rows::header(&book.direct, signer) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let opened = direct_rows::walk(&book.direct, signer);
+    let mut w = match opened {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut left = h.count;
+    while left > 0
+        decreases left
+    {
+        let got = direct_rows::next(&book.direct, &mut w, &mut bytes);
+        let set = match got {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if set.end == 0 {
+            return None;
+        }
+        if grant_history::has_manager(&bytes, set) {
+            return Some(true);
+        }
+        left -= 1;
+    }
+    Some(false)
+}
+pub fn lifecycle(
+    book: &mut Book,
+    data: &[u8],
+    op: grant_history::Lifecycle,
+    height: u64,
+    signer: [u8; 32],
+    seed: u8,
+    owner: bool,
+) -> Option<u8> {
+    let key = match world_snapshot::value_hash(&data, op.id.start, op.id.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let checked = manages(&book, signer, &mut scratch_bytes(66560));
+    let manager = match checked {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let present = match registered(&book, key) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let verdict = if op.remove {
+        grant_history::deletion_verdict(manager, present)
+    } else {
+        grant_history::registration_verdict(op.reserved, seed, manager, present, owner)
+    };
+    if verdict != 1 {
+        return Some(verdict);
+    }
+    if !op.remove {
+        let added = install(&mut book, &data, op, height);
+        if added != Some(1u8) {
+            return added;
+        }
+    }
+
+    let ok = record(
+        &mut book,
+        key,
+        op.remove,
+        &mut scratch_bytes(66560),
+        &mut scratch_bytes(67584),
+    );
+    if ok { Some(1u8) } else { None }
+}
+fn record(book: &mut Book, key: [u8; 32], remove: bool, bytes: &mut [u8], wire: &mut [u8]) -> bool
+    uses io
+{
+    let read = role_rows::original(&book.roles, key, &mut bytes);
+    let role = match read {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut fields = reader(&bytes, role);
+    let id = field(&bytes, &mut fields);
+    if !fields.ok {
+        return false;
+    }
+    // Append this whole group contiguously before editing any index. The
+    // transaction overlay checkpoints its ordinal and root along with the
+    // membership roots, so rejected groups become unreachable.
+    let mut extent = Span { start: 0, end: 0 };
+    let prior = book.roles;
+    if !remove {
+        let leaf = ordinary_events::role_event(&bytes, role, true, false, [0u8; 32], &mut wire);
+        let ok = remember(prior.fd, &mut extent, leaf);
+        if !ok {
+            return false;
+        }
+    }
+    let mut cursor = role_rows::first(key);
+    let mut remaining = prior.rows + 1;
+    while remaining > 0
+        decreases remaining
+    {
+        let found = role_rows::member(&prior, false, key, &mut cursor);
+        let member = match found {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if member == [0u8; 32] {
+            remaining = 0;
+        } else {
+            let leaf = ordinary_events::role_event(&bytes, id, false, remove, member, &mut wire);
+            let ok = remember(prior.fd, &mut extent, leaf);
+            if !ok {
+                return false;
+            }
+            remaining -= 1;
+        }
+    }
+    if remove {
+        let leaf = ordinary_events::role_event(&bytes, id, true, true, [0u8; 32], &mut wire);
+        let ok = remember(prior.fd, &mut extent, leaf);
+        if !ok {
+            return false;
+        }
+        cursor = role_rows::first(key);
+        remaining = prior.rows + 1;
+        while remaining > 0
+            decreases remaining
+        {
+            let found = role_rows::member(&prior, false, key, &mut cursor);
+            let member = match found {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            if member == [0u8; 32] {
+                remaining = 0;
+            } else {
+                let deleted = role_rows::assign(&mut book.roles, key, &bytes, id, member, true);
+                if !deleted {
+                    return false;
+                }
+                remaining -= 1;
+            }
+        }
+        let deleted = role_rows::write(&mut book.roles, key, &bytes, role, true);
+        if !deleted {
+            return false;
+        }
+    }
+    let group = match ordinal(prior.groups) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    book.roles.events = match role_index::put(prior.fd, prior.events, group, extent) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    book.roles.groups += 1;
+    true
+}
+fn ordinal(n: usize) -> Option<[u8; 64]> {
+    let mut key = [0u8; 64];
+    let end = payload::write_word(&mut key, 0, 8, n as u64);
+    if end == Some(8usize) { Some(key) } else { None }
+}
+fn remember(fd: i64, extent: &mut Span, leaf: Option<[u8; 32]>) -> bool
+    uses io
+{
+    let hash = match leaf {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let row = match role_index::append(fd, &hash, Span { start: 0, end: 32 }) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if extent.end == 0 {
+        extent.start = row.start;
+    } else if row.start != extent.end {
+        return false;
+    }
+    extent.end = row.end;
+    true
+}
+fn replay(store: &role_rows::Store, index: usize, state: &mut ordinary_events::EventStream) -> bool
+    uses io
+{
+    let key = match ordinal(index) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let group = match role_index::get(store.fd, store.events, key) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if group.end == 0 || (group.end - group.start) % 32 != 0 {
+        return false;
+    }
+    let mut pos = group.start;
+    while pos < group.end
+        decreases group.end - pos
+    {
+        let mut leaf = [0u8; 32];
+        let read = role_index::load(store.fd, Span { start: pos, end: pos + 32 }, &mut leaf, 0);
+        if !read {
+            return false;
+        }
+        let ok = ordinary_events::append_event(&mut state, leaf);
+        if !ok {
+            return false;
+        }
+        pos += 32;
+    }
+    true
+}
+fn claim(
+    before: &mut [u8],
+    after: &mut [u8],
+    names: &mut [u8],
+    pos: usize,
+    key: [u8; 64],
+    was: [u8; 32],
+    now: [u8; 32],
+    name: &[u8],
+) -> bool {
+    let prior = if was == [0u8; 32] { None } else { Some(was) };
+    let next = if now == [0u8; 32] { None } else { Some(now) };
+    let k = hash(&key, 32);
+    let a = world_snapshot::claim(&mut before, pos, &name, k, prior);
+    let b = world_snapshot::claim(&mut after, pos, &name, k, next);
+    let named = world_snapshot::field_name(&mut names, pos, &name);
+    a && b && named
+}
+pub fn apply_rows(
+    parent: &role_rows::Store,
+    current: &role_rows::Store,
+    world: &mut [u8],
+    used: usize,
+    root: &mut [u8; 32],
+    scratch: &mut [u8],
+    output: &mut [u8],
+) -> Option<usize> {
+    if current.changed == 0 {
+        return Some(used);
+    }
+    let mut cursor = role_rows::first([0u8; 32]);
+    let mut left = current.changed;
+    let mut pos: usize = 0;
+    let mut size = used;
+    let mut before = [0u8; 24576];
+    let mut after = [0u8; 24576];
+    let mut names = [0u8; 49408];
+    while left > 0
+        decreases left
+    {
+        let found = role_rows::next(current.fd, current.changed, &mut cursor);
+        let row = match found {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if row.value.end == 0 {
+            left = 0;
+        } else {
+            let was = match role_rows::digest(&parent, row.key) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let now = match role_rows::digest(&current, row.key) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if was != now {
+                let mut ok = false;
+                if row.key[0] == 0 {
+                    let name = b"world.roles";
+                    ok = claim(&mut before, &mut after, &mut names, pos, row.key, was, now, &name);
+                } else {
+                    let name = b"world.account_roles";
+                    ok = claim(&mut before, &mut after, &mut names, pos, row.key, was, now, &name);
+                }
+                if !ok {
+                    return None;
+                }
+                pos += 1;
+            }
+            left -= 1;
+        }
+        if pos == 256 || (left == 0 && pos > 0) {
+            let prior = root;
+            let encoded = world_snapshot::materialize(
+                &world,
+                size,
+                asset_rows::baseline_schema(),
+                prior,
+                &before,
+                &after,
+                pos,
+                &names,
+                &mut scratch,
+                &mut output,
+                &mut root,
+            );
+            size = match encoded {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let copied = world_snapshot::append_span(
+                &mut world,
+                0,
+                &output,
+                Span { start: 0, end: size },
+            );
+            if copied != Some(size) {
+                return None;
+            }
+            pos = 0;
+        }
+    }
+    Some(size)
+}
+pub fn permission_root(book: &Book, entries: &mut [u8]) -> Option<[u8; 32]> {
+    let mut left = book.roles.tokens;
+    if left == 0 {
+        return Some([0u8; 32]);
+    }
+    let mut stream = match fastpq_source::permission_start(left) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut cursor = role_rows::first([0u8; 32]);
+    while left > 0
+        decreases left
+    {
+        let found = role_rows::next(book.roles.fd, book.roles.projection, &mut cursor);
+        let row = match found {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let size = row.value.end - row.value.start;
+        if size == 0 || size % 72 != 0 || size / 72 > left {
+            return None;
+        }
+        let read = role_index::load(book.roles.fd, row.value, &mut entries, 0);
+        if !read {
+            return None;
+        }
+        let ok = fastpq_source::permission_group(&mut stream, &entries, size);
+        if !ok {
+            return None;
+        }
+        left -= size / 72;
+    }
+    Some(fastpq_source::permission_finish(&stream))
+}
+
+pub fn event_root(
+    store: &role_rows::Store,
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    selected: [u8; 16],
+    definition: &[u8],
+    definition_size: usize,
+    fee_definition: &[u8],
+    fee_size: usize,
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    destination_created: &[u8],
+    by_instruction: bool,
+    transactions: usize,
+    parent_ms: u64,
+    block_ms: u64,
+    removed: &ordinary_events::Removed,
+    other_supplies: &asset_totals::Table,
+    event_count: &mut u64,
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<[u8; 32]> {
+    let mut state = match ordinary_events::open_events(
+        network,
+        measured,
+        &proposal,
+        used,
+        selected,
+        &definition,
+        definition_size,
+        &fee_definition,
+        fee_size,
+        policy,
+        &verdicts,
+        &destination_created,
+        by_instruction,
+        transactions,
+        &other_supplies,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+
+    let mut index: usize = 0;
+    while index <= store.groups
+        decreases store.groups + 1 - index
+    {
+        let advanced = ordinary_events::advance_events(
+            &mut state,
+            &proposal,
+            network,
+            policy,
+            &verdicts,
+            &destination_created,
+            by_instruction,
+            &removed,
+            measured,
+        );
+        let complete = match advanced {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+
+        if complete {
+            if index != store.groups {
+                return None;
+            }
+            let root = ordinary_events::finish_events(
+                &state,
+                parent_ms,
+                block_ms,
+                &mut event_count,
+            );
+            return root;
+        }
+        if index == store.groups {
+            return None;
+        }
+        let ok = replay(&store, index, &mut state);
+        if !ok {
+            return None;
+        }
+        index += 1;
+    }
+    None
+}

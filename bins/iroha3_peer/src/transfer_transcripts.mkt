@@ -1,0 +1,411 @@
+use payload::Layout;
+use encoder::Writer;
+use asset_amount_isi::Kind;
+
+pub fn empty() -> Groups {
+    Groups { used: 0, starts: [0u32; 4096], sizes: [0u32; 4096], counts: [0u32; 4096] }
+}
+
+fn append(out: &mut [u8], at: usize, bytes: &[u8], used: usize) -> Option<usize> {
+    if used > bytes.len() || at > out.len() || used > out.len() - at {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < used
+        decreases used - i
+    {
+        out[at + i] = bytes[i];
+        i += 1;
+    }
+    Some(at + used)
+}
+
+fn amount(w: &mut Writer, wire: &mut [u8], q: Quantity) -> bool {
+    let mut raw = [0u8; 75];
+    let written = quantity::write_bare(q, &mut raw);
+    let n = match written {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    encoder::write_length(&mut w, &mut wire, n as u64);
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        encoder::write_word(&mut w, &mut wire, 1, raw[i] as u64);
+        i += 1;
+    }
+    true
+}
+
+fn authority(account: &[u8; 79]) -> [u8; 32] {
+    let domain = b"iroha:fastpq:v1:authority|";
+    let mut state = blake2::start();
+    let a = blake2::update(&mut state, &domain, 0, domain.len());
+    let b = blake2::update(&mut state, &account, 0, 79);
+    let mut hash = blake2::finish(&state);
+    hash[31] |= 1;
+    hash
+}
+
+fn preimage(
+    source: &[u8; 79],
+    target: &[u8; 79],
+    asset: &[u8; 32],
+    q: Quantity,
+    call: &[u8; 32],
+) -> Option<[u8; 32]> {
+    let mut raw = [0u8; 75];
+    let encoded = quantity::write_bare(q, &mut raw);
+    let n = match encoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut input = [0u8; 297];
+    let a = append(&mut input, 0, &source, 79);
+    let b = append(&mut input, 79, &target, 79);
+    let c = append(&mut input, 158, &asset, 32);
+    let d = append(&mut input, 190, &raw, n);
+    let e = append(&mut input, 190 + n, &call, 32);
+    if a == None || b == None || c == None || d == None || e == None {
+        return None;
+    }
+    let mut hash = match bn254_poseidon::hash_bytes(&input, 222 + n) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    hash[31] |= 1;
+    Some(hash)
+}
+
+// Ordinary native transfers are recorded before prover witness materialization.
+// The initial two fixed byte-array roots and both vectors are empty/default.
+fn witness(w: &mut Writer, wire: &mut [u8]) {
+    let root = [0u8; 32];
+    let empty = [0u8; 8];
+    let body = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_field(&mut w, &mut wire, &root);
+    encoder::write_field(&mut w, &mut wire, &root);
+    encoder::write_field(&mut w, &mut wire, &empty);
+    encoder::write_field(&mut w, &mut wire, &empty);
+    encoder::finish_field(&mut w, &mut wire, body);
+}
+
+pub fn record(
+    groups: &mut Groups,
+    slots: &mut [u8],
+    index: usize,
+    batch_hash: [u8; 32],
+    signer_key: [u8; 32],
+    leg: asset_amount_isi::Instruction,
+    from_before: Quantity,
+    from_after: Quantity,
+    to_before: Quantity,
+    to_after: Quantity,
+) -> bool {
+    if index >= groups.counts.len()
+        || leg.kind != Kind::Transfer
+        || !asset_balance::journal_consistent(
+            leg.asset.holder == leg.recipient,
+            from_before,
+            from_after,
+            to_before,
+            to_after,
+        )
+        || batch_hash[31] & 1 != 1 {
+        return false;
+    }
+    let mut from = [0u8; 79];
+    let mut to = [0u8; 79];
+    let mut asset = [0u8; 32];
+    let a = peer_id::write_ed25519(&mut from, 4, &leg.asset.holder);
+    let b = peer_id::write_ed25519(&mut to, 4, &leg.recipient);
+    let c = payload::write_array(&mut asset, 0, Layout::Compact, &leg.asset.definition);
+    if a != Some(79usize) || b != Some(79usize) || c != Some(32usize) {
+        return false;
+    }
+    let digest = match preimage(&from, &to, &asset, leg.amount, &batch_hash) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut signing_account = [0u8; 79];
+    let encoded = peer_id::write_ed25519(&mut signing_account, 4, &signer_key);
+    if encoded != Some(79usize) {
+        return false;
+    }
+    let signer = authority(&signing_account);
+    let mut wire = [0u8; 1152];
+    let mut w = encoder::start(Layout::Compact, 8);
+    let transcript = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_field(&mut w, &mut wire, &batch_hash);
+    let deltas = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_count(&mut w, &mut wire, 1);
+    let delta = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_field(&mut w, &mut wire, &from);
+    encoder::write_field(&mut w, &mut wire, &to);
+    encoder::write_field(&mut w, &mut wire, &asset);
+    let q = amount(&mut w, &mut wire, leg.amount);
+    let q1 = amount(&mut w, &mut wire, from_before);
+    let q2 = amount(&mut w, &mut wire, from_after);
+    let q3 = amount(&mut w, &mut wire, to_before);
+    let q4 = amount(&mut w, &mut wire, to_after);
+    if !q || !q1 || !q2 || !q3 || !q4 {
+        return false;
+    }
+    witness(&mut w, &mut wire);
+    witness(&mut w, &mut wire);
+    encoder::finish_field(&mut w, &mut wire, delta);
+    encoder::finish_field(&mut w, &mut wire, deltas);
+    encoder::write_field(&mut w, &mut wire, &signer);
+    let some = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_option(&mut w, &mut wire, true, &digest);
+    encoder::finish_field(&mut w, &mut wire, some);
+    encoder::finish_field(&mut w, &mut wire, transcript);
+    let schema = [0u8; 16];
+    let sealed = encoder::seal(&w, &mut wire, &schema);
+    let end = match sealed {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let start = frame::payload_start(Layout::Compact, 8);
+    let written = append_original(&mut groups, &mut slots, index, batch_hash, &wire, start, end);
+    written
+}
+fn append_original(
+    groups: &mut Groups,
+    bytes: &mut [u8],
+    index: usize,
+    key: [u8; 32],
+    original: &[u8],
+    start: usize,
+    end: usize,
+) -> bool {
+    if index >= groups.counts.len()
+        || key[31] & 1 == 0
+        || start >= end
+        || end > original.len()
+        || groups.used > bytes.len()
+        || bytes.len() > u32::MAX as usize
+        || end - start > bytes.len() - groups.used
+        || groups.counts[index] == u32::MAX {
+        return false;
+    }
+    let n = end - start;
+    let mut at = groups.used;
+    let mut i: usize = 0;
+    if groups.counts[index] == 0 {
+        if bytes.len() - at - n < 32 {
+            return false;
+        }
+        groups.starts[index] = at as u32;
+        while i < 32
+            decreases 32 - i
+        {
+            bytes[at + i] = key[i];
+            i += 1;
+        }
+        at += 32;
+    } else {
+        let start = groups.starts[index] as usize;
+        if start + 32 + groups.sizes[index] as usize != at {
+            return false;
+        }
+        while i < 32
+            decreases 32 - i
+        {
+            if bytes[start + i] != key[i] {
+                return false;
+            }
+            i += 1;
+        }
+    }
+    i = 0;
+    while i < n
+        decreases n - i
+    {
+        bytes[at + i] = original[start + i];
+        i += 1;
+    }
+    groups.sizes[index] += n as u32;
+    groups.counts[index] += 1;
+    groups.used = at + n;
+    true
+}
+pub fn rollback(groups: &mut Groups, index: usize) -> bool {
+    if index >= groups.counts.len() {
+        return false;
+    }
+    if groups.counts[index] != 0 {
+        let start = groups.starts[index] as usize;
+        if start + 32 + groups.sizes[index] as usize != groups.used {
+            return false;
+        }
+        groups.used = start;
+        groups.sizes[index] = 0;
+        groups.counts[index] = 0;
+    }
+    true
+}
+
+fn compare(groups: &Groups, bytes: &[u8], left: usize, right: usize) -> i32 {
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        let a = bytes[groups.starts[left] as usize + i];
+        let b = bytes[groups.starts[right] as usize + i];
+        if a < b {
+            return -1;
+        }
+        if a > b {
+            return 1;
+        }
+        i += 1;
+    }
+    0
+}
+
+pub fn pack(groups: &Groups, slots: &[u8], count: usize, out: &mut [u8]) -> Option<usize> {
+    if count > groups.counts.len() || groups.used > slots.len() || out.len() < 8 {
+        return None;
+    }
+    let mut order = [0u16; 4096];
+    let mut used: usize = 0;
+    let mut total: usize = 8;
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let members = groups.counts[i];
+        if members != 0 {
+            let begin = groups.starts[i] as usize;
+            let size = groups.sizes[i] as usize;
+            let n = 33 + payload::length_size(Layout::Compact, 8 + size as u64) + 8 + size;
+            if begin > groups.used
+                || size + 32 > groups.used - begin
+                || size == 0
+                || n > out.len() - total {
+                return None;
+            }
+            let mut lo: usize = 0;
+            let mut hi = used;
+            while lo < hi
+                decreases hi - lo
+            {
+                let mid = lo + (hi - lo) / 2;
+                let cmp = compare(&groups, &slots, order[mid] as usize, i);
+                if cmp == 0 {
+                    return None;
+                }
+                if cmp < 0 {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            let mut j = used;
+            while j > lo
+                decreases j - lo
+            {
+                order[j] = order[j - 1];
+                j -= 1;
+            }
+            order[lo] = i as u16;
+            used += 1;
+            total += n;
+        }
+        i += 1;
+    }
+    let wrote = payload::write_count(&mut out, 0, Layout::Compact, used as u64);
+    if wrote != Some(8usize) {
+        return None;
+    }
+    let mut at: usize = 8;
+    i = 0;
+    while i < used
+        decreases used - i
+    {
+        let slot = order[i] as usize;
+        let begin = groups.starts[slot] as usize;
+        let size = groups.sizes[slot] as usize;
+        out[at] = 32;
+        let mut j: usize = 0;
+        while j < 32
+            decreases 32 - j
+        {
+            out[at + 1 + j] = slots[begin + j];
+            j += 1;
+        }
+        let prefix = payload::write_length(&mut out, at + 33, Layout::Compact, 8 + size as u64);
+        at = match prefix {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let header = payload::write_count(
+            &mut out,
+            at,
+            Layout::Compact,
+            groups.counts[slot] as u64,
+        );
+        at = match header {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        j = 0;
+        while j < size
+            decreases size - j
+        {
+            out[at + j] = slots[begin + 32 + j];
+            j += 1;
+        }
+        at += size;
+        i += 1;
+    }
+    Some(at)
+}
+
+#[test]
+fn grouped_transfers_sort_calls_preserve_original_order_and_reclaim_rollback() {
+    let mut groups = empty();
+    let mut bytes = [0u8; 96];
+    let first = [9u8; 32];
+    let second = [3u8; 32];
+    let a = [1u8, 19u8];
+    let b = [1u8, 21u8];
+    let one = append_original(&mut groups, &mut bytes, 0, first, &a, 0, 2);
+    let two = append_original(&mut groups, &mut bytes, 0, first, &b, 0, 2);
+    let three = append_original(&mut groups, &mut bytes, 1, second, &b, 0, 2);
+    let earlier = rollback(&mut groups, 0);
+    let mut wire = [0u8; 98];
+    let packed = pack(&groups, &bytes, 2, &mut wire);
+    assert one && two && three && !earlier && packed == Some(98usize);
+    assert wire[0] == 2
+        && wire[9] == 3
+        && wire[42] == 1
+        && wire[51] == 21
+        && wire[53] == 9
+        && wire[86] == 2
+        && wire[95] == 19
+        && wire[97] == 21;
+    let mut short = [77u8; 97];
+    let refused = pack(&groups, &bytes, 2, &mut short);
+    assert refused == None && short == [77u8; 97];
+    let removed = rollback(&mut groups, 1);
+    let duplicate = append_original(&mut groups, &mut bytes, 1, first, &b, 0, 2);
+    let collision = pack(&groups, &bytes, 2, &mut wire);
+    assert removed && duplicate && collision == None;
+}

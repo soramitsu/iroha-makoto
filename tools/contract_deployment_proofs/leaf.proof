@@ -1,0 +1,6 @@
+-- @goal deployment_wire::leaf#s83.overflow.1 sha256:2c6f136e1f3cdae8f1459ddd5679aace535c5faff53d058da648d6ad4bb31ae5
+intros
+expose_names
+rw [h329] at h330
+simp at h330
+exact ⟨Int.sub_nonneg.mpr h330, Int.le_trans (Int.sub_le_self x0_n (by decide)) h328.2⟩

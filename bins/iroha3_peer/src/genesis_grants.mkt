@@ -1,0 +1,133 @@
+use payload::Span;
+use grant_history::Status;
+use catalog_encoding::Writer;
+use catalog_encoding::field;
+use catalog_encoding::word;
+use catalog_encoding::number;
+fn token(w: &mut Writer, out: &mut [u8], name: &[u8]) {
+    let end = w.at;
+    let scope = b"{\"scope\":{\"scope\":\"dataspace\",\"value\":0}}";
+    let json = w.at;
+    catalog_encoding::named(&mut w, &mut out, &scope, Span { start: 0, end: scope.len() });
+    field(&mut w, &mut out, json);
+    catalog_encoding::named(&mut w, &mut out, &name, Span { start: 0, end: name.len() });
+    field(&mut w, &mut out, end);
+}
+pub fn seeded(out: &mut [u8]) -> Option<Span> {
+    let mut w = catalog_encoding::writer(out.len());
+    let resolve = b"CanResolveAccountAlias";
+    let manage = b"CanManageAccountAlias";
+    let delegate = b"CanDelegateAccountAliasResolution";
+    token(&mut w, &mut out, &resolve);
+    token(&mut w, &mut out, &manage);
+    token(&mut w, &mut out, &delegate);
+    number(&mut w, &mut out, 3, 8);
+    if w.ok { Some(Span { start: w.at, end: out.len() }) } else { None }
+}
+pub fn append(
+    data: &[u8],
+    program: &genesis_program::Program,
+    inventory: &genesis_assets::Inventory,
+    names: &mut [u8],
+    rows: &mut [u8],
+    start: usize,
+) -> Option<usize> {
+    let mut pos = start;
+    let mut a: usize = 0;
+    let mut current = [0u8; 16384];
+    let mut next = [0u8; 16384];
+    let mut claim = [0u8; 96];
+    while a < inventory.accounts
+        decreases inventory.accounts - a
+    {
+        let key = match genesis_assets::account(&inventory, a) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let mut source = Span { start: 0, end: 8 };
+        if a == 0 {
+            let seeded = seeded(&mut current);
+            source = match seeded {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+        } else {
+            let mut z: usize = 0;
+            while z < 8
+                decreases 8 - z
+            {
+                current[z] = 0;
+                z += 1;
+            }
+        }
+        let mut i: usize = 0;
+        while i < program.count
+            decreases program.count - i
+        {
+            let op = match genesis_program::instruction(&program, i) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            match grant_history::direct_instruction(&data, op) {
+                Some(v) => {
+                    if v.target == key {
+                        let applied = grant_history::update_permissions(
+                            &current,
+                            source,
+                            &data,
+                            v.token,
+                            v.remove,
+                            &mut next,
+                        );
+                        let result_set = match applied {
+                            Some(s) => s,
+                            None => {
+                                return None;
+                            }
+                        };
+                        if result_set.status != Status::Applied || result_set.size > current.len() {
+                            return None;
+                        }
+                        let mut j: usize = 0;
+                        while j < result_set.size
+                            decreases result_set.size - j
+                        {
+                            current[j] = next[j];
+                            j += 1;
+                        }
+                        source = Span { start: 0, end: result_set.size };
+                    }
+                }
+                None => {}
+            }
+            i += 1;
+        }
+        if source.end - source.start > 8 {
+            let ok = asset_rows::default_account(&mut claim, 0, key);
+            if !ok {
+                return None;
+            }
+            let k = genesis_foundation::hash(&claim, 32);
+            let v = match world_snapshot::value_hash(&current, source.start, source.end) {
+                Some(h) => h,
+                None => {
+                    return None;
+                }
+            };
+            let name = b"world.account_permissions";
+            pos = genesis_foundation::row(&mut names, &mut rows, pos, &name, Some(k), v);
+            if pos == usize::MAX {
+                return None;
+            }
+        }
+        a += 1;
+    }
+    let total = ledger_roles::append(&inventory.roles, &mut names, &mut rows, pos);
+    total
+}

@@ -1,0 +1,2903 @@
+use contract_effects::Refusal;
+
+use transfer_input::Completion;
+use execution_clock::Evidence;
+use sumeragi::VoteKind;
+use payload::Layout;
+use transaction_history::Status;
+use transfer_input::RefusalKind;
+
+// A State detaches once its direct sets pass 1 MiB, so the inline State never
+// carries more of them than that; the role count alone could keep it inline.
+const DETACH_DIRECT: u64 = 1048576;
+// All eight required originals have nonempty encodings, including empty vectors.
+fn input(name: &[u8], buffer: &mut [u8]) -> usize
+    uses io
+{
+    let read = evidence_io::read_named(2, 0, &name, &mut buffer);
+    match read {
+        Some(n) => n,
+        None => 0,
+    }
+}
+
+enum Part {
+    Holdings,
+    Definition,
+    FeeDefinition,
+    Parameters,
+    Keys,
+    Schedule,
+    World,
+    GenesisAmx,
+}
+
+fn original(
+    part: Part,
+    cached: Option<execution_state::Inputs>,
+    frame: &[u8],
+    output: &mut [u8],
+) -> usize
+    uses io
+{
+    match cached {
+        Some(items) => {
+            let span = match part {
+                Part::Holdings => items.holdings,
+                Part::Definition => items.definition,
+                Part::FeeDefinition => items.fee_definition,
+                Part::Parameters => items.parameters,
+                Part::Keys => items.keys,
+                Part::Schedule => items.schedule,
+                Part::World => items.world,
+                Part::GenesisAmx => items.amx,
+            };
+            let size = execution_state::copy(&frame, span, &mut output);
+            size
+        }
+        None => {
+            match part {
+                Part::Holdings => {
+                    let name = b"opening.json";
+                    let n = input(&name, &mut output);
+                    n
+                }
+                Part::Definition => {
+                    let name = b"definition.bare";
+                    let n = input(&name, &mut output);
+                    n
+                }
+                Part::FeeDefinition => {
+                    let name = b"fee-definition.bare";
+                    let n = input(&name, &mut output);
+                    n
+                }
+                Part::Parameters => {
+                    let name = b"parameters.bare";
+                    let n = input(&name, &mut output);
+                    n
+                }
+                Part::Keys => {
+                    let name = b"contract-keys.bare";
+                    let n = input(&name, &mut output);
+                    n
+                }
+                Part::Schedule => {
+                    let name = b"consensus-schedule.bare";
+                    let n = input(&name, &mut output);
+                    n
+                }
+                Part::GenesisAmx => {
+                    let name = b"genesis-amx.bare";
+                    let n = input(&name, &mut output);
+                    n
+                }
+                Part::World => {
+                    let name = b"opening.nrt";
+                    let n = input(&name, &mut output);
+                    n
+                }
+            }
+        }
+    }
+}
+
+fn incarnation(cached: Option<execution_state::Inputs>, bank: &[u8], fee: bool) -> Option<[u8; 32]>
+    uses io
+{
+    let mut hash = [0u8; 32];
+    match cached {
+        Some(v) => {
+            let span = if fee { v.fee_inc } else { v.asset_inc };
+            let copied = execution_state::copy(&bank, span, &mut hash);
+            if copied != 32 {
+                return None;
+            }
+        }
+        None => {
+            let mut original = [0u8; 33];
+            let n = if fee {
+                let name = b"fee-asset-incarnation.bare";
+                let size = input(&name, &mut original);
+                size
+            } else {
+                let name = b"asset-incarnation.bare";
+                let size = input(&name, &mut original);
+                size
+            };
+            if n != 33 || original[0] != 32 {
+                return None;
+            }
+            let mut i: usize = 0;
+            while i < 32
+                decreases 32 - i
+            {
+                hash[i] = original[1 + i];
+                i += 1;
+            }
+        }
+    }
+    if hash[31] & 1 == 1 { Some(hash) } else { None }
+}
+
+// Only the Iroha header is needed for the parent time. Authenticate it by its
+// consensus projection against the independently trusted parent Iroha identity.
+fn parent_time(parent: &[u8], used: usize, height: u64, parent_hash: [u8; 32]) -> Option<u64> {
+    let frame = match compact_record::signed_block(&parent, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut record = compact_record::reader(&parent, frame);
+    let signatures = compact_record::field(&parent, &mut record);
+    let content = compact_record::field(&parent, &mut record);
+    if !record.ok || signatures.start == signatures.end {
+        return None;
+    }
+    let mut body = compact_record::reader(&parent, content);
+    let span = compact_record::field(&parent, &mut body);
+    let mut bytes = [0u8; 512];
+    let n = span.end - span.start;
+    if !body.ok || n > bytes.len() {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        bytes[i] = parent[span.start + i];
+        i += 1;
+    }
+    match block_header::decode(&bytes, n) {
+        Some(v) => {
+            if v.height == height && v.hash == parent_hash {
+                Some(v.creation_time_ms)
+            } else {
+                None
+            }
+        }
+        None => None,
+    }
+}
+
+fn print_digest(root: [u8; 32])
+    uses io
+{
+    let mut i: usize = 0;
+    while i < root.len()
+        decreases root.len() - i
+    {
+        print_str(" ");
+        print_uint(root[i] as u64);
+        i += 1;
+    }
+    println();
+}
+
+// Append the native schedule singleton after all business writes. The root
+// materializer authenticates its exact old value together with the business rows.
+fn advance_schedule(
+    height: u64,
+    active: Option<sumeragi::Context>,
+    pulse: &epoch_pulse_world::Control,
+    frozen: &retained_election::Frozen,
+    network: [u8; 32],
+    parameters: &[u8],
+    params_size: usize,
+    original: &[u8],
+    size: usize,
+    next: &mut [u8],
+    before: &mut [u8],
+    after: &mut [u8],
+    at: usize,
+) -> Option<usize>
+    uses io
+{
+    let ok = retained_schedule::advance(
+        &original,
+        size,
+        height,
+        network,
+        &parameters,
+        params_size,
+        &mut next,
+    );
+    let written = if retained_election::present(&frozen) {
+        let rolled = retained_election::schedule(&frozen, &original, size, &mut next);
+        match rolled {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        }
+    } else if epoch_pulse_world::present(&pulse) {
+        let authority = match active {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if authority.height != height || authority != epoch_pulse_world::context(&pulse) {
+            return None;
+        }
+        let rolled = epoch_window::pending(
+            &original,
+            size,
+            authority,
+            network,
+            &parameters,
+            params_size,
+            &mut next,
+        );
+        match rolled {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        }
+    } else if ok {
+        size
+    } else {
+        let authority = match active {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if authority.height != height {
+            return None;
+        }
+        let rolled = epoch_window::first_successor(
+            &original,
+            size,
+            authority,
+            network,
+            &parameters,
+            params_size,
+            &mut next,
+        );
+        match rolled {
+            Some(n) => n,
+            None => {
+                return None;
+            }
+        }
+    };
+    let old_hash = match world_snapshot::value_hash(&original, 0, size) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let new_hash = match world_snapshot::value_hash(&next, 0, written) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let path = b"world.consensus_schedule";
+    let prior = world_snapshot::cell(&mut before, at, &path, old_hash);
+    let closing = world_snapshot::cell(&mut after, at, &path, new_hash);
+    if prior && closing { Some(written) } else { None }
+}
+
+fn materialize(
+    world: &[u8],
+    used: usize,
+    parent: [u8; 32],
+    before: &[u8],
+    after: &[u8],
+    ledger_count: usize,
+    scheduled: bool,
+    beacon: bool,
+    installing: bool,
+    names: &mut [u8],
+    scratch: &mut [u8],
+    output: &mut [u8],
+    root: &mut [u8; 32],
+) -> Option<usize> {
+    // Account, permission and holding changes, two definitions, schedule and beacon records.
+    let named = ledger_writes::field_names(&before, ledger_count, &mut names);
+    if !named {
+        return None;
+    }
+    let mut count = ledger_count;
+    if scheduled {
+        let path = b"world.consensus_schedule";
+        let ok = world_snapshot::field_name(&mut names, count, &path);
+        if !ok {
+            return None;
+        }
+        count += 1;
+    }
+    if beacon {
+        let latest_path = b"world.global_beacon_latest_pulse";
+        let latest = world_snapshot::field_name(&mut names, count, &latest_path);
+        let pulse_path = b"world.global_beacon_pulses";
+        let original = world_snapshot::field_name(&mut names, count + 1, &pulse_path);
+        if !latest || !original {
+            return None;
+        }
+        count += 2;
+    }
+    if installing {
+        let ok = initial_beacon::names(&mut names, count);
+        if !ok {
+            return None;
+        }
+        count += 2;
+    }
+    let encoded = world_snapshot::materialize(
+        &world,
+        used,
+        asset_rows::baseline_schema(),
+        parent,
+        &before,
+        &after,
+        count,
+        &names,
+        &mut scratch,
+        &mut output,
+        &mut root,
+    );
+    encoded
+}
+
+fn membership_parent(
+    cached: Option<execution_state::Inputs>,
+    bank: &[u8],
+    height: u64,
+    pin: [u8; 32],
+    header: &[u8],
+    used: usize,
+    network: [u8; 32],
+    expected_hash: [u8; 32],
+    genesis: &mut [u8],
+    arena: &mut [u8],
+) -> Option<membership_bank::Parent>
+    uses io
+{
+    match cached {
+        Some(items) => {
+            let mut cursor = [0u8; 88];
+            let cs = execution_state::copy(&bank, items.cursor, &mut cursor);
+            let extent = execution_state::copy(&bank, items.nodes, &mut arena);
+            if cs != cursor.len() || extent == 0 {
+                return None;
+            }
+            membership_bank::restore(height, pin, cursor, &arena, extent)
+        }
+        None => {
+            if height != 2 {
+                let parent = match round_block::header(&header, used, network) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                if parent.hash != expected_hash || parent.height != height - 1 {
+                    return None;
+                }
+                let name = b"genesis.wire";
+                let size = input(&name, &mut genesis);
+                if size == 0 {
+                    return None;
+                }
+                let history = membership_bank::reconstruct(
+                    2,
+                    network,
+                    parent,
+                    &genesis,
+                    size,
+                    &header,
+                    used,
+                    &mut arena,
+                    &mut scratch_bytes(131072),
+                    &mut scratch_bytes(16777216),
+                );
+                return history;
+            }
+            let seeded = membership_bank::genesis(
+                &header,
+                used,
+                network,
+                &mut arena,
+                &mut scratch_bytes(131072),
+            );
+            seeded
+        }
+    }
+}
+
+#[derive(Copy)]
+struct Previous {
+    roster: qc_wire::AdmittedRoster,
+    identity: block_header::Identity,
+    wire_len: usize,
+    state_inputs: execution_state::Inputs,
+    certificate: qc_wire::Certificate,
+    leader: u32,
+}
+
+#[derive(Copy)]
+struct SessionCommit {
+    certificate: qc_wire::Certificate,
+    writer: round_store::Writer,
+}
+
+enum Purpose {
+    Assemble,
+    Author,
+    Report,
+    Authorize,
+    Local,
+    CollectPrepare,
+    CollectCommit,
+    Finalize,
+}
+
+fn execute(
+    recent: Option<next_round::Recent>,
+    membership: &mut membership_bank::Carry,
+    membership_arena: &mut [u8],
+    role_file: i64,
+    requested_height: u64,
+    network: [u8; 32],
+    parent_root: [u8; 32],
+    parent_hash: [u8; 32],
+    export: bool,
+    phase: Phase,
+    resume_requested: bool,
+    membership_pin: [u8; 32],
+    round: Option<checkpoint::Root>,
+    purpose: Purpose,
+    session_commit: Option<SessionCommit>,
+    received_len: usize,
+    owner: &mut Option<VerifiedRound>,
+    draft_output: &mut Option<VerifiedCandidate>,
+    original_body: &mut [u8],
+    message: &mut [u8],
+    arena: &mut [u8],
+    hashes: &mut [u8],
+    bank: &mut [u8],
+    successor: &mut [u8],
+    next_schedule: &mut [u8],
+    executed_wire: &mut [u8],
+    amx: &mut [u8],
+    world: &mut [u8],
+    parent_wire: &mut [u8],
+    proposal: &mut [u8],
+    definition: &mut [u8],
+    fee_definition: &mut [u8],
+    parameters: &mut [u8],
+    keys: &mut [u8],
+    creation_bits: &mut [u8],
+    tape: &mut [u8],
+) -> u8
+    uses io
+{
+    let mut resuming = resume_requested;
+    let mut height = requested_height;
+    if height < 2 {
+        return 19;
+    }
+    let mut following: Option<next_round::Loaded> = None;
+    let mut prior_cut: Option<Previous> = None;
+    let mut draft: Option<draft_proposal::Candidate> = None;
+    let mut cached: Option<execution_state::Inputs> = None;
+    let mut expected_world = parent_root;
+    let mut restored_roles = role_rows::empty(role_file);
+    let mut restored_direct = direct_rows::empty(role_file);
+    let mut expected_hash = parent_hash;
+    let fresh_successor = match round {
+        Some(anchor) => resuming,
+        None => false,
+    };
+    if purpose == Purpose::Author || purpose == Purpose::Assemble {
+        let mut committed: Option<next_round::Committed> = None;
+        let built = draft_proposal::load(
+            role_file,
+            purpose == Purpose::Assemble,
+            parent_root,
+            &mut committed,
+            &mut world,
+            &mut next_schedule,
+            &mut parameters,
+            &mut parent_wire,
+            &mut bank,
+            &mut executed_wire,
+            &mut original_body,
+            &mut proposal,
+            &mut message,
+            &mut successor,
+        );
+        let source = match built {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let anchor = match round {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        if source.genesis_tip.hash != anchor.tip.hash
+            || source.genesis_tip.result_hash != anchor.tip.result_hash
+            || source.parent.network != network
+            || source.parent.instance != anchor.instance {
+            return 19;
+        }
+        match committed {
+            Some(v) => {
+                prior_cut = Some(Previous {
+                    roster: v.authority.admitted,
+                    identity: v.identity,
+                    wire_len: v.wire_len,
+                    state_inputs: v.state_inputs,
+                    certificate: v.certificate,
+                    leader: v.leader,
+                });
+                restored_roles = v.roles;
+                restored_direct = v.direct;
+                expected_world = v.post_world;
+                cached = Some(v.state_inputs);
+                resuming = true;
+            }
+            None => {
+                resuming = false;
+            }
+        }
+        height = source.application.height;
+        expected_hash = source.parent.iroha_block_hash;
+        draft = Some(source);
+    } else if fresh_successor {
+        let loaded = if received_len > 0 {
+            let copied = execution_state::copy(
+                &original_body,
+                payload::Span { start: 0, end: received_len },
+                &mut message,
+            );
+            if copied != received_len {
+                return 19;
+            }
+            let checked = next_round::load_supplied(
+                recent,
+                role_file,
+                None,
+                copied,
+                parent_root,
+                &mut world,
+                &mut next_schedule,
+                &mut parameters,
+                &mut parent_wire,
+                &mut bank,
+                &mut executed_wire,
+                &mut proposal,
+                &mut message,
+                &mut successor,
+            );
+            checked
+        } else {
+            let checked = next_round::load(
+                role_file,
+                parent_root,
+                &mut world,
+                &mut next_schedule,
+                &mut parameters,
+                &mut parent_wire,
+                &mut bank,
+                &mut executed_wire,
+                &mut proposal,
+                &mut message,
+                &mut successor,
+            );
+            checked
+        };
+        let previous = match loaded {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let anchor = match round {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        if previous.genesis.instance != anchor.instance
+            || previous.genesis.network != network
+            || previous.genesis.tip.hash != anchor.tip.hash
+            || previous.genesis.tip.result_hash != anchor.tip.result_hash
+            || previous.parent.height < 2
+            || previous.parent.height == u64::MAX
+            || previous.opening.core.context.height != previous.parent.height + 1 {
+            return 19;
+        }
+        height = previous.opening.core.context.height;
+        following = Some(previous);
+        prior_cut = Some(Previous {
+            roster: previous.parent_roster,
+            identity: previous.identity,
+            wire_len: previous.wire_len,
+            state_inputs: previous.state_inputs,
+            certificate: previous.certificate,
+            leader: previous.parent_leader,
+        });
+        restored_roles = previous.roles;
+        restored_direct = previous.direct;
+        expected_world = previous.post_world;
+        expected_hash = previous.identity.hash;
+        cached = Some(previous.state_inputs);
+    } else if resuming {
+        let read = evidence_io::file_arg(8, 0, &mut bank);
+        let size = match read {
+            Some(v) => v,
+            None => {
+                return 12;
+            }
+        };
+        cached = execution_state::open(&bank, size, network, height - 1, parent_root);
+        match cached {
+            Some(v) => {}
+            None => {
+                return 19;
+            }
+        }
+    }
+    let mut world_size = original(Part::World, cached, &bank, &mut world);
+    let mut cold: Option<genesis_opening::Opening> = None;
+    let mut cold_schedule: usize = 0;
+    if phase == Phase::Block && height == 2 && !resuming {
+        match round {
+            Some(anchor) => {
+                let name = b"parent.wire";
+                let size = input(&name, &mut parent_wire);
+                let source_size = match draft {
+                    Some(source) => {
+                        let saved = execution_state::copy(
+                            &original_body,
+                            payload::Span { start: 0, end: source.used },
+                            &mut proposal,
+                        );
+                        saved
+                    }
+                    None => {
+                        let saved = service_body::read(
+                            &original_body,
+                            received_len,
+                            2,
+                            &mut proposal,
+                        );
+                        saved
+                    }
+                };
+                if size == 0 || source_size == 0 {
+                    return 12;
+                }
+                cold = genesis_opening::derive(
+                    role_file,
+                    &parent_wire,
+                    size,
+                    network,
+                    anchor.tip.result_hash,
+                    &mut world,
+                    &mut next_schedule,
+                    parent_root,
+                    &proposal,
+                    source_size,
+                    &mut definition,
+                    &mut fee_definition,
+                    &mut parameters,
+                    &mut executed_wire,
+                );
+                match cold {
+                    Some(v) => {
+                        world_size = v.world;
+                        cold_schedule = v.schedule;
+                    }
+                    None => {
+                        return 19;
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+    let mut definition_size: usize = 0;
+    let mut parameters_size: usize = 0;
+    let mut fee_size: usize = 0;
+    let mut ledger = match cold {
+        Some(v) => {
+            definition_size = v.definition;
+            parameters_size = v.parameters;
+            fee_size = v.fee;
+            v.ledger
+        }
+        None => {
+            let size = original(Part::Holdings, cached, &bank, &mut executed_wire);
+            if size == 0 {
+                return 12;
+            }
+            let decoded = if resuming {
+                transfer_effects::decode_holdings(role_file, &executed_wire, size, height - 1)
+            } else {
+                transfer_effects::opening(&executed_wire, size)
+            };
+            let original_ledger = match decoded {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            definition_size = original(Part::Definition, cached, &bank, &mut definition);
+            parameters_size = original(Part::Parameters, cached, &bank, &mut parameters);
+            fee_size = original(Part::FeeDefinition, cached, &bank, &mut fee_definition);
+            original_ledger
+        }
+    };
+    // An opening without a retained snapshot starts with no direct sets; give
+    // the direct store this execution's role file.
+    if ledger.originals.direct.fd < 0 && ledger.originals.direct.accounts == 0 {
+        ledger.originals.direct = direct_rows::empty(role_file);
+    }
+    let mut opening_roots = world_snapshot::intact(expected_world);
+    match cached {
+        Some(fields) => match execution_state::detached(fields) {
+            Some(count) => {
+                if restored_roles.detached_root != expected_world
+                    || restored_roles.rows != count
+                    || ledger.originals.roles.rows != 0
+                    || ledger.originals.direct.accounts != 0 {
+                    return 19;
+                }
+                ledger.originals.roles = restored_roles;
+                // A detached State keeps its direct sets in pages, not inline.
+                ledger.originals.direct = restored_direct;
+                let restored = role_archive::join(
+                    &restored_roles,
+                    &world,
+                    world_size,
+                    fields.local_root,
+                );
+                opening_roots = match restored {
+                    Some(v) => v,
+                    None => {
+                        return 19;
+                    }
+                };
+                if world_snapshot::full(opening_roots) != expected_world {
+                    return 19;
+                }
+                expected_world = fields.local_root;
+            }
+            None => {}
+        },
+        None => {}
+    }
+    // Page only what this execution changes.
+    ledger.originals.direct = direct_rows::begin(&ledger.originals.direct);
+    if ledger.parent_height != height - 1 {
+        return 19;
+    }
+    if definition_size == 0 || parameters_size == 0 || fee_size == 0 {
+        return 12;
+    }
+    let asset_bound = transfer_effects::bind_definition(&mut ledger, &definition, definition_size);
+    let schedule_bound = transfer_effects::bind_parameters(
+        &mut ledger,
+        &parameters,
+        parameters_size,
+    );
+    let fee_bound = transfer_effects::bind_fee_definition(&mut ledger, &fee_definition, fee_size);
+    if !asset_bound || !schedule_bound || !fee_bound {
+        return 19;
+    }
+    // The governed parameters fix the I105 discriminant the contract host binds;
+    // an anchor that records another one is refused before execution.
+    match round {
+        Some(anchor) => {
+            if !genesis_check::stored_discriminant_matches(
+                anchor.chain_discriminant,
+                &parameters,
+                parameters_size,
+            ) {
+                return 19;
+            }
+        }
+        None => {}
+    }
+    if !resuming && cold == None {
+        let holdings_file = b"fee-holdings.json";
+        let holdings = input(&holdings_file, &mut proposal);
+        if holdings == 0 {
+            return 12;
+        }
+        let bound = transfer_effects::bind_fee_holdings(&mut ledger, &proposal, holdings);
+        if !bound {
+            return 19;
+        }
+    }
+    let keys_size: usize = match cold {
+        Some(v) => {
+            let computed = genesis_opening::keys(&mut keys, &mut executed_wire);
+            match computed {
+                Some(n) => n,
+                None => {
+                    return 19;
+                }
+            }
+        }
+        None => {
+            let n = original(Part::Keys, cached, &bank, &mut keys);
+            n
+        }
+    };
+
+    if keys_size == 0 || world_size == 0 {
+        return 12;
+    }
+    let used = match draft {
+        Some(source) => {
+            let n = execution_state::copy(
+                &original_body,
+                payload::Span { start: 0, end: source.used },
+                &mut proposal,
+            );
+            n
+        }
+        None => match following {
+            Some(v) => v.block_len,
+            None => {
+                let n = service_body::read(&original_body, received_len, 2, &mut proposal);
+                n
+            }
+        },
+    };
+    if used == 0 {
+        return 12;
+    }
+    let identity = match round_block::header(&proposal, used, network) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    if identity.height != height || identity.parent != expected_hash {
+        return 19;
+    }
+    let mut held: Option<round_proposal::Opening> = None;
+    let mut consensus_parent: Option<checkpoint::Tip> = None;
+    match draft {
+        Some(source) => {
+            consensus_parent = Some(source.parent.tip);
+            if height == 2
+                && (ledger.parent_hash != source.parent.tip.hash
+                    || ledger.parent_result != source.parent.tip.result_hash) {
+                return 19;
+            }
+        }
+        None => {
+            match following {
+                Some(prior) => {
+                    held = Some(prior.opening);
+                    consensus_parent = Some(prior.parent);
+                }
+                None => {
+                    match round {
+                        Some(anchor) => {
+                            consensus_parent = Some(anchor.tip);
+                            if anchor.network != network
+                                || ledger.parent_hash != anchor.tip.hash
+                                || ledger.parent_result != anchor.tip.result_hash {
+                                return 19;
+                            }
+                            let ss = if cold_schedule > 0 {
+                                cold_schedule
+                            } else {
+                                let read = original(
+                                    Part::Schedule,
+                                    cached,
+                                    &bank,
+                                    &mut next_schedule,
+                                );
+                                read
+                            };
+                            let name = b"proposal-message.nrt";
+                            let ms = if received_len > 0 {
+                                let copied = execution_state::copy(
+                                    &original_body,
+                                    payload::Span { start: 0, end: received_len },
+                                    &mut message,
+                                );
+                                if copied != received_len {
+                                    return 19;
+                                }
+                                copied
+                            } else {
+                                let n = input(&name, &mut message);
+                                n
+                            };
+                            if ss == 0 || ms == 0 {
+                                return 12;
+                            }
+                            held = round_proposal::open(
+                                anchor,
+                                parent_root,
+                                &world,
+                                world_size,
+                                &next_schedule,
+                                ss,
+                                &parameters,
+                                parameters_size,
+                                &message,
+                                ms,
+                                &proposal,
+                                used,
+                                &mut bank,
+                            );
+                            match held {
+                                Some(v) => {}
+                                None => {
+                                    return 19;
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
+    if phase == Phase::Block && height == 2 && !resuming {
+        let name = b"parent.wire";
+        let genesis_size = input(&name, &mut parent_wire);
+        if genesis_size > 0 {
+            let participants = ledger.keys;
+            let accounts = ledger.accounts;
+            account_authority::bootstrap(
+                &mut ledger.originals,
+                &participants,
+                accounts,
+                &parent_wire,
+                genesis_size,
+                &world,
+                world_size,
+                expected_world,
+            );
+        }
+    }
+    let read_directory = if fresh_successor { 6usize } else { 2usize };
+    let mut contract_refusal = Refusal::Clear;
+    let deployment = if height == 2 {
+        contract_context::deployment(
+            &proposal,
+            used,
+            network,
+            identity.creation_time_ms,
+            &parameters,
+            parameters_size,
+            &world,
+            world_size,
+            expected_world,
+            &ledger.originals,
+            &mut contract_refusal,
+        )
+    } else {
+        None
+    };
+    if contract_refusal != Refusal::Clear {
+        return contract_effects::refusal_code(contract_refusal);
+    }
+    let mut journal = contract_effects::empty();
+    let measured = match deployment {
+        Some(plan) => {
+            if plan.measurement.completion == Completion::Deployed {
+                let loaded = contract_inventory::hydrate(
+                    plan.scope,
+                    read_directory,
+                    height - 1,
+                    !resuming,
+                    &keys,
+                    keys_size,
+                    &world,
+                    world_size,
+                    expected_world,
+                    &mut journal,
+                    &mut ledger.originals,
+                );
+                if !loaded {
+                    return 19;
+                }
+            }
+            Some(plan.measurement)
+        }
+        None => {
+            let read = contract_context::measure(
+                &proposal,
+                used,
+                network,
+                height,
+                identity.creation_time_ms,
+                &world,
+                world_size,
+                expected_world,
+                &keys,
+                keys_size,
+                !resuming,
+                read_directory,
+                &parameters,
+                parameters_size,
+                &mut journal,
+                &mut ledger.originals,
+            );
+            read
+        }
+    };
+    if journal.refusal != Refusal::Clear {
+        return contract_effects::refusal_code(journal.refusal);
+    }
+    let mut reselected: Option<[u8; 32]> = None;
+    if phase == Phase::Block && resuming {
+        let requested = match genesis_assets::selected(
+            &proposal,
+            used,
+            network,
+            ledger.fees.asset,
+            ledger.definition,
+            measured,
+        ) {
+            Some(v) => v,
+            None => {
+                return 18;
+            }
+        };
+        if requested != ledger.definition {
+            let prior = incarnation(cached, &bank, false);
+            let current = match prior {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            let prior_fee = incarnation(cached, &bank, true);
+            let fee_hash = match prior_fee {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            if !transfer_effects::balances_proven(&ledger, &world, world_size, expected_world)
+                || !fastpq_source::verify_incarnations(
+                    &world,
+                    world_size,
+                    expected_world,
+                    ledger.definition,
+                    current,
+                    ledger.fees.asset,
+                    fee_hash,
+                ) {
+                return 19;
+            }
+            let mut chosen = [0u8; 32];
+            let reopened = transfer_effects::select_currency(
+                &mut ledger,
+                requested,
+                &mut definition,
+                definition_size,
+                &fee_definition,
+                fee_size,
+                current,
+                fee_hash,
+                &mut chosen,
+            );
+            definition_size = match reopened {
+                Some(n) => n,
+                None => {
+                    return 19;
+                }
+            };
+            reselected = Some(chosen);
+        }
+    }
+    let opening = match ledger_writes::authenticate(
+        &ledger,
+        &world,
+        world_size,
+        expected_world,
+        &parameters,
+        parameters_size,
+        &keys,
+        keys_size,
+        &proposal,
+        used,
+        network,
+        measured,
+    ) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    // The largest supported proposal has 4096 ordinary transactions.
+    let admitted = proposal_admission::measured(
+        &proposal,
+        used,
+        network,
+        identity.creation_time_ms,
+        &parameters,
+        parameters_size,
+        &mut hashes,
+        phase == Phase::Block,
+        measured,
+    );
+    if !admitted {
+        return 19;
+    }
+    let mut expected_result: Option<[u8; 32]> = None;
+    match held {
+        Some(opened) => {
+            let size = match prior_cut {
+                Some(prior) => prior.wire_len,
+                None => {
+                    let name = b"parent.wire";
+                    let n = input(&name, &mut parent_wire);
+                    n
+                }
+            };
+            let previous = match parent_time(&parent_wire, size, height - 1, expected_hash) {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            // Signed inputs already precede creation_time_ms. Parent cadence is
+            // deterministic even while the local wall clock is behind.
+            if !round_time::parent_elapsed(
+                previous,
+                identity.creation_time_ms,
+                opened.authority.block_time_ms,
+            ) {
+                return 19;
+            }
+            let evidence = match purpose {
+                Purpose::Local => Evidence::Installed,
+                Purpose::CollectPrepare => Evidence::PrepareVotes,
+                Purpose::CollectCommit => Evidence::CommitVotes,
+                Purpose::Finalize => Evidence::Certified,
+                _ => Evidence::Fresh,
+            };
+            let clock = match session_commit {
+                Some(c) => {
+                    expected_result = execution_clock::certified_result(&opened, &c.certificate);
+                    if expected_result == None { 19u8 } else { 0u8 }
+                }
+                None => {
+                    let status = execution_clock::admit(
+                        &opened,
+                        identity.creation_time_ms,
+                        fresh_successor,
+                        evidence,
+                        &mut expected_result,
+                    );
+                    status
+                }
+            };
+            if clock != 0 {
+                return clock;
+            }
+        }
+        None => {}
+    };
+    let mut capture: Option<execution_journal::Capture> = None;
+    let mut amx_size: usize = 0;
+    let mut asset_inc = [0u8; 32];
+    let mut fee_inc = [0u8; 32];
+    let mut amx_hash = [0u8; 32];
+    if phase == Phase::Block {
+        amx_size = original(Part::GenesisAmx, cached, &bank, &mut amx);
+        if amx_size == 0 {
+            return 12;
+        }
+        let selected = match cold {
+            Some(v) => Some(v.asset_inc),
+            None => {
+                let found = incarnation(cached, &bank, false);
+                found
+            }
+        };
+        let active = if reselected != None { reselected } else { selected };
+        asset_inc = match active {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        fee_inc = asset_inc;
+        if ledger.definition != ledger.fees.asset {
+            let fees = match cold {
+                Some(v) => Some(v.fee_inc),
+                None => {
+                    let found = incarnation(cached, &bank, true);
+                    found
+                }
+            };
+            fee_inc = match fees {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+        } else {
+            match cached {
+                Some(saved) => {
+                    if !execution_state::same_hash(&bank, saved.fee_inc, asset_inc) {
+                        return 19;
+                    }
+                }
+                None => {}
+            }
+        }
+        amx_hash = match root_fee_policy::nexus_amx(&parameters, parameters_size) {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let lane = match genesis_route::primary(&amx, amx_size, amx_hash) {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        if !fastpq_source::verify_incarnations(
+            &world,
+            world_size,
+            expected_world,
+            ledger.definition,
+            asset_inc,
+            ledger.fees.asset,
+            fee_inc,
+        ) {
+            return 19;
+        }
+        capture = execution_journal::start(
+            &proposal,
+            used,
+            network,
+            height,
+            identity.creation_time_ms,
+            lane,
+            asset_inc,
+            fee_inc,
+        );
+        match capture {
+            Some(v) => {},
+            None => {
+                return 18;
+            }
+        }
+    }
+    let mut before = [0u8; 49632];
+    let mut after = [0u8; 49632];
+    let mut outcomes = [0u8; 4096];
+    let mut kinds = [0u8; 4096];
+    let mut groups = transfer_transcripts::empty();
+    // Only a retained, authenticated application round can install the first key.
+    // The same opaque effect binds the handler and both World rows to the signed bytes.
+    let mut installation: Option<initial_beacon::Effect> = None;
+    if phase == Phase::Block && resuming {
+        match initial_beacon::requested(&proposal, used, network) {
+            Some(item) => {
+                let context = match held {
+                    Some(v) => v.authority.context,
+                    None => match draft {
+                        Some(v) => v.authority.context,
+                        None => {
+                            return 19;
+                        }
+                    },
+                };
+                if context.height != height || prior_cut == None {
+                    return 19;
+                }
+                let n = original(Part::Schedule, cached, &bank, &mut next_schedule);
+                installation = initial_beacon::admit(
+                    &world,
+                    world_size,
+                    expected_world,
+                    &next_schedule,
+                    n,
+                    network,
+                    context,
+                    &proposal,
+                    item,
+                );
+                if installation == None {
+                    return 19;
+                }
+            }
+            None => {}
+        }
+    }
+    let parent_roles = ledger.originals.roles;
+    let derivation = ledger_writes::derive(
+        &world,
+        world_size,
+        expected_world,
+        installation,
+        &opening,
+        &proposal,
+        used,
+        network,
+        &definition,
+        definition_size,
+        &fee_definition,
+        fee_size,
+        &mut before,
+        &mut after,
+        &mut outcomes,
+        &mut kinds,
+        &mut creation_bits,
+        &mut capture,
+        &mut tape,
+        &mut groups,
+        &mut successor,
+        &mut ledger,
+        measured,
+    );
+    let executed = match derivation {
+        Some(v) => v,
+        None => {
+            return 18;
+        }
+    };
+    let ledger_writes = match deployment {
+        None => {
+            if measured == None {
+                executed.writes
+            } else {
+                let head = match measured {
+                    Some(v) => v,
+                    None => {
+                        return contract_effects::refusal_code(Refusal::Invariant);
+                    }
+                };
+                if !transfer_input::payments_match(&head, &outcomes, executed.transactions) {
+                    return contract_effects::refusal_code(Refusal::Invariant);
+                }
+                let decision = if executed.transactions == 1 { outcomes[0] } else { 1u8 };
+                let stored = contract_effects::publish(
+                    &journal,
+                    decision,
+                    executed.writes,
+                    &mut before,
+                    &mut after,
+                    &mut ledger.originals,
+                );
+                match stored {
+                    Some(n) => n,
+                    None => {
+                        return contract_effects::refusal_code(Refusal::Invariant);
+                    }
+                }
+            }
+        }
+        Some(plan) => {
+            let expected = if plan.measurement.completion == Completion::AliasDenied {
+                decision_code::DEPLOYMENT_ALIAS_DENIED
+            } else if plan.measurement.completion == Completion::ArtifactRefused {
+                if plan.measurement.refusal.kind == RefusalKind::CodeCap {
+                    decision_code::CODE_CAP_EXCEEDED
+                } else {
+                    decision_code::ARTIFACT_REFUSED
+                }
+            } else {
+                1u8
+            };
+            if executed.transactions != 1 || outcomes[0] != expected {
+                return 18;
+            }
+            // A refused artifact, like a missing alias grant, adds no claim.
+            let published = if plan.measurement.completion == Completion::ArtifactRefused {
+                Some(executed.writes)
+            } else {
+                deployment_wire::publish(
+                    &plan,
+                    executed.writes,
+                    &mut before,
+                    &mut after,
+                    &mut ledger.originals,
+                )
+            };
+            match published {
+                Some(n) => n,
+                None => {
+                    return 18;
+                }
+            }
+        }
+    };
+    let scheduled = phase != Phase::Instructions;
+    let mut event_root = [0u8; 32];
+    let mut input_root = [0u8; 32];
+    let mut output_root = [0u8; 32];
+    let mut events = 0u64;
+    let mut transcript_hash = [0u8; 32];
+    let mut transcript_size: usize = 0;
+    let mut wire_size: usize = 0;
+    let mut wire_hash = [0u8; 32];
+    let mut membership_root = [0u8; 32];
+    let mut cursor = [0u8; 88];
+    let mut extent: usize = 0;
+    if phase == Phase::Block {
+        // Existing authenticated inputs remain available during event reconstruction.
+        let parent_file = b"parent.wire";
+        let size = match prior_cut {
+            Some(prior) => prior.wire_len,
+            None => {
+                let n = input(&parent_file, &mut parent_wire);
+                n
+            }
+        };
+        if size == 0 {
+            return 12;
+        }
+        if height == 2 {
+            let metadata = match genesis_consensus::read(&parent_wire, size) {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            if metadata.dataspace_id != 0 || metadata.nexus_amx_context_hash != amx_hash {
+                return 19;
+            }
+        }
+        let previous_ms = match parent_time(&parent_wire, size, height - 1, expected_hash) {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let mut history: Option<membership_bank::Parent> = None;
+        let governed = match held {
+            Some(v) => Some(v.authority),
+            None => match draft {
+                Some(source) => Some(source.authority),
+                None => None,
+            },
+        };
+        let origin_view = match held {
+            Some(v) => v.core.origin_view,
+            None => match draft {
+                Some(source) => source.core.origin_view,
+                None => 0u64,
+            },
+        };
+        match governed {
+            Some(authority) => {
+                let admitted = match prior_cut {
+                    Some(prior) => {
+                        let original_size = input(&parent_file, &mut executed_wire);
+                        if original_size == 0 {
+                            return 12;
+                        }
+                        history = membership_bank::from_carry(
+                            &mut membership,
+                            &mut membership_arena,
+                            network,
+                            prior.identity,
+                            &executed_wire,
+                            original_size,
+                            &parent_wire,
+                            prior.wire_len,
+                            &bank,
+                            prior.state_inputs,
+                            &mut arena,
+                            &mut scratch_bytes(131072),
+                            &mut scratch_bytes(16777216),
+                        );
+                        match history {
+                            Some(verified) => {}
+                            None => {
+                                return 19;
+                            }
+                        }
+                        application_h2::successor(
+                            &proposal,
+                            used,
+                            &executed_wire,
+                            original_size,
+                            &parent_wire,
+                            size,
+                            &world,
+                            world_size,
+                            expected_world,
+                            &amx,
+                            amx_size,
+                            amx_hash,
+                            &keys,
+                            keys_size,
+                            &parameters,
+                            parameters_size,
+                            &prior.roster,
+                            origin_view,
+                            ledger.definition != ledger.fees.asset,
+                            Some(authority),
+                        )
+                    }
+                    None => application_h2::verify(
+                        &proposal,
+                        used,
+                        &parent_wire,
+                        size,
+                        &world,
+                        world_size,
+                        expected_world,
+                        &amx,
+                        amx_size,
+                        amx_hash,
+                        &keys,
+                        keys_size,
+                        &parameters,
+                        parameters_size,
+                        origin_view,
+                        ledger.definition != ledger.fees.asset,
+                    ),
+                };
+                if !admitted {
+                    return 19;
+                }
+                if held == None
+                    && !round_time::parent_elapsed(
+                        previous_ms,
+                        identity.creation_time_ms,
+                        authority.block_time_ms,
+                    ) {
+                    return 19;
+                }
+            }
+            None => {}
+        }
+        match cached {
+            Some(previous) => {
+                let archived = execution_state::copy(&bank, previous.executed, &mut executed_wire);
+                if !round_block::same_archived_parent(
+                    &executed_wire,
+                    archived,
+                    &parent_wire,
+                    size,
+                    &bank,
+                    previous.preimage,
+                ) {
+                    return 19;
+                }
+            }
+            None => {}
+        }
+        let parent = match history {
+            Some(previous) => Some(previous),
+            None => {
+                let restored = membership_parent(
+                    cached,
+                    &bank,
+                    height,
+                    membership_pin,
+                    &parent_wire,
+                    size,
+                    network,
+                    expected_hash,
+                    &mut executed_wire,
+                    &mut arena,
+                );
+                restored
+            }
+        };
+        let authenticated = match parent {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let membership = membership_bank::stage(
+            &authenticated,
+            height,
+            &hashes,
+            executed.transactions,
+            &mut arena,
+        );
+        if membership.status == Status::Duplicate {
+            return 19;
+        }
+        if membership.status != Status::Ready {
+            return 12;
+        }
+        membership_root = membership.commitment;
+        cursor = membership.cursor;
+        extent = membership.extent;
+        let commitment = ledger_roles::event_root(
+            &ledger.originals.roles,
+            &proposal,
+            used,
+            network,
+            ledger.definition,
+            &definition,
+            definition_size,
+            &fee_definition,
+            fee_size,
+            ledger.fees,
+            &outcomes,
+            &creation_bits,
+            true,
+            executed.transactions,
+            previous_ms,
+            identity.creation_time_ms,
+            &executed.removed,
+            &opening.other_supplies,
+            &mut events,
+            measured,
+        );
+        event_root = match commitment {
+            Some(v) => v,
+            None => {
+                return 18;
+            }
+        };
+        let complete = ordinary_results::roots_measured_in(
+            &proposal,
+            used,
+            network,
+            height,
+            ledger.fees,
+            &outcomes,
+            &executed.rejected_instruction,
+            executed.transactions,
+            &mut input_root,
+            &mut output_root,
+            measured,
+            &mut executed_wire,
+        );
+        if !complete {
+            return 18;
+        }
+        // The parent carrier has been authenticated and consumed. Reuse its
+        // workspace for the original sorted map passed to executed-block encoding.
+        let packed = transfer_transcripts::pack(
+            &groups,
+            &successor,
+            executed.transactions,
+            &mut parent_wire,
+        );
+        transcript_size = match packed {
+            Some(n) => n,
+            None => {
+                return 18;
+            }
+        };
+        transcript_hash = iroha_hash::hash_prefix(&parent_wire, transcript_size);
+        let encoded = ordinary_executed_block::write_measured_in(
+            &proposal,
+            used,
+            network,
+            height,
+            ledger.fees,
+            &outcomes,
+            &executed.rejected_instruction,
+            executed.transactions,
+            &parent_wire,
+            transcript_size,
+            &world,
+            world_size,
+            asset_rows::baseline_schema(),
+            expected_world,
+            &mut successor,
+            &mut executed_wire,
+            measured,
+            &mut scratch_bytes(16777216),
+        );
+        wire_size = match encoded {
+            Some(n) => n,
+            None => {
+                return 18;
+            }
+        };
+        wire_hash = iroha_hash::hash_prefix(&executed_wire, wire_size);
+    }
+    let pulse = match following {
+        Some(v) => v.control,
+        None => match draft {
+            Some(v) => v.controls.pulse,
+            None => epoch_pulse_world::absent(),
+        },
+    };
+    let frozen = match following {
+        Some(v) => v.frozen,
+        None => match draft {
+            Some(v) => v.controls.frozen,
+            None => retained_election::absent(),
+        },
+    };
+    let mut schedule_size: usize = 0;
+    let mut writes = ledger_writes;
+    if scheduled {
+        // The parent carrier is free once all local block outputs have been encoded.
+        schedule_size = if cold_schedule > 0 {
+            let copied = execution_state::copy(
+                &next_schedule,
+                payload::Span { start: 0, end: cold_schedule },
+                &mut parent_wire,
+            );
+            copied
+        } else {
+            let read = original(Part::Schedule, cached, &bank, &mut parent_wire);
+            read
+        };
+        if schedule_size == 0 {
+            return 12;
+        }
+        let governed = match held {
+            Some(v) => Some(v.authority.context),
+            None => match draft {
+                Some(v) => Some(v.authority.context),
+                None => None,
+            },
+        };
+        let status = advance_schedule(
+            height,
+            governed,
+            &pulse,
+            &frozen,
+            network,
+            &parameters,
+            parameters_size,
+            &parent_wire,
+            schedule_size,
+            &mut next_schedule,
+            &mut before,
+            &mut after,
+            writes,
+        );
+        schedule_size = match status {
+            Some(v) => v,
+            None => {
+                return 18;
+            }
+        };
+        writes += 1;
+        if epoch_pulse_world::present(&pulse) {
+            let authority = match governed {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            let appended = epoch_pulse_world::claims(
+                &pulse,
+                authority,
+                network,
+                expected_world,
+                &mut before,
+                &mut after,
+                writes,
+            );
+            if !appended {
+                return 19;
+            }
+            writes += 2;
+        }
+        match installation {
+            Some(effect) => {
+                let ok = initial_beacon::claims(&effect, &mut before, &mut after, writes);
+                if !ok {
+                    return 19;
+                }
+                writes += 2;
+            }
+            None => {}
+        }
+    }
+    let mut root = [0u8; 32];
+    let mut result_hash = [0u8; 32];
+    let mut result_size: usize = 0;
+    let mut witness_roots = witness_smt::Roots {
+        parent: [0u8; 32],
+        post: [0u8; 32],
+        writes: [0u8; 32],
+    };
+    // Keep the certified opening root for the result commitment. Role edits
+    // touch disjoint tables, so each page can authenticate against the previous
+    // private snapshot before applying the remaining business and system rows.
+    // Keep small snapshots self-contained. Once detached, the remaining
+    // World excludes both tables even if the next operation removes a role.
+    let was_detached = parent_roles.detached_root != [0u8; 32];
+    let detached = was_detached
+        || (round != None
+            && (ledger.originals.roles.rows > 64 || ledger.originals.direct.bytes > DETACH_DIRECT));
+    let mut edits = ledger.originals.roles;
+    if detached {
+        edits = role_rows::empty(role_file);
+        if !was_detached {
+            edits.changed = parent_roles.hashes;
+        }
+    }
+    let mut intermediate = expected_world;
+    let applied = ledger_roles::apply_rows(
+        &parent_roles,
+        &edits,
+        &mut world,
+        world_size,
+        &mut intermediate,
+        &mut bank,
+        &mut successor,
+    );
+    world_size = match applied {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    // Account rows and direct sets touch their own tables, in pages of bounded size.
+    let accounts_applied = account_changes::apply(
+        &executed.registry,
+        &mut world,
+        world_size,
+        &mut intermediate,
+        &mut bank,
+        &mut successor,
+    );
+    world_size = match accounts_applied {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    if export || phase == Phase::Block {
+        let encoded = materialize(
+            &world,
+            world_size,
+            intermediate,
+            &before,
+            &after,
+            ledger_writes,
+            scheduled,
+            epoch_pulse_world::present(&pulse),
+            installation != None,
+            &mut scratch_bytes(99781),
+            &mut bank,
+            &mut successor,
+            &mut root,
+        );
+        let size = match encoded {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let closing = if detached {
+            let joined = role_archive::join(&ledger.originals.roles, &successor, size, root);
+            match joined {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            }
+        } else {
+            world_snapshot::intact(root)
+        };
+        if phase == Phase::Block {
+            let scope = match witness_records::open(
+                &successor,
+                size,
+                root,
+                &parameters,
+                parameters_size,
+                network,
+                height,
+                identity.creation_time_ms,
+            ) {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            let journal = match capture {
+                Some(v) => v,
+                None => {
+                    return 18;
+                }
+            };
+            let mut d7 = [0u8; 1024];
+            let projected = ledger_roles::permission_root(
+                &ledger.originals,
+                &mut scratch_bytes(73728),
+            );
+            let permission_root = match projected {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            let finished = execution_journal::finish(journal, &tape, permission_root, &mut d7);
+            let length = match finished {
+                Some(v) => v,
+                None => {
+                    return 18;
+                }
+            };
+            let mut lane = [0u8; 512];
+            let mut siblings = [0u8; 8192];
+            let closed = ordinary_witness::complete(scope, &d7, length, &mut lane, &mut siblings);
+            let cut = match closed {
+                Some(v) => v,
+                None => {
+                    return 18;
+                }
+            };
+            witness_roots = cut.roots;
+            let written = ordinary_result_commitment::write_partitioned(
+                &pulse,
+                &frozen,
+                &proposal,
+                used,
+                network,
+                height,
+                &successor,
+                size,
+                asset_rows::baseline_schema(),
+                opening_roots,
+                closing,
+                &next_schedule,
+                schedule_size,
+                witness_roots,
+                &lane,
+                cut.lane_size,
+                &siblings,
+                event_root,
+                events,
+                input_root,
+                output_root,
+                executed.transactions as u64,
+                &executed_wire,
+                wire_size,
+                &mut bank,
+                &mut parent_wire,
+                &mut result_hash,
+            );
+            result_size = match written {
+                Some(n) => n,
+                None => {
+                    return 18;
+                }
+            };
+        }
+        match expected_result {
+            Some(v) => {
+                if v != result_hash {
+                    return 19;
+                }
+            },
+            None => {}
+        };
+        let published = if !export && purpose != Purpose::Finalize {
+            true
+        } else if phase == Phase::Block {
+            let updated = contract_effects::advance_keys(
+                &journal,
+                &mut keys,
+                keys_size,
+                &successor,
+                size,
+                root,
+                &mut bank,
+            );
+            let closing_keys = match updated {
+                Some(v) => v,
+                None => {
+                    return if measured != None {
+                        contract_effects::refusal_code(Refusal::Invariant)
+                    } else {
+                        19
+                    };
+                }
+            };
+            let state = execution_state::encode(
+                height,
+                network,
+                closing,
+                detached,
+                &ledger,
+                &definition,
+                definition_size,
+                &fee_definition,
+                fee_size,
+                &parameters,
+                parameters_size,
+                &keys,
+                closing_keys,
+                &next_schedule,
+                schedule_size,
+                &successor,
+                size,
+                cursor,
+                &arena,
+                extent,
+                &executed_wire,
+                wire_size,
+                &amx,
+                amx_size,
+                asset_inc,
+                fee_inc,
+                &parent_wire,
+                result_size,
+                &mut bank,
+                &mut proposal,
+            );
+            let state_size = match state {
+                Some(v) => v,
+                None => {
+                    return 12;
+                }
+            };
+            if purpose == Purpose::Finalize {
+                let opened = match held {
+                    Some(v) => v,
+                    None => {
+                        return 19;
+                    }
+                };
+                let mut cert = [0u8; 512];
+                let qc_arg = if fresh_successor { 7usize } else { 5usize };
+                let loaded = match session_commit {
+                    Some(c) => {
+                        let mut framed = [0u8; 512];
+                        let encoded = qc_wire::encode_frame(&c.certificate, &mut framed);
+                        match encoded {
+                            Some(n) => sync_wire::control(&framed, n, &mut cert),
+                            None => None,
+                        }
+                    },
+                    None => evidence_io::file_arg(qc_arg, 0, &mut cert),
+                };
+                let qc_size = match loaded {
+                    Some(v) => v,
+                    None => {
+                        return 12;
+                    }
+                };
+                let assembled = round_seal::write(
+                    &opened,
+                    &message,
+                    &executed_wire,
+                    wire_size,
+                    &parent_wire,
+                    result_size,
+                    &cert,
+                    qc_size,
+                    result_hash,
+                    &mut proposal,
+                    &mut successor,
+                );
+                let certified_size = match assembled {
+                    Some(v) => v,
+                    None => {
+                        return 19;
+                    }
+                };
+                // The first detached State pages every direct set.
+                let direct_pages = if was_detached {
+                    ledger.originals.direct
+                } else {
+                    direct_rows::dump_all(&ledger.originals.direct)
+                };
+                let pages = if detached {
+                    Some(role_archive::Pages {
+                        roles: ledger.originals.roles,
+                        direct: direct_pages,
+                    })
+                } else {
+                    None
+                };
+                match session_commit {
+                    Some(c) => {
+                        let saved = round_store::publish_locked(
+                            &c.writer,
+                            height,
+                            result_hash,
+                            pages,
+                            &bank,
+                            state_size,
+                            &successor,
+                            certified_size,
+                            &message,
+                            if opened.core.origin_view == 0 { 0usize } else { opened.message_len },
+                        );
+                        saved
+                    },
+                    None => {
+                        let saved = round_store::publish(
+                            qc_arg + 1,
+                            height,
+                            result_hash,
+                            pages,
+                            &bank,
+                            state_size,
+                            &successor,
+                            certified_size,
+                            &message,
+                            if opened.core.origin_view == 0 { 0usize } else { opened.message_len },
+                        );
+                        saved
+                    },
+                }
+            } else {
+                let name = b"ordinary-state.nrt";
+                let saved = evidence_io::publish_named(7, &name, &bank, state_size);
+                saved
+            }
+        } else if scheduled {
+            let name = b"scheduled-world.nrt";
+            let saved = evidence_io::publish_named(7, &name, &successor, size);
+            saved
+        } else {
+            let name = b"instruction-world.nrt";
+            let saved = evidence_io::publish_named(7, &name, &successor, size);
+            saved
+        };
+        if !published {
+            return 12;
+        }
+    } else {
+        root = match world_snapshot::updated_root(
+            &world,
+            world_size,
+            asset_rows::baseline_schema(),
+            intermediate,
+            &before,
+            &after,
+            writes,
+        ) {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+    }
+    if purpose == Purpose::Author || purpose == Purpose::Assemble {
+        let source = match draft {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let mut cert = [0u8; 512];
+        let mut cert_len: usize = 0;
+        let mut leader = 0u32;
+        match prior_cut {
+            Some(prior) => {
+                let encoded = qc_wire::encode_frame(&prior.certificate, &mut cert);
+                cert_len = match encoded {
+                    Some(n) => n,
+                    None => {
+                        return 19;
+                    }
+                };
+                leader = prior.leader;
+            }
+            None => {}
+        }
+        draft_output = Some(VerifiedCandidate {
+            source: source,
+            cert: cert,
+            cert_len: cert_len,
+            prior_leader: leader,
+            sha: raw_digest(&proposal, used),
+            execution_result: result_hash,
+        });
+        return 0;
+    }
+    let issuing = match purpose {
+        Purpose::Authorize => true,
+        Purpose::Local => true,
+        Purpose::CollectPrepare => true,
+        Purpose::CollectCommit => true,
+        _ => false,
+    };
+    if issuing {
+        let authorized = match held {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let body = raw_digest(&proposal, used);
+        let parent = match consensus_parent {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let mut cert = [0u8; 512];
+        let cert_size: usize = match following {
+            Some(prior) => {
+                let n = qc_wire::encode_frame(&prior.certificate, &mut cert);
+                match n {
+                    Some(used) => used,
+                    None => {
+                        return 19;
+                    }
+                }
+            }
+            None => 0usize,
+        };
+        let parent_leader = match following {
+            Some(prior) => prior.parent_leader,
+            None => 0u32,
+        };
+        let mut timeout = [0u8; 1024];
+        let timeout_len = if authorized.core.origin_view == 0 {
+            0usize
+        } else {
+            let n = execution_state::copy(&message, authorized.timeout, &mut timeout);
+            if n == 0 {
+                return 19;
+            }
+            n
+        };
+        let execution = VerifiedExecution {
+            message_digest: raw_digest(&message, authorized.message_len),
+            manifest_header: authorized.original,
+            manifest_table: authorized.table,
+            timeout: timeout,
+            timeout_len: timeout_len,
+            parent_leader: parent_leader,
+            parent_commit: cert,
+            parent_commit_size: cert_size,
+            parent_block: parent.hash,
+            parent_result: parent.result_hash,
+            context: authorized.core.context,
+            view: authorized.core.origin_view,
+            block: authorized.core.block_hash,
+            result_digest: result_hash,
+            body: body,
+            eligible: authorized.authority.eligible_mask,
+            proxy_tail: authorized.proxy_tail,
+            leader: authorized.core.proposer,
+            proposal_signature: authorized.signature,
+            creation_time_ms: identity.creation_time_ms,
+            drift_ms: authorized.authority.drift_ms,
+        };
+        owner = Some(VerifiedRound { execution: execution, roster: authorized.authority.admitted });
+        return 0;
+    }
+    if session_commit != None {
+        return 0;
+    }
+    let mut i: usize = 0;
+    while i < executed.transactions
+        decreases executed.transactions - i
+    {
+        print_str("outcome ");
+        print_uint(i as u64);
+        print_str(" ");
+        print_uint(outcomes[i] as u64);
+        println();
+        i += 1;
+    }
+    if scheduled {
+        print_str("scheduled-world ");
+    } else {
+        print_str("instruction-world ");
+    }
+    print_uint(height);
+    print_digest(root);
+    if phase == Phase::Block {
+        print_str("event-root ");
+        print_uint(height);
+        print_str(" ");
+        print_uint(events);
+        print_digest(event_root);
+        print_str("transaction-membership ");
+        print_uint(height);
+        print_digest(membership_root);
+        print_str("transaction-input ");
+        print_uint(height);
+        print_str(" ");
+        print_uint(executed.transactions as u64);
+        print_digest(input_root);
+        print_str("transaction-output ");
+        print_uint(height);
+        print_str(" ");
+        print_uint(executed.transactions as u64);
+        print_digest(output_root);
+        print_str("transfer-transcripts ");
+        print_uint(height);
+        print_str(" ");
+        print_uint(transcript_size as u64);
+        print_digest(transcript_hash);
+        print_str("executed-wire ");
+        print_uint(height);
+        print_str(" ");
+        print_uint(wire_size as u64);
+        print_digest(wire_hash);
+        print_str("witness-parent ");
+        print_uint(height);
+        print_digest(witness_roots.parent);
+        print_str("witness-post ");
+        print_uint(height);
+        print_digest(witness_roots.post);
+        print_str("witness-writes ");
+        print_uint(height);
+        print_digest(witness_roots.writes);
+        print_str("consensus-result ");
+        print_uint(height);
+        print_str(" ");
+        print_uint(result_size as u64);
+        print_digest(result_hash);
+    }
+    match held {
+        Some(v) => {
+            print_str("round-proposal ");
+            print_uint(height);
+            print_str(" ");
+            print_uint(v.core.proposer as u64);
+            print_digest(v.core.block_hash);
+        }
+        None => {}
+    }
+    0
+}
+
+pub fn run(height: u64, phase: Phase) -> u8 {
+    let mut path = [0u8; 1024];
+    let path_size = os_arg(7, &mut path);
+    if path_size != -2 && path_size <= 0 {
+        return 64;
+    }
+    let extra = os_arg(8, &mut path);
+    let pin_arg = os_arg(9, &mut path);
+    let end = os_arg(10, &mut path);
+    if end != -2
+        || (extra == -2) != (pin_arg == -2)
+        || (extra != -2 && (phase != Phase::Block || extra <= 0 || path_size <= 0)) {
+        return 64;
+    }
+    let mut pin = [0u8; 32];
+    if extra > 0 {
+        pin = match evidence_io::hash_arg(9) {
+            Some(v) => v,
+            None => {
+                return 64;
+            }
+        };
+    }
+    let network = match evidence_io::hash_arg(3) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let parent_root = match evidence_io::hash_arg(4) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let parent_hash = match evidence_io::hash_arg(5) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let mut owner: Option<VerifiedRound> = None;
+    let mut no_draft: Option<VerifiedCandidate> = None;
+    let mut empty = [0u8; 1];
+    let mut membership = membership_bank::no_carry();
+    let mut membership_arena = [0u8; 1];
+    dispatch(
+        None,
+        &mut membership,
+        &mut membership_arena,
+        height,
+        network,
+        parent_root,
+        parent_hash,
+        path_size > 0,
+        phase,
+        extra > 0,
+        pin,
+        None,
+        Purpose::Report,
+        None,
+        0,
+        &mut owner,
+        &mut no_draft,
+        &mut empty,
+    )
+}
+
+pub fn run_round() -> u8 {
+    let mut path = [0u8; 1];
+    let extra = os_arg(5, &mut path);
+    if extra != -2 {
+        return 64;
+    }
+    let mut owner: Option<VerifiedRound> = None;
+    open_round(Purpose::Report, false, &mut owner)
+}
+
+pub fn finalize_round() -> u8 {
+    let mut path = [0u8; 1024];
+    let qc_path = os_arg(5, &mut path);
+    let output = os_arg(6, &mut path);
+    let extra = os_arg(7, &mut path);
+    if qc_path <= 0 || output <= 0 || extra != -2 {
+        return 64;
+    }
+    let mut owner: Option<VerifiedRound> = None;
+    open_round(Purpose::Finalize, false, &mut owner)
+}
+
+pub fn verify_round(owner: &mut Option<VerifiedRound>) -> u8 {
+    owner = None;
+    open_round(Purpose::Authorize, false, &mut owner)
+}
+
+pub fn next(finalize: bool) -> u8 {
+    let mut path = [0u8; 1024];
+    let end = if finalize { 9usize } else { 7usize };
+    let extra = os_arg(end, &mut path);
+    let last = os_arg(end - 1, &mut path);
+    if extra != -2 || last <= 0 {
+        return 64;
+    }
+    let mut owner: Option<VerifiedRound> = None;
+    let purpose = if finalize { Purpose::Finalize } else { Purpose::Report };
+    open_round(purpose, true, &mut owner)
+}
+
+pub fn verify_installed(owner: &mut Option<VerifiedRound>, following: bool) -> u8 {
+    owner = None;
+    open_round(Purpose::Local, following, &mut owner)
+}
+pub fn verify_voters(
+    owner: &mut Option<VerifiedRound>,
+    following: bool,
+    kind: sumeragi::VoteKind,
+) -> u8 {
+    owner = None;
+    let purpose = if kind == VoteKind::Prepare {
+        Purpose::CollectPrepare
+    } else {
+        Purpose::CollectCommit
+    };
+    open_round(purpose, following, &mut owner)
+}
+
+pub fn verify_next_round(owner: &mut Option<VerifiedRound>) -> u8 {
+    owner = None;
+    open_round(Purpose::Authorize, true, &mut owner)
+}
+
+pub fn verify_author(
+    assemble: bool,
+    draft: &mut Option<VerifiedCandidate>,
+    original_body: &mut [u8],
+) -> u8 {
+    draft = None;
+    let mut no_vote: Option<VerifiedRound> = None;
+    let purpose = if assemble { Purpose::Assemble } else { Purpose::Author };
+    let mut membership = membership_bank::no_carry();
+    let mut membership_arena = [0u8; 1];
+    open_worker(
+        None,
+        &mut membership,
+        &mut membership_arena,
+        purpose,
+        None,
+        0,
+        false,
+        &mut no_vote,
+        &mut draft,
+        &mut original_body,
+    )
+}
+
+fn open_round(purpose: Purpose, following: bool, owner: &mut Option<VerifiedRound>) -> u8
+    uses io
+{
+    let mut no_draft: Option<VerifiedCandidate> = None;
+    let mut empty = [0u8; 1];
+    let mut membership = membership_bank::no_carry();
+    let mut membership_arena = [0u8; 1];
+    open_worker(
+        None,
+        &mut membership,
+        &mut membership_arena,
+        purpose,
+        None,
+        0,
+        following,
+        &mut owner,
+        &mut no_draft,
+        &mut empty,
+    )
+}
+
+pub fn publish_session(
+    following: bool,
+    cert: &qc_wire::Certificate,
+    writer: &round_store::Writer,
+) -> u8 {
+    let custody = SessionCommit { certificate: cert, writer: writer };
+    let mut no_round: Option<VerifiedRound> = None;
+    let mut no_draft: Option<VerifiedCandidate> = None;
+    let mut empty = [0u8; 1];
+    let mut membership = membership_bank::no_carry();
+    let mut membership_arena = [0u8; 1];
+    open_worker(
+        None,
+        &mut membership,
+        &mut membership_arena,
+        Purpose::Finalize,
+        Some(custody),
+        0,
+        following,
+        &mut no_round,
+        &mut no_draft,
+        &mut empty,
+    )
+}
+
+pub fn verify_received(
+    recent: Option<next_round::Recent>,
+    membership: &mut membership_bank::Carry,
+    membership_arena: &mut [u8],
+    following: bool,
+    message: &mut [u8],
+    used: usize,
+    owner: &mut Option<VerifiedRound>,
+) -> u8 {
+    owner = None;
+    if used == 0 || used > message.len() {
+        return 19;
+    }
+    let mut no_draft: Option<VerifiedCandidate> = None;
+    open_worker(
+        recent,
+        &mut membership,
+        &mut membership_arena,
+        Purpose::Authorize,
+        None,
+        used,
+        following,
+        &mut owner,
+        &mut no_draft,
+        &mut message,
+    )
+}
+
+pub fn publish_received(
+    recent: Option<next_round::Recent>,
+    membership: &mut membership_bank::Carry,
+    membership_arena: &mut [u8],
+    following: bool,
+    cert: &qc_wire::Certificate,
+    writer: &round_store::Writer,
+    message: &mut [u8],
+    used: usize,
+) -> u8 {
+    if used == 0 || used > message.len() {
+        return 19;
+    }
+    let custody = SessionCommit { certificate: cert, writer: writer };
+    let mut no_round: Option<VerifiedRound> = None;
+    let mut no_draft: Option<VerifiedCandidate> = None;
+    open_worker(
+        recent,
+        &mut membership,
+        &mut membership_arena,
+        Purpose::Finalize,
+        Some(custody),
+        used,
+        following,
+        &mut no_round,
+        &mut no_draft,
+        &mut message,
+    )
+}
+
+fn open_worker(
+    recent: Option<next_round::Recent>,
+    membership: &mut membership_bank::Carry,
+    membership_arena: &mut [u8],
+    purpose: Purpose,
+    session_commit: Option<SessionCommit>,
+    received_len: usize,
+    following: bool,
+    owner: &mut Option<VerifiedRound>,
+    draft: &mut Option<VerifiedCandidate>,
+    original_body: &mut [u8],
+) -> u8
+    uses io
+{
+    let world = match genesis_snapshot::root_arg(4) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let mut raw = [0u8; 65535];
+    let loaded = evidence_io::file_arg(3, 0, &mut raw);
+    let length = match loaded {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    let anchor = match checkpoint::root(&raw, length) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    if anchor.tip.height != 1 {
+        return 19;
+    }
+    dispatch(
+        recent,
+        &mut membership,
+        &mut membership_arena,
+        2,
+        anchor.network,
+        world,
+        anchor.iroha_block_hash,
+        false,
+        Phase::Block,
+        following,
+        [0u8; 32],
+        Some(anchor),
+        purpose,
+        session_commit,
+        received_len,
+        &mut owner,
+        &mut draft,
+        &mut original_body,
+    )
+}
+
+fn dispatch(
+    recent: Option<next_round::Recent>,
+    membership: &mut membership_bank::Carry,
+    membership_arena: &mut [u8],
+    height: u64,
+    network: [u8; 32],
+    parent_root: [u8; 32],
+    parent_hash: [u8; 32],
+    export: bool,
+    phase: Phase,
+    resuming: bool,
+    pin: [u8; 32],
+    round: Option<checkpoint::Root>,
+    purpose: Purpose,
+    session_commit: Option<SessionCommit>,
+    received_len: usize,
+    owner: &mut Option<VerifiedRound>,
+    draft: &mut Option<VerifiedCandidate>,
+    original_body: &mut [u8],
+) -> u8
+    uses io
+{
+    let role_file = os_tempfile();
+    if role_file < 0 {
+        return 19;
+    }
+    let status = execute(
+        recent,
+        &mut membership,
+        &mut membership_arena,
+        role_file,
+        height,
+        network,
+        parent_root,
+        parent_hash,
+        export,
+        phase,
+        resuming,
+        pin,
+        round,
+        purpose,
+        session_commit,
+        received_len,
+        &mut owner,
+        &mut draft,
+        &mut original_body,
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(131072),
+        &mut scratch_bytes(58720256),
+        &mut scratch_bytes(33554432),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(33554432),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(33554432),
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(2097152),
+        &mut scratch_bytes(278528),
+    );
+    let closed = os_close(role_file);
+    if closed == 0 { status } else { 19u8 }
+}
+
+pub fn proxy_tail(owner: &VerifiedExecution) -> u32 {
+    owner.proxy_tail
+}
+
+pub fn verified_view(owner: &VerifiedExecution) -> u64 {
+    owner.view
+}
+
+pub fn copy_fresh_timeout(owner: &VerifiedExecution, out: &mut [u8]) -> Option<usize> {
+    if owner.view == 0
+        || owner.timeout_len == 0
+        || owner.timeout_len > owner.timeout.len()
+        || out.len() < 40 + owner.timeout_len {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < owner.timeout_len
+        decreases owner.timeout_len - i
+    {
+        out[40 + i] = owner.timeout[i];
+        i += 1;
+    }
+    let ty = b"iroha_sumeragi::TimeoutCert";
+    let schema = sha256::schema_hash(&ty);
+    frame::seal_frame(&mut out, &schema, Layout::Compact, 8, 40 + owner.timeout_len)
+}
+
+pub fn verified_context(owner: &VerifiedExecution) -> sumeragi::Context {
+    owner.context
+}
+
+pub fn verified_block(owner: &VerifiedExecution) -> [u8; 32] {
+    owner.block
+}
+
+pub fn verified_result(owner: &VerifiedExecution) -> [u8; 32] {
+    owner.result_digest
+}
+
+pub fn verified_body(owner: &VerifiedExecution) -> [u8; 32] {
+    owner.body
+}
+
+fn raw_digest(data: &[u8], used: usize) -> [u8; 32]
+    requires used <= data.len()
+{
+    let mut state = sha2::new();
+    let mut chunk = [0u8; 64];
+    let mut at: usize = 0;
+    while used - at >= 64
+        invariant at <= used
+        decreases used - at
+    {
+        let mut i: usize = 0;
+        while i < 64
+            decreases 64 - i
+        {
+            chunk[i] = data[at + i];
+            i += 1;
+        }
+        sha2::update(&mut state, &chunk);
+        at += 64;
+    }
+    while at < used
+        decreases used - at
+    {
+        let byte = [data[at]];
+        sha2::update(&mut state, &byte);
+        at += 1;
+    }
+    sha2::finalize(&state)
+}
+
+pub fn proposal_at(owner: &VerifiedExecution, view: u64, seat: u32) -> Option<[u8; 96]> {
+    if owner.view == view && seat == owner.leader { Some(owner.proposal_signature) } else { None }
+}
+
+pub fn local_proposal(owner: &VerifiedExecution, seat: u32) -> Option<[u8; 96]> {
+    proposal_at(&owner, 0, seat)
+}
+
+pub fn prepare_fresh_at(owner: &VerifiedExecution, observed_ms: u64) -> bool {
+    round_time::fresh(owner.creation_time_ms, observed_ms, owner.drift_ms)
+}
+
+pub fn initial_prepare_seat(owner: &VerifiedExecution, seat: u32) -> bool {
+    verified_prepare_seat(&owner, 0, seat)
+}
+
+pub fn verified_prepare_seat(owner: &VerifiedExecution, view: u64, seat: u32) -> bool {
+    owner.view == view && seat < 31 && (owner.eligible & (1u32 << seat)) != 0
+}
+
+pub fn permits_first_prepare(owner: &VerifiedExecution, seat: u32) -> bool {
+    permits_prepare_view(&owner, 0, seat)
+}
+
+pub fn permits_prepare_view(owner: &VerifiedExecution, view: u64, seat: u32) -> bool {
+    if !verified_prepare_seat(&owner, view, seat) {
+        return false;
+    }
+    let observed = os_unix_time_ms();
+    observed >= 0 && prepare_fresh_at(&owner, observed as u64)
+}
+
+pub fn verified_parent_block(owner: &VerifiedExecution) -> [u8; 32] {
+    owner.parent_block
+}
+
+pub fn verified_parent_result(owner: &VerifiedExecution) -> [u8; 32] {
+    owner.parent_result
+}
+
+pub fn verified_parent_commit(owner: &VerifiedExecution) -> Option<qc_wire::Certificate> {
+    qc_wire::decode_frame(&owner.parent_commit, owner.parent_commit_size)
+}
+
+pub fn verified_parent_leader(owner: &VerifiedExecution) -> Option<u32> {
+    if owner.parent_commit_size == 0 { None } else { Some(owner.parent_leader) }
+}
+
+pub fn candidate_body(draft: &VerifiedCandidate, bytes: &[u8]) -> Option<usize> {
+    let used = draft.source.used;
+    if used == 0 || used > bytes.len() || raw_digest(&bytes, used) != draft.sha {
+        None
+    } else {
+        Some(used)
+    }
+}
+
+pub fn candidate_result(candidate: &VerifiedCandidate) -> [u8; 32] {
+    candidate.execution_result
+}
+
+pub fn original_message(owner: &VerifiedExecution, data: &[u8], size: usize) -> bool {
+    size > 0 && size <= data.len() && raw_digest(&data, size) == owner.message_digest
+}
+
+pub fn manifest(owner: &VerifiedExecution, data: &[u8], used: usize) -> Option<ManifestSpans> {
+    if !original_message(&owner, &data, used) {
+        return None;
+    }
+    Some(ManifestSpans { header: owner.manifest_header, table: owner.manifest_table })
+}

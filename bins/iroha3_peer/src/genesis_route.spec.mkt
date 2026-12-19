@@ -1,0 +1,8 @@
+/// Open the retained static primary-lane incarnation against the complete
+/// fingerprint signed into genesis. The supported Global route uses one
+/// lane, generation zero at height zero and no per-instruction route rules.
+pub fn primary(data: &[u8], used: usize, expected: [u8; 32]) -> Option<[u8; 32]>;
+
+/// Retrieve the single primary lane's original consensus projection when the
+/// authenticated genesis configuration disables automatic lane transitions.
+pub fn static_lane(data: &[u8], used: usize, expected: [u8; 32]) -> Option<payload::Span>;

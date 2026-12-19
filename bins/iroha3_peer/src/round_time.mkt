@@ -1,0 +1,7 @@
+pub fn parent_elapsed(parent: u64, candidate: u64, cadence: u64) -> bool {
+    candidate > parent && candidate - parent >= cadence
+}
+
+pub fn fresh(candidate: u64, observed: u64, drift: u64) -> bool {
+    candidate <= observed || candidate - observed <= drift
+}

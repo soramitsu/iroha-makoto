@@ -1,0 +1,48 @@
+/// Read the immutable execution State selected by the R in an authenticated
+/// committed block. Reopen its World and membership against their commitments.
+pub fn read_state(dir_arg: usize, execution: [u8; 32], out: &mut [u8]) -> Option<usize>
+    uses io;
+
+/// Persist the local execution State under its consensus result, then atomically
+/// retain the authenticated original under <height>.proposal.nrt for nonzero views, then
+/// publish the complete stock block as <height>.wire. The wire is the commit
+/// marker. A retry of the same pair succeeds after checking every retained byte.
+pub fn publish(
+    dir_arg: usize,
+    height: u64,
+    execution: [u8; 32],
+    pages: Option<role_archive::Pages>,
+    state: &[u8],
+    state_len: usize,
+    wire: &[u8],
+    wire_len: usize,
+    message: &[u8],
+    message_len: usize,
+) -> bool
+    uses io;
+
+/// Exclusive writer of one archive and its journal. Keep the writer until every scoped publication completes.
+#[derive(Copy)]
+pub struct Writer {
+    pub argument: usize,
+    pub directory: i64,
+    lock: i64,
+}
+pub fn open_writer(dir_arg: usize) -> Option<Writer>
+    uses io;
+pub fn close_writer(writer: &Writer) -> bool
+    uses io;
+/// Install the immutable state, any required signed proposal and finally the Kura wire under the held archive lock.
+pub fn publish_locked(
+    writer: &Writer,
+    height: u64,
+    execution: [u8; 32],
+    pages: Option<role_archive::Pages>,
+    state: &[u8],
+    state_len: usize,
+    wire: &[u8],
+    wire_len: usize,
+    message: &[u8],
+    message_len: usize,
+) -> bool
+    uses io;

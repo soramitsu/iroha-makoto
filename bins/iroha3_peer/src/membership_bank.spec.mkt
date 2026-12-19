@@ -1,0 +1,129 @@
+use transaction_history::Tip;
+use transaction_history::Status;
+
+/// Only a checked genesis inventory or restored independently pinned history can produce a parent.
+#[derive(Copy)]
+pub struct Parent {
+    tip: Tip,
+}
+
+/// On Ready the three fields describe the staged successor; on refusal they describe the parent.
+#[derive(Copy)]
+pub struct Transition {
+    pub status: Status,
+    pub commitment: [u8; 32],
+    pub cursor: [u8; 88],
+    pub extent: usize,
+}
+
+/// Bootstrap the empty arena from the original signed genesis and its trusted Iroha header hash.
+/// The caller checks the original genesis authority and owns all destination storage. Scratch
+/// needs 32 bytes per original entrypoint. A failed attempt publishes zero arena bytes.
+pub fn genesis(
+    wire: &[u8],
+    used: usize,
+    genesis_hash: [u8; 32],
+    arena: &mut [u8],
+    scratch: &mut [u8],
+) -> Option<Parent>;
+
+/// Open a retained H2-or-later parent for its immediate successor. The trusted commitment
+/// comes from certified local history. Retained is the durable arena extent for this parent,
+/// excluding the writable tail. The caller binds the membership pin to this chain and block.
+pub fn restore(
+    candidate_height: u64,
+    expected: [u8; 32],
+    cursor: [u8; 88],
+    arena: &[u8],
+    retained: usize,
+) -> Option<Parent>;
+
+/// Stage every block-local admitted hash, including subsequently failed business instructions.
+/// Duplicate indicates an authentic past or same-block entry. Unavailable covers operational
+/// errors and invalid height. The parent arena prefix is immutable; the caller publishes
+/// the successful tail, cursor and commitment together with the certified block.
+pub fn stage(
+    parent: &Parent,
+    candidate_height: u64,
+    hashes: &[u8],
+    count: usize,
+    arena: &mut [u8],
+) -> Transition;
+
+/// Rebuild the retained cursor and immutable node arena from the signed genesis
+/// and the complete Iroha header chain through the authenticated parent. Intermediate
+/// committed blocks come from directory argument five. Require both locally stored
+/// membership fields to equal the reconstruction before using this parent to vote.
+pub fn from_archive(
+    network: [u8; 32],
+    parent: block_header::Identity,
+    genesis_wire: &[u8],
+    genesis_size: usize,
+    last: &[u8],
+    last_size: usize,
+    state: &[u8],
+    fields: execution_state::Inputs,
+    arena: &mut [u8],
+    hashes: &mut [u8],
+    wire: &mut [u8],
+) -> Option<Parent>
+    uses io;
+
+/// Rebuild every intent from the network-bound genesis through the pinned parent.
+pub fn reconstruct(
+    directory: usize,
+    network: [u8; 32],
+    parent: block_header::Identity,
+    genesis_wire: &[u8],
+    genesis_size: usize,
+    last: &[u8],
+    last_size: usize,
+    arena: &mut [u8],
+    hashes: &mut [u8],
+    wire: &mut [u8],
+) -> Option<Parent>
+    uses io;
+
+/// Membership that this process rebuilt and checked for the parent of its latest from_carry
+/// call and for that parent's predecessor. Both share the carried arena prefix, which the
+/// caller keeps between calls. A new process starts without one, so a restarted peer still
+/// rebuilds from the signed genesis and every archived block.
+#[derive(Copy)]
+pub struct Carry {
+    known: bool,
+    network: [u8; 32],
+    before_height: u64,
+    before_hash: [u8; 32],
+    before: Tip,
+    last_height: u64,
+    last_hash: [u8; 32],
+    last: Tip,
+}
+
+/// The carry of a process that has not yet checked any parent.
+pub fn no_carry() -> Carry;
+
+/// from_archive for a process that calls it for successive parents. When the parent's
+/// predecessor is one of the two carried blocks on the same network, start from that
+/// block's carried membership in place of the signed genesis and the archived blocks
+/// through it, which this process read, decoded and linked in an earlier call. The parent's
+/// own wire is decoded and linked to its predecessor in every call. Otherwise, or when either
+/// buffer is too short, rebuild exactly as from_archive does. The comparisons with the stored
+/// fields are those of from_archive. On success the carry describes the parent and its
+/// predecessor and carried holds the parent's arena; on failure the carry is cleared.
+pub fn from_carry(
+    carry: &mut Carry,
+    carried: &mut [u8],
+    network: [u8; 32],
+    parent: block_header::Identity,
+    genesis_wire: &[u8],
+    genesis_size: usize,
+    last: &[u8],
+    last_size: usize,
+    state: &[u8],
+    fields: execution_state::Inputs,
+    arena: &mut [u8],
+    hashes: &mut [u8],
+    wire: &mut [u8],
+) -> Option<Parent>
+    uses io;

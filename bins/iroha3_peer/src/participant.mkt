@@ -1,0 +1,439 @@
+use sumeragi::VoteKind;
+fn fill(fd: i64, out: &mut [u8], n: usize) -> bool
+    uses io
+{
+    if n == 0 || n > out.len() {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < n
+        decreases n - i
+    {
+        let count = os_read(fd, &mut out, i, n - i);
+        if count <= 0 || count as usize > n - i {
+            return false;
+        }
+        i += count as usize;
+    }
+    true
+}
+fn receive(fd: i64, out: &mut [u8]) -> Option<usize>
+    uses io
+{
+    let mut h = [0u8; 4];
+    let read = fill(fd, &mut h, 4);
+    if !read {
+        return None;
+    }
+    let n = h[0] as usize
+        | ((h[1] as usize) << 8)
+        | ((h[2] as usize) << 16)
+        | ((h[3] as usize) << 24);
+    let read = fill(fd, &mut out, n);
+    if read { Some(n) } else { None }
+}
+fn write(fd: i64, data: &[u8], n: usize) -> bool
+    uses io
+{
+    if n > data.len() {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < n
+        decreases n - i
+    {
+        let count = os_write(fd, &data, i, n - i);
+        if count <= 0 || count as usize > n - i {
+            return false;
+        }
+        i += count as usize;
+    }
+    true
+}
+fn send(fd: i64, data: &[u8], n: usize) -> bool
+    uses io
+{
+    if n > 512 || n > data.len() {
+        return false;
+    }
+    let h = [(n & 255) as u8, (n >> 8) as u8, 0u8, 0u8];
+    let sent = write(fd, &h, 4);
+    if !sent {
+        return false;
+    }
+    write(fd, &data, n)
+}
+fn transmit(fd: i64, typed: &[u8], size: Option<usize>) -> bool
+    uses io
+{
+    let n = match size {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut wire = [0u8; 512];
+    let packet = sync_wire::control(&typed, n, &mut wire);
+    let used = match packet {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    send(fd, &wire, used)
+}
+fn share(fd: i64, vote: Option<qc_wire::SignedVote>) -> bool
+    uses io
+{
+    let v = match vote {
+        Some(x) => x,
+        None => {
+            return false;
+        }
+    };
+    let mut bytes = [0u8; 512];
+    let n = qc_wire::encode_vote_frame(&v, &mut bytes);
+    transmit(fd, &bytes, n)
+}
+fn announce(fd: i64, cert: &qc_wire::Certificate) -> bool
+    uses io
+{
+    let mut bytes = [0u8; 512];
+    let n = qc_wire::encode_frame(&cert, &mut bytes);
+    transmit(fd, &bytes, n)
+}
+fn collect(
+    fd: i64,
+    round: &instruction_world::VerifiedRound,
+    kind: VoteKind,
+) -> Option<qc_wire::Certificate>
+    uses io
+{
+    let mut wire = [0u8; 512];
+    let subject = sumeragi::Qc {
+        kind: kind,
+        context: instruction_world::verified_context(&round.execution),
+        view: instruction_world::verified_view(&round.execution),
+    };
+    let block = instruction_world::verified_block(&round.execution);
+    let digest = instruction_world::verified_result(&round.execution);
+    let mut pool = match qc_wire::start_votes(&round.roster, subject, &block, &digest) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut left = 31usize;
+    while left > 0
+        decreases left
+    {
+        let read = receive(fd, &mut wire);
+        let n = match read {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let vote = match sync_wire::vote(&wire, n) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let valid = qc_wire::insert_vote(&mut pool, &vote);
+        if !valid {
+            return None;
+        }
+        let formed = qc_wire::form_votes(&pool);
+        match formed {
+            Some(v) => {
+                return Some(v);
+            }
+            None => {}
+        }
+        left -= 1;
+    }
+    None
+}
+fn step(
+    recent: Option<next_round::Recent>,
+    membership: &mut membership_bank::Carry,
+    membership_arena: &mut [u8],
+    fd: i64,
+    history: &mut next_round::History,
+    key: &round_signer::Local,
+    message: &mut [u8],
+    body: &mut [u8],
+    stripe: &mut [u8],
+) -> u8
+    uses io
+{
+    let authority = next_round::history_authority(&history);
+    if qc_wire::roster_key(&authority.admitted, key.seat) == None {
+        return 19;
+    }
+    let offered = receive(fd, &mut message);
+    let first = match offered {
+        Some(v) => v,
+        None => {
+            return 14;
+        }
+    };
+    // Recovery can begin with a PrepareQC. The installed record must already
+    // contain the Prepare for this exact subject. No new Prepare is issued.
+    let recovery = sync_wire::certificate(&message, first);
+    let n = if recovery != None {
+        let read = receive(fd, &mut message);
+        match read {
+            Some(v) => v,
+            None => {
+                return 14;
+            }
+        }
+    } else {
+        first
+    };
+    let original = match next_round::offered(&history, &message, n) {
+        Some(v) => v.proposal,
+        None => {
+            return 19;
+        }
+    };
+    let received = receive(fd, &mut body);
+    let size = match received {
+        Some(v) => v,
+        None => {
+            return 14;
+        }
+    };
+    let verified = cut_wire::available_proposal(
+        &body,
+        size,
+        &original.core,
+        &authority.keys,
+        authority.key_bytes,
+        authority.layout,
+        &message,
+        original.table,
+        &mut stripe,
+    );
+    if !verified {
+        return 19;
+    }
+    let kept = service_body::retain(5, &message, n, &body, size);
+    if !kept {
+        return 12;
+    }
+    let following = authority.context.height > 2;
+    let mut admitted: Option<instruction_world::VerifiedRound> = None;
+    let checked = instruction_world::verify_received(
+        recent,
+        &mut membership,
+        &mut membership_arena,
+        following,
+        &mut message,
+        n,
+        &mut admitted,
+    );
+    if checked != 0 {
+        return checked;
+    }
+    let round = match admitted {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    if instruction_world::verified_view(&round.execution) != 0 {
+        return 19;
+    }
+    let active = instruction_world::initial_prepare_seat(&round.execution, key.seat);
+    if active {
+        let saved = commit_custody::retain_received(
+            &round.execution,
+            &body,
+            size,
+            &key.directory,
+            key.used,
+            &key.id,
+        );
+        if !saved {
+            return 12;
+        }
+        let authorization = if recovery != None {
+            recovery
+        } else {
+            let vote = commit_custody::prepare(
+                &round.execution,
+                &round.roster,
+                key.seat,
+                &key.directory,
+                key.used,
+                &key.id,
+            );
+            let sent = share(fd, vote);
+            if !sent {
+                return 19;
+            }
+            let formed = collect(fd, &round, VoteKind::Prepare);
+            formed
+        };
+        let pqc = match authorization {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let locked = commit_custody::commit(
+            &round.execution,
+            &round.roster,
+            key.seat,
+            &pqc,
+            &key.directory,
+            key.used,
+            &key.id,
+        );
+        if locked == None {
+            return 19;
+        }
+        let proved = announce(fd, &pqc);
+        if !proved {
+            return 14;
+        }
+        let sent = share(fd, locked);
+        if !sent {
+            return 19;
+        }
+    } else {
+        if recovery != None {
+            return 19;
+        }
+        let empty = [0u8; 1];
+        let sent = send(fd, &empty, 0);
+        if !sent {
+            return 14;
+        }
+    }
+    let approved = collect(fd, &round, VoteKind::Commit);
+    let qc = match approved {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let opened = round_store::open_writer(5);
+    let writer = match opened {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    let status = instruction_world::publish_received(
+        recent,
+        &mut membership,
+        &mut membership_arena,
+        following,
+        &qc,
+        &writer,
+        &mut message,
+        n,
+    );
+    let closed = round_store::close_writer(&writer);
+    if status != 0 {
+        return status;
+    }
+    if !closed {
+        return 12;
+    }
+    let valid = service_start::advance(&mut history, 5);
+    let restored = next_round::history_checkpoint(&history);
+    if !round_service::acknowledge(
+        valid,
+        qc.subject.context.height,
+        restored.tip.height,
+        qc.block_hash == restored.tip.hash,
+        qc.execution_result == restored.tip.result_hash,
+    ) {
+        return 19;
+    }
+    let sent = announce(fd, &qc);
+    if sent { 0 } else { 14 }
+}
+pub fn run(port: u16, through: u64) -> u8 {
+    let role_file = os_tempfile();
+    if role_file < 0 {
+        return 19;
+    }
+    let status = participate(role_file, port, through, &mut scratch_bytes(16777216));
+    let closed = os_close(role_file);
+    if closed == 0 { status } else { 19u8 }
+}
+/// Membership_arena keeps the membership arena that one step rebuilt for the next.
+fn participate(role_file: i64, port: u16, through: u64, membership_arena: &mut [u8]) -> u8
+    uses io
+{
+    let mut data = [0u8; 65535];
+    let checkpoint_file = evidence_io::file_arg(3, 0, &mut data);
+    let n = match checkpoint_file {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    let root = match checkpoint::root(&data, n) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let installed = round_signer::local_at(6);
+    let key = match installed {
+        Some(v) => v,
+        None => {
+            return 13;
+        }
+    };
+    let opened = service_start::restore(role_file, &root, 5);
+    let mut history = match opened {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let parent = next_round::history_checkpoint(&history);
+    let mut height = parent.tip.height;
+    if height >= through {
+        return 0;
+    }
+    let host = b"127.0.0.1";
+    let fd = os_connect(&host, host.len(), port, 120000);
+    if fd < 0 {
+        return 14;
+    }
+    let mut recent: Option<next_round::Recent> = None;
+    let mut membership = membership_bank::no_carry();
+    while height < through
+        decreases through - height
+    {
+        let prior = history;
+        let code = step(
+            recent,
+            &mut membership,
+            &mut membership_arena,
+            fd,
+            &mut history,
+            &key,
+            &mut scratch_bytes(16777216),
+            &mut scratch_bytes(16777216),
+            &mut scratch_bytes(33554432),
+        );
+        if code != 0 {
+            let closed = os_close(fd);
+            return code;
+        }
+        recent = next_round::recent(&prior, &history);
+        height += 1;
+    }
+    let closed = os_close(fd);
+    if closed == 0 { 0 } else { 14 }
+}

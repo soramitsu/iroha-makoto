@@ -1,0 +1,16 @@
+/// The ordinary block's time must advance past the parent and meet the cadence
+/// of the active height. External input times have their own admission check.
+pub fn parent_elapsed(parent: u64, candidate: u64, cadence: u64) -> bool
+    ensures result == (parent < candidate && parent as int + cadence as int <= candidate as int);
+
+/// CT1 compares a fresh proposal with this validator's clock at fresh execution and first signing, using
+/// the drift allowance in the committed parent State.
+pub fn fresh(candidate: u64, observed: u64, drift: u64) -> bool
+    ensures result == (candidate as int <= observed as int + drift as int);
+
+example parent_elapsed(0xfffffffffffffffeu64, u64::MAX, 1) == true;
+example parent_elapsed(0xfffffffffffffffeu64, u64::MAX, 2) == false;
+example parent_elapsed(u64::MAX, u64::MAX, 0) == false;
+example fresh(u64::MAX, 0xfffffffffffffffeu64, 1) == true;
+example fresh(u64::MAX, 0xfffffffffffffffeu64, 0) == false;
+example fresh(0, u64::MAX, u64::MAX) == true;

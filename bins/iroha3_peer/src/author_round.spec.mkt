@@ -1,0 +1,37 @@
+/// Capability for an admitted original application and its independent execution.
+/// The retained parent determines the author, committee, row geometry and certified ancestry.
+#[derive(Copy)]
+pub struct Draft {
+    verified: instruction_world::VerifiedCandidate,
+}
+
+pub fn load(draft: &mut Option<Draft>, original_body: &mut [u8]) -> u8
+    uses io;
+pub fn context(draft: &Draft) -> sumeragi::Context;
+pub fn leader(draft: &Draft) -> u32;
+pub fn roster(draft: &Draft) -> qc_wire::AdmittedRoster;
+pub fn block_hash(draft: &Draft) -> [u8; 32];
+pub fn body_sha256(draft: &Draft) -> [u8; 32];
+pub fn parent_commit(draft: &Draft) -> Option<qc_wire::Certificate>;
+pub fn view(draft: &Draft) -> u64;
+/// Authenticated opening timeout for the first fallback at H2.
+pub fn first_timeout(draft: &Draft) -> Option<qc_wire::FirstTimeout>;
+pub fn parent_leader(draft: &Draft) -> Option<u32>;
+pub fn availability_rows(draft: &Draft) -> usize;
+/// Position zero signs the manifest. Subsequent positions sign successive rows.
+pub fn manifest_digest(draft: &Draft, position: usize) -> Option<[u8; 32]>;
+/// Full-State first-proposal pacing uses the original application timestamp.
+pub fn fresh_at_signing(draft: &Draft, observed_ms: u64) -> bool;
+pub fn body_size(draft: &Draft, original: &[u8]) -> Option<usize>;
+/// Publish the executed draft's original canonical unsigned core header.
+pub fn command(assemble: bool) -> u8
+    uses io;
+
+/// Encode the locally retained header, original timeout and parent certificates, and author shares.
+pub fn envelope(
+    draft: &Draft,
+    signature: &[u8; 96],
+    shares: &[u8],
+    used: usize,
+    out: &mut [u8],
+) -> Option<usize>;

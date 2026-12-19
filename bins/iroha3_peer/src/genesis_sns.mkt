@@ -1,0 +1,257 @@
+use catalog_encoding::Writer;
+use catalog_encoding::number;
+use catalog_encoding::word;
+use catalog_encoding::field;
+use catalog_encoding::raw;
+use catalog_encoding::text;
+use catalog_encoding::named;
+
+fn string(w: &mut Writer, out: &mut [u8], s: &[u8]) {
+    named(&mut w, &mut out, &s, Span { start: 0, end: s.len() });
+}
+fn currency(w: &mut Writer, out: &mut [u8]) {
+    // Global launch policy uses the public currency derived from xor in universal.universal.
+    let xor = b"6TEAJqbb8oEPmLncoNiMRbLEK6tw";
+    string(&mut w, &mut out, &xor);
+}
+fn reserved(w: &mut Writer, out: &mut [u8], data: &[u8], issuer: Span, label: &[u8], note: &[u8]) {
+    let end = w.at;
+    string(&mut w, &mut out, &note);
+    word(&mut w, &mut out, 0, 1);
+    let opt = w.at;
+    text(&mut w, &mut out, &data, issuer);
+    number(&mut w, &mut out, 1, 1);
+    field(&mut w, &mut out, opt);
+    string(&mut w, &mut out, &label);
+    field(&mut w, &mut out, end);
+}
+fn pricing(w: &mut Writer, out: &mut [u8], regex: &[u8]) {
+    let tiers = w.at;
+    let tier = w.at;
+    word(&mut w, &mut out, 5, 1);
+    word(&mut w, &mut out, 1, 1);
+    word(&mut w, &mut out, 0, 1);
+    word(&mut w, &mut out, 0, 4);
+    let token = w.at;
+    let price = w.at;
+    word(&mut w, &mut out, 1, 4);
+    let magnitude = w.at;
+    number(&mut w, &mut out, 5, 1);
+    number(&mut w, &mut out, 1, 4);
+    field(&mut w, &mut out, magnitude);
+    field(&mut w, &mut out, price);
+    currency(&mut w, &mut out);
+    field(&mut w, &mut out, token);
+    string(&mut w, &mut out, &regex);
+    word(&mut w, &mut out, 0, 1);
+    field(&mut w, &mut out, tier);
+    number(&mut w, &mut out, 1, 8);
+    field(&mut w, &mut out, tiers);
+}
+fn policy(w: &mut Writer, out: &mut [u8], namespace: u8, data: &[u8], issuer: Span) {
+    word(&mut w, &mut out, 0, 8);
+    word(&mut w, &mut out, 1, 2);
+    text(&mut w, &mut out, &data, issuer);
+    let split = w.at;
+    word(&mut w, &mut out, 0, 2);
+    word(&mut w, &mut out, 0, 2);
+    word(&mut w, &mut out, 3000, 2);
+    word(&mut w, &mut out, 7000, 2);
+    field(&mut w, &mut out, split);
+    if namespace == 1 {
+        let re = b"^[a-z0-9_@.-]{3,255}$";
+        pricing(&mut w, &mut out, &re);
+    } else {
+        if namespace == 2 {
+            let re = b"^[a-z0-9-]{1,63}\\.[a-z0-9-]{1,63}$";
+            pricing(&mut w, &mut out, &re);
+        } else {
+            let re = b"^[a-z0-9-]{1,63}$";
+            pricing(&mut w, &mut out, &re);
+        }
+    }
+    currency(&mut w, &mut out);
+    let labels = w.at;
+    if namespace == 1 {
+        number(&mut w, &mut out, 0, 8);
+    } else {
+        if namespace == 2 {
+            let label = b"treasury";
+            let note = b"Protocol reserved domain label";
+            reserved(&mut w, &mut out, &data, issuer, &label, &note);
+        } else {
+            let label = b"universal";
+            let note = b"Protocol reserved dataspace alias";
+            reserved(&mut w, &mut out, &data, issuer, &label, &note);
+        }
+        number(&mut w, &mut out, 1, 8);
+    }
+    field(&mut w, &mut out, labels);
+    word(&mut w, &mut out, 0, 2);
+    word(&mut w, &mut out, 60, 2);
+    word(&mut w, &mut out, 30, 2);
+    word(&mut w, &mut out, 5, 1);
+    word(&mut w, &mut out, 1, 1);
+    word(&mut w, &mut out, 0, 4);
+    text(&mut w, &mut out, &data, issuer);
+    if namespace == 1 {
+        let name = b"account-alias";
+        string(&mut w, &mut out, &name);
+    } else {
+        if namespace == 2 {
+            let name = b"domain";
+            string(&mut w, &mut out, &name);
+        } else {
+            let name = b"dataspace";
+            string(&mut w, &mut out, &name);
+        }
+    }
+    word(&mut w, &mut out, 4096 + namespace as u64, 2);
+}
+fn controller(w: &mut Writer, out: &mut [u8], key: &[u8; 32]) {
+    let vector = w.at;
+    let item = w.at;
+    word(&mut w, &mut out, 0, 8);
+    word(&mut w, &mut out, 0, 1);
+    let opt = w.at;
+    let address = w.at;
+    raw(&mut w, &mut out, &key, Span { start: 0, end: 32 });
+    let ed = b"\x02\x00\x01\x20";
+    raw(&mut w, &mut out, &ed, Span { start: 0, end: 4 });
+    number(&mut w, &mut out, 36, 8);
+    field(&mut w, &mut out, address);
+    number(&mut w, &mut out, 1, 1);
+    field(&mut w, &mut out, opt);
+    word(&mut w, &mut out, 0, 4);
+    field(&mut w, &mut out, item);
+    number(&mut w, &mut out, 1, 8);
+    field(&mut w, &mut out, vector);
+}
+fn record(
+    w: &mut Writer,
+    out: &mut [u8],
+    data: &[u8],
+    issuer: Span,
+    key: &[u8; 32],
+    suffix: u8,
+    label: &[u8],
+) {
+    word(&mut w, &mut out, 0, 1);
+    let metadata = w.at;
+    if suffix == 3 {
+        let item = w.at;
+        let json = w.at;
+        let zero = b"0";
+        string(&mut w, &mut out, &zero);
+        field(&mut w, &mut out, json);
+        let name = b"sns.dataspace_id";
+        string(&mut w, &mut out, &name);
+        field(&mut w, &mut out, item);
+        number(&mut w, &mut out, 1, 8);
+    } else {
+        number(&mut w, &mut out, 0, 8);
+    }
+    field(&mut w, &mut out, metadata);
+    word(&mut w, &mut out, u64::MAX, 8);
+    word(&mut w, &mut out, u64::MAX, 8);
+    word(&mut w, &mut out, u64::MAX, 8);
+    word(&mut w, &mut out, 0, 8);
+    word(&mut w, &mut out, 0, 1);
+    word(&mut w, &mut out, 0, 4);
+    controller(&mut w, &mut out, &key);
+    word(&mut w, &mut out, 1, 8);
+    text(&mut w, &mut out, &data, issuer);
+    let mut hash = blake3::start();
+    let one = blake3::push(&mut hash, 1);
+    let hi = blake3::push(&mut hash, 16);
+    let lo = blake3::push(&mut hash, suffix);
+    let mut j: usize = 0;
+    while j < label.len()
+        decreases label.len() - j
+    {
+        let accepted = blake3::push(&mut hash, label[j]);
+        if !accepted {
+            w.ok = false;
+            return;
+        }
+        j += 1;
+    }
+    if !one || !hi || !lo {
+        w.ok = false;
+        return;
+    }
+    let digest = blake3::finish(&hash);
+    catalog_encoding::digest(&mut w, &mut out, &digest);
+    let s = w.at;
+    string(&mut w, &mut out, &label);
+    word(&mut w, &mut out, 4096 + suffix as u64, 2);
+    word(&mut w, &mut out, 1, 1);
+    field(&mut w, &mut out, s);
+}
+pub fn append(
+    data: &[u8],
+    issuer: Span,
+    names: &mut [u8],
+    rows: &mut [u8],
+    at: usize,
+) -> Option<usize> {
+    let pk = match account_id::ed25519_key_at(&data, issuer.start, issuer.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut keys = [0u8; 1024];
+    let made = genesis_contracts::keys(&mut keys);
+    let n = match made {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut reader = compact_record::reader(&keys, Span { start: 8, end: n });
+    let mut i: usize = 0;
+    let mut pos = at;
+    let mut buf = [0u8; 2048];
+    let table = b"world.smart_contract_state";
+    while i < 5
+        decreases 5 - i
+    {
+        let path = compact_record::field(&keys, &mut reader);
+        let mut w = catalog_encoding::writer(buf.len());
+        if i < 3 {
+            policy(&mut w, &mut buf, (i + 1) as u8, &data, issuer);
+        } else {
+            if i == 3 {
+                let label = b"genesis.universal";
+                record(&mut w, &mut buf, &data, issuer, &pk, 2, &label);
+            } else {
+                let label = b"universal";
+                record(&mut w, &mut buf, &data, issuer, &pk, 3, &label);
+            }
+        }
+        if !w.ok || !reader.ok {
+            return None;
+        }
+        let len = buf.len() - w.at;
+        number(&mut w, &mut buf, len as u64, 8);
+        if !w.ok {
+            return None;
+        }
+        pos = genesis_foundation::typed(
+            &mut names,
+            &mut rows,
+            pos,
+            &table,
+            &keys,
+            Some(path),
+            &buf,
+            Span { start: w.at, end: buf.len() },
+        );
+        if pos == usize::MAX {
+            return None;
+        }
+        i += 1;
+    }
+    if compact_record::done(&reader) { Some(pos) } else { None }
+}

@@ -1,0 +1,9 @@
+/// Insert every physical account, holding, definition and issuance incarnation into the new World.
+pub fn append(
+    data: &[u8],
+    inventory: &genesis_assets::Inventory,
+    network: [u8; 32],
+    names: &mut [u8],
+    rows: &mut [u8],
+    start: usize,
+) -> Option<usize>;

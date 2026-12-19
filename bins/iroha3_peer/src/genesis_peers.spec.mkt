@@ -1,0 +1,15 @@
+use payload::Span;
+/// Apply original Global voter registrations in their signed order to the peer
+/// vector, mandatory activation records and the public-key label index.
+pub fn append(
+    data: &[u8],
+    program: &genesis_program::Program,
+    names: &mut [u8],
+    rows: &mut [u8],
+    start: usize,
+) -> Option<usize>;
+
+/// Regenerate the compact ordered consensus-key inventory from signed immediate
+/// registrations. The election verifier checks the complete table and every
+/// record against the current parent World before using this candidate.
+pub fn inventory(data: &[u8], used: usize, network: [u8; 32], out: &mut [u8]) -> usize;

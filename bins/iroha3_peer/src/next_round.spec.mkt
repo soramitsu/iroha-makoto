@@ -1,0 +1,285 @@
+/// Authenticate a fresh ordinary Global H3 proposal against the retained H2
+/// tip. The H2 commit's signer bitmap determines the starting stage. The
+/// envelope independently authenticates its own parent QC and elected leader.
+/// The signed availability table must cover this exact resultless H3 payload.
+/// The Iroha header must name the committed application parent and agree with
+/// the elected proposal on height and origin view.
+pub fn open(
+    initial: &ordinary_topology::Initial,
+    committed: checkpoint::Tip,
+    parent_iroha: [u8; 32],
+    certificate: &qc_wire::Certificate,
+    preimage: &[u8],
+    original_len: usize,
+    network: [u8; 32],
+    world: &[u8],
+    world_len: usize,
+    schedule: &[u8],
+    schedule_len: usize,
+    parameters: &[u8],
+    params_len: usize,
+    message: &[u8],
+    message_len: usize,
+    block: &[u8],
+    block_len: usize,
+    stripe: &mut [u8],
+) -> Option<round_proposal::Opening>;
+
+/// Ranges and identities of the authenticated committed parent and fresh successor.
+/// State inputs refer to the caller's state buffer. The proposal's original header and
+/// table refer to the message buffer. The app buffer contains the incoming proposal.
+#[derive(Copy)]
+pub struct Loaded {
+    /// The original native pulse checked under the parent World at the scheduled height.
+    pub control: epoch_pulse_world::Control,
+    /// The immutable boundary election from its original B−1 World, when due.
+    pub frozen: retained_election::Frozen,
+    /// Genesis identities are copied. Its JSON spans refer to the supplied checkpoint file.
+    pub genesis: checkpoint::Root,
+    pub parent: checkpoint::Tip,
+    /// The exact locally verified CommitQC that established the successor voting stage.
+    pub certificate: qc_wire::Certificate,
+    /// Elected seat whose fresh authenticated header is the committed parent.
+    pub parent_leader: u32,
+    /// The incumbent that certified the Iroha service parent, including at B+1.
+    pub parent_roster: qc_wire::AdmittedRoster,
+    pub identity: block_header::Identity,
+    pub roles: role_rows::Store,
+    /// The direct sets of a detached parent, from the history's pages.
+    pub direct: direct_rows::Store,
+    pub post_world: [u8; 32],
+    pub state_inputs: execution_state::Inputs,
+    pub state_len: usize,
+    pub wire_len: usize,
+    pub preimage_len: usize,
+    pub world_len: usize,
+    pub schedule_len: usize,
+    pub params_len: usize,
+    pub block_len: usize,
+    pub message_len: usize,
+    pub opening: round_proposal::Opening,
+}
+
+/// Discover the offered height from its canonical proposal frame, verify the continuous
+/// committed history and its R-named local States, then verify the offered signature. Scratch contents on failure
+/// do not convey an authenticated state. Directory arguments use the same
+/// positions as open-next-round.
+pub fn load(
+    role_file: i64,
+    genesis: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    message: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Loaded>
+    uses io;
+
+/// Reconstruct the voting authority at target from all retained commits H2..target-1.
+/// For each nonzero origin, require its matching <height>.proposal.nrt and verify
+/// the signed original with its timeout. Rank only previously verified skipped leaders.
+/// Every next state is read by its authenticated result digest. Refuse missing heights.
+pub fn load_at(
+    role_file: i64,
+    target: u64,
+    genesis: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    message: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Loaded>
+    uses io;
+
+/// Read a trusted genesis checkpoint and independent genesis World root,
+/// authenticate every parent archive and its local State, then open the proposal
+/// from proposal-message.nrt and block.nrt in NEXT_INPUT. An optional final
+/// decimal HEIGHT pins the target independently of the proposal.
+pub fn command() -> u8
+    uses io;
+
+/// Contiguous committed history from the independent genesis checkpoint.
+#[derive(Copy)]
+pub struct History {
+    initial_root: [u8; 32],
+    roles: role_rows::Store,
+    direct: direct_rows::Store,
+    world_root: [u8; 32],
+    prior_roster: qc_wire::AdmittedRoster,
+    genesis: checkpoint::Root,
+    parent: checkpoint::Root,
+    current: ordinary_topology::Initial,
+    last: [u64; 31],
+    delayed: u32,
+    /// Entries in the skipped-leader list of the header `delayed` came from.
+    /// A header naming more than f leaders is evidence against none of them.
+    delayed_len: u32,
+}
+
+/// A live connection keeps the verified cut immediately preceding the parent.
+/// Reopening the parent must reproduce its already accepted tip. Rounds that
+/// consume pulse history use the full archive path. The private index file
+/// belongs to the connection and must remain open for the lifetime of this cut.
+#[derive(Copy)]
+pub struct Recent {
+    prior: History,
+    expected: checkpoint::Tip,
+}
+pub fn recent(prior: &History, current: &History) -> Option<Recent>;
+
+/// One independently verified committed subject and its original voting authority.
+#[derive(Copy)]
+pub struct Committed {
+    pub authority: ordinary_topology::Initial,
+    pub tip: checkpoint::Tip,
+    pub certificate: qc_wire::Certificate,
+    pub leader: u32,
+    pub identity: block_header::Identity,
+    pub next: ordinary_topology::Initial,
+    pub roles: role_rows::Store,
+    pub direct: direct_rows::Store,
+    pub post_world: [u8; 32],
+    pub state_inputs: execution_state::Inputs,
+    pub state_len: usize,
+    pub wire_len: usize,
+    pub preimage_len: usize,
+    pub world_len: usize,
+    pub params_len: usize,
+    pub schedule_len: usize,
+}
+
+/// Start a read-only history walk at the elected first ordinary round using the
+/// independently supplied genesis checkpoint and original World inputs.
+pub fn begin_history(
+    role_file: i64,
+    genesis: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+) -> Option<History>
+    uses io;
+
+/// Admitted roster, topology and epoch for the next unconsumed height.
+pub fn history_authority(history: &History) -> ordinary_topology::Initial;
+
+/// Verify one visible committed marker and its local State. Advance only after all checks.
+pub fn advance(
+    history: &mut History,
+    directory: usize,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    archived_proposal: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Committed>
+    uses io;
+
+/// Current certified parent. JSON spans still refer to the genesis checkpoint.
+pub fn history_checkpoint(h: &History) -> checkpoint::Root;
+
+/// Verify the supplied original received through transport against the complete retained chain.
+pub fn load_supplied(
+    recent: Option<Recent>,
+    role_file: i64,
+    wanted: Option<u64>,
+    message_len: usize,
+    genesis: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    message: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Loaded>
+    uses io;
+
+/// Check the elected proposer, parent QC and preceding timeout for a received offer under the current authenticated height.
+pub fn offered(history: &History, message: &[u8], used: usize) -> Option<sync_wire::Origin>;
+
+/// Start ordinary history from the already-opened original genesis World, its authentic lagged schedule and governed parameters.
+pub fn from_genesis(
+    role_file: i64,
+    root: checkpoint::Root,
+    genesis: [u8; 32],
+    world: &[u8],
+    w: usize,
+    schedule: &[u8],
+    s: usize,
+    parameters: &[u8],
+    p: usize,
+) -> Option<History>;
+
+/// Both the leader and followers must derive controls under the same authenticated
+/// predecessor. Only a scheduled pulse consumes a signed public witness.
+#[derive(Copy)]
+pub struct Controls {
+    pub pulse: epoch_pulse_world::Control,
+    pub frozen: retained_election::Frozen,
+}
+#[derive(Copy)]
+pub struct AuthorParent {
+    pub step: Committed,
+    pub controls: Controls,
+}
+/// Use the same retained history and opening checks as the follower before
+/// constructing an unsigned proposal. Source names the input directory (or
+/// the build output containing the pulse and any optional original rows).
+pub fn author_parent(
+    source: usize,
+    history: &mut History,
+    target: u64,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    sidecar: &mut [u8],
+    stripe: &mut [u8],
+    witness: &[u8],
+    length: usize,
+    pulses: &mut [u8],
+) -> Option<AuthorParent>
+    uses io;
+
+/// Some(0) means absent. Only nonempty, completely read originals override
+/// local history. Fail on a malformed, oversized or inaccessible file.
+pub fn optional_original(source: usize, name: &[u8], out: &mut [u8]) -> Option<usize>
+    uses io;
+
+/// Combine authenticated public beacon shares from the four-seat retained session.
+/// Verify the complete proposed pulse under the same active World claims, predecessor
+/// cursor and schedule as the ordinary follower. Publish pulse.nrt only after admission.
+/// Arguments are the genesis input, checkpoint, root, archive, height, output directory
+/// and complete framed GlobalThresholdBeaconPartialSignatureV1 originals.
+pub fn form_pulse() -> u8
+    uses io;
+
+/// Open the mandatory pulse only after restoring every committed parent,
+/// checking the active session and cursor against its World and deriving
+/// the unique statement from the exact scheduled epoch and parent hashes.
+#[derive(Copy)]
+pub struct PulseSource {
+    pub reducer: beacon_partial::Reducer,
+    pub context: sumeragi::Context,
+    pub roster: qc_wire::AdmittedRoster,
+    pub parent: qc_wire::Certificate,
+}
+pub fn signing_source() -> Option<PulseSource>
+    uses io;

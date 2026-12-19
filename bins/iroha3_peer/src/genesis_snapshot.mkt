@@ -1,0 +1,329 @@
+fn census(
+    genesis: &[u8],
+    used: usize,
+    program: &genesis_program::Program,
+    inventory: &genesis_assets::Inventory,
+    network: [u8; 32],
+    parameters: &[u8],
+    size: usize,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    names: &mut [u8],
+    rows: &mut [u8],
+    work: &mut [u8],
+    order: &mut [u8],
+) -> Option<Built>
+    uses io
+{
+    let first = genesis_foundation::base(
+        &genesis,
+        used,
+        &program,
+        &parameters,
+        size,
+        &mut names,
+        &mut rows,
+        &mut schedule,
+    );
+    let basis = match first {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let second = genesis_peers::append(&genesis, &program, &mut names, &mut rows, basis.count);
+    let mut count = match second {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let ledger = genesis_world::append(&genesis, &inventory, network, &mut names, &mut rows, count);
+    count = match ledger {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let runtime = genesis_runtime::append(&mut names, &mut rows, count, &mut work);
+    count = match runtime {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let permissions = genesis_grants::append(
+        &genesis,
+        &program,
+        &inventory,
+        &mut names,
+        &mut rows,
+        count,
+    );
+    count = match permissions {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let contracts = genesis_sns::append(&genesis, program.issuer, &mut names, &mut rows, count);
+    count = match contracts {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut root = [0u8; 32];
+    let sealed = world_snapshot::construct(
+        asset_rows::baseline_schema(),
+        &names,
+        &rows,
+        count,
+        &mut order,
+        &mut work,
+        &mut world,
+        &mut root,
+    );
+    match sealed {
+        Some(v) => Some(Built { world: v, schedule: basis.schedule, parameters: size, root: root }),
+        None => None,
+    }
+}
+pub fn assemble(
+    genesis: &[u8],
+    used: usize,
+    program: &genesis_program::Program,
+    inventory: &genesis_assets::Inventory,
+    network: [u8; 32],
+    parameters: &[u8],
+    size: usize,
+    world: &mut [u8],
+    schedule: &mut [u8],
+) -> Option<Built> {
+    // The supported signed ledger admits up to 128 definitions, 128 accounts,
+    // 512 funding entries and 31 voters. 2048 slots cover all physical rows.
+    let actual = census(
+        &genesis,
+        used,
+        &program,
+        &inventory,
+        network,
+        &parameters,
+        size,
+        &mut world,
+        &mut schedule,
+        &mut scratch_bytes(395264),
+        &mut scratch_bytes(196608),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(16384),
+    );
+    actual
+}
+pub fn build(
+    genesis: &[u8],
+    used: usize,
+    network: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    params: &mut [u8],
+) -> Option<Built> {
+    let fd = os_tempfile();
+    if fd < 0 {
+        return None;
+    }
+    let outcome = build_with_roles(
+        fd,
+        &genesis,
+        used,
+        network,
+        &mut world,
+        &mut schedule,
+        &mut params,
+    );
+    let closed = os_close(fd);
+    if closed == 0 { outcome } else { None }
+}
+fn build_with_roles(
+    fd: i64,
+    genesis: &[u8],
+    used: usize,
+    network: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    params: &mut [u8],
+) -> Option<Built>
+    uses io
+{
+    let program = match genesis_program::open(&genesis, used, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let inv = match genesis_assets::replay(fd, &genesis, &program) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let computed = genesis_parameters::derive(&genesis, used, &program, &mut params);
+    let size = match computed {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let built = assemble(
+        &genesis,
+        used,
+        &program,
+        &inv,
+        network,
+        &params,
+        size,
+        &mut world,
+        &mut schedule,
+    );
+    built
+}
+fn load_data(
+    network: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    params: &mut [u8],
+    input: &mut [u8],
+) -> Option<Built>
+    uses io
+{
+    let parent = b"parent.wire";
+    let file = evidence_io::read_named(2, 0, &parent, &mut input);
+    let n = match file {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let made = build(&input, n, network, &mut world, &mut schedule, &mut params);
+    let built = match made {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let world_file = b"opening.nrt";
+    let schedule_file = b"consensus-schedule.bare";
+    let params_file = b"parameters.bare";
+    let w = genesis_input::supplied(&world_file, &world, built.world, &mut input);
+    let s = genesis_input::supplied(&schedule_file, &schedule, built.schedule, &mut input);
+    let p = genesis_input::supplied(&params_file, &params, built.parameters, &mut input);
+    if w && s && p { Some(built) } else { None }
+}
+pub fn load(
+    network: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    params: &mut [u8],
+) -> Option<Built> {
+    let built = load_data(
+        network,
+        &mut world,
+        &mut schedule,
+        &mut params,
+        &mut scratch_bytes(8388608),
+    );
+    built
+}
+pub fn selects_genesis(index: usize) -> bool {
+    let mut word = [0u8; 8];
+    let used = os_arg(index, &mut word);
+    let target = b"genesis";
+    used == 7 && operator_json::same(&word, payload::Span { start: 0, end: 7 }, &target)
+}
+pub fn root_arg(index: usize) -> Option<[u8; 32]> {
+    let parsed = evidence_io::hash_arg(index);
+    match parsed {
+        Some(v) => {
+            return Some(v);
+        }
+        None => {}
+    }
+    if !selects_genesis(index) {
+        return None;
+    }
+    let mut checkpoint_bytes = [0u8; 65535];
+    let opened = evidence_io::file_arg(3, 0, &mut checkpoint_bytes);
+    let n = match opened {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let anchor = match checkpoint::root(&checkpoint_bytes, n) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if anchor.tip.height != 1
+        || anchor.tip.hash != anchor.network
+        || anchor.iroha_block_hash != anchor.network {
+        return None;
+    }
+    let rebuilt = load(
+        anchor.network,
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+    );
+    match rebuilt {
+        Some(v) => Some(v.root),
+        None => None,
+    }
+}
+
+pub fn export_world(genesis: &mut [u8], world: &mut [u8]) -> u8 {
+    let source = evidence_io::file_arg(2, 0, &mut genesis);
+    let size = match source {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    let authority_arg = evidence_io::hash_arg(3);
+    let network = match authority_arg {
+        Some(v) => v,
+        None => {
+            return 11;
+        }
+    };
+    let built = build(
+        &genesis,
+        size,
+        network,
+        &mut world,
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+    );
+    let output = match built {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let name = b"opening.nrt";
+    let ok = evidence_io::publish_named(4, &name, &world, output.world);
+    if !ok {
+        return 20;
+    }
+    print_str("genesis-world");
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        print_str(" ");
+        print_uint(output.root[i] as u64);
+        i += 1;
+    }
+    println();
+    0
+}

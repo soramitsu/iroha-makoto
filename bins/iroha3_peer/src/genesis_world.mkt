@@ -1,0 +1,138 @@
+use payload::Layout;
+fn incarnation(claims: &mut [u8], slot: usize, id: [u8; 16], hash: [u8; 32]) -> bool {
+    let mut key = [0u8; 32];
+    let wrote = payload::write_array(&mut key, 0, Layout::Compact, &id);
+    if wrote != Some(32usize) {
+        return false;
+    }
+    let digest = match world_snapshot::value_hash(&key, 0, 32) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut original = [0u8; 33];
+    original[0] = 32;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        original[i + 1] = hash[i];
+        i += 1;
+    }
+    let value = match world_snapshot::value_hash(&original, 0, 33) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let name = b"world.axt_asset_incarnations";
+    let written = world_snapshot::claim(&mut claims, slot, &name, digest, Some(value));
+    written
+}
+fn publish(claim: &[u8; 96], names: &mut [u8], rows: &mut [u8], at: usize, field: &[u8]) -> usize {
+    let key = genesis_foundation::hash(&claim, 32);
+    let value = genesis_foundation::hash(&claim, 64);
+    let inserted = genesis_foundation::row(&mut names, &mut rows, at, &field, Some(key), value);
+    inserted
+}
+pub fn append(
+    data: &[u8],
+    inventory: &genesis_assets::Inventory,
+    network: [u8; 32],
+    names: &mut [u8],
+    rows: &mut [u8],
+    start: usize,
+) -> Option<usize> {
+    let mut claim = [0u8; 96];
+    let mut at = start;
+    let mut i: usize = 0;
+    let accounts = b"world.accounts";
+    let definitions = b"world.asset_definitions";
+    let incarnations = b"world.axt_asset_incarnations";
+    let assets = b"world.assets";
+    while i < inventory.accounts
+        decreases inventory.accounts - i
+    {
+        let key = match genesis_assets::account(&inventory, i) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let ok = asset_rows::default_account(&mut claim, 0, key);
+        if !ok {
+            return None;
+        }
+        at = publish(&claim, &mut names, &mut rows, at, &accounts);
+        i += 1;
+    }
+    let mut buf = [0u8; 8192];
+    i = 0;
+    while i < inventory.definitions
+        decreases inventory.definitions - i
+    {
+        let id = match genesis_assets::asset(&inventory, i) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let made = genesis_assets::definition(&data, &inventory, i, &mut buf);
+        let n = match made {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let fields = match asset_rows::definition_fields(&buf, n, id) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let inc = match genesis_assets::incarnation(&data, &inventory, i, network) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let ok = asset_rows::definition_claim(&mut claim, 0, id, fields.scale, &buf, n);
+        if !ok {
+            return None;
+        }
+        at = publish(&claim, &mut names, &mut rows, at, &definitions);
+        let token = incarnation(&mut claim, 0, id, inc);
+        if !token {
+            return None;
+        }
+        at = publish(&claim, &mut names, &mut rows, at, &incarnations);
+        let mut j: usize = 0;
+        while j < inventory.accounts
+            decreases inventory.accounts - j
+        {
+            let amount = match genesis_assets::balance(&data, &inventory, i, j) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if amount != quantity::zero() {
+                let key = match genesis_assets::account(&inventory, j) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                let kept = asset_rows::balance_claim(&mut claim, 0, id, key, Some(amount));
+                if !kept {
+                    return None;
+                }
+                at = publish(&claim, &mut names, &mut rows, at, &assets);
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    if at == usize::MAX { None } else { Some(at) }
+}

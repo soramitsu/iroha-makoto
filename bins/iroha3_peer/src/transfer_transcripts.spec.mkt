@@ -1,0 +1,33 @@
+use quantity::Quantity;
+
+/// Contiguous original transcript fields for each executed input. The transaction
+/// count follows the peer's proposal capacity. The caller owns the byte arena.
+#[derive(Copy)]
+pub struct Groups {
+    used: usize,
+    starts: [u32; 4096],
+    sizes: [u32; 4096],
+    counts: [u32; 4096],
+}
+pub fn empty() -> Groups;
+/// Append one original transfer in execution order. An aliased credit starts at the
+/// exact intermediate debit and restores the opening balance.
+pub fn record(
+    groups: &mut Groups,
+    slots: &mut [u8],
+    index: usize,
+    batch_hash: [u8; 32],
+    signer_key: [u8; 32],
+    leg: asset_amount_isi::Instruction,
+    from_before: Quantity,
+    from_after: Quantity,
+    to_before: Quantity,
+    to_after: Quantity,
+) -> bool;
+
+/// Discard a failed transaction’s trailing originals and reclaim their arena space.
+pub fn rollback(groups: &mut Groups, index: usize) -> bool;
+
+/// Produce the compact bare BTreeMap in Rust's lexicographic Hash order.
+/// Refuse duplicates, truncated input slots or an insufficient destination.
+pub fn pack(groups: &Groups, slots: &[u8], count: usize, out: &mut [u8]) -> Option<usize>;

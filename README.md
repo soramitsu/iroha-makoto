@@ -4,7 +4,9 @@ An independent implementation of the Hyperledger Iroha 3 node, written in [Makot
 
 ## Current state
 
-The node is a **nonvoting observer**. It authenticates Rust validators, fetches certified blocks, verifies BLS certificates and signed RS16 availability, follows committee changes from a trusted checkpoint, and replays a subset of ledger execution against certified World roots. It does not yet execute blocks independently, vote, or serve Torii. Stock validators refuse its direct SoraNet admission until it implements the complete baseline IVM host `abi.v1`. The signed Torii subscription path works today.
+The Makoto peer follows stock Rust validators as a **nonvoting observer**. The validator candidate can build ordinary Global applications from signed transactions, execute them against its own State, sign RS16 availability and Sumeragi votes, and publish the resulting certified Kura blocks. Four installed Makoto seats have completed five consecutive rounds. They can also elect a fallback leader after their idle deadline. A stock Rust observer exchanged proposals, votes and certified blocks with the Makoto candidate over authenticated SoraNet sessions across a restart.
+
+Cold startup derives the complete height-one World from the signed genesis and release schema, including the 771 baseline runtime definitions. The validator can execute from that root and restart from its own certified State. General instruction and IVM execution, continuous validator operation and Torii service remain in development. Stock validator admission requires the complete baseline IVM host `abi.v1`.
 
 [What is implemented, what is open and how it compares with Rust](docs/PARITY.md)
 
@@ -14,30 +16,27 @@ The node is a **nonvoting observer**. It authenticates Rust validators, fetches 
 | --- | --- |
 | [`bins/iroha3_peer`](bins/iroha3_peer/README.md) | The nonvoting network peer. It grows into the `iroha3d` daemon. |
 | [`bins/iroha3_shadow`](bins/iroha3_shadow/README.md) | A read-only follower of a Rust Kura store, used as a local diagnostic. |
-| [`libraries/sources.toml`](libraries/sources.toml) | The library revisions and source digests this node builds from. |
+| [`libraries/sources.toml`](libraries/sources.toml) | Published library revisions and source digests. The validator build also uses the revisions listed below. |
 | [`docs/PARITY.md`](docs/PARITY.md) | Component status against the Rust node and the performance ledger. |
 
 Protocol libraries are separate repositories named `soramitsu/makoto-<library>`, for example [makoto-iroha-sumeragi](https://github.com/soramitsu/makoto-iroha-sumeragi) and [makoto-ivm](https://github.com/soramitsu/makoto-ivm). This repository assembles them into executables. The cross-implementation checks that start Rust validators live in the Rust repository under `tests/interop/makoto`.
 
 ## Build
 
-Use arm64 macOS with the Xcode command-line tools, Rust, Python 3.11 or newer, Git with SHA-256 repository support, and OpenSSL 3.5 or newer in the Homebrew `openssl@3` prefix. Fetch the pinned libraries into `libraries/`. Each one is an independent Git checkout verified against its commit and source digest in [`libraries/sources.toml`](libraries/sources.toml).
+Use arm64 macOS with the Xcode command-line tools, Rust, Python 3.11 or newer, Git with SHA-256 repository support, and OpenSSL 3.5 or newer in the Homebrew `openssl@3` prefix. In a fresh checkout, fetch the pinned libraries into `libraries/`. Each one is an independent Git checkout verified against its commit and source digest in [`libraries/sources.toml`](libraries/sources.toml).
 
 ```sh
 python3 libraries/checkout.py
 ```
 
-Fetch and build the pinned Makoto observer compiler. [Toolchain details](docs/PARITY.md#toolchain)
+The validator needs atomic file exchange, a Unix millisecond clock and `os_bls_partial`. The coordinator supplies the unpublished revisions for these APIs. Ensure the private clone at `.toolchain/makoto` contains signed compiler revision `cf62f80` and the library checkouts contain the commits listed in the check command below. [Toolchain notes](docs/PARITY.md#toolchain)
+
+Build the compiler from its archived sources.
 
 ```sh
-mkdir -p .toolchain/observer-src
-git init --bare --object-format=sha256 .toolchain/observer-makoto.git
-git -C .toolchain/observer-makoto.git fetch --depth=1 --no-tags https://github.com/soramitsu/makoto.git 2c550b87c9ae0bc527ab4a4d9906accc339ff3358a435b2e45f13162bdbbda75
-git -C .toolchain/observer-makoto.git archive FETCH_HEAD | tar -x -C .toolchain/observer-src
-```
-
-```sh
-(cd .toolchain/observer-src && RUSTC_WRAPPER= CARGO_TARGET_DIR="$PWD/../target-observer" cargo build --locked --release -p kamotsu)
+mkdir -p .toolchain/validator-src-cf62f80
+git -C .toolchain/makoto archive cf62f80f97611a355b39b6462843f3a7b55806a50ab30f21e6f1bf48e0525a6d | tar -x -C .toolchain/validator-src-cf62f80
+(cd .toolchain/validator-src-cf62f80 && RUSTC_WRAPPER= CARGO_TARGET_DIR="$PWD/../target-observer" cargo build --locked --release -p kamotsu -p makotoc)
 ```
 
 Build and stage the blst C library for the native host runtime.
@@ -53,29 +52,33 @@ cp .toolchain/blst-c/bindings/blst.h .toolchain/blst-c/bindings/blst_aux.h "$MAK
 cp .toolchain/blst-c/libblst.a "$MAKOTO_BLST_PREFIX/lib/"
 ```
 
-Build and test the peer.
+Run the complete check before committing. It stages the selected commits under `target/check`, verifies the source digests of the libraries that use the catalog pins, checks formatting, builds both node packages and runs the peer suite. Local edits in `libraries/` do not affect the staged build.
 
 ```sh
-.toolchain/target-observer/release/kamotsu --package bins/iroha3_peer build
+tools/check.sh --revision blst=0122778 --revision curve25519_dalek=7b12d7a \
+    --revision iroha_core=6b591ad --revision iroha_crypto=77c213a \
+    --revision iroha_data_model=e9d3a5e --revision iroha_executor_data_model=871b738 \
+    --revision iroha_genesis=bb0503c --revision iroha_model_base=d809d44 \
+    --revision iroha_p2p=42a8b8b --revision iroha_primitives=a72b58a \
+    --revision iroha_sumeragi=754330d --revision ivm=fc2db52 \
+    --revision ivm_abi=3a04140 --revision ivm_artifact_admission=5805352
 ```
 
-```sh
-.toolchain/target-observer/release/kamotsu --package bins/iroha3_peer test --native
-```
-
-Before committing, run the complete check. It verifies every library pin, stages the pinned library sources under `target/check` so that local changes in `libraries/` cannot affect the result, then format-checks and builds both packages and runs the peer suite. Set `KAMOTSU` to try another compiler.
-
-```sh
-tools/check.sh
-```
+The checked peer executable is `target/check/bins/iroha3_peer/target/debug/iroha3_peer`. For a build using your working directories, see the [peer build instructions](bins/iroha3_peer/README.md#build).
 
 `tools/bench_replay.py` compares certified block replay with the Rust node, and `tools/profile_sample.py` summarises a macOS `sample` profile of a Makoto build by source function. [Performance](docs/PARITY.md#performance)
+
+For the offline comparison, use the fixtures, observer checkpoint and BLS-enabled Rust data model from Iroha revision `f852713cfd6939f2358b1f01ffc2a8550804ef40` in the sibling `../iroha` checkout. The check compares both successor receipts and the last accepted height for incomplete and out-of-order histories.
+
+```sh
+python3 tools/check_first_release_replay.py --rust-model-lib "$RUST_MODEL_RLIB"
+```
 
 The checks that compare the node with running Rust validators are in the Rust repository. Run them from a sibling `iroha` checkout as described in `../iroha/tests/interop/makoto/README.md`.
 
 ## Reproduce the 192-block Rust replay
 
-Build the peer from a clean clone using the steps above. The [Rust replay capture](https://github.com/soramitsu/iroha-makoto/releases/tag/rust-capture-20261203) contains the signed genesis, checkpoint, canonical Rust Kura store, and recorded Rust receipts for heights 2–193 from the 4→7→4 committee rotation test.
+Build the staged peer using the steps above. The [Rust replay capture](https://github.com/soramitsu/iroha-makoto/releases/tag/rust-capture-20261203) contains the signed genesis, checkpoint, canonical Rust Kura store, and recorded Rust receipts for heights 2–193 from the 4→7→4 committee rotation test.
 
 From the repository root, download and verify the archive, then compare the Makoto replay with the recorded Rust heights, block hashes, and execution-result hashes.
 
@@ -90,7 +93,7 @@ curl --fail --location --output "$capture_dir/$archive" \
   tar -xzf "$archive") &&
 python3 tools/bench_replay.py --verify-capture \
   --capture "$capture_dir/makoto-native-4-7-4-20261203T2315Z" \
-  --peer bins/iroha3_peer/target/debug/iroha3_peer --through 193
+  --peer target/check/bins/iroha3_peer/target/debug/iroha3_peer --through 193
 ```
 
 The command prints `Verified 192 certified receipts for heights 2 through 193.` and exits successfully when every receipt matches.

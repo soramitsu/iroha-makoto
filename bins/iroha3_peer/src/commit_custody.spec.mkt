@@ -1,0 +1,118 @@
+/// Recover a Global H2/view-zero Commit from a previously installed, exclusively
+/// operated one-key custody directory. The caller pins its active store id from
+/// the independent installation log and supplies the current authenticated roster.
+/// The worker owns the complete matched execution and original proposal body.
+///
+/// The files are the stock store_id frame and <instance>/<H(key)>.record
+/// (current stock SafetyRecordEnvelope plus checksum), proposal.body (the original available
+/// body) and validator.key (private, 32-byte little-endian BLS scalar).
+/// Each is a local installation input. Production callers must own the record
+/// store and ensure every writer participates in the same signer.lock.
+/// A successful call emits one reproducible verified Commit vote.
+pub fn resume(
+    owner: &instruction_world::VerifiedExecution,
+    roster: &qc_wire::AdmittedRoster,
+    seat: u32,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+) -> Option<qc_wire::SignedVote>
+    uses io;
+
+/// At H2 a fresh first fallback view must carry its verified opening timeout
+/// certificate. Preserve the local timeout and any previously recorded elected
+/// proposal when reserving, signing and locking the locally executed subject.
+/// Sign the first Prepare for a previously installed active key at an ordinary fresh view zero.
+/// At H2 a follower may advance the exact untouched H1 installation. At subsequent heights the worker must own the
+/// local committed tip. Preserve all local authorship and every participation proven
+/// by the authenticated intervening CommitQCs. A nonparticipating key may still
+/// hold an untouched H1 record. Every post-H2 reservation retains the complete parent
+/// certificate. The current leader must retain its original proposal signature.
+/// Require the original valid local worker admission, current eligible held proposal,
+/// and durably stored original body. Reserve the exact value before first signing and
+/// persist its successful bytes before returning them. A reservation with no successful
+/// signature requires rechecking the worker admission at each first signing attempt.
+pub fn prepare(
+    owner: &instruction_world::VerifiedExecution,
+    roster: &qc_wire::AdmittedRoster,
+    seat: u32,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+) -> Option<qc_wire::SignedVote>
+    uses io;
+
+/// Install an authenticated opening-view PrepareQC on this eligible key's previously signed
+/// value and sync it before releasing the Commit. A recovered matching durable lock
+/// keeps its original signer set. The original worker and active store remain mandatory.
+pub fn commit(
+    owner: &instruction_world::VerifiedExecution,
+    roster: &qc_wire::AdmittedRoster,
+    seat: u32,
+    certificate: &qc_wire::Certificate,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+) -> Option<qc_wire::SignedVote>
+    uses io;
+
+/// First fresh proposal from the elected key's installed store at view zero or H2/view one.
+/// A fallback reservation binds the verified opening TimeoutCert and retains the local timeout.
+/// The worker authenticates the supplied original bytes against its admitted application, available block,
+/// election and parent. Sync a digest-addressed original before atomically reserving the
+/// exact proposal. Check application time at its first signature. Commit its successful
+/// signature before returning the manifest and row signatures to the caller. Reopening
+/// a successful slot keeps every later valid Prepare and lock in the same record.
+pub fn author(
+    draft: &author_round::Draft,
+    original: &[u8],
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+    seat: u32,
+    signatures: &mut [u8],
+) -> Option<[u8; 96]>
+    uses io;
+
+/// Join a fresh opening timeout upon f+1 authenticated reports from other seats,
+/// while below quorum. Sync the canonical stock timeout slot before using the key.
+pub fn join_timeout(
+    opening: &timeout_authority::Opening,
+    pool: &qc_wire::TimeoutPool,
+    seat: u32,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+) -> Option<qc_wire::TimeoutShare>
+    uses io;
+
+/// On an idle H2 opening wait for the local Core deadline. An exact restored timeout
+/// waits for its first rebroadcast. Recheck both the store and active cut before signing.
+pub fn await_timeout(
+    opening: &timeout_authority::Opening,
+    seat: u32,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+) -> Option<qc_wire::TimeoutShare>
+    uses io;
+
+/// Under the signer lock, retain the exact body addressed by the local execution digest.
+/// An existing file must already have this digest. Sync both original and directory
+/// before signing can proceed. The signing path independently rechecks custody.
+pub fn retain_received(
+    owner: &instruction_world::VerifiedExecution,
+    original: &[u8],
+    size: usize,
+    directory: &[u8],
+    used: usize,
+    store_id: &[u8; 16],
+) -> bool
+    uses io;
+
+/// Shared by the pulse journal while holding the same exclusive signer.lock.
+/// Exchange only with an existing installed record and sync its directory.
+pub fn install_record(path: &custody_records::RecordPath, bytes: &[u8], used: usize) -> bool
+    uses io;
+pub fn owns_key(secret: &[u8; 32], key: &[u8; 48]) -> bool
+    uses io;

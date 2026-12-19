@@ -148,6 +148,81 @@ fn message(data: &[u8], used: usize, expected: u64) -> Option<Span> {
     Some(contents)
 }
 
+pub fn vote(data: &[u8], used: usize) -> Option<qc_wire::SignedVote> {
+    match message(&data, used, 1) {
+        Some(body) => qc_wire::decode_vote(&data, body.start, body.end),
+        None => qc_wire::decode_vote_frame(&data, used),
+    }
+}
+
+pub fn certificate(data: &[u8], used: usize) -> Option<qc_wire::Certificate> {
+    match message(&data, used, 2) {
+        Some(body) => qc_wire::decode(&data, body.start, body.end),
+        None => qc_wire::decode_frame(&data, used),
+    }
+}
+
+// A compact enum contains the canonical bare vote or QC in its single field.
+// Re-encode the typed value before handing its canonical body to the envelope.
+pub fn control(data: &[u8], used: usize, out: &mut [u8]) -> Option<usize> {
+    let mut canonical = [0u8; 512];
+    let mut tag = 1u64;
+    let encoded = match qc_wire::decode_vote_frame(&data, used) {
+        Some(v) => {
+            let n = qc_wire::encode_vote_frame(&v, &mut canonical);
+            n
+        }
+        None => {
+            let qc = match qc_wire::decode_frame(&data, used) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            tag = 2;
+            let n = qc_wire::encode_frame(&qc, &mut canonical);
+            n
+        }
+    };
+    let size = match encoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if size <= 40 || size > canonical.len() {
+        return None;
+    }
+    let written = payload::write_word(&mut out, 40, 4, tag);
+    let start = match written {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let n = size - 40;
+    let prefix = payload::write_length(&mut out, start, Layout::Compact, n as u64);
+    let at = match prefix {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if at > out.len() || n > out.len() - at {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[at + i] = canonical[40 + i];
+        i += 1;
+    }
+    let id = schema();
+    let sealed = frame::seal_frame(&mut out, &id, Layout::Compact, 8, at + n);
+    sealed
+}
+
 pub fn response(data: &[u8], used: usize, instance: &[u8; 32]) -> Option<Span> {
     let contents = match message(&data, used, 7) {
         Some(v) => v,
@@ -285,7 +360,454 @@ pub fn header(data: &[u8], span: Span, seats: usize) -> Option<Header> {
         availability_digest: availability,
         payload_len: size as u32,
         proposer: author as u32,
+        control_size: length as usize,
         block_hash: hash,
+    })
+}
+
+pub fn opening_proposal(
+    data: &[u8],
+    used: usize,
+    expected: Context,
+    parent: [u8; 32],
+    previous: [u8; 32],
+    seats: usize,
+    leader: u32,
+    leader_key: [u8; 48],
+    max_block_bytes: u32,
+) -> Option<OpeningProposal> {
+    if expected.height != 2 {
+        return None;
+    }
+    fresh(&data, used, expected, parent, previous, seats, leader, leader_key, max_block_bytes, None)
+}
+
+pub fn following_proposal(
+    data: &[u8],
+    used: usize,
+    expected: Context,
+    parent: [u8; 32],
+    previous: [u8; 32],
+    seats: usize,
+    leader: u32,
+    leader_key: [u8; 48],
+    max_block_bytes: u32,
+    prior: qc_wire::AdmittedRoster,
+) -> Option<OpeningProposal> {
+    if expected.height < 3 {
+        return None;
+    }
+    fresh(
+        &data,
+        used,
+        expected,
+        parent,
+        previous,
+        seats,
+        leader,
+        leader_key,
+        max_block_bytes,
+        Some(prior),
+    )
+}
+
+#[derive(Copy)]
+struct Envelope {
+    signed: Span,
+    availability: Span,
+}
+
+fn proposal_message(data: &[u8], used: usize) -> Option<Envelope> {
+    let contents = match message(&data, used, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    // WireMessage::Proposal owns Box<ProposalMessage>. The box contributes
+    // its own compact length even though the enum already framed the variant.
+    let mut boxed = reader(contents);
+    let inner = field(&data, &mut boxed);
+    if !complete(&boxed) {
+        return None;
+    }
+    let mut envelope = reader(inner);
+    let signed = field(&data, &mut envelope);
+    let avail = field(&data, &mut envelope);
+    if !complete(&envelope) {
+        return None;
+    }
+    Some(Envelope { signed: signed, availability: avail })
+}
+
+pub fn proposal_height(data: &[u8], used: usize) -> Option<u64> {
+    let envelope = match proposal_message(&data, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(envelope.signed);
+    let instance = hash32(&data, &mut r);
+    let height = word(&data, &mut r, 8);
+    if r.ok { Some(height) } else { None }
+}
+
+pub fn proposal_view(data: &[u8], used: usize) -> Option<u64> {
+    let envelope = match proposal_message(&data, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(envelope.signed);
+    let instance = hash32(&data, &mut r);
+    let height = word(&data, &mut r, 8);
+    let view = word(&data, &mut r, 8);
+    if r.ok { Some(view) } else { None }
+}
+
+fn fresh(
+    data: &[u8],
+    used: usize,
+    expected: Context,
+    parent: [u8; 32],
+    previous: [u8; 32],
+    seats: usize,
+    leader: u32,
+    leader_key: [u8; 48],
+    max_block_bytes: u32,
+    prior: Option<qc_wire::AdmittedRoster>,
+) -> Option<OpeningProposal> {
+    let empty = [0u8; 0];
+    authored(
+        &data,
+        used,
+        expected,
+        parent,
+        previous,
+        seats,
+        leader,
+        leader_key,
+        max_block_bytes,
+        prior,
+        false,
+        0,
+        &empty,
+        0,
+    )
+}
+
+pub fn historical_proposal(
+    data: &[u8],
+    used: usize,
+    authority: &ordinary_topology::Initial,
+    prior: Option<qc_wire::AdmittedRoster>,
+    parent: [u8; 32],
+    previous: [u8; 32],
+    origin: u64,
+) -> Option<OpeningProposal> {
+    if origin == 0 {
+        return None;
+    }
+    match fresh_origin(&data, used, &authority, prior, parent, previous, origin) {
+        Some(v) => Some(v.proposal),
+        None => None,
+    }
+}
+
+pub fn fresh_origin(
+    data: &[u8],
+    used: usize,
+    authority: &ordinary_topology::Initial,
+    prior: Option<qc_wire::AdmittedRoster>,
+    parent: [u8; 32],
+    previous: [u8; 32],
+    origin: u64,
+) -> Option<Origin> {
+    if authority.context.height < 2 {
+        return None;
+    }
+    let roles = match round_parent::roles(
+        &authority.permutation,
+        authority.seats,
+        authority.context.height,
+        origin,
+        authority.demoted,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let key = match qc_wire::roster_key(&authority.admitted, roles.leader) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let original_proposal = match authored(
+        &data,
+        used,
+        authority.context,
+        parent,
+        previous,
+        authority.seats,
+        roles.leader,
+        key,
+        authority.max_block_bytes as u32,
+        prior,
+        authority.pulse_required,
+        origin,
+        &authority.keys,
+        authority.key_bytes,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !skips_match(&data, original_proposal.original, &roles, &authority.admitted) {
+        return None;
+    }
+    Some(Origin {
+        proposal: original_proposal,
+        proxy_tail: roles.proxy_tail,
+        leader: roles.leader,
+        set_a: roles.set_a,
+    })
+}
+
+pub fn skips_match(
+    data: &[u8],
+    original: Span,
+    roles: &round_parent::Roles,
+    roster: &qc_wire::AdmittedRoster,
+) -> bool {
+    let mut r = reader(original);
+    let mut i: usize = 0;
+    while i < 10
+        decreases 10 - i
+    {
+        let ignored = field(&data, &mut r);
+        i += 1;
+    }
+    let skipped = field(&data, &mut r);
+    if !r.ok {
+        return false;
+    }
+    let mut k = reader(skipped);
+    let n = count(&data, &mut k);
+    if !k.ok || n != roles.skipped_len as u64 || n > 31 {
+        return false;
+    }
+    i = 0;
+    while i < roles.skipped_len
+        decreases roles.skipped_len - i
+    {
+        let e = field(&data, &mut k);
+        let mut el = reader(e);
+        let c = field(&data, &mut el);
+        let mut bytes = reader(c);
+        let size = count(&data, &mut bytes);
+        let expected = match qc_wire::roster_key(&roster, roles.order[i] as u32) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if !k.ok || !complete(&el) || !bytes.ok || size != 48 || bytes.end - bytes.at != 48 {
+            return false;
+        }
+        let mut j: usize = 0;
+        while j < 48
+            decreases 48 - j
+        {
+            if data[bytes.at + j] != expected[j] {
+                return false;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    complete(&k)
+}
+
+fn authored(
+    data: &[u8],
+    used: usize,
+    expected: Context,
+    parent: [u8; 32],
+    previous: [u8; 32],
+    seats: usize,
+    leader: u32,
+    leader_key: [u8; 48],
+    max_block_bytes: u32,
+    prior: Option<qc_wire::AdmittedRoster>,
+    pulse_required: bool,
+    origin: u64,
+    keys: &[u8],
+    key_bytes: usize,
+) -> Option<OpeningProposal> {
+    if !sumeragi::global_size(seats)
+        || leader as usize >= seats
+        || (expected.height == 2) != (prior == None) {
+        return None;
+    }
+    let envelope = match proposal_message(&data, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let signed = envelope.signed;
+    let avail = envelope.availability;
+    let mut r = reader(signed);
+    let instance = hash32(&data, &mut r);
+    let height = word(&data, &mut r, 8);
+    let view = word(&data, &mut r, 8);
+    let original = field(&data, &mut r);
+    let justify = field(&data, &mut r);
+    let parent_qc = field(&data, &mut r);
+    let signature_field = field(&data, &mut r);
+    if !complete(&r)
+        || instance != expected.instance
+        || height != expected.height
+        || view != origin {
+        return None;
+    }
+    let mut tc = Span { start: 0, end: 0 };
+    let timeout: Option<[u8; 32]> = if origin == 0 {
+        if compact_record::word(&data, justify, 1) != Some(0) {
+            return None;
+        }
+        None
+    } else {
+        let supplied = match payload::read_option(
+            &data,
+            justify.start,
+            justify.end,
+            Layout::Compact,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if supplied.tag != 1 || supplied.end != justify.end {
+            return None;
+        }
+        tc = Span { start: supplied.start, end: supplied.end };
+        let digest = match qc_wire::fresh_timeout_digest(
+            &data,
+            supplied.start,
+            supplied.end,
+            expected,
+            round_parent::preceding_view(origin),
+            &keys,
+            key_bytes,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        Some(digest)
+    };
+    let retained_parent: Option<qc_wire::Certificate> = match prior {
+        None => {
+            if compact_record::word(&data, parent_qc, 1) != Some(0) {
+                return None;
+            }
+            None
+        },
+        Some(roster) => {
+            let item = match payload::read_option(
+                &data,
+                parent_qc.start,
+                parent_qc.end,
+                Layout::Compact,
+            ) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if item.tag != 1 || item.end != parent_qc.end || expected.height < 3 {
+                return None;
+            }
+            let qc = match qc_wire::decode(&data, item.start, item.end) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let context = qc.subject.context;
+            if context.instance != expected.instance
+                || context.height != expected.height - 1
+                || !qc_wire::verify_commit_admitted(&qc, context, &roster, &parent, &previous) {
+                return None;
+            }
+            Some(qc)
+        }
+    };
+    let attachments = match qc_wire::proposal_attachments(timeout, retained_parent) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let core = match header(&data, original, seats) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if core.context != expected
+        || core.origin_view != origin
+        || core.proposer != leader
+        || core.parent_hash != parent
+        || core.parent_result != previous
+        || (core.control_size != 0) != pulse_required
+        || core.payload_len > max_block_bytes {
+        return None;
+    }
+    let mut sig = reader(signature_field);
+    let bytes = field(&data, &mut sig);
+    if !complete(&sig) || bytes.end - bytes.start != 96 {
+        return None;
+    }
+    let mut signature = [0u8; 96];
+    let mut i: usize = 0;
+    while i < signature.len()
+        decreases signature.len() - i
+    {
+        signature[i] = data[bytes.start + i];
+        i += 1;
+    }
+    let table = match payload::read_bytes(&data, avail.start, avail.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if table.end != avail.end
+        || !qc_wire::verify_origin_share(
+            core.context,
+            origin,
+            &core.block_hash,
+            &leader_key,
+            &signature,
+            &attachments,
+        ) {
+        return None;
+    }
+    Some(OpeningProposal {
+        timeout: tc,
+        core: core,
+        signature: signature,
+        original: original,
+        table: table,
     })
 }
 
@@ -1086,4 +1608,140 @@ fn append_header_field(data: &mut [u8], offset: usize, field: &[u8]) -> usize {
         i += 1;
     }
     offset + i
+}
+
+pub fn requested(data: &[u8], used: usize, instance: &[u8; 32]) -> Option<Requested> {
+    let span = match message(&data, used, 6) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(span);
+    let id = hash32(&data, &mut r);
+    let h = field(&data, &mut r);
+    let count = field(&data, &mut r);
+    let limit = field(&data, &mut r);
+    if !complete(&r) || id != instance {
+        return None;
+    }
+    let height = compact_record::word(&data, h, 8);
+    let num = match compact_record::word(&data, count, 2) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let maximum = compact_record::word(&data, limit, 4);
+    if maximum == None {
+        return None;
+    }
+    match height {
+        Some(h) => Some(Requested { height: h, count: num as u16 }),
+        None => None,
+    }
+}
+
+fn write_span(w: &mut encoder::Writer, out: &mut [u8], data: &[u8], span: Span) {
+    let mut i = span.start;
+    while i < span.end
+        decreases span.end - i
+    {
+        encoder::write_word(&mut w, &mut out, 1, data[i] as u64);
+        i += 1;
+    }
+}
+pub fn committed_response(
+    instance: &[u8; 32],
+    original: &[u8],
+    used: usize,
+    header: Span,
+    table: Span,
+    certificate: &qc_wire::Certificate,
+    out: &mut [u8],
+) -> Option<usize> {
+    if header.start >= header.end
+        || header.end > used
+        || table.start >= table.end
+        || table.end > used
+        || used > original.len() {
+        return None;
+    }
+    let mut framed = [0u8; 512];
+    let encoded = qc_wire::encode_frame(&certificate, &mut framed);
+    let n = match encoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if n <= 40 || n > framed.len() {
+        return None;
+    }
+    let mut w = encoder::start(Layout::Compact, 8);
+    let arm = begin_response(&mut w, &mut out, &instance);
+    let list = encoder::begin_field(&mut w, &mut out);
+    encoder::write_count(&mut w, &mut out, 1);
+    let entry = encoder::begin_field(&mut w, &mut out);
+    let manifest = encoder::begin_field(&mut w, &mut out);
+    let h = encoder::begin_field(&mut w, &mut out);
+    write_span(&mut w, &mut out, &original, header);
+    encoder::finish_field(&mut w, &mut out, h);
+    let a = encoder::begin_field(&mut w, &mut out);
+    encoder::write_count(&mut w, &mut out, (table.end - table.start) as u64);
+    write_span(&mut w, &mut out, &original, table);
+    encoder::finish_field(&mut w, &mut out, a);
+    encoder::finish_field(&mut w, &mut out, manifest);
+    let q = encoder::begin_field(&mut w, &mut out);
+    write_span(&mut w, &mut out, &framed, Span { start: 40, end: n });
+    encoder::finish_field(&mut w, &mut out, q);
+    encoder::finish_field(&mut w, &mut out, entry);
+    encoder::finish_field(&mut w, &mut out, list);
+    encoder::finish_field(&mut w, &mut out, arm);
+    let schema_id = schema();
+    encoder::seal(&w, &mut out, &schema_id)
+}
+
+pub fn empty_response(instance: &[u8; 32], out: &mut [u8]) -> Option<usize> {
+    let mut w = encoder::start(Layout::Compact, 8);
+    let arm = begin_response(&mut w, &mut out, &instance);
+    let list = encoder::begin_field(&mut w, &mut out);
+    encoder::write_count(&mut w, &mut out, 0);
+    encoder::finish_field(&mut w, &mut out, list);
+    encoder::finish_field(&mut w, &mut out, arm);
+    let schema_id = schema();
+    encoder::seal(&w, &mut out, &schema_id)
+}
+
+fn begin_response(w: &mut encoder::Writer, out: &mut [u8], instance: &[u8; 32]) -> encoder::Mark {
+    encoder::write_tag(&mut w, &mut out, 7);
+    let arm = encoder::begin_field(&mut w, &mut out);
+    let id = encoder::begin_field(&mut w, &mut out);
+    encoder::write_field(&mut w, &mut out, &instance);
+    encoder::finish_field(&mut w, &mut out, id);
+    arm
+}
+
+pub fn witness(data: &[u8], span: Span) -> Option<Span> {
+    if span.start > span.end || span.end > data.len() {
+        return None;
+    }
+    let mut r = reader(span);
+    let mut i: usize = 0;
+    while i < 11
+        decreases 11 - i
+    {
+        let original = field(&data, &mut r);
+        i += 1;
+    }
+    let body = field(&data, &mut r);
+    if !complete(&r) {
+        return None;
+    }
+    let mut c = reader(body);
+    let n = count(&data, &mut c);
+    if !c.ok || n > 2048 || n != (c.end - c.at) as u64 {
+        return None;
+    }
+    Some(Span { start: c.at, end: c.end })
 }

@@ -4,12 +4,12 @@ use compact_record::reader;
 use compact_record::field;
 use compact_record::done;
 use rs16::Shape;
-use da_manifest::Manifest;
 
 #[derive(Copy)]
 struct Parts {
     original: block_header::Identity,
     core: sync_wire::Header,
+    core_original: Span,
     qc: Span,
     preimage: Span,
     transactions: Span,
@@ -149,12 +149,27 @@ fn proposal_bytes(wire: &[u8], p: &Proposal, from: usize, count: usize, out: &mu
 }
 
 // Re-encode the proposal stripe by stripe (systematic rows, terminal zero padding, RS16 parity)
-// and require every row to have its signed length and hash (Rust VerifiedAvailability::verify_payload).
-fn rows_match(wire: &[u8], p: &Proposal, shape: &Shape, m: &Manifest, stripe: &mut [u8]) -> bool {
+// and write the canonical content committed by the author before the Core hash exists.
+fn row_content(
+    wire: &[u8],
+    p: &Proposal,
+    shape: &Shape,
+    stripe: &mut [u8],
+    content: &mut [u8],
+) -> bool {
     let n = shape.k + shape.m;
-    if shape.payload != p.size || shape.k == 0 || shape.k > 16 || shape.chunks != m.chunks {
+    if shape.payload != p.size
+        || shape.k == 0
+        || shape.k > 16
+        || shape.chunks == 0
+        || shape.chunks > 1024
+        || content.len() < 4 + 32 * shape.chunks {
         return false;
     }
+    content[0] = 0;
+    content[1] = 0;
+    content[2] = (shape.chunks >> 8) as u8;
+    content[3] = (shape.chunks & 255) as u8;
     let plan = match rs16::recovery(shape.k, shape.m, (1u32 << (shape.k as u32)) - 1) {
         Some(v) => v,
         None => {
@@ -198,10 +213,22 @@ fn rows_match(wire: &[u8], p: &Proposal, shape: &Shape, m: &Manifest, stripe: &m
                 &stripe,
                 Span { start: i * width, end: (i + 1) * width },
             );
-            if da_manifest::row_length(&m, index) != Some(width)
-                || digest == None
-                || digest != da_manifest::row_hash(&m, index) {
+            let row = match digest {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            if index >= shape.chunks {
                 return false;
+            }
+            let base = 4 + 32 * index;
+            let mut j: usize = 0;
+            while j < 32
+                decreases 32 - j
+            {
+                content[base + j] = row[j];
+                j += 1;
             }
             i += 1;
         }
@@ -209,6 +236,163 @@ fn rows_match(wire: &[u8], p: &Proposal, shape: &Shape, m: &Manifest, stripe: &m
         at += 1;
     }
     consumed == p.size
+}
+
+fn available(
+    wire: &[u8],
+    body: &Proposal,
+    core: &sync_wire::Header,
+    keys: &[u8],
+    key_bytes: usize,
+    layout: da_manifest::DaLayout,
+    evidence: &[u8],
+    table: Span,
+    stripe: &mut [u8],
+) -> bool {
+    let manifest = match da_manifest::verify(
+        core.context,
+        core.origin_view,
+        core.proposer as usize,
+        &core.block_hash,
+        &core.availability_digest,
+        core.payload_len as usize,
+        layout,
+        &keys,
+        key_bytes,
+        &evidence,
+        table.start,
+        table.end,
+    ) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let shape = match da_manifest::geometry(core.payload_len as usize, layout) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if manifest.chunks != shape.chunks || shape.chunks > 1024 {
+        return false;
+    }
+    let mut content = [0u8; 32772];
+    let ok = row_content(&wire, &body, &shape, &mut stripe, &mut content);
+    let size = 4 + 32 * shape.chunks;
+    ok
+        && table.start <= table.end
+        && size <= table.end - table.start
+        && round_block::same_bytes(
+            &evidence,
+            Span { start: table.start, end: table.start + size },
+            &content,
+            Span { start: 0, end: size },
+        )
+}
+
+fn original_proposal(wire: &[u8], used: usize) -> Option<Proposal> {
+    let span = match compact_record::signed_block(&wire, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut fields = reader(&wire, span);
+    let signatures = field(&wire, &mut fields);
+    let payload_field = field(&wire, &mut fields);
+    let kept = payload_field.end;
+    let execution = field(&wire, &mut fields);
+    let certificate = field(&wire, &mut fields);
+    if !done(&fields)
+        || compact_record::word(&wire, signatures, 8) != Some(0u64)
+        || compact_record::word(&wire, execution, 1) != Some(0u64)
+        || compact_record::word(&wire, certificate, 1) != Some(0u64) {
+        return None;
+    }
+    let body = match resultless(&wire, kept) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if body.size == used { Some(body) } else { None }
+}
+
+pub fn describe(
+    wire: &[u8],
+    used: usize,
+    layout: da_manifest::DaLayout,
+    stripe: &mut [u8],
+    content: &mut [u8],
+) -> Option<PayloadCommitment> {
+    let body = match original_proposal(&wire, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let shape = match da_manifest::geometry(used, layout) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let ready = row_content(&wire, &body, &shape, &mut stripe, &mut content);
+    if !ready || shape.chunks > 1024 {
+        return None;
+    }
+    let count = 4 + 32 * shape.chunks;
+    let domain = b"sumeragi/availability/content";
+    let digest = match sync_wire::domain_hash(&domain, &content, Span { start: 0, end: count }) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(PayloadCommitment {
+        payload_hash: proposal_hash(&wire, &body),
+        availability_digest: digest,
+        content_size: count,
+        length: used as u32,
+    })
+}
+
+pub fn available_proposal(
+    wire: &[u8],
+    used: usize,
+    core: &sync_wire::Header,
+    keys: &[u8],
+    key_bytes: usize,
+    layout: da_manifest::DaLayout,
+    evidence: &[u8],
+    table: Span,
+    stripe: &mut [u8],
+) -> bool {
+    if used != core.payload_len as usize || table.start > table.end || table.end > evidence.len() {
+        return false;
+    }
+    let body = match original_proposal(&wire, used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if body.size != used || proposal_hash(&wire, &body) != core.payload_hash {
+        return false;
+    }
+    let accepted = available(
+        &wire,
+        &body,
+        &core,
+        &keys,
+        key_bytes,
+        layout,
+        &evidence,
+        table,
+        &mut stripe,
+    );
+    accepted
 }
 
 // The caller authenticates the complete executed wire through the result commitment.
@@ -315,6 +499,7 @@ fn parts(wire: &[u8], used: usize, network: [u8; 32], seats: usize) -> Option<Pa
     Some(Parts {
         original: iroha,
         core: core,
+        core_original: contents,
         qc: qc,
         preimage: x,
         transactions: transactions,
@@ -338,28 +523,155 @@ pub fn matches(wire: &[u8], used: usize, tip: &Tip, pins: Pins) -> bool {
         && p.core.context.instance == pins.instance
 }
 
-#[derive(Copy)]
-struct Candidate {
-    parts: Parts,
-    body: Proposal,
-    qc: qc_wire::Certificate,
-}
-
-// Everything certified checks before the certificate and the availability statements: the parent
-// links, the resultless proposal's length and hash, and the decoded CommitQC.
-fn candidate(
+pub fn certified(
     wire: &[u8],
     used: usize,
     parent: &checkpoint::Root,
     authority: &checkpoint::Anchor,
-) -> Option<Candidate> {
+    stripe: &mut [u8],
+) -> Option<Cut> {
+    certified_under(
+        &wire,
+        used,
+        &parent,
+        authority.context,
+        authority.seats,
+        &authority.admitted,
+        &authority.keys,
+        authority.key_bytes,
+        authority.layout,
+        None,
+        0,
+        &mut stripe,
+    )
+}
+
+pub fn certified_initial(
+    wire: &[u8],
+    used: usize,
+    parent: &checkpoint::Root,
+    initial: &ordinary_topology::Initial,
+    stripe: &mut [u8],
+) -> Option<Cut> {
+    if parent.tip.height != 1 || initial.context.height != 2 {
+        return None;
+    }
+    let checked = certified_fresh(&wire, used, &parent, &initial, &mut stripe);
+    checked
+}
+
+pub fn certified_fresh(
+    wire: &[u8],
+    used: usize,
+    parent: &checkpoint::Root,
+    initial: &ordinary_topology::Initial,
+    stripe: &mut [u8],
+) -> Option<Cut> {
+    if parent.tip.height == u64::MAX || initial.context.height != parent.tip.height + 1 {
+        return None;
+    }
+    certified_under(
+        &wire,
+        used,
+        &parent,
+        initial.context,
+        initial.seats,
+        &initial.admitted,
+        &initial.keys,
+        initial.key_bytes,
+        initial.layout,
+        Some(initial.leader as u32),
+        initial.max_block_bytes,
+        &mut stripe,
+    )
+}
+
+pub fn historical(
+    wire: &[u8],
+    used: usize,
+    parent: &checkpoint::Root,
+    authority: &ordinary_topology::Initial,
+    stripe: &mut [u8],
+) -> Option<Historical> {
+    let checked = certified_under(
+        &wire,
+        used,
+        &parent,
+        authority.context,
+        authority.seats,
+        &authority.admitted,
+        &authority.keys,
+        authority.key_bytes,
+        authority.layout,
+        None,
+        0,
+        &mut stripe,
+    );
+    let cut = match checked {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let witness = match sync_wire::witness(&wire, cut.core_original) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if (cut.core.control_size != 0) != authority.pulse_required
+        || cut.original.view != cut.core.origin_view
+        || !certified_outputs::control_matches(
+            &wire,
+            cut.preimage,
+            cut.tip.height,
+            cut.tip.result_hash,
+            &wire,
+            witness,
+        )
+        || cut.core.payload_len as usize > authority.max_block_bytes {
+        return None;
+    }
+    let role = match round_parent::roles(
+        &authority.permutation,
+        authority.seats,
+        authority.context.height,
+        cut.core.origin_view,
+        authority.demoted,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if cut.core.proposer != role.leader
+        || !sync_wire::skips_match(&wire, cut.core_original, &role, &authority.admitted) {
+        return None;
+    }
+    Some(Historical { cut: cut, roles: role })
+}
+
+fn certified_under(
+    wire: &[u8],
+    used: usize,
+    parent: &checkpoint::Root,
+    context: sumeragi::Context,
+    seats: usize,
+    admitted: &qc_wire::AdmittedRoster,
+    keys: &[u8],
+    key_bytes: usize,
+    layout: da_manifest::DaLayout,
+    opening: Option<u32>,
+    max_block_bytes: usize,
+    stripe: &mut [u8],
+) -> Option<Cut> {
     if parent.tip.height == u64::MAX
         || parent.network == [0u8; 32]
         || parent.iroha_block_hash == [0u8; 32] {
         return None;
     }
     let height = parent.tip.height + 1;
-    let p = match parts(&wire, used, parent.network, authority.seats) {
+    let p = match parts(&wire, used, parent.network, seats) {
         Some(v) => v,
         None => {
             return None;
@@ -367,11 +679,22 @@ fn candidate(
     };
     if p.original.height != height
         || p.original.parent != parent.iroha_block_hash
-        || p.core.context != authority.context
+        || p.core.context != context
         || p.core.context.height != height
         || p.core.parent_hash != parent.tip.hash
         || p.core.parent_result != parent.tip.result_hash {
         return None;
+    }
+    match opening {
+        Some(leader) => {
+            if p.core.origin_view != 0
+                || p.core.proposer != leader
+                || p.core.control_size != 0
+                || p.core.payload_len as usize > max_block_bytes {
+                return None;
+            }
+        },
+        None => {}
     }
     // The consensus header binds the length and hash of the resultless proposal.
     let body = match resultless(&wire, p.kept) {
@@ -408,131 +731,42 @@ fn candidate(
         }
     };
     if qc.subject.view < p.core.origin_view
-        || !sumeragi::global_size(authority.seats)
-        || authority.key_bytes != 4 + 50 * authority.seats {
+        || !sumeragi::global_size(seats)
+        || key_bytes != 4 + 50 * seats
+        || !qc_wire::roster_matches(&admitted, context, &keys, key_bytes)
+        || !qc_wire::verify_commit_admitted(
+            &qc,
+            context,
+            &admitted,
+            &p.core.block_hash,
+            &qc.execution_result,
+        ) {
         return None;
     }
-    Some(Candidate { parts: p, body: body, qc: qc })
-}
-
-// The stored payload against every signed row, once the manifest is accepted or queued.
-fn available(
-    wire: &[u8],
-    c: &Candidate,
-    manifest: &Manifest,
-    authority: &checkpoint::Anchor,
-    stripe: &mut [u8],
-) -> Option<Cut> {
-    let shape = match da_manifest::geometry(c.parts.core.payload_len as usize, authority.layout) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let matched = rows_match(&wire, &c.body, &shape, &manifest, &mut stripe);
-    if !matched {
+    let accepted = available(
+        &wire,
+        &body,
+        &p.core,
+        &keys,
+        key_bytes,
+        layout,
+        &wire,
+        p.table,
+        &mut stripe,
+    );
+    if !accepted {
         return None;
     }
     Some(Cut {
-        tip: Tip {
-            height: c.parts.core.context.height,
-            hash: c.parts.core.block_hash,
-            result_hash: c.qc.execution_result,
-        },
-        original: c.parts.original,
-        transactions: c.parts.transactions,
-        preimage: c.parts.preimage,
+        core: p.core,
+        core_original: p.core_original,
+        table: p.table,
+        certificate: qc,
+        tip: Tip { height: height, hash: p.core.block_hash, result_hash: qc.execution_result },
+        original: p.original,
+        transactions: p.transactions,
+        preimage: p.preimage,
     })
-}
-
-pub fn certified(
-    wire: &[u8],
-    used: usize,
-    parent: &checkpoint::Root,
-    authority: &checkpoint::Anchor,
-    stripe: &mut [u8],
-) -> Option<Cut> {
-    let c = match candidate(&wire, used, &parent, &authority) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    // The commit certificate under the epoch's admitted roster (checkpoint::verify_commit) and
-    // the signed payload availability (Rust verify_payload_availability): the proposer's
-    // signatures over the row table, decided together with the certificate in one pairing
-    // product; then the stored payload against every signed row.
-    let manifest = match da_manifest::verify_with_commit(
-        c.parts.core.context,
-        c.parts.core.origin_view,
-        c.parts.core.proposer as usize,
-        &c.parts.core.block_hash,
-        &c.parts.core.availability_digest,
-        c.parts.core.payload_len as usize,
-        authority.layout,
-        &authority.keys,
-        authority.key_bytes,
-        &authority.admitted,
-        &c.qc,
-        &c.qc.execution_result,
-        &wire,
-        c.parts.table.start,
-        c.parts.table.end,
-    ) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let cut = available(&wire, &c, &manifest, &authority, &mut stripe);
-    cut
-}
-
-pub fn queued(
-    wire: &[u8],
-    used: usize,
-    parent: &checkpoint::Root,
-    authority: &checkpoint::Anchor,
-    stripe: &mut [u8],
-    batch: &mut bls_min_pk::CertifiedBatch,
-    full: &mut bool,
-) -> Option<Cut> {
-    full = false;
-    let c = match candidate(&wire, used, &parent, &authority) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let mut room = false;
-    let prepared = da_manifest::queue_with_commit(
-        c.parts.core.context,
-        c.parts.core.origin_view,
-        c.parts.core.proposer as usize,
-        &c.parts.core.block_hash,
-        &c.parts.core.availability_digest,
-        c.parts.core.payload_len as usize,
-        authority.layout,
-        &authority.keys,
-        authority.key_bytes,
-        &authority.admitted,
-        &c.qc,
-        &c.qc.execution_result,
-        &wire,
-        c.parts.table.start,
-        c.parts.table.end,
-        &mut batch,
-        &mut room,
-    );
-    let manifest = match prepared {
-        Some(v) => v,
-        None => {
-            full = room;
-            return None;
-        }
-    };
-    let cut = available(&wire, &c, &manifest, &authority, &mut stripe);
-    cut
 }
 
 pub fn applied(wire: &[u8], used: usize, cut: &Cut) -> Option<Applied> {

@@ -1,0 +1,80 @@
+// Conformance-only entry. Obtain the capability by running the ordinary worker.
+fn main() -> u8
+    uses io
+{
+    let mut mode = [0u8; 16];
+    let n = os_arg(1, &mut mode);
+    let following = n == 4;
+    let mut owner: Option<instruction_world::VerifiedRound> = None;
+    let code = if following {
+        instruction_world::verify_next_round(&mut owner)
+    } else {
+        instruction_world::verify_round(&mut owner)
+    };
+    if code != 0 {
+        return code;
+    }
+    let round = match owner {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let view = instruction_world::verified_view(&round.execution);
+    let mut actual = [0u8; 1024];
+    let mut small = [7u8; 16];
+    let short = instruction_world::copy_fresh_timeout(&round.execution, &mut small);
+    if short != None || small != [7u8; 16] {
+        return 2;
+    }
+    let result_size = instruction_world::copy_fresh_timeout(&round.execution, &mut actual);
+    if view == 0 {
+        if result_size != None {
+            return 3;
+        }
+    } else {
+        let size = match result_size {
+            Some(v) => v,
+            None => {
+                return 4;
+            }
+        };
+        let mut original = [0u8; 1024];
+        let name = b"expected-timeout.nrt";
+        let dir = if following { 6usize } else { 2usize };
+        let original_size = evidence_io::read_named(dir, 0, &name, &mut original);
+        if original_size != Some(size) || actual != original {
+            return 5;
+        }
+    }
+    let mut set = 0u32;
+    let mut leader = 32u32;
+    let mut i = 0u32;
+    while i < 31
+        decreases 31 - i
+    {
+        let allowed = instruction_world::verified_prepare_seat(&round.execution, view, i);
+        if allowed {
+            set |= 1u32 << i;
+        }
+        if instruction_world::proposal_at(&round.execution, view, i) != None {
+            if leader != 32 {
+                return 6;
+            }
+            leader = i;
+        }
+        let other = if view == 0 { 1u64 } else { 0u64 };
+        if instruction_world::verified_prepare_seat(&round.execution, other, i)
+            || instruction_world::proposal_at(&round.execution, other, i) != None {
+            return 7;
+        }
+        i += 1;
+    }
+    print_uint(view);
+    print_str(" ");
+    print_uint(leader as u64);
+    print_str(" ");
+    print_uint(set as u64);
+    println();
+    0
+}

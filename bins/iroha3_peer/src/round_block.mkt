@@ -1,0 +1,140 @@
+use payload::Layout;
+
+pub fn header(proposal: &[u8], size: usize, network: [u8; 32]) -> Option<block_header::Identity> {
+    let mut prefix = [0u8; 41];
+    if size < prefix.len() || size > proposal.len() {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < prefix.len()
+        decreases prefix.len() - i
+    {
+        prefix[i] = proposal[i];
+        i += 1;
+    }
+    let deployment = signed_payload::Deployment { genesis: false, network: network };
+    let mut decoder = match block_wire::begin(&prefix, deployment) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if block_wire::remaining(&decoder) != size - i {
+        return None;
+    }
+    while i < size
+        decreases size - i
+    {
+        let ok = block_wire::push(&mut decoder, proposal[i]);
+        if !ok {
+            return None;
+        }
+        i += 1;
+    }
+    // Every transaction payload of the block passes the typed decode admission applies.
+    block_wire::finish_typed(&decoder, &proposal, 41)
+}
+
+// A result-bearing parent supplied after restart must match the locally retained
+// signatures, signed payload and complete result. Certificate publication
+// appends the last field only. A resultless carrier still authenticates the
+// same signed payload, and cannot authorize an archived result.
+pub fn same_bytes(left: &[u8], x: payload::Span, right: &[u8], y: payload::Span) -> bool {
+    if x.start > x.end
+        || x.end > left.len()
+        || y.start > y.end
+        || y.end > right.len()
+        || x.end - x.start != y.end - y.start {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < x.end - x.start
+        decreases x.end - x.start - i
+    {
+        if left[x.start + i] != right[y.start + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn same_archived_parent(
+    local: &[u8],
+    used: usize,
+    parent: &[u8],
+    size: usize,
+    bank: &[u8],
+    preimage: payload::Span,
+) -> bool {
+    let local_frame = match compact_record::signed_block(&local, used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let parent_frame = match compact_record::signed_block(&parent, size) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut a = compact_record::reader(&local, local_frame);
+    let mut b = compact_record::reader(&parent, parent_frame);
+    let mut i: usize = 0;
+    while i < 3
+        decreases 3 - i
+    {
+        let x = compact_record::field(&local, &mut a);
+        let y = compact_record::field(&parent, &mut b);
+        if !a.ok || !b.ok || x.start == x.end || y.start == y.end {
+            return false;
+        }
+        if i == 2 && local[x.start] != 1 {
+            return false;
+        }
+        if i < 2 || compact_record::word(&parent, y, 1) != Some(0u64) {
+            if !same_bytes(&local, x, &parent, y) {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    let seal = compact_record::field(&local, &mut a);
+    let cert = compact_record::field(&parent, &mut b);
+    if !compact_record::done(&a)
+        || !compact_record::done(&b)
+        || compact_record::word(&local, seal, 1) != Some(0u64) {
+        return false;
+    }
+    let layout = Layout::Compact;
+    let option = match payload::read_option(&parent, cert.start, cert.end, layout) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if option.end != cert.end {
+        return false;
+    }
+    if option.tag == 0 {
+        return true;
+    }
+    let mut record = compact_record::reader(
+        &parent,
+        payload::Span { start: option.start, end: option.end },
+    );
+    let header = compact_record::field(&parent, &mut record);
+    let qc = compact_record::field(&parent, &mut record);
+    let body = compact_record::field(&parent, &mut record);
+    let availability = compact_record::field(&parent, &mut record);
+    let original = match payload::read_bytes(&parent, body.start, body.end, layout) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    compact_record::done(&record)
+        && original.end == body.end
+        && same_bytes(&bank, preimage, &parent, original)
+}

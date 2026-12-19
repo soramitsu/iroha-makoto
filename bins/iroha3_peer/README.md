@@ -1,6 +1,69 @@
-# Nonvoting Makoto Iroha 3 peer
+# Makoto Iroha 3 peer
 
 The checked-native `iroha3_peer` executable connects to operator-pinned Rust validators, requests committed history, and stores the evidence for each verified height. Makoto implements the P2P handshake, signed identity exchange, receive-credit flow control, relay envelopes, certificate and availability checks, and history publication. The native runtime uses OS file and socket calls, OpenSSL 3.5+, and the blst C signing primitive. The observer has a dedicated BLS-normal identity outside the committee.
+
+## Start the round service
+
+```sh
+iroha3_peer serve "$GENESIS_INPUT" "$CHECKPOINT" genesis "$ARCHIVE" "$PEER_PROFILE" "$OBSERVER_KEY"
+```
+
+Place the deployed signed genesis block in `$GENESIS_INPUT/parent.wire` and its signed route commitment preimage in `genesis-amx.bare`. Supply the trusted H1 checkpoint and an existing writable archive directory. The service executes the genesis program locally, retains its complete World in `genesis.world.nrt`, and binds the network, consensus instance, initial consensus result and World root in `genesis.anchor`. At startup it reopens the published Kura blocks and their result-addressed execution States in height order before connecting. To serve through a particular height and exit after answering the certified range request, append that height to the command.
+
+The enrolled remote and local service identities operate as observers. After checking the elected proposal and signed availability table, the service requests the body from the remote peer and reconstructs it from authenticated RS16 rows. Duplicate rows must authenticate and count once toward recovery. The service checks the reconstructed signed block and the entire codeword before retaining the body, executes the ordinary ledger, verifies round votes, and publishes the certified block and State. The archive also holds each accepted original under a digest of its proposal message. The connection can carry consecutive rounds, including the next proposal arriving before the prior commit shares. A transport interruption reopens the durable cut before reconnecting. An inconsistent deployment, State, signature or availability row stops the service. The committee custody commands below provide local signatures under an installed validator identity.
+
+`tools/consensus_relay/check_service.py` drives the command on loopback against the stock Rust `makoto_observer_round` example, with supplied Rust certified originals and the stock vote exporter from `tools/timeout_round/reference.rs`.
+
+## Run an installed voting seat
+
+```sh
+iroha3_peer participate "$GENESIS_INPUT" "$CHECKPOINT" genesis "$ARCHIVE" \
+  "$RECORDS" "$STORE_ID" "$SEAT" "$PORT" "$THROUGH"
+```
+
+This command connects to an operator relay on IPv4 loopback and handles consecutive ordinary view-zero rounds through the requested height. Each payload has a four-byte little-endian length. Proposals, votes and certificates use the Rust Sumeragi `WireMessage` encoding. The relay connection itself is local and unencrypted. Committee signatures authenticate the messages. Keep this socket on a trusted host. The command leaves direct validator enrollment over SoraNet disabled while the full Baseline runtime remains incomplete.
+
+1. Send the elected signed proposal and the original application body as two frames. Each seat checks signed availability, executes independently and opens its own installed custody directory. An eligible seat returns its durable Prepare. A passive seat returns an empty frame.
+2. Forward the distinct Prepare votes to each active seat. After authenticating a quorum on its own result and persisting the lock, each returns the PrepareQC and its Commit.
+3. Forward distinct Commit votes to every seat. Each forms a CommitQC and publishes the certified block and State. It returns the certificate only after reopening the same height, block and execution result from disk.
+
+The relay can stop progress. It cannot install a signer, select the committee or substitute an execution result. Restart with the same files. After a saved Prepare, repeat the proposal and body. After locking, prefix those two frames with the PrepareQC. The signer verifies that certificate against its existing signed subject and returns the certificate and Commit. This recovery path cannot issue a fresh Prepare. A published height is recovered from the archive on startup.
+
+The mixed test uses one Rust voting Core and three native seats. The command uses the same `makoto_certified_world_execution` example that generates the ordinary H2 through H6 captures. Use the stock checkout containing the participant support module and the matching Core rlib.
+
+```sh
+(cd "$IROHA" && cargo build -p iroha_core --features dev-tools,iroha-core-tests \
+  --example makoto_certified_world_execution)
+"$EXAMPLE" "$FIXTURES"
+python3 tools/commit_recovery/certified.py --iroha "$IROHA" --core "$IROHA_CORE_RLIB" \
+  --capture-dir "$FIXTURES" --output "$STOCK_CUSTODY"
+python3 tools/consensus_relay/check_participant.py --peer "$PEER" --participant "$EXAMPLE" \
+  --stock "$FIXTURES" --custody "$STOCK_CUSTODY"
+```
+
+Supply the built example executable as `EXAMPLE`. The test starts with the signed genesis deployment and untouched H1 safety records. The elected leader authors each proposal over the fixture transactions. At H4 the Rust seat takes its turn as leader. The example requires a permissioned genesis, submits the empty control witness to the native executor, and obtains its signing admission for that exact body before Core publishes the proposal. At H5 it leaves the initial voting set, independently verifies the three Makoto votes in the committing quorum and applies the block. At H6 it votes again.
+
+The Rust fixture reopens its voting Core and safety store at each height while keeping the applied chain alive. It checks each constituent signature and reconstructs certificates from the original shares. The test interrupts native signers at both phases, restarts all native processes across heights, compares the complete Worlds and certified wires, and checks refusal of altered signatures, a different leader, altered payload bytes, a wrong-phase certificate and duplicate votes. Add `--continuous` to keep the native participants running throughout, or `--through HEIGHT` to end earlier. The independent `prove_service.py` check covers the publication acknowledgement condition and existing observer release rules.
+
+## Ordinary validator rounds
+
+The validator candidate accepts the original signed Sumeragi proposal and its available application in `proposal-message.nrt` and `block.nrt`. For the first round, supply the authenticated genesis checkpoint, the independently pinned genesis World root and the original files described below. An installed committee member can produce votes using the custody candidate. The peer can ingest local vote records and canonical Rust Sumeragi network votes. `round-packet VOTE_OR_QC OUTPUT_DIR` produces a `round-message.nrt` ready for Sumeragi transport. `commit-round` and `finalize-round` accept either a typed certificate or its network message.
+
+```sh
+iroha3_peer execute-round "$GENESIS_INPUT" "$CHECKPOINT" "$GENESIS_WORLD"
+iroha3_peer form-round "$GENESIS_INPUT" "$CHECKPOINT" "$GENESIS_WORLD" commit "$VOTES_OUT" "$VOTE1" "$VOTE2" "$VOTE3"
+iroha3_peer finalize-round "$GENESIS_INPUT" "$CHECKPOINT" "$GENESIS_WORLD" "$VOTES_OUT/commit-qc.nrt" "$STORE"
+iroha3_peer execute-next-round "$GENESIS_INPUT" "$CHECKPOINT" "$GENESIS_WORLD" "$STORE" "$NEXT_INPUT"
+iroha3_peer finalize-next-round "$GENESIS_INPUT" "$CHECKPOINT" "$GENESIS_WORLD" "$STORE" "$NEXT_INPUT" "$NEXT_COMMIT_QC" "$STORE"
+```
+
+A fresh proposal at view $v>0$ must include a quorum timeout for $v-1$ with no carried PrepareQC. The execution worker checks its application header, available payload and elected author at $v$. The `form-round` and `finalize-round` commands bind their votes and certificates to that same view. The corresponding `-next-round` commands also verify the complete retained parent history. Local signing and lock recovery require a physical safety record for the entered view.
+
+On ordinary height-two startup, place the signed genesis Kura record in `parent.wire`, its World snapshot in `opening.nrt`, the retained schedule in `consensus-schedule.bare` and the signed genesis AMX commitment preimage in `genesis-amx.bare`. The peer verifies the genesis issuer, signed transactions and committee proofs. It executes the ordinary account registrations, asset registrations, ownership transfers, mints and parameter setters to reconstruct the opening ledger. It checks all account, asset definition, Global holding and AXT incarnation rows with their exact table counts. It also constructs the 771 frozen native runtime definitions from their declaration schemas, recomputes their identifiers and compares the initial runtime selection and each World row. The independent genesis World root still authenticates the remaining State and consensus fields.
+
+The ordinary validator can start without `opening.json`, `definition.bare`, `fee-definition.bare`, `fee-holdings.json`, `parameters.bare`, `contract-keys.bare`, `asset-incarnation.bare` and `fee-asset-incarnation.bare`. If supplied, those files must match the signed opening. An optional `opening.json` can select a subset of accounts and the business asset. Otherwise the worker takes the registered accounts, selects the asset from the signed quantity operations and uses the governed fee currency for a block without quantity operations. Subsequent rounds restore the ledger from the locally published state.
+
+Use existing directories for the store and outputs. Finalization first durably writes the complete State as `<result hash>.state`. When a fresh proposal originated after a timeout, it also stores the elected leader's original signed envelope in `<height>.proposal.nrt`. The peer publishes `<height>.wire` last. A restart checks the original timeout and ordered skipped leaders before they can affect subsequent leader selection. Retrying the same proposal and certificate recovers an interrupted publication. At height three the peer reopens its height-two files, authenticates the inner service certificate, and rebuilds the membership frontier from the certified history before it accepts new transactions. A process that executes successive blocks, such as the participant, rebuilds the frontier once and then extends it by each certified parent, so a block's cost does not grow with the chain. A restarted process rebuilds it again from the signed genesis and every archived block. This path covers the ordinary single-lane asset and fee profile described in the parity report. [Validator execution coverage](../../docs/PARITY.md)
 
 ## Current validator admission
 
@@ -17,6 +80,218 @@ The stock capture deploys the signed manifest and code at height 2 and calls the
 For this unaliased, zero-argument execution, a transaction carrying review metadata must bind the same address, expected code hash and entrypoint as the signed invocation. The node accepts a call with none of the review keys. Alias-bound calls need a separate proof of the live alias, and a zero-argument entrypoint cannot receive a payload.
 
 The companion `contract-authority CHECKPOINT EVIDENCE_DIR HEIGHT` command authenticates the same inputs and binds the Ed25519 caller from the original signed transaction. It checks that the handles retained in r5 and r6 are distinct and both contain the full canonical AccountId. Its receipt prints `Authority HEIGHT IVM_GAS` followed by the 32 public key bytes in decimal. The stock comparison guest also checks both handles against its typed account literal. Run the differential with `--authority` on the matching capture.
+
+`contract-state CHECKPOINT EVIDENCE_DIR HEIGHT` authenticates the same signed
+registration and predecessor World. It reexecutes a public Unit entry with one
+read-only scalar and requires successful STATE_HAS and STATE_LEN observations.
+The bound address determines the physical key. Supply
+`<parent>.subject-binding.bare` for the revision-one active direct deployment.
+The caller must be the original owner. The peer checks the derived runtime
+subject and account, both code hashes and absence of a pending owner, delegation
+or emergency hold. For a present row, supply
+`<parent>.state.bare`, the original compact byte vector including its eight-byte
+count. The peer checks its commitment and reports presence, payload length and
+the actual gas charge. For an absent row it ignores loose value files.
+
+The stock in-process example `makoto_certified_world_execution` with arguments
+`OUTPUT --contract-state` registers and deploys the code in a signed transaction,
+executes the two reads and certifies a later out-of-gas refusal at the second
+read. Run `python3 tools/check_contract_state.py PEER OUTPUT` to compare the
+receipt with the stock Worker and check altered or missing originals.
+
+At height two, `execute-block` and `execute-round` can process the first Universal
+deployment. The authority signs all three instructions in one transaction and signs
+the manifest. An exact direct alias grant permits deployment. The peer derives the
+address, subject, lifecycle, nonce and four events, and retains the registration in
+`ordinary-state.nrt`. At height three a restarted peer can use that state and the next
+proposal and parent wire. It checks the retained values against the parent World.
+
+The profile requires an ordinary fresh owner, a supported scalar contract, empty
+contract tables, and absence of a protected namespace policy. When the authority
+has no direct alias management token and the role assignment table is empty,
+the third instruction fails. The peer charges 576 gas across the three instructions
+and discards registration writes and events. It declines unresolved permission
+scopes. Generate a second stock capture with `DENIED --contract-no-grant` and pass
+`--denied DENIED` to the comparison. The positive test also supports
+`--contract-pointer-state`.
+
+Before the alias check, stock Rust verifies the deployed image when the
+first instruction runs. An entry that marks its hints complete must cover
+every reachable syscall: a State read needs a `state:` key or the wildcard
+in either list, a State write one in the write list, whatever name follows
+`state:`. Otherwise the transaction is committed as rejected with
+`InvalidParameter(SmartContract)` naming the lowest uncovered syscall, and
+pays the same 576 gas. The peer scans the straight-line image of an
+admitted deployment up to its first `CONTRACT_ABORT`, where Rust's
+reachability stops, and commits that rejection. An image with any other
+control flow, an unchecked literal stage or a syscall of a ledger, dynamic
+or unregistered access class is refused locally (exit 40), because the
+peer cannot name Rust's verdict for it. Capture
+`HINTS/{empty,read-only,decoy}` with `--contract-hints KIND` and pass
+`--hints HINTS` to compare both refusals and the deployment and calls of
+the `decoy` hint.
+
+Rust compares the code length with the custom parameter
+`max_contract_code_bytes` before it verifies the image and checks
+`max_cycles` against 1,000,000 after it; the peer commits both rejections.
+`--contract-artifact KIND` captures every other artifact shape Rust's
+verifier refuses or admits (code cap, cycle bound, literal tables, opcodes,
+control flow, callables, fingerprints, DBG1, truncated and oversized images,
+entry names, call inputs). `python3 tools/check_contract_artifacts.py PEER
+ARTIFACTS WORK` classifies each capture as matched, a differing field, a local
+refusal or a trap; the specification of `contract_context::deployment` lists
+the shapes refused locally. `iroha3_peer artifact-gate DIR` admits one signed
+image offline, and `python3 tools/compare_artifact_gate.py PEER IMAGES WORK`
+compares it with Rust's verdicts for the images `--grammar-images OUT`
+writes. A `HINTS/abort-tail` capture, when present, is compared as a
+deployment only: its uncovered SET follows a `CONTRACT_ABORT`, so Rust
+deploys it. Replay the pure deployment obligations with
+`python3 tools/prove_contract_deployment.py --kamotsu PATH`. That command
+elaborates every goal of the staged program first, about 19,700 goals.
+`--stage DIRECTORY` writes the same package for a prover that elaborates
+only the selected items' goals.
+
+The cold archive test runs `execute-block` on the signed call proposal. It supplies
+the code, manifest, signing frame, artifact key and subject binding under their
+parent-height filenames in the input directory. Include
+`<parent>.owner-account.bare` when the deployer's original account is not
+already retained. A cold report at height three or later also needs
+`genesis.wire` and intervening numbered wires before `parent.wire`. The operator
+supplies the trusted parent header and World hashes. The peer reconstructs
+transaction membership along that header chain. Normal voting also checks the
+stored cursor, node arena and certified history.
+
+The ordinary execution profile admits signed calls to registered Unit entries.
+A block can contain up to 128 independently signed calls to the same two-
+through eight-slot contract. Each call reopens the preceding transaction's
+state and uses its own gas and output budget. A paid failure rolls back
+that call's writes before the next call runs. A signed atomic Batch of up
+to 128 contract calls to one such contract runs its calls in order, each
+against the writes of the calls before it. As in stock Rust, every call
+receives the full governed output ceilings and the signed gas limit less
+the gas already used. The first failing call ends the Batch, discards
+every write of the transaction and pays the gas of all calls it ran.
+Single-slot contracts, mixed instruction/contract blocks, Batches with
+native instructions and Batches across contracts require a separate
+execution path for multiple calls. Guests can use baseline Int and Decimal
+operations and declare one to eight durable scalars of type Int, Decimal,
+Quantity, Bool, String, Bytes, Name or Unit. A contract with two to eight
+scalar declarations can GET, SET and DEL each one. The peer authenticates
+their original values or absence in the current World and publishes the
+final changes after protected return and fee settlement. One-slot entries
+also support HAS, LEN and prefix enumeration. A read-only Boolean-key map
+can hold the same value types. COUNT and SCAN use the scoped physical
+ordering, including lexical neighbours examined during traversal. A paid
+trap discards all staged mutations and commits the fault site, typed
+reason and fee.
+
+Cold execution needs each scoped row original as
+`<parent>.state-<lowercase physical key digest>.bare`, including the original
+eight-byte value length. The sorted physical key vector opens the complete
+table. A restarted worker verifies the retained originals against the parent
+World and requires every scoped value in its bank. Records fit a 1024-byte
+payload. The worker defers unsupported declarations, map writes, overlarge
+books and calls outside the admitted instruction and workspace bounds.
+
+Writable entries install the item and byte ceilings from the authenticated
+parent parameters. Each syscall reserves the retained effect before staging
+its mutation. A limit violation produces a paid fault and rolls back the
+invocation. Pass `--output-limits DIRECTORY` to compare the certified
+226-, 227- and 228-byte cases. Stock Rust labels the refused 226-byte
+reservation 190. In the single-slot fixture each SET reserves its new
+stored record plus 131 bytes, never offset by the predecessor, and a DEL
+reserves 139. Pass
+`--boundary DIRECTORY` to require the certified byte, deletion, gas and
+arithmetic boundary captures with their exact decisions, charges and
+fault sites. Produce each with
+`MAKOTO_OUTPUT_BYTES=B MAKOTO_OUTPUT_ITEMS=I MAKOTO_CASES=GAS:DECISION,...`
+and `makoto_certified_world_execution CAPTURES/NAME --contract-typed TYPE MODE`.
+`MAKOTO_CASES` sets one signed transaction per height from three; the
+limits are optional. The single-slot modes are `write`, `clear`,
+`del-only`, `del-first`, `set-twice`, the funded fault modes and
+`arith-divu`, `arith-rem`, `arith-remu`, `arith-divceil`, `arith-abs`,
+`arith-divmin` and `arith-remmin`. The two-slot GET/SET fixture uses
+`--contract-typed bool items-get N` for item caps of 1, 2 or 3.
+The older `items` guest uses multi-slot HAS; with ivm fc2db52 the general
+host runs it, so compare those captures with `--typed`. The certified multi-state modes are `multi-slots N` and
+`multi-delete N` (two through eight), `multi-hints`, `multi-foreign-get`,
+`multi-cycle`, and `multi-contract-abort`. Run the comparison with
+`--typed CAPTURES --kamotsu KAMOTSU`. A capture listed with
+`--refusal CAPTURE HEIGHT EXIT` is checked for that specific local status
+and an empty publication directory. The nine-state deployment refuses at
+height two (40), an oversized opening or record at height three (42),
+and a malformed original authenticated by the World at height three (43).
+Changed or missing evidence for the same cold execution refuses with 41.
+
+The peer publishes cycle exhaustion, ABORT, invalid and missing Unit results,
+scalar arithmetic traps and the certified staged numeric faults. The
+undeclared CONTRACT_ABORT descriptor produces a metered NoritoInvalid
+fault. Baseline ABI v1 allows all production pointer types. Invalid Unit
+results trap at the return opcode inside the VM. The post-run
+ReturnValidation path requires a broader result schema or host effects.
+A single Boolean argument with its signed address, code hash, selector and
+payload review is admitted for an entry returning Unit without retained
+effects. The peer checks the registered schema, parameter name and value
+against the original argument record. Run
+`tools/check_contract_state.py PEER STATE_READS --typed CAPTURES --general-state --kamotsu KAMOTSU`
+to require the full multi-slot fixture set, its exact gas boundaries and its
+local refusal classes. Produce each capture with the stock dev-tools example
+`makoto_certified_world_execution CAPTURES/NAME --contract-typed TYPE MODE [N]`.
+For `slots-N` use `bool multi-slots N` (2–9), for `slots-TYPE` use
+`TYPE multi-slots 2`, and for `delete-N` use `bool multi-delete N` (2 and 8).
+For `items-N` use `bool items-get N` (1–3), for `batch-N` use
+`bool batch-items N` (1–2) and for `batch-fail` use `bool batch-fail`.
+The remaining modes use Bool except `large-open` and `large-set`, which
+use Bytes. Prefix the mode with `multi-` for `fee-read`, `hints-gas`, `malformed-open`, `large-open`, `large-set`,
+`cycle` and `contract-abort`. Use `multi-hints` for `narrow-hints`,
+`multi-foreign-get` for `foreign` and the capture name itself for
+`argument`, `map-write`, `block-calls` and `block-rollback`.
+
+The certified `block-calls` and `block-rollback` guests exercise three
+signed transactions in proposal order. Other argument lists, non-Unit
+returns, records above 1024 bytes and map mutations remain outside the
+profile. The `batch-fail` capture's second call runs out of gas after the
+first call wrote both slots; the next Batch starts from the original
+values.
+
+The contract worker returns exit 40 for a verified unsupported shape,
+41 when contract evidence fails authentication, 42 for a local deferral,
+and 43 for a detected binding or publication invariant failure. Existing
+structural and certificate checks keep their command status codes.
+
+`SliceComplete` continues the guest instruction loop. The admitted body
+ends in a protected return. Missing halt, fetch, invalid opcode, external
+instruction and unknown syscall stops need a signed program that both
+passes entry admission and reaches that stop in the stock Worker.
+Generic-syscall policy and vector-mode or vector-length stops require their
+corresponding instruction families. A memory fault, invalid register index
+or a different protected return-integrity failure requires a certified
+guest that reaches that operation, with the stock position and gas.
+Workspace exhaustion and refused or omitted State openings are local
+failures. The peer has no certified post-run `ReturnValidation` result for
+a non-Unit schema or for rejected queued effects.
+
+Generate the stock write, clear and
+reserved fixtures under one directory with the corresponding
+`--contract-state-write`, `--contract-state-clear` and
+`--contract-state-reserved` example options. Pass
+`--mutations DIRECTORY --kamotsu PATH` to the comparison to verify restart,
+fee-paying rollback, inverse key edits and exact result commitments.
+
+For typed comparisons, generate each child of a separate directory with
+`makoto_certified_world_execution OUTPUT --contract-typed TYPE MODE [GAS ...]`.
+Use each lowercase scalar type with `write`, `remove` and `scan`. The last
+two start with extra rows in the trusted opening World. The comparison
+uses the supplied World root for those cuts and checks that genesis-only
+reconstruction refuses the extra rows. The stock worker signs and certifies
+the deployment and its successors. Use `arithmetic` for Int or Decimal to
+run the complete numeric family in one deployed call. Use `gas` or `scan-gas`
+with failing budgets, and `wrong`, `native`, `bad-limit`, `bad-cursor` or
+`wrong-scope` for typed refusals. For the three-page Bool guest, `bool scan-gas
+998 84070 85514 85515 86958` reaches successive funding checks and `bool scan
+86959` completes. Use `bool remove-gas 840 930 1020 1102` for rollback
+followed by a funded deletion. Pass `--typed DIRECTORY` to the comparison to
+replay these cuts with fresh processes, cold openings and altered retained data.
 
 `contract-chain-id CHECKPOINT EVIDENCE_DIR HEIGHT` supplies the chain label authenticated by the checkpoint to the deployed guest. It checks the original Blob returned by SYSVAR_CHAIN_ID and reports the gas used. The stock CoreHost charged 134 gas for the test contract. A missing or changed label is refused. Replay the corresponding four-validator capture with `--chain-id`.
 
@@ -40,16 +315,18 @@ The command checks the retained relation offline. Ledger execution separately se
 
 ## Build
 
-Build on arm64 macOS from this repository's root. Fetch the pinned libraries into `libraries/` and build the observer compiler (`2c550b8`) into `.toolchain/target-observer` as described in the [repository README](../../README.md#build). Install OpenSSL 3.5 or newer and stage the blst C library as described in section 6.4 of `.toolchain/observer-src/kotowari/01-language.md`. Set `MAKOTO_BLST_PREFIX` to the absolute staging directory containing `include/blst.h` and `lib/libblst.a`.
+On arm64 macOS, install OpenSSL 3.5 or newer and follow the [repository build instructions](../../README.md#build) to build the validator compiler with `os_bls_partial` and stage the blst C library. Set `MAKOTO_BLST_PREFIX` to the absolute staging directory containing `include/blst.h` and `lib/libblst.a`.
+
+The repository check builds the peer from the selected library commits under `target/check`. If your working directories in `libraries/` already contain those revisions, you can also build and test the peer directly from the repository root.
 
 ```sh
 .toolchain/target-observer/release/kamotsu --package bins/iroha3_peer build
 .toolchain/target-observer/release/kamotsu --package bins/iroha3_peer test --native
 ```
 
-The first command writes the checked executable to `bins/iroha3_peer/target/debug/iroha3_peer`. A checked build keeps a runtime safety check at each fault site and has no Ofuda; it is not a release. The second runs the peer's tests and examples in the interpreter and compares each with the native build.
+The first command writes the checked executable to `bins/iroha3_peer/target/debug/iroha3_peer` with runtime safety checks at each fault site. The second runs the tests and examples in the interpreter and compares each result with native execution.
 
-`tools/check.sh` verifies every library pin, stages the pinned sources under `target/check`, then format-checks and builds both node packages and runs this suite. Library checkouts with local changes do not affect it. Run it before each commit. The node does not yet build with the newest compiler. [Toolchain](../../docs/PARITY.md#toolchain)
+Before committing, run [`tools/check.sh` with the validator revisions](../../README.md#build) to check both node packages independently of local library changes. [Toolchain notes](../../docs/PARITY.md#toolchain)
 
 ## Bootstrap
 
@@ -211,6 +488,8 @@ The peer verifies the P2P history, binds the executed block to its certificate, 
 
 The native peer verifies a proposed opening balance table and the subsequent transfer effects against the World roots certified by the validators. Use a trusted checkpoint at or before the opening parent and a contiguous P2P archive from its successor.
 
+With the ordinary Log candidate, the same command can replay ordinary Log instructions alone or alongside asset operations. A Log leaves business balances unchanged and costs eight gas plus one gas per UTF-8 message byte. A later instruction failure rolls back business balance changes. A charged rollback debits the fee from the opening balance. A message beginning with `iroha:retail_fee:assessment:v1:` requires the deferred retail assessment context and stops this replay. [Candidate revisions and Rust comparisons](../../docs/PARITY.md#first-release-interoperability-checks)
+
 ```sh
 "$peer" transfer-effects checkpoint.json ./observer-history "$THROUGH" opening.json ./evidence
 ```
@@ -239,12 +518,30 @@ The executable supports ordinary public-lane transfers in a transparent global a
 
 The same command decodes a signed `Mint<Quantity, Asset>` by the selected definition owner and a signed `Burn<Quantity, Asset>` by the holder or definition owner. It stages all instructions in a transaction together. A full block must match the Rust receipts, the selected closing balances, the complete definition with the computed total supply, and the independently computed fee balances and burn. Supply changes require a transparent asset and an existing selected account. Minting requires infinite mintability. The current burn path accepts a nonzero quantity. When issuing or burning the governed fee currency, the peer applies the business instructions and then deducts the fee from the same holdings and supply. If the fee exceeds the resulting payer balance, it rolls back every business instruction and deducts the fee from the payer's pre-transaction balance.
 
-Set `"capture_permissions": true` in the opening JSON to capture delegated mint and burn authority. The native observer reads original signed blocks from stock Torii, re-encodes direct grant sets and registered roles with their permission epochs, and proves the candidates against the exact certified World. The archive stores `H.roles.bare` and `H.permissions-<keyhex>.bare` for each selected account. A later cut first checks the preceding height for a complete original. When a height is missing, it scans the archive filenames and selects the nearest earlier original for that subject, including a distant trusted checkpoint. If its hash still matches the selected World, it can be reused immediately. Otherwise the observer resumes from that original and streams every subsequent executed block. A cold archive streams from genesis through the selected height. A delegated effect also requires the matching permission on its signer or an exact role assignment in the preceding State. Candidate reconstruction covers Ed25519 direct grants and revocations, role registration and removal, and permission changes on registered roles. The observer reads each block at its declared height and applies changes only for successful network transactions. Surviving role grants retain their original epochs. Each set or role table has a 511-row, 1 MiB limit. The reconstruction reuses a single 64 MiB block buffer and fixed 1 MiB workspaces. Cold reconstruction requires one historical block read per height for each affected subject. A change outside this instruction projection requires the exact typed original for that cut. The native reader authenticates supplied originals under the same rules. Stock JSON roles omit grant epochs, and the public account-permissions collection returns effective permissions. Neither collection is used as a direct State original.
+Set `"capture_permissions": true` in the opening JSON to capture delegated mint and burn authority. The native observer reads original signed blocks from stock Torii, re-encodes direct grant sets and registered roles with their permission epochs, and proves the candidates against the exact certified World. The archive stores `H.roles.bare` and `H.permissions-<keyhex>.bare` for each selected account. A later cut first checks the preceding height for a complete original. When a height is missing, it scans the archive filenames and selects the nearest earlier original for that subject, including a distant trusted checkpoint. If its hash still matches the selected World, it can be reused immediately. Otherwise the observer resumes from that original and streams every subsequent executed block. A cold archive streams from genesis through the selected height. For blocks with a mint or burn, the observer checks each captured operation against the signer’s direct permissions or role assignments in the preceding State. Mint, burn and transfer grants are distinct even for the same signer and holder. Transfer-only blocks skip this supply check in `transfer-effects`. Candidate reconstruction covers Ed25519 direct grants and revocations, role registration and removal, and permission changes on registered roles. The observer reads each block at its declared height and applies changes only for successful network transactions. Surviving role grants retain their original epochs. Each set or role table has a 511-row, 1 MiB limit. The reconstruction reuses a single 64 MiB block buffer and fixed 1 MiB workspaces. Cold reconstruction requires one historical block read per height for each affected subject. A change outside this instruction projection requires the exact typed original for that cut. The native reader authenticates supplied originals under the same rules. Stock JSON roles omit grant epochs, and the public account-permissions collection returns effective permissions. Neither collection is used as a direct State original.
 
 The four-validator late-permission test transfers through H64, changes a direct grant and a registered role at H65 and H66, and submits a grant mutation followed by an oversized burn at H67. The stock fee custody check rejects the transaction. For each selected height it checks cold or resumed native acquisition, restart, exact signed transaction results and the complete State originals. The final sparse-archive check starts from H2 role and permission originals with the first two blocks pruned. The separate `--foreign-role` run verifies that modifying a role held by another account rolls back a preceding revocation. [Late-permission test](../../../iroha/tests/interop/makoto/check_late_grants.py)
 
 
 For a supply block at height `H`, retain `(H-1).contract-keys.bare` from the signed resource-names response alongside the preceding World. The peer authenticates the native Initial executor, the baseline runtime selection, the Global route, the complete contract key set and the ordinary custody configuration against that root. Each mint destination must have the exact default account value at the predecessor. The output prints `mint`, `burn` or `asset-effects` for mixed transactions, followed by the selected and fee holdings, `asset-supply` and `fee-supply`. Use `check_transfer_state.py --supply-operations` for a distinct asset, or `check_transfer_state.py --fee-asset-supply` for the governed fee currency.
+
+## Execute an ordinary instruction batch
+
+`iroha3_peer execute-instructions INPUT_DIR NETWORK_ID PARENT_WORLD_ROOT PARENT_IROHA_HASH HEIGHT [OUTPUT_DIR]` authenticates the predecessor, checks the signed proposal, executes supported Global asset instructions and direct fees, and prints one decision per transaction and the resulting World root. Supply the network and both parent identities from the trusted parent cut. If an output directory is supplied, the peer durably creates `instruction-world.nrt` before emitting its receipt. An existing file is preserved.
+
+The input directory contains `block.nrt` (the proposal), `opening.nrt` (the complete predecessor World), and the original ledger values in `opening.json`, `definition.bare`, `fee-definition.bare`, `parameters.bare`, `contract-keys.bare` and `fee-holdings.json`. The World root authenticates these ledger claims. The instruction phase covers ordinary Log, asset transfer, mint and burn with a shared or distinct fee currency, including rollback and zero-balance deletion.
+
+Run the signed Rust handler comparison from the node checkout with `python3 tools/check_instruction_world.py --oracle /path/to/makoto_world_execution`. Build the Rust example from the matching review branch with `cargo build -p iroha_core --features dev-tools,iroha-core-tests --example makoto_world_execution`.
+
+Use `execute-scheduled` with the same arguments and the additional predecessor original `consensus-schedule.bare` to include an ordinary three-ready-slot consensus window. With an output directory, this mode publishes `scheduled-world.nrt`. The scheduled and instruction entry points check block-local transaction hash uniqueness, creation times and TTLs against authenticated Parameters. The scheduled result is an intermediate input to validator execution. Additional native effects at election boundaries, execution witness generation, complete transaction admission and vote production require their own checks.
+
+Run `python3 tools/check_certified_world.py --oracle /path/to/makoto_certified_world_execution` for the two consecutive certified Rust blocks. Both Rust examples run entirely in process. Use the [validator build](../../README.md#build) for the comparison.
+
+### Resume from locally executed State
+
+`execute-block INPUT_DIR NETWORK_ID PARENT_WORLD_ROOT PARENT_IROHA_HASH HEIGHT [OUTPUT_DIR [PARENT_STATE PARENT_MEMBERSHIP]]` executes the supported transfer and insufficient-balance burn event paths. It checks both the signed proposal and the authenticated parent Iroha header in `parent.wire`. At height two, the signed genesis supplies the starting transaction-membership inventory. The peer emits the ordered event count/root, World root, transaction decisions and transaction-membership commitment.
+
+With an output directory the peer publishes `ordinary-state.nrt` as one complete local file. It contains the World snapshot, asset and fee holdings, definition originals, live parameters, contract keys, the retained schedule and the transaction-history cursor and node bytes. At the next height pass this file and the independently retained parent membership commitment. The input directory then needs only `block.nrt` and `parent.wire`. Every typed holding and definition is reauthenticated against the trusted World. The local file stages an execution candidate. Finality still requires the remaining native result commitments and a certificate for the actual block.
 
 ## Reproduce the comparisons
 
@@ -253,3 +550,72 @@ For a supply block at height `H`, retain `(H-1).contract-keys.bare` from the sig
 The [eight-process Rust comparison](../../../iroha/tests/interop/makoto/README.md#live-four-to-seven-to-four-sync) starts from a four-seat genesis, follows seven seats from height 129 and returns to four at height 193. It compares each of the 192 native P2P receipts with independently verified Rust Kura and replays the history offline. The [later-checkpoint rotation test](../../../iroha/tests/interop/makoto/check_late_rotation.py) verifies the same archive from checkpoints immediately before and at both committee handoffs.
 
 The fixture tests in `../iroha/tests/interop/makoto/check_peer.py` also feed deterministic wire messages to the byte-stream verifier. The older `sync.py` and Rust transport example support those adapter-based comparisons.
+
+### Reconstructing the genesis World
+
+`genesis-world SIGNED_GENESIS DEPLOYED_HEADER_HASH OUTPUT_DIR` executes the ordinary Global genesis and publishes its canonical `opening.nrt`. The deployed header hash comes from the network's trusted genesis checkpoint. The command verifies the issuer, transaction signatures and BLS committee proofs and prints the 32 root bytes in decimal order.
+
+For ordinary validator commands, pass `genesis` as `GENESIS_WORLD_ROOT` to derive the initial World, schedule and parameters directly from `GENESIS_INPUT/parent.wire`. A hexadecimal root adds an independent equality check. When present, `opening.nrt`, `consensus-schedule.bare` and `parameters.bare` must agree byte for byte. Keep the genesis checkpoint and `genesis-amx.bare` for first-round authorization.
+
+The supported genesis uses one Ed25519 issuer, immediate BLS validator registrations, Global single-key accounts, transparent asset definitions, initial minting, ownership transfers and direct permission grants. Every issuer transaction in this projection carries a strictly increasing numeric `tx_sequence`. The reconstructed World includes the native runtime catalog, initial schedule, SNS policies and ownership records, permission and consensus indexes, and the resolver checkpoint.
+
+### Building and authoring an ordinary proposal
+
+`sign-pulse GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR HEIGHT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR` publishes `partial.nrt` for a mandatory Global pulse. Build with the checked Makoto host that supplies `os_bls_partial`. This path covers the retained four-seat, threshold-two session. The zero-based CLI seat selects a validator public key. The signer resolves that key in the authenticated DKG order and checks its indexed participant digest and opening. Rust binds the ordered roster hash, so an election that reorders the same validators cannot reuse the session. The peer restores the certified parent and its execution result, checks the active DKG session and latest cursor against its World, then derives both hash-to-curve statements locally.
+
+Provision the existing private one-key vote store under exclusive ownership. Its `beacon.share` holds the three 32-byte canonical big-endian share scalars in s, r, u order. Its 476-byte `beacon.record` contains a little-endian u64 height, 32-byte statement digest, 32-byte owner, 372-byte public frame and SHA-256 of the first 444 bytes. Initialize height, digest and frame to zero. Compute the owner as SHA-256 of the following concatenation, without lengths.
+
+- ASCII `iroha.makoto.global-share.owner.v3` followed by NUL
+- installed store ID (16 original bytes), instance (32), validator public key (48)
+- active session ID (32), transcript hash (32), one-based DKG index (one byte)
+
+Use owner-only regular files in the protected directory. Sync both files and the directory at provisioning. The journal must share the vote store's single-writer, durable, rollback-protected lifecycle. Restoring a fresh initial record over an existing one discards signing history. The command refuses a missing record. All local writers must honor `signer.lock`.
+
+The signed message binds the finalized parent’s Core hash, execution result and Iroha header. All proposal views over that cut share one pulse. Changing the parent changes the statement. Two other validators can complete the pulse while a local signer is offline.
+
+Under `signer.lock` the peer checks the vote history and local validator. The host checks the opening and computes the entire proof with masks bound to the canonical statement and fresh salt. The peer verifies both public equations before installation. The pure journal transition admits a new statement only at a strictly greater height. Install the complete frame once by atomic exchange. An interruption before exchange leaves the previous cut authoritative. Recovery after exchange syncs the directory and installed record, then verifies the exact retained frame even with both private files offline. Only a durable result may be published. A staging file never authorizes release.
+
+The checked validator host sets both core dump limits to zero before user code. On macOS the host requires `F_FULLFSYNC` on the directory and installed file and refuses release if either barrier fails. Installation syncs the affected directories and requests a final barrier on the installed file. Power-loss durability depends on filesystem and storage support for cache flushes. Linux requires durable file and directory `fsync`, a storage stack that honors flushes and a filesystem supporting atomic `renameat2(RENAME_EXCHANGE)`. A sync failure after exchange can leave the new cut installed. Recover by reopening the same store.
+
+`form-pulse GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR HEIGHT OUTPUT_DIR PARTIAL_FILE...` combines public beacon shares for a scheduled pulse under the retained four-seat Global session. Supply canonical framed `GlobalThresholdBeaconPartialSignatureV1` files in any order. The peer verifies every proof against the certified parent and counts each signer once. Two distinct signers suffice. After verifying the reconstructed group signature and the parent World claims, the peer publishes `pulse.nrt`. Use that directory as the target for `build-round`, or place the pulse beside the unsigned application for `author-round`. See the [stock comparisons](../../tools/epoch_execution/README.md).
+
+`build-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR HEIGHT OUTPUT_DIR SIGNED_TX...` reads the trusted parent, validates the original transaction signatures and builds the application with one observation of the local clock. It executes the candidate and saves `block.nrt` and the computed `result.bin`. A retry checks the retained body, transaction order and original timestamp against the same committed parent. The peer derives the paid transaction limit from the authenticated terminal and FASTPQ budgets. The bootstrap profile funds eleven inputs. The authenticated schedule sets the application byte limit. The checked peer supports applications up to 16 MiB and 4,096 inputs.
+
+`author-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR PROPOSAL_DIR CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR` independently reopens the application, checks its execution and acquires the elected validator's durable signing reservation. It publishes the original `block.nrt` and the complete, signed Sumeragi `proposal-message.nrt`. The output directory can be passed directly to successor round execution.
+
+## Replay signed consensus traffic
+
+`replay-round-relays INPUTS CHECKPOINT GENESIS_WORLD ORIGIN_SEAT RECIPIENT_SEAT PORT` executes an available H2 proposal and connects to one loopback capture endpoint. For a successor, use `replay-next-relays INPUTS CHECKPOINT GENESIS_WORLD COMMITTED NEXT_INPUTS ORIGIN_SEAT RECIPIENT_SEAT PORT`. Both seats must name distinct keys in the authenticated current committee.
+
+The endpoint sends one stock direct origin-signed relay containing the original proposal, a one-byte vote count (1–31), a signed relay for each original vote, and a signed relay containing a quorum certificate. Each record starts with the one-byte receive-credit traffic class and four-byte little-endian length, followed by the original receive-credit payload. The endpoint closes its sending half after the last record. The worker checks the complete available proposal, independently executes it, verifies each signature and quorum against its own epoch, block hash, execution result, phase and view, and returns its canonically encoded `WireMessage::Qc` on the same stream. A refused capture receives no response.
+
+The capture endpoint supplies original signed evidence, and the command has no signing key. Live validator admission still requires the committed host profiles and matching confidential verification. The current release retains its implemented capability declaration. See `tools/consensus_relay/check.py` for the cross-implementation check and the stock Rust `makoto_signed_relay_capture` example for the loopback endpoint.
+
+
+### Recoverable validator round sessions
+
+`run-round-session INPUTS CHECKPOINT GENESIS_WORLD ORIGIN_SEAT RECIPIENT_SEAT PORT STORE` handles consecutive addressed Sumeragi records on one local stream. Use `run-next-session INPUTS CHECKPOINT GENESIS_WORLD COMMITTED NEXT_INPUTS ORIGIN_SEAT RECIPIENT_SEAT PORT STORE` for later rounds. The input framing matches the relay capture above. Each outbound quorum is a four-byte little-endian length followed by the stock `WireMessage::Qc`. The stream may carry Prepare and Commit votes in either order after supplying the admitted proposal.
+
+The receiver takes a per-height session lock and records each accepted original in arrival order under `HEIGHT.relay-NN`. Reopening the same round authenticates the signatures, endpoint keys, height, view, block and execution result again before processing new messages. Repeated votes count once. The elected proxy tail returns a locally formed quorum on the same stream after synchronizing its inputs. Before releasing a CommitQC, the worker verifies the certificate, reexecutes the candidate and installs its State and Kura wire under the archive writer lock. Between packets it releases that writer lock. A restart repairs an interrupted commit from the retained signed records. Replaying the admitted proposal retrieves the latest locally formed decision from that store. A received valid CommitQC can close the observed round independently. The session runs without a signing key.
+
+Run `tools/consensus_relay/check_session.py` with the same four arguments as the relay check. Its Rust endpoint waits for each expected quorum reply before sending the next turn. The check includes disconnect and recovery before each quorum, an independently received CommitQC, silence from a non-proxy seat, changed journal bytes, a missing journal entry, incorrectly addressed or signed packets, a blocked Kura marker and concurrent access to the same height.
+
+### Receiving a certified round over SoraNet
+
+`observe-round INPUTS CHECKPOINT GENESIS_WORLD PROFILE OBSERVER_KEY STORE` follows a height-two round from one configured SoraNet service. For a successor use `observe-next-round INPUTS CHECKPOINT GENESIS_WORLD COMMITTED NEXT_INPUTS PROFILE OBSERVER_KEY STORE`. Supply the application availability body `block.nrt` and the usual local opening inputs. The worker takes the signed proposal from the network connection. The observer key file must be owned by the operator with mode 0600.
+
+Both endpoints use distinct identities outside the current committee. The profile pins the remote identity, address, capability transcript and network. The node negotiates TLS with ALPN `iroha-p2p/1`, authenticates the SoraNet session and its admission ticket, and processes the encrypted receive-credit stream. The transport identity authenticates its direct relay traffic. The worker separately checks the elected proposal signer, signed availability, cached application body, execution result, votes and CommitQC against its retained committee.
+
+Control and proposal records have independent credit lanes. The service buffers up to 65 early control originals of at most 512 bytes each until it can authenticate them against the offered proposal.
+
+The height-local `<height>.peers-NN` journal stores the original consensus messages. Reconnection reauthenticates the journal under the worker's current authority. The observer publishes the complete local State and certified Kura wire before serving the manifest and CommitQC in a stock `SyncResponse`. A zero-count or future range yields an empty response. A nonempty request for the current certified height includes the first entry even with zero byte budget. A request for older history belongs to the archive service. The command exits after the encrypted Data record for the certified entry has been written. The observer emits no consensus votes.
+
+This release advertises an empty IVM host-profile set, disabled confidential verification with `assume_valid`, and the implemented SM2 verifier. An active required `abi.v1` catalog or a validator policy requiring enabled confidential verification prevents that peer from admitting this observer. The stock interoperability service uses a dedicated observer configuration with both transport identities outside the roster.
+
+Run `tools/consensus_relay/check_observer.py` with `--peer`, `--stock`, `--votes` and `--endpoint` pointing to the checked peer, the certified Rust corpus, the original vote generator and Rust's `makoto_observer_round` example. The check removes local proposal-message files, exercises both first execution and restart, and compares full responses and local certified wires. It also sends a proposal with an invalid signature and a valid quorum certificate for another block over authenticated connections. Run `tools/consensus_relay/prove_service.py --kamotsu PATH` to replay the sixteen Lean obligations governing certified range responses and the handoff to a buffered successor.
+
+## Round driver at any view
+
+`round_driver` binds the library's `round_machine` to `round_custody` and to the transport loop's events and actions. The mapping is in `src/round_driver.spec.mkt`. The machine decides every round step, including view changes, timeout votes and certificates, justifications and pacemaker deadlines. The driver persists each record through the custody, signs each request, and only then returns the sends and timers. `round_custody` holds `signer.lock` across read, check, write and sign. It installs a record only if `round_guard::successor` allows it, and signs only what `round_guard::covers` finds reserved in the durable record. It has no view limit. The participant and authoring paths still use `commit_custody`, and no subcommand runs the driver yet.
+
+`iroha3_peer round-custody DIR ID KEYS SEAT RESERVED SIGNED LOCKED PREPARE COMMIT` drives the custody through a stock Rust installation of the `tools/commit_recovery` H1 fixture, using a scratch copy of the seat's `records` directory. Rust's reserved, signed and locked records must be written byte for byte. The Prepare and Commit signed through the custody must equal Rust's votes, and rewinding, unreserved values or views and early Commits must be refused.

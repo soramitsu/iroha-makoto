@@ -1,0 +1,16 @@
+// Write only the occupied range of a bounded frame or scratch buffer.
+pub fn octets(w: &mut encoder::Writer, out: &mut [u8], bytes: &[u8], start: usize, end: usize) {
+    let mut i = start;
+    while i < end && i < bytes.len()
+        decreases end - i
+    {
+        encoder::write_word(&mut w, &mut out, 1, bytes[i] as u64);
+        i += 1;
+    }
+}
+
+pub fn number(w: &mut encoder::Writer, out: &mut [u8], width: usize, value: u64) {
+    let mark = encoder::begin_field(&mut w, &mut out);
+    encoder::write_word(&mut w, &mut out, width, value);
+    encoder::finish_field(&mut w, &mut out, mark);
+}

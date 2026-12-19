@@ -1,0 +1,89 @@
+/// Ordered FASTPQ census for one locally executing ordinary block. start receives
+/// lineage and asset incarnations authenticated by the caller against the chain.
+#[derive(Copy)]
+pub struct Capture {
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+    lane: [u8; 32],
+    asset_inc: [u8; 32],
+    fee_inc: [u8; 32],
+    wire_set: [u8; 32],
+    expected: usize,
+    recorded: usize,
+}
+pub fn start(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+    lane: [u8; 32],
+    asset_inc: [u8; 32],
+    fee_inc: [u8; 32],
+) -> Option<Capture>;
+/// An original invocation retains its business effects until fee settlement either
+/// commits or rolls back the transaction.
+#[derive(Copy)]
+pub struct Invocation {
+    pub entry: fastpq_source::Entry,
+    pub index: usize,
+    pub asset_inc: [u8; 32],
+    pub fee_inc: [u8; 32],
+    journal: fastpq_source::Journal,
+}
+pub fn open(
+    capture: Capture,
+    data: &[u8],
+    envelope: payload::Span,
+    index: usize,
+) -> Option<Invocation>;
+pub fn change(
+    invocation: &mut Invocation,
+    incarnation: [u8; 32],
+    signer: [u8; 32],
+    leg: asset_amount_isi::Instruction,
+    facts: fastpq_source::SupplyFacts,
+) -> bool;
+pub fn transfer(
+    invocation: &mut Invocation,
+    groups: &mut transfer_transcripts::Groups,
+    slots: &mut [u8],
+    incarnation: [u8; 32],
+    signer: [u8; 32],
+    leg: asset_amount_isi::Instruction,
+    from_before: quantity::Quantity,
+    from_after: quantity::Quantity,
+    to_before: quantity::Quantity,
+    to_after: quantity::Quantity,
+) -> bool;
+/// Append the completed original invocation. The caller supplies only retained business
+/// quantities and the subsequent direct fee burn, including charges on rejected transactions.
+pub fn record(
+    capture: &mut Capture,
+    tape: &mut [u8],
+    invocation: Invocation,
+    accepted: bool,
+    payer: [u8; 32],
+    fee_asset: [u8; 16],
+    fee: quantity::Quantity,
+    facts: fastpq_source::Facts,
+) -> bool;
+/// Seal every statement with the projection of the final committed role table.
+/// Even transactions preceding a successful role amendment use that projection.
+pub fn finish(
+    capture: Capture,
+    tape: &[u8],
+    permission_root: [u8; 32],
+    out: &mut [u8],
+) -> Option<usize>;
+
+pub fn retire_holding(
+    invocation: &mut Invocation,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    signer: [u8; 32],
+    holder: [u8; 32],
+    amount: quantity::Quantity,
+    total: quantity::Quantity,
+) -> bool;

@@ -1,0 +1,46 @@
+pub fn receive(endpoints: &Endpoints, out: &mut [u8], scratch: &mut [u8]) -> Option<Packet> {
+    let mut head = [0u8; 5];
+    let mut at: usize = 0;
+    while at < 5
+        decreases 5 - at
+    {
+        let n = os_read(endpoints.stream, &mut head, at, 5 - at);
+        if n == 0 && at == 0 {
+            return Some(Packet { used: 0, original: 0 });
+        }
+        if n <= 0 || n as usize > 5 - at {
+            return None;
+        }
+        at += n as usize;
+    }
+    let size = head[1] as usize
+        | ((head[2] as usize) << 8)
+        | ((head[3] as usize) << 16)
+        | ((head[4] as usize) << 24);
+    if size == 0 || size > scratch.len() {
+        return None;
+    }
+    at = 0;
+    while at < size
+        decreases size - at
+    {
+        let n = os_read(endpoints.stream, &mut scratch, at, size - at);
+        if n <= 0 || n as usize > size - at {
+            return None;
+        }
+        at += n as usize;
+    }
+    let decoded = relay::captured(
+        &mut out,
+        &scratch,
+        size,
+        &endpoints.recipient,
+        &endpoints.source,
+        &endpoints.instance,
+        head[0],
+    );
+    match decoded {
+        Some(v) => Some(Packet { used: v, original: size }),
+        None => None,
+    }
+}

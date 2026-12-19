@@ -1,0 +1,1477 @@
+pub fn open(
+    initial: &ordinary_topology::Initial,
+    committed: checkpoint::Tip,
+    parent_iroha: [u8; 32],
+    certificate: &qc_wire::Certificate,
+    preimage: &[u8],
+    original_len: usize,
+    network: [u8; 32],
+    world: &[u8],
+    world_len: usize,
+    schedule: &[u8],
+    schedule_len: usize,
+    parameters: &[u8],
+    params_len: usize,
+    message: &[u8],
+    message_len: usize,
+    block: &[u8],
+    block_len: usize,
+    stripe: &mut [u8],
+) -> Option<round_proposal::Opening> {
+    if committed.height != 2 {
+        return None;
+    }
+    let authority = match ordinary_topology::after_first(
+        &initial,
+        committed.hash,
+        committed.result_hash,
+        &certificate,
+        &preimage,
+        original_len,
+        network,
+        asset_rows::baseline_schema(),
+        &world,
+        world_len,
+        &schedule,
+        schedule_len,
+        &parameters,
+        params_len,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if authority.pulse_required {
+        return None;
+    }
+    let opened = round_proposal::present(
+        &authority,
+        Some(initial.admitted),
+        committed,
+        parent_iroha,
+        network,
+        &message,
+        message_len,
+        &block,
+        block_len,
+        &mut stripe,
+    );
+    opened
+}
+
+fn input(dir: usize, name: &[u8], out: &mut [u8]) -> usize
+    uses io
+{
+    let got = evidence_io::read_named(dir, 0, &name, &mut out);
+    match got {
+        Some(v) => v,
+        None => 0,
+    }
+}
+
+pub fn load(
+    role_file: i64,
+    genesis: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    message: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Loaded> {
+    let loaded = load_selected(
+        role_file,
+        None,
+        genesis,
+        &mut world,
+        &mut schedule,
+        &mut parameters,
+        &mut wire,
+        &mut state,
+        &mut preimage,
+        &mut app,
+        &mut message,
+        &mut stripe,
+    );
+    loaded
+}
+
+pub fn load_at(
+    role_file: i64,
+    target: u64,
+    genesis: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    message: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Loaded> {
+    let loaded = load_selected(
+        role_file,
+        Some(target),
+        genesis,
+        &mut world,
+        &mut schedule,
+        &mut parameters,
+        &mut wire,
+        &mut state,
+        &mut preimage,
+        &mut app,
+        &mut message,
+        &mut stripe,
+    );
+    loaded
+}
+
+fn load_selected(
+    role_file: i64,
+    wanted: Option<u64>,
+    genesis: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    message: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Loaded>
+    uses io
+{
+    let message_name = b"proposal-message.nrt";
+    let message_len = input(6, &message_name, &mut message);
+    let checked = load_supplied(
+        None,
+        role_file,
+        wanted,
+        message_len,
+        genesis,
+        &mut world,
+        &mut schedule,
+        &mut parameters,
+        &mut wire,
+        &mut state,
+        &mut preimage,
+        &mut app,
+        &mut message,
+        &mut stripe,
+    );
+    checked
+}
+
+pub fn recent(prior: &History, current: &History) -> Option<Recent> {
+    if prior.current.pulse_required
+        || current.current.pulse_required
+        || prior.current.context.height != current.parent.tip.height
+        || prior.genesis.network != current.genesis.network {
+        return None;
+    }
+    Some(Recent { prior: prior, expected: current.parent.tip })
+}
+
+pub fn load_supplied(
+    recent: Option<Recent>,
+    role_file: i64,
+    wanted: Option<u64>,
+    message_len: usize,
+    genesis: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    message: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Loaded> {
+    let target = match sync_wire::proposal_height(&message, message_len) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if target < 3 || target == u64::MAX {
+        return None;
+    }
+    match wanted {
+        Some(v) => {
+            if v != target {
+                return None;
+            }
+        },
+        None => {}
+    }
+    let first = match recent {
+        Some(v) => {
+            if v.prior.initial_root != genesis || v.expected.height != target - 1 {
+                return None;
+            }
+            Some(v.prior)
+        }
+        None => {
+            let opened = begin_history(
+                role_file,
+                genesis,
+                &mut world,
+                &mut schedule,
+                &mut parameters,
+            );
+            opened
+        }
+    };
+    let mut history = match first {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let target_cut = walk_to(
+        &mut scratch_bytes(16777216),
+        &mut history,
+        target,
+        &mut world,
+        &mut schedule,
+        &mut parameters,
+        &mut wire,
+        &mut state,
+        &mut preimage,
+        &mut app,
+        &message,
+        message_len,
+        &mut scratch_bytes(16777216),
+        &mut stripe,
+    );
+    match recent {
+        Some(v) => {
+            if history.parent.tip != v.expected || history.current.pulse_required {
+                return None;
+            }
+        }
+        None => {}
+    }
+    target_cut
+}
+
+pub fn optional_original(source: usize, name: &[u8], out: &mut [u8]) -> Option<usize> {
+    let mut path = [0u8; 1024];
+    let named = evidence_io::named_input(source, 0, &name, &mut path);
+    let n = match named {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fd = os_open(&path, n, 0);
+    if fd == -2 {
+        return Some(0usize);
+    }
+    if fd < 0 {
+        return None;
+    }
+    let got = evidence_io::read_file(fd, &mut out);
+    let closed = os_close(fd);
+    if closed != 0 || got == Some(0usize) {
+        return None;
+    }
+    got
+}
+
+// Either supply both original witnesses, or recover both from the retained chain.
+// The pulse and election verifiers authenticate the selected bytes at the parent root.
+fn session_original(
+    source: usize,
+    active: &mut [u8; 32],
+    session: &mut [u8],
+    recovered: &[u8],
+    used: usize,
+    identity: [u8; 32],
+) -> usize
+    uses io
+{
+    let active_file = b"active-session.bin";
+    let record_file = b"beacon-session.bare";
+    let pointer = optional_original(source, &active_file, &mut active);
+    let original = optional_original(source, &record_file, &mut session);
+    if pointer == Some(0usize) && original == Some(0usize) {
+        active = identity;
+        let copied = execution_state::copy(
+            &recovered,
+            payload::Span { start: 0, end: used },
+            &mut session,
+        );
+        return copied;
+    }
+    if pointer != Some(32usize) {
+        return 0;
+    }
+    match original {
+        Some(n) => n,
+        None => 0,
+    }
+}
+fn genesis_keys(network: [u8; 32], out: &mut [u8], original: &mut [u8]) -> usize
+    uses io
+{
+    let parent = b"parent.wire";
+    let used = input(2, &parent, &mut original);
+    let n = genesis_peers::inventory(&original, used, network, &mut out);
+    n
+}
+fn freeze_election(
+    source: usize,
+    state: &[u8],
+    pulse_size: usize,
+    recovered: &[u8],
+    retained: usize,
+    identity: [u8; 32],
+    world: &[u8],
+    schedule: &[u8],
+    parameters: &[u8],
+    step: &Committed,
+    context: sumeragi::Context,
+    network: [u8; 32],
+    anchor: &beacon_pulse::Parent,
+    session: &mut [u8],
+    keys: &mut [u8],
+    pulses: &mut [u8],
+) -> Option<retained_election::Frozen>
+    uses io
+{
+    let mut active = [0u8; 32];
+    let mut currency = [0u8; 65535];
+    let ss = session_original(source, &mut active, &mut session, &recovered, retained, identity);
+    if ss == 0 {
+        return None;
+    }
+    let currency_file = b"xor-definition.bare";
+    let supplied = optional_original(source, &currency_file, &mut currency);
+    let cs = match supplied {
+        None => {
+            return None;
+        }
+        Some(n) => if n != 0 {
+            n
+        } else {
+            let copied = execution_state::copy(&state, step.state_inputs.definition, &mut currency);
+            copied
+        },
+    };
+    let key_file = b"election-keys.bare";
+    let provided = optional_original(source, &key_file, &mut keys);
+    let ks = match provided {
+        None => {
+            return None;
+        }
+        Some(n) => if n != 0 {
+            n
+        } else {
+            let built = genesis_keys(network, &mut keys, &mut scratch_bytes(8388608));
+            built
+        },
+    };
+    let pulse_file = b"election-pulses.bare";
+    let available = optional_original(source, &pulse_file, &mut pulses);
+    let ps = match available {
+        None => {
+            return None;
+        }
+        Some(n) => if n != 0 { n } else { pulse_size },
+    };
+    retained_election::freeze(
+        &world,
+        step.world_len,
+        step.state_inputs.local_root,
+        context,
+        network,
+        step.identity.hash,
+        &anchor,
+        &schedule,
+        step.schedule_len,
+        &parameters,
+        step.params_len,
+        &currency,
+        cs,
+        &keys,
+        ks,
+        active,
+        &session,
+        ss,
+        &pulses,
+        ps,
+    )
+}
+
+#[derive(Copy)]
+struct Retained {
+    step: Committed,
+    anchor: beacon_pulse::Parent,
+    latest: [u8; 84],
+    pulse_size: usize,
+    recovered: [u8; 65535],
+    retained: usize,
+    identity: [u8; 32],
+}
+fn restore(
+    pulses: &mut [u8],
+    history: &mut History,
+    target: u64,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    sidecar: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Retained>
+    uses io
+{
+    let mut latest = [0u8; 84];
+    let mut pulse_size: usize = 8;
+    let count = payload::write_word(&mut pulses, 0, 8, 0);
+    if count != Some(8usize) {
+        return None;
+    }
+    let mut recovered = [0u8; 65535];
+    let mut retained: usize = 0;
+    let mut identity = [0u8; 32];
+    let mut height = history.current.context.height;
+    while height < target
+        decreases target - height
+    {
+        let anchor = beacon_pulse::Parent {
+            core: history.parent.tip.hash,
+            result_hash: history.parent.tip.result_hash,
+            iroha: history.parent.iroha_block_hash,
+        };
+        let advanced = advance(
+            &mut history,
+            5,
+            &mut world,
+            &mut schedule,
+            &mut parameters,
+            &mut wire,
+            &mut state,
+            &mut preimage,
+            &mut app,
+            &mut sidecar,
+            &mut stripe,
+        );
+        let step = match advanced {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if step.authority.pulse_required {
+            let n = archived_beacon::append_pulse(
+                &preimage,
+                step.preimage_len,
+                height,
+                step.tip.result_hash,
+                &mut pulses,
+                pulse_size,
+                &mut latest,
+            );
+            if n == 0 {
+                return None;
+            }
+            pulse_size = n;
+        }
+        if retained == 0 {
+            let original = step.state_inputs.executed;
+            retained = archived_beacon::candidate(
+                &app,
+                original.end - original.start,
+                height,
+                &mut recovered,
+                &mut identity,
+            );
+        }
+        if step.tip.height + 1 == target {
+            return Some(Retained {
+                step: step,
+                anchor: anchor,
+                latest: latest,
+                pulse_size: pulse_size,
+                recovered: recovered,
+                retained: retained,
+                identity: identity,
+            });
+        }
+        height += 1;
+    }
+    None
+}
+fn controls(
+    source: usize,
+    cut: &Retained,
+    network: [u8; 32],
+    state: &[u8],
+    world: &[u8],
+    schedule: &[u8],
+    parameters: &[u8],
+    message: &[u8],
+    witness: payload::Span,
+    sidecar: &mut [u8],
+    pulses: &mut [u8],
+) -> Option<Controls>
+    uses io
+{
+    let step = cut.step;
+    if witness.start > witness.end
+        || witness.end > message.len()
+        || (witness.start != witness.end) != step.next.pulse_required {
+        return None;
+    }
+    let anchor = cut.anchor;
+    let latest = cut.latest;
+    let pulse_size = cut.pulse_size;
+    let retained = cut.retained;
+    let identity = cut.identity;
+    let control = if step.next.pulse_required {
+        let mut active = [0u8; 32];
+        let session = session_original(
+            source,
+            &mut active,
+            &mut sidecar,
+            &cut.recovered,
+            retained,
+            identity,
+        );
+        if session == 0 {
+            return None;
+        }
+        let mut previous = [0u8; 84];
+        let cursor_file = b"opening-beacon-latest.bare";
+        let provided = optional_original(source, &cursor_file, &mut previous);
+        let cursor = match provided {
+            None => {
+                return None;
+            }
+            Some(n) => if n != 0 {
+                n
+            } else {
+                previous = latest;
+                if pulse_size == 8 { 0usize } else { 84usize }
+            },
+        };
+        let parent = beacon_pulse::Parent {
+            core: step.tip.hash,
+            result_hash: step.tip.result_hash,
+            iroha: step.identity.hash,
+        };
+        match epoch_pulse_world::admit(
+            &world,
+            step.world_len,
+            step.state_inputs.local_root,
+            network,
+            step.next.context,
+            &schedule,
+            step.schedule_len,
+            &parent,
+            active,
+            &sidecar,
+            session,
+            &previous,
+            cursor,
+            &message,
+            witness,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        }
+    } else {
+        epoch_pulse_world::absent()
+    };
+    let mut frozen = retained_election::absent();
+    if step.authority.pulse_required {
+        let cut = freeze_election(
+            source,
+            &state,
+            pulse_size,
+            &cut.recovered,
+            retained,
+            identity,
+            &world,
+            &schedule,
+            &parameters,
+            &step,
+            step.next.context,
+            network,
+            &anchor,
+            &mut sidecar,
+            &mut scratch_bytes(16777216),
+            &mut pulses,
+        );
+        frozen = match cut {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+    }
+
+    Some(Controls { pulse: control, frozen: frozen })
+}
+pub fn author_parent(
+    source: usize,
+    history: &mut History,
+    target: u64,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    sidecar: &mut [u8],
+    stripe: &mut [u8],
+    witness: &[u8],
+    length: usize,
+    pulses: &mut [u8],
+) -> Option<AuthorParent> {
+    let restored = restore(
+        &mut pulses,
+        &mut history,
+        target,
+        &mut world,
+        &mut schedule,
+        &mut parameters,
+        &mut wire,
+        &mut state,
+        &mut preimage,
+        &mut app,
+        &mut sidecar,
+        &mut stripe,
+    );
+    let cut = match restored {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let step = cut.step;
+
+    let span = payload::Span { start: 0, end: length };
+    let checked = controls(
+        source,
+        &cut,
+        history.genesis.network,
+        &state,
+        &world,
+        &schedule,
+        &parameters,
+        &witness,
+        span,
+        &mut sidecar,
+        &mut pulses,
+    );
+    match checked {
+        Some(v) => Some(AuthorParent { step: step, controls: v }),
+        None => None,
+    }
+}
+fn walk_to(
+    pulses: &mut [u8],
+    history: &mut History,
+    target: u64,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    message: &[u8],
+    message_len: usize,
+    sidecar: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Loaded>
+    uses io
+{
+    let restored = restore(
+        &mut pulses,
+        &mut history,
+        target,
+        &mut world,
+        &mut schedule,
+        &mut parameters,
+        &mut wire,
+        &mut state,
+        &mut preimage,
+        &mut app,
+        &mut sidecar,
+        &mut stripe,
+    );
+    let cut = match restored {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let step = cut.step;
+    let block_len = service_body::read(&message, message_len, 6, &mut app);
+    if message_len == 0 || block_len == 0 {
+        return None;
+    }
+    let checked_round = round_proposal::present(
+        &step.next,
+        Some(step.authority.admitted),
+        step.tip,
+        step.identity.hash,
+        history.genesis.network,
+        &message,
+        message_len,
+        &app,
+        block_len,
+        &mut stripe,
+    );
+    let opened = match checked_round {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let witness = match sync_wire::witness(&message, opened.original) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let checked = controls(
+        6,
+        &cut,
+        history.genesis.network,
+        &state,
+        &world,
+        &schedule,
+        &parameters,
+        &message,
+        witness,
+        &mut sidecar,
+        &mut pulses,
+    );
+    let bound = match checked {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Loaded {
+        roles: step.roles,
+        direct: step.direct,
+        control: bound.pulse,
+        frozen: bound.frozen,
+        genesis: history.genesis,
+        parent: step.tip,
+        certificate: step.certificate,
+        parent_leader: step.leader,
+        parent_roster: step.authority.admitted,
+        identity: step.identity,
+        post_world: step.post_world,
+        state_inputs: step.state_inputs,
+        state_len: step.state_len,
+        wire_len: step.wire_len,
+        preimage_len: step.preimage_len,
+        world_len: step.world_len,
+        schedule_len: step.schedule_len,
+        params_len: step.params_len,
+        block_len: block_len,
+        message_len: message_len,
+        opening: opened,
+    })
+}
+pub fn begin_history(
+    role_file: i64,
+    genesis: [u8; 32],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+) -> Option<History> {
+    let mut config = [0u8; 65535];
+    let c = evidence_io::file_arg(3, 0, &mut config);
+    let count = match c {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let root = match checkpoint::root(&config, count) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if root.tip.height != 1
+        || root.tip.hash != root.network
+        || root.iroha_block_hash != root.network
+        || root.chain_label.end == 0 {
+        return None;
+    }
+    // An explicit certified history checkpoint can include preloaded state. Its complete
+    // World, schedule and parameters are authenticated together by initial() below.
+    let world_file = b"opening.nrt";
+    let schedule_file = b"consensus-schedule.bare";
+    let params_file = b"parameters.bare";
+    let mut w = input(2, &world_file, &mut world);
+    let mut s = input(2, &schedule_file, &mut schedule);
+    let mut p = input(2, &params_file, &mut parameters);
+    if w == 0 || s == 0 || p == 0 {
+        let rebuilt = genesis_snapshot::load(
+            root.network,
+            &mut world,
+            &mut schedule,
+            &mut parameters,
+        );
+        let built = match rebuilt {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if built.root != genesis {
+            return None;
+        }
+        w = built.world;
+        s = built.schedule;
+        p = built.parameters;
+    }
+    from_genesis(role_file, root, genesis, &world, w, &schedule, s, &parameters, p)
+}
+
+pub fn from_genesis(
+    role_file: i64,
+    root: checkpoint::Root,
+    genesis: [u8; 32],
+    world: &[u8],
+    w: usize,
+    schedule: &[u8],
+    s: usize,
+    parameters: &[u8],
+    p: usize,
+) -> Option<History> {
+    if root.tip.height != 1
+        || root.tip.hash != root.network
+        || root.iroha_block_hash != root.network
+        || root.chain_label.end == 0 {
+        return None;
+    }
+    let initial = match ordinary_topology::initial(
+        root.instance,
+        root.network,
+        1,
+        root.iroha_block_hash,
+        asset_rows::baseline_schema(),
+        genesis,
+        &world,
+        w,
+        &schedule,
+        s,
+        &parameters,
+        p,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(History {
+        initial_root: genesis,
+        roles: role_rows::empty(role_file),
+        direct: direct_rows::empty(role_file),
+        world_root: genesis,
+        prior_roster: initial.admitted,
+        genesis: root,
+        parent: root,
+        current: initial,
+        last: [0u64; 31],
+        delayed: 0,
+        delayed_len: 0,
+    })
+}
+
+pub fn history_authority(history: &History) -> ordinary_topology::Initial {
+    history.current
+}
+
+fn same(a: &[u8], left: payload::Span, b: &[u8], right: payload::Span) -> bool {
+    if left.start > left.end
+        || left.end > a.len()
+        || right.start > right.end
+        || right.end > b.len()
+        || left.end - left.start != right.end - right.start {
+        return false;
+    }
+    let n = left.end - left.start;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        if a[left.start + i] != b[right.start + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn advance(
+    history: &mut History,
+    directory: usize,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+    wire: &mut [u8],
+    state: &mut [u8],
+    preimage: &mut [u8],
+    app: &mut [u8],
+    archived_proposal: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Committed> {
+    let current = history.current;
+    let parent = history.parent;
+    let height = current.context.height;
+    let got_name = b".wire";
+    let got = evidence_io::read_named(directory, height, &got_name, &mut wire);
+    let wire_len = match got {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let certified = cut_wire::historical(&wire, wire_len, &parent, &current, &mut stripe);
+    let archive = match certified {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let cut = archive.cut;
+    if cut.core.origin_view != 0 {
+        let suffix = b".proposal.nrt";
+        let source = evidence_io::read_named(directory, height, &suffix, &mut archived_proposal);
+        let length = match source {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let original = match sync_wire::historical_proposal(
+            &archived_proposal,
+            length,
+            &current,
+            if height == 2 { None } else { Some(history.prior_roster) },
+            parent.tip.hash,
+            parent.tip.result_hash,
+            cut.core.origin_view,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if original.core.block_hash != cut.tip.hash
+            || !same(&wire, cut.core_original, &archived_proposal, original.original)
+            || !same(&wire, cut.table, &archived_proposal, original.table) {
+            return None;
+        }
+    }
+    if !certified_outputs::world_extends(
+        &wire,
+        cut.preimage,
+        height,
+        cut.tip.result_hash,
+        history.world_root,
+    ) {
+        return None;
+    }
+    let post = match certified_outputs::world_root(&wire, wire_len, height, &cut.tip.result_hash) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let got_state = round_store::read_state(directory, cut.tip.result_hash, &mut state);
+    let state_len = match got_state {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fields = match execution_state::open(
+        &state,
+        state_len,
+        history.genesis.network,
+        height,
+        post,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let executed_len = execution_state::copy(&state, fields.executed, &mut app);
+    if !round_block::same_archived_parent(
+        &app,
+        executed_len,
+        &wire,
+        wire_len,
+        &state,
+        fields.preimage,
+    ) {
+        return None;
+    }
+    let preimage_len = execution_state::copy(&state, fields.preimage, &mut preimage);
+    let world_len = execution_state::copy(&state, fields.world, &mut world);
+    let schedule_len = execution_state::copy(&state, fields.schedule, &mut schedule);
+    let params_len = execution_state::copy(&state, fields.parameters, &mut parameters);
+    if height < 2 || height == u64::MAX {
+        return None;
+    }
+    let last = round_parent::remember(
+        history.last,
+        height - 1,
+        history.delayed,
+        history.delayed_len,
+        current.seats,
+    );
+    let demoted = match round_parent::demotions(
+        &last,
+        current.seats,
+        height + 1,
+        current.demotion_window,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut roles = history.roles;
+    let mut direct = history.direct;
+    let roots = match execution_state::detached(fields) {
+        Some(count) => {
+            let paged = role_archive::reopen_direct(directory, cut.tip.result_hash, &mut direct);
+            // The pages carry no hash of their own: every set must equal the World's.
+            if !paged
+                || !resource_cleanup::census(
+                    &direct,
+                    &world,
+                    world_len,
+                    fields.local_root,
+                    [0u8; 32],
+                ) {
+                return None;
+            }
+            let checked = role_archive::reopen(
+                directory,
+                cut.tip.result_hash,
+                count,
+                &mut roles,
+                &world,
+                world_len,
+                fields.local_root,
+                post,
+            );
+            match checked {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            }
+        }
+        None => {
+            if roles.detached_root != [0u8; 32] || direct.accounts != 0 {
+                return None;
+            }
+            world_snapshot::intact(post)
+        },
+    };
+    let next = match ordinary_topology::after_epoch_with_roles(
+        Some(roots),
+        parent.iroha_block_hash,
+        &current,
+        demoted,
+        cut.tip.hash,
+        cut.tip.result_hash,
+        &cut.certificate,
+        &preimage,
+        preimage_len,
+        history.genesis.network,
+        asset_rows::baseline_schema(),
+        &world,
+        world_len,
+        &schedule,
+        schedule_len,
+        &parameters,
+        params_len,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if next.context.epoch != current.context.epoch {
+        let a = payload::Span { start: 0, end: current.key_bytes };
+        let b = payload::Span { start: 0, end: next.key_bytes };
+        if !same(&current.keys, a, &next.keys, b)
+            && (last != [0u64; 31] || history.delayed != 0 || archive.roles.skipped != 0) {
+            return None;
+        }
+    }
+    history.roles = roles;
+    history.direct = direct;
+    history.world_root = post;
+    history.prior_roster = current.admitted;
+    history.parent.tip = cut.tip;
+    history.parent.iroha_block_hash = cut.original.hash;
+    history.current = next;
+    history.last = last;
+    history.delayed = archive.roles.skipped;
+    history.delayed_len = archive.roles.skipped_len as u32;
+    Some(Committed {
+        roles: roles,
+        direct: direct,
+        authority: current,
+        tip: cut.tip,
+        certificate: cut.certificate,
+        leader: cut.core.proposer,
+        identity: cut.original,
+        next: next,
+        post_world: post,
+        state_inputs: fields,
+        state_len: state_len,
+        wire_len: wire_len,
+        preimage_len: preimage_len,
+        world_len: world_len,
+        schedule_len: schedule_len,
+        params_len: params_len,
+    })
+}
+
+pub fn command() -> u8 {
+    let role_file = os_tempfile();
+    if role_file < 0 {
+        return 19;
+    }
+    let status = command_in(role_file);
+    let closed = os_close(role_file);
+    if closed == 0 { status } else { 19u8 }
+}
+fn command_in(role_file: i64) -> u8
+    uses io
+{
+    let mut arg = [0u8; 1024];
+    let extra = os_arg(8, &mut arg);
+    if extra != -2 {
+        return 64;
+    }
+    let size = os_arg(7, &mut arg);
+    let height: Option<u64> = if size == -2 {
+        None
+    } else {
+        if size <= 0 {
+            return 64;
+        }
+        match operator_json::decimal(&arg, payload::Span { start: 0, end: size as usize }) {
+            Some(v) => Some(v),
+            None => {
+                return 64;
+            }
+        }
+    };
+    let root = match genesis_snapshot::root_arg(4) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let loaded = load_selected(
+        role_file,
+        height,
+        root,
+        &mut scratch_bytes(33554432),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(58720256),
+        &mut scratch_bytes(58720256),
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(33554432),
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(8388608),
+    );
+    let verified = match loaded {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let opened = verified.opening;
+    print_str("height ");
+    print_uint(opened.core.context.height);
+    print_str(" view ");
+    print_uint(opened.core.origin_view);
+    print_str(" leader ");
+    print_uint(opened.authority.leader as u64);
+    print_str(" stage ");
+    print_uint(opened.authority.stage as u64);
+    println();
+    print_str("block");
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        print_str(" ");
+        print_uint(opened.core.block_hash[i] as u64);
+        i += 1;
+    }
+    println();
+    0
+}
+
+pub fn history_checkpoint(h: &History) -> checkpoint::Root {
+    h.parent
+}
+
+pub fn offered(history: &History, message: &[u8], used: usize) -> Option<sync_wire::Origin> {
+    let view = match sync_wire::proposal_view(&message, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let prior = if history.current.context.height == 2 { None } else { Some(history.prior_roster) };
+    sync_wire::fresh_origin(
+        &message,
+        used,
+        &history.current,
+        prior,
+        history.parent.tip.hash,
+        history.parent.tip.result_hash,
+        view,
+    )
+}
+
+pub fn form_pulse() -> u8 {
+    let mut ignored: Option<PulseSource> = None;
+    let code = pulse_with_roles(false, &mut ignored);
+    code
+}
+
+pub fn signing_source() -> Option<PulseSource> {
+    let mut source: Option<PulseSource> = None;
+    let code = pulse_with_roles(true, &mut source);
+    if code == 0 { source } else { None }
+}
+
+fn pulse_with_roles(signing: bool, source: &mut Option<PulseSource>) -> u8
+    uses io
+{
+    let role_file = os_tempfile();
+    if role_file < 0 {
+        return 19;
+    }
+    let status = pulse_command(role_file, signing, &mut source);
+    let closed = os_close(role_file);
+    if closed == 0 { status } else { 19u8 }
+}
+
+fn pulse_command(role_file: i64, signing: bool, source: &mut Option<PulseSource>) -> u8
+    uses io
+{
+    let mut arg = [0u8; 20];
+    let n = os_arg(6, &mut arg);
+    if n <= 0 {
+        return 64;
+    }
+    let height = match operator_json::decimal(&arg, payload::Span { start: 0, end: n as usize }) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let root = match genesis_snapshot::root_arg(4) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let status = reduce_pulse(
+        role_file,
+        signing,
+        &mut source,
+        root,
+        height,
+        &mut scratch_bytes(33554432),
+        &mut scratch_bytes(1048576),
+        &mut scratch_bytes(1048576),
+    );
+    status
+}
+
+fn reduce_pulse(
+    role_file: i64,
+    signing: bool,
+    source: &mut Option<PulseSource>,
+    root: [u8; 32],
+    height: u64,
+    world: &mut [u8],
+    schedule: &mut [u8],
+    parameters: &mut [u8],
+) -> u8
+    uses io
+{
+    let seeded = begin_history(role_file, root, &mut world, &mut schedule, &mut parameters);
+    let mut history = match seeded {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let restored = restore(
+        &mut scratch_bytes(16777216),
+        &mut history,
+        height,
+        &mut world,
+        &mut schedule,
+        &mut parameters,
+        &mut scratch_bytes(58720256),
+        &mut scratch_bytes(58720256),
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(33554432),
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(8388608),
+    );
+    let cut = match restored {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let step = cut.step;
+    if !step.next.pulse_required || step.next.context.height != height || cut.retained == 0 {
+        return 19;
+    }
+    let network = history.genesis.network;
+    let epoch = match epoch_pulse_world::scheduled_epoch(
+        &schedule,
+        step.schedule_len,
+        network,
+        step.next.context,
+    ) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let parent = beacon_pulse::Parent {
+        core: step.tip.hash,
+        result_hash: step.tip.result_hash,
+        iroha: step.identity.hash,
+    };
+    let mut reducer = match beacon_partial::open(
+        &cut.recovered,
+        cut.retained,
+        network,
+        cut.identity,
+        &epoch,
+        &parent,
+    ) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    if signing {
+        let cursor = if cut.pulse_size == 8 { 0usize } else { 84usize };
+        if !epoch_pulse_world::authentic_source(
+            &world,
+            step.world_len,
+            step.post_world,
+            &epoch,
+            cut.identity,
+            &cut.recovered,
+            cut.retained,
+            &cut.latest,
+            cursor,
+        ) {
+            return 19;
+        }
+        source = Some(PulseSource {
+            reducer: reducer,
+            context: step.next.context,
+            roster: step.next.admitted,
+            parent: step.certificate,
+        });
+        return 0;
+    }
+    let mut path = [0u8; 1024];
+    let mut part = [0u8; 1024];
+    let mut index: usize = 8;
+    let mut next = os_arg(index, &mut path);
+    while index < 4104 && next != -2
+        decreases 4104 - index
+    {
+        let read = evidence_io::file_arg(index, 0, &mut part);
+        let used = match read {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let accepted = beacon_partial::accept(&mut reducer, &part, used);
+        if accepted == None {
+            return 19;
+        }
+        index += 1;
+        next = os_arg(index, &mut path);
+    }
+    if next != -2 || index == 8 {
+        return 64;
+    }
+    let mut pulse = [0u8; 1024];
+    let formed = beacon_partial::finish(&reducer, &mut pulse);
+    let length = match formed {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let cursor = if cut.pulse_size == 8 { 0usize } else { 84usize };
+    let verified = epoch_pulse_world::admit(
+        &world,
+        step.world_len,
+        step.state_inputs.local_root,
+        network,
+        step.next.context,
+        &schedule,
+        step.schedule_len,
+        &parent,
+        cut.identity,
+        &cut.recovered,
+        cut.retained,
+        &cut.latest,
+        cursor,
+        &pulse,
+        payload::Span { start: 0, end: length },
+    );
+    if verified == None {
+        return 19;
+    }
+    let name = b"pulse.nrt";
+    let saved = evidence_io::publish_named(7, &name, &pulse, length);
+    if saved { 0 } else { 12 }
+}

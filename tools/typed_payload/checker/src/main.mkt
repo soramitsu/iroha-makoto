@@ -1,0 +1,240 @@
+use payload::Span;
+use payload::Layout;
+use signed_payload::Deployment;
+
+// Differential checker. Standard input starts with a mode byte:
+//   0: records [u32 length][bare TransactionPayload] checked by schema_table::payload;
+//   1: a 32-byte network ID, then records [u32 length][bare compact SignedTransaction]
+//      checked by transaction::authenticated_payload, the peer admission entry;
+//   2: as mode 1, but each transaction is placed alone in a block's transaction
+//      sequence and checked as block validation does: block_entries::push (framing
+//      and signature), the entry root, then block_entries::typed.
+//   3: a u32 round count, then records [u32 length][bare TransactionPayload]; each
+//      record is checked by schema_table::payload `rounds` times in a row, and the
+//      number of admissions is printed (timing only).
+// Modes 0-2 print 1 (admit) or 0 (refuse) per record, one per line.
+
+// [u64 1][len][u32 0][len][envelope]: a one-transaction block sequence in `block`.
+fn in_block(envelope: &[u8], size: usize, network: [u8; 32], block: &mut [u8]) -> bool {
+    let mut scratch = [0u8; 10];
+    let written = payload::write_length(&mut scratch, 0, Layout::Compact, size as u64);
+    let width = match written {
+        Some(n) => n,
+        None => {
+            return false;
+        }
+    };
+    if size > envelope.len() || block.len() < 8 + 10 + 4 + width + size {
+        return false;
+    }
+    block[0] = 1;
+    let mut k: usize = 1;
+    while k < 8
+        decreases 8 - k
+    {
+        block[k] = 0;
+        k += 1;
+    }
+    let item_end = payload::write_length(&mut block, 8, Layout::Compact, (4 + width + size) as u64);
+    let item = match item_end {
+        Some(n) => n,
+        None => {
+            return false;
+        }
+    };
+    if item + 4 + width + size > block.len() {
+        return false;
+    }
+    k = 0;
+    while k < 4
+        decreases 4 - k
+    {
+        block[item + k] = 0;
+        k += 1;
+    }
+    let body_end = payload::write_length(&mut block, item + 4, Layout::Compact, size as u64);
+    let body = match body_end {
+        Some(n) => n,
+        None => {
+            return false;
+        }
+    };
+    if body + size > block.len() {
+        return false;
+    }
+    k = 0;
+    while k < size
+        decreases size - k
+    {
+        block[body + k] = envelope[k];
+        k += 1;
+    }
+    let used = body + size;
+    let mut entries = block_entries::start(Deployment { genesis: false, network: network });
+    k = 0;
+    while k < used
+        decreases used - k
+    {
+        let ok = block_entries::push(&mut entries, block[k]);
+        if !ok {
+            return false;
+        }
+        k += 1;
+    }
+    let root = block_entries::root(&entries);
+    root != None
+        && block_entries::matches_root(&entries, root)
+        && block_entries::typed(&block, 0, used)
+}
+
+fn fill(out: &mut [u8], size: usize) -> bool
+    uses io
+{
+    if size > out.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < size
+        invariant i <= size
+        decreases size - i
+    {
+        match read_byte() {
+            Some(v) => {
+                out[i] = v;
+            }
+            None => {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+// Mode 3: each record is read once and checked `rounds` times in a row.
+fn bench(buffer: &mut [u8]) -> u8
+    uses io
+{
+    let mut word = [0u8; 4];
+    let ok = fill(&mut word, 4);
+    if !ok {
+        return 2;
+    }
+    let rounds = (word[0] as u64)
+        | ((word[1] as u64) << 8)
+        | ((word[2] as u64) << 16)
+        | ((word[3] as u64) << 24);
+    let mut admitted: u64 = 0;
+    let mut seen: u64 = 0;
+    while seen < u64::MAX
+        decreases u64::MAX - seen
+    {
+        let mut head = [0u8; 4];
+        let got = fill(&mut head, 4);
+        if !got {
+            print_uint(admitted);
+            println();
+            return 0;
+        }
+        let size = (head[0] as usize)
+            + 256 * (head[1] as usize)
+            + 65536 * (head[2] as usize)
+            + 16777216 * (head[3] as usize);
+        if size > buffer.len() {
+            return 2;
+        }
+        let filled = fill(&mut buffer, size);
+        if !filled {
+            return 2;
+        }
+        let mut r: u64 = 0;
+        while r < rounds
+            decreases rounds - r
+        {
+            if schema_table::payload(&buffer, 0, size) {
+                admitted += 1;
+            }
+            r += 1;
+        }
+        seen += 1;
+    }
+    0
+}
+
+fn main() -> u8
+    uses io
+{
+    let mut buffer = [0u8; 65535];
+    let mut block = [0u8; 65535];
+    let mode = match read_byte() {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    if mode == 3 {
+        return bench(&mut buffer);
+    }
+    let mut network = [0u8; 32];
+    if mode == 1 || mode == 2 {
+        let got = fill(&mut network, 32);
+        if !got {
+            return 2;
+        }
+    } else if mode != 0 {
+        return 2;
+    }
+    let mut seen: u64 = 0;
+    while seen < u64::MAX
+        decreases u64::MAX - seen
+    {
+        let mut head = [0u8; 4];
+        let first = read_byte();
+        match first {
+            Some(v) => {
+                head[0] = v;
+            }
+            None => {
+                return 0;
+            }
+        }
+        let rest = [0u8; 3];
+        let mut tail = rest;
+        let got = fill(&mut tail, 3);
+        if !got {
+            return 2;
+        }
+        head[1] = tail[0];
+        head[2] = tail[1];
+        head[3] = tail[2];
+        let size = (head[0] as usize)
+            + 256 * (head[1] as usize)
+            + 65536 * (head[2] as usize)
+            + 16777216 * (head[3] as usize);
+        if size > buffer.len() {
+            return 2;
+        }
+        let filled = fill(&mut buffer, size);
+        if !filled {
+            return 2;
+        }
+        let mut admitted = false;
+        if mode == 0 {
+            admitted = schema_table::payload(&buffer, 0, size);
+        } else if mode == 2 {
+            let ok = in_block(&buffer, size, network, &mut block);
+            admitted = ok;
+        } else {
+            admitted = transaction::authenticated_payload(
+                &buffer,
+                Span { start: 0, end: size },
+                network,
+            )
+                != None;
+        }
+        print_uint(if admitted { 1 } else { 0 });
+        println();
+        seen += 1;
+    }
+    0
+}

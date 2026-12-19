@@ -1,0 +1,69 @@
+// Only the conformance executable compiles this issuer. Its inputs name public
+// fixtures with constant identities, including the simulated worker mismatches.
+pub fn fixture(mode: u8, block: &[u8; 32], active: bool) -> VerifiedExecution {
+    let original = b"public original ordinary-worker body for the recovery contract";
+    let mut owner = VerifiedExecution {
+        context: sumeragi::Context {
+            instance: [1u8; 32],
+            epoch: 5,
+            epoch_context: [2u8; 32],
+            height: 2,
+        },
+        block: [3u8; 32],
+        active: active && mode != 97,
+        fresh: mode != 115,
+        result_digest: [4u8; 32],
+        body: sha2::digest(&original),
+    };
+    let mut i: usize = 0;
+    while i < 32 decreases 32 - i {
+        owner.block[i] = block[i];
+        i += 1;
+    }
+    if mode == 98 {
+        owner.block[1] ^= 1;
+    }
+    if mode == 114 {
+        owner.result_digest[1] ^= 1;
+    }
+    if mode == 111 {
+        owner.body[1] ^= 1;
+    }
+    if mode == 104 {
+        owner.context.height += 1;
+    }
+    owner
+}
+
+pub fn verified_context(owner: &VerifiedExecution) -> sumeragi::Context {
+    owner.context
+}
+pub fn verified_block(owner: &VerifiedExecution) -> [u8; 32] {
+    owner.block
+}
+pub fn verified_result(owner: &VerifiedExecution) -> [u8; 32] {
+    owner.result_digest
+}
+pub fn verified_body(owner: &VerifiedExecution) -> [u8; 32] {
+    owner.body
+}
+
+pub fn initial_prepare_seat(owner: &VerifiedExecution, seat: u32) -> bool {
+    owner.active && seat < 4
+}
+
+pub fn permits_first_prepare(owner: &VerifiedExecution, seat: u32) -> bool {
+    owner.fresh && initial_prepare_seat(&owner, seat)
+}
+
+pub fn local_proposal(owner: &VerifiedExecution, seat: u32) -> Option<[u8;96]> { None }
+
+pub fn verified_parent_commit(owner: &VerifiedExecution) -> Option<qc_wire::Certificate> { None }
+
+pub fn verified_parent_leader(owner: &VerifiedExecution) -> Option<u32> { None }
+
+pub fn verified_view(owner:&VerifiedExecution)->u64 {0}
+pub fn verified_prepare_seat(owner:&VerifiedExecution,view:u64,seat:u32)->bool {view==0 && initial_prepare_seat(&owner,seat)}
+pub fn permits_prepare_view(owner:&VerifiedExecution,view:u64,seat:u32)->bool {view==0 && permits_first_prepare(&owner,seat)}
+pub fn proposal_at(owner:&VerifiedExecution,view:u64,seat:u32)->Option<[u8;96]> {None}
+pub fn copy_fresh_timeout(owner:&VerifiedExecution,out:&mut[u8])->Option<usize> {None}

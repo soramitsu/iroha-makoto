@@ -1,0 +1,32 @@
+// Test-only worker identity, with the same opaque interface as the production worker.
+#[derive(Copy)]
+pub struct VerifiedExecution {
+    context: sumeragi::Context,
+    block: [u8; 32],
+    result_digest: [u8; 32],
+    body: [u8; 32],
+    active: bool,
+    fresh: bool,
+}
+
+pub fn fixture(mode: u8, block: &[u8; 32], active: bool) -> VerifiedExecution;
+pub fn verified_context(owner: &VerifiedExecution) -> sumeragi::Context;
+pub fn verified_block(owner: &VerifiedExecution) -> [u8; 32];
+pub fn verified_result(owner: &VerifiedExecution) -> [u8; 32];
+pub fn verified_body(owner: &VerifiedExecution) -> [u8; 32];
+
+pub fn initial_prepare_seat(owner: &VerifiedExecution, seat: u32) -> bool;
+pub fn permits_first_prepare(owner: &VerifiedExecution, seat: u32) -> bool
+    uses io;
+
+pub fn local_proposal(owner: &VerifiedExecution, seat: u32) -> Option<[u8;96]>;
+
+pub fn verified_parent_commit(owner: &VerifiedExecution) -> Option<qc_wire::Certificate>;
+
+pub fn verified_parent_leader(owner: &VerifiedExecution) -> Option<u32>;
+
+pub fn verified_view(owner:&VerifiedExecution)->u64;
+pub fn verified_prepare_seat(owner:&VerifiedExecution,view:u64,seat:u32)->bool;
+pub fn permits_prepare_view(owner:&VerifiedExecution,view:u64,seat:u32)->bool uses io;
+pub fn proposal_at(owner:&VerifiedExecution,view:u64,seat:u32)->Option<[u8;96]>;
+pub fn copy_fresh_timeout(owner:&VerifiedExecution,out:&mut[u8])->Option<usize>;

@@ -1,0 +1,208 @@
+use installed_key::Store;
+use sumeragi::VoteKind;
+
+fn local_result(opened: &round_proposal::Opening, local: &Store) -> Option<[u8; 32]>
+    uses io
+{
+    let ctx = opened.core.context;
+    let roster = opened.authority.admitted;
+    let key = match qc_wire::roster_key(&roster, local.seat) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if local.used == 0 || local.used > local.directory.len() {
+        return None;
+    }
+    let lock_name = b"signer.lock";
+    let guard = custody_records::open_child(&local.directory, local.used, &lock_name, 3);
+    if guard < 0 {
+        return None;
+    }
+    let path = custody_records::record_path(&local.directory, local.used, &ctx.instance, &key);
+    let mut bytes = [0u8; 4096];
+    let read = if custody_records::installed_id(&local.directory, local.used, &local.id) {
+        match path {
+            Some(p) => {
+                let n = custody_records::read_record(&p, &mut bytes);
+                n
+            },
+            None => None,
+        }
+    } else {
+        None
+    };
+    let closed = os_close(guard);
+    let n = match read {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if closed != 0 {
+        return None;
+    }
+    qc_wire::retained_prepare_result(
+        &bytes,
+        n,
+        ctx,
+        opened.core.origin_view,
+        &opened.core.block_hash,
+        local.seat,
+        &roster,
+    )
+}
+
+fn committed(opened: &round_proposal::Opening, index: usize) -> Option<[u8; 32]>
+    uses io
+{
+    let mut bytes = [0u8; 512];
+    let read = evidence_io::file_arg(index, 0, &mut bytes);
+    let n = match read {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let qc = match sync_wire::certificate(&bytes, n) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    certified_result(&opened, &qc)
+}
+
+pub fn certified_result(opened: &Opening, qc: &qc_wire::Certificate) -> Option<[u8; 32]> {
+    let ctx = opened.core.context;
+    if qc.subject.view != opened.core.origin_view
+        || !qc_wire::verify_commit_admitted(
+            &qc,
+            ctx,
+            &opened.authority.admitted,
+            &opened.core.block_hash,
+            &qc.execution_result,
+        ) {
+        return None;
+    }
+    Some(qc.execution_result)
+}
+
+// Input order does not decide the certified result. Each distinct seat counts
+// once in each matching group. All shares are verified on their original statement.
+fn group_matches(values: &[u8; 992], index: usize, digest: &[u8; 32]) -> bool {
+    if index >= 31 {
+        return false;
+    }
+    let mut k: usize = 0;
+    while k < 32
+        decreases 32 - k
+    {
+        if values[index * 32 + k] != digest[k] {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+fn voted(opened: &round_proposal::Opening, start: usize, kind: VoteKind) -> Option<[u8; 32]>
+    uses io
+{
+    let subject = sumeragi::Qc {
+        kind: kind,
+        context: opened.core.context,
+        view: opened.core.origin_view,
+    };
+    let mut values = [0u8; 992];
+    let mut masks = [0u32; 31];
+    let mut counts = [0usize; 31];
+    let mut groups: usize = 0;
+    let mut i: usize = 0;
+    let needed = sumeragi::quorum(opened.authority.seats);
+    while i < 31
+        decreases 31 - i
+    {
+        let mut bytes = [0u8; 512];
+        let read = evidence_io::file_arg(start + i, 0, &mut bytes);
+        let n = match read {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        match sync_wire::vote(&bytes, n) {
+            Some(vote) => {
+                if vote.subject == subject
+                    && vote.block_hash == opened.core.block_hash
+                    && vote.signer < 31
+                    && qc_wire::verify_vote_admitted(&vote, &opened.authority.admitted) {
+                    let mut j: usize = 0;
+                    while j < groups && !group_matches(&values, j, &vote.execution_result)
+                        decreases groups - j
+                    {
+                        j += 1;
+                    }
+                    if j >= 31 {
+                        return None;
+                    }
+                    if j == groups {
+                        let mut k: usize = 0;
+                        while k < 32
+                            decreases 32 - k
+                        {
+                            values[j * 32 + k] = vote.execution_result[k];
+                            k += 1;
+                        }
+                        groups += 1;
+                    }
+                    let bit = 1u32 << vote.signer;
+                    if (masks[j] & bit) == 0 {
+                        masks[j] |= bit;
+                        counts[j] += 1;
+                        if counts[j] == needed {
+                            return Some(vote.execution_result);
+                        }
+                    }
+                }
+            }
+            None => {}
+        };
+        i += 1;
+    }
+    None
+}
+
+pub fn admit(
+    opening: &Opening,
+    creation_ms: u64,
+    following: bool,
+    evidence: Evidence,
+    expected: &mut Option<[u8; 32]>,
+) -> u8 {
+    let stage = if following { 7usize } else { 5usize };
+    expected = None;
+    if evidence == Evidence::Certified {
+        expected = committed(&opening, stage);
+        if expected == None {
+            return 19;
+        }
+        return 0;
+    }
+    let observed = os_unix_time_ms();
+    if observed >= 0
+        && round_time::fresh(creation_ms, observed as u64, opening.authority.drift_ms) {
+        return 0;
+    }
+    expected = match evidence {
+        Evidence::Installed => match installed_key::read(stage) {
+            Some(id) => local_result(&opening, &id),
+            None => None,
+        },
+        Evidence::PrepareVotes => voted(&opening, stage + 2, VoteKind::Prepare),
+        Evidence::CommitVotes => voted(&opening, stage + 2, VoteKind::Commit),
+        _ => None,
+    };
+    if expected == None { 75 } else { 0 }
+}

@@ -1,0 +1,369 @@
+pub fn pair(first: [u8; 32], second: [u8; 32]) -> [u8; 64] {
+    let mut key = [0u8; 64];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        key[i] = first[i];
+        key[32 + i] = second[i];
+        i += 1;
+    }
+    key
+}
+
+fn length(fd: i64) -> Option<usize>
+    uses io
+{
+    let mut bytes = [0u8; 64];
+    let status = os_file_snapshot(fd, &mut bytes);
+    if status != 64 {
+        return None;
+    }
+    let n = compact_record::word(&bytes, Span { start: 24, end: 32 }, 8);
+    match n {
+        Some(v) => if v < usize::MAX as u64 { Some(v as usize) } else { None },
+        None => None,
+    }
+}
+
+pub fn append(fd: i64, data: &[u8], part: Span) -> Option<Span> {
+    let start = match length(fd) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if part.start >= part.end
+        || part.end > data.len()
+        || part.end - part.start >= usize::MAX - start {
+        return None;
+    }
+    let mut pos = part.start;
+    while pos < part.end
+        decreases part.end - pos
+    {
+        let n = os_write(fd, &data, pos, part.end - pos);
+        if n <= 0 || n as usize > part.end - pos {
+            return None;
+        }
+        pos += n as usize;
+    }
+    Some(Span { start: start, end: start + (part.end - part.start) })
+}
+pub fn load(fd: i64, part: Span, out: &mut [u8], at: usize) -> bool {
+    if part.start > part.end || at > out.len() || part.end - part.start > out.len() - at {
+        return false;
+    }
+    let mut pos = part.start;
+    while pos < part.end
+        decreases part.end - pos
+    {
+        let n = os_read_at(fd, &mut out, at + (pos - part.start), part.end - pos, pos);
+        if n <= 0 || n as usize > part.end - pos {
+            return false;
+        }
+        pos += n as usize;
+    }
+    true
+}
+
+// Internal nodes store their largest key and the first differing bit, most
+// significant first. A leaf uses split 512 and carries the value extent.
+// Every child precedes its parent on disk. No root stores a mutable file end.
+fn read(fd: i64, root: usize) -> Option<Node>
+    uses io
+{
+    if root == 0 || root > usize::MAX - 88 {
+        return None;
+    }
+    let mut bytes = [0u8; 88];
+    let ok = load(fd, Span { start: root - 1, end: root + 87 }, &mut bytes, 0);
+    if !ok {
+        return None;
+    }
+    let split = match compact_record::word(&bytes, Span { start: 64, end: 72 }, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let left = match compact_record::word(&bytes, Span { start: 72, end: 80 }, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let right = match compact_record::word(&bytes, Span { start: 80, end: 88 }, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if split > 512
+        || left > usize::MAX as u64
+        || right > usize::MAX as u64
+        || (split < 512 && (left == 0 || right == 0 || left >= root as u64 || right >= root as u64))
+        || (split == 512 && left > right) {
+        return None;
+    }
+    let a = genesis_foundation::hash(&bytes, 0);
+    let b = genesis_foundation::hash(&bytes, 32);
+    Some(Node {
+        high: pair(a, b),
+        split: split as usize,
+        left: left as usize,
+        right: right as usize,
+    })
+}
+fn write(fd: i64, node: Node) -> Option<usize>
+    uses io
+{
+    let mut bytes = [0u8; 88];
+    let mut i: usize = 0;
+    while i < 64
+        decreases 64 - i
+    {
+        bytes[i] = node.high[i];
+        i += 1;
+    }
+    let a = payload::write_word(&mut bytes, 64, 8, node.split as u64);
+    let b = payload::write_word(&mut bytes, 72, 8, node.left as u64);
+    let c = payload::write_word(&mut bytes, 80, 8, node.right as u64);
+    if a != Some(72usize) || b != Some(80usize) || c != Some(88usize) {
+        return None;
+    }
+    let stored = append(fd, &bytes, Span { start: 0, end: 88 });
+    match stored {
+        Some(v) => Some(v.start + 1),
+        None => None,
+    }
+}
+fn bit(key: [u8; 64], at: usize) -> bool {
+    ((key[at / 8] as u32 >> ((7 - at % 8) as u32)) & 1u32) != 0
+}
+fn difference(a: [u8; 64], b: [u8; 64]) -> usize {
+    let mut i: usize = 0;
+    while i < 64 && a[i] == b[i]
+        decreases 64 - i
+    {
+        i += 1;
+    }
+    let mut pos = i * 8;
+    while pos < 512 && bit(a, pos) == bit(b, pos)
+        decreases 512 - pos
+    {
+        pos += 1;
+    }
+    pos
+}
+pub fn greater(a: [u8; 64], b: [u8; 64]) -> bool {
+    let at = difference(a, b);
+    at < 512 && bit(a, at)
+}
+pub fn get(fd: i64, root: usize, key: [u8; 64]) -> Option<Span> {
+    let mut pos = root;
+    while pos > 0
+        decreases pos
+    {
+        let node = match read(fd, pos) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if node.split == 512 {
+            if node.high == key {
+                return Some(Span { start: node.left, end: node.right });
+            }
+            return Some(Span { start: 0, end: 0 });
+        }
+        pos = if bit(key, node.split) { node.right } else { node.left };
+    }
+    Some(Span { start: 0, end: 0 })
+}
+pub fn put(fd: i64, root: usize, key: [u8; 64], value: Span) -> Option<usize> {
+    if value.start > value.end {
+        return None;
+    }
+    if value.start == value.end {
+        return erase(fd, root, key);
+    }
+    let leaf = Node { high: key, split: 512, left: value.start, right: value.end };
+    let mut child = match write(fd, leaf) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut path = [0usize; 512];
+    let mut depth: usize = 0;
+    let mut pos = root;
+    while pos > 0
+        decreases pos
+    {
+        let node = match read(fd, pos) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let split = difference(key, node.high);
+        if split < node.split {
+            let branch = if bit(key, split) {
+                Node { high: key, split: split, left: pos, right: child }
+            } else {
+                Node { high: node.high, split: split, left: child, right: pos }
+            };
+            child = match write(fd, branch) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            pos = 0;
+        } else if node.split == 512 {
+            pos = 0;
+        } else {
+            if depth >= 512 {
+                return None;
+            }
+            path[depth] = pos;
+            depth += 1;
+            pos = if bit(key, node.split) { node.right } else { node.left };
+        }
+    }
+    while depth > 0
+        decreases depth
+    {
+        depth -= 1;
+        let mut node = match read(fd, path[depth]) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if bit(key, node.split) {
+            node.right = child;
+        } else {
+            node.left = child;
+        }
+        if greater(key, node.high) {
+            node.high = key;
+        }
+        child = match write(fd, node) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+    }
+    Some(child)
+}
+fn eligible(high: [u8; 64], key: [u8; 64], exclusive: bool) -> bool {
+    greater(high, key) || (!exclusive && high == key)
+}
+
+// Drop the leaf and its parent. Promote the sibling and copy only the
+// ancestors. Keeping exact subtree maxima bounds every seek by key width,
+// including after deleting an arbitrarily long consecutive run.
+fn erase(fd: i64, root: usize, key: [u8; 64]) -> Option<usize>
+    uses io
+{
+    let mut path = [0usize; 512];
+    let mut depth: usize = 0;
+    let mut pos = root;
+    while pos > 0
+        decreases pos
+    {
+        let node = match read(fd, pos) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if node.split == 512 {
+            if node.high != key {
+                return Some(root);
+            }
+            pos = 0;
+        } else {
+            if depth == 512 {
+                return None;
+            }
+            path[depth] = pos;
+            depth += 1;
+            pos = if bit(key, node.split) { node.right } else { node.left };
+        }
+    }
+    if depth == 0 {
+        return Some(0usize);
+    }
+    depth -= 1;
+    let parent = match read(fd, path[depth]) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut child = if bit(key, parent.split) { parent.left } else { parent.right };
+    let sibling = match read(fd, child) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut high = sibling.high;
+    while depth > 0
+        decreases depth
+    {
+        depth -= 1;
+        let mut node = match read(fd, path[depth]) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if bit(key, node.split) {
+            node.right = child;
+            node.high = high;
+        } else {
+            node.left = child;
+        }
+        high = node.high;
+        child = match write(fd, node) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+    }
+    Some(child)
+}
+pub fn seek(fd: i64, root: usize, key: [u8; 64], exclusive: bool) -> Option<Row> {
+    let end = Row { key: [0u8; 64], value: Span { start: 0, end: 0 } };
+    let mut pos = root;
+    while pos > 0
+        decreases pos
+    {
+        let node = match read(fd, pos) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if !eligible(node.high, key, exclusive) {
+            return Some(end);
+        }
+        if node.split == 512 {
+            return Some(Row { key: node.high, value: Span { start: node.left, end: node.right } });
+        }
+        let left = match read(fd, node.left) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        pos = if eligible(left.high, key, exclusive) { node.left } else { node.right };
+    }
+    Some(end)
+}

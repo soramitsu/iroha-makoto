@@ -208,6 +208,32 @@ pub fn decode(
     instance: &[u8; 32],
     class_id: u8,
 ) -> Option<usize> {
+    unpack(&mut out, &data, used, &local, &remote, &instance, class_id, false, false)
+}
+
+pub fn captured(
+    out: &mut [u8],
+    data: &[u8],
+    used: usize,
+    local: &[u8; 48],
+    remote: &[u8; 48],
+    instance: &[u8; 32],
+    class_id: u8,
+) -> Option<usize> {
+    unpack(&mut out, &data, used, &local, &remote, &instance, class_id, true, true)
+}
+
+fn unpack(
+    out: &mut [u8],
+    data: &[u8],
+    used: usize,
+    local: &[u8; 48],
+    remote: &[u8; 48],
+    instance: &[u8; 32],
+    class_id: u8,
+    captured: bool,
+    rounds: bool,
+) -> Option<usize> {
     let id = schema();
     let head = match frame::open_frame(&data, used, &id, 8) {
         Some(v) => v,
@@ -234,7 +260,7 @@ pub fn decode(
         if !peer(&data, recipient, &local) {
             return None;
         }
-    } else if kind != 0 {
+    } else if kind != 0 || captured {
         return None;
     }
     if !done(&t) {
@@ -245,7 +271,9 @@ pub fn decode(
     if !signature.ok || sig_len != (signature.end - signature.at) as u64 {
         return None;
     }
-    if sig_len != 0 && sig_len != 96 {
+    let verified = sig_len == 96
+        && relay_origin::verify(&data, origin, target, application, &remote, signature.at);
+    if !relay_policy::admits(captured, sig_len, verified) {
         return None;
     }
     let mut a = reader(application);
@@ -337,7 +365,12 @@ pub fn decode(
     if checksum != h.checksum {
         return None;
     }
-    if sig_len != 0 || !same(&data, instance_field, &instance) || (item != 7 && item != 11) {
+    let selected = if rounds {
+        item <= 2 || (!captured && item == 6)
+    } else {
+        item == 7 || item == 11
+    };
+    if !same(&data, instance_field, &instance) || !selected {
         return Some(0);
     }
     if n > out.len() {
@@ -414,4 +447,30 @@ fn rust_transport_class_by_wire_tag() {
         assert class == classes[i];
         i += 1;
     }
+}
+
+pub fn observer_round(
+    out: &mut [u8],
+    data: &[u8],
+    used: usize,
+    local: &[u8; 48],
+    remote: &[u8; 48],
+    instance: &[u8; 32],
+    class_id: u8,
+) -> Option<usize> {
+    unpack(&mut out, &data, used, &local, &remote, &instance, class_id, false, true)
+}
+
+pub fn serve(
+    out: &mut [u8],
+    local: &[u8; 48],
+    remote: &[u8; 48],
+    instance: &[u8; 32],
+    wire: &[u8],
+    used: usize,
+) -> Option<usize> {
+    if sync_wire::response(&wire, used, &instance) == None {
+        return None;
+    }
+    wrap(&mut out, &local, &remote, &instance, &wire, used)
 }

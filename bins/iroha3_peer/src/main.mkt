@@ -1,13 +1,32 @@
+mod role_index;
+mod role_archive;
+mod role_rows;
+mod direct_rows;
 use contract_context::ContractReceipt;
 mod cut_wire;
 use cut_wire::Pins;
 mod checkpoint_export;
 mod genesis_check;
+mod genesis_assets;
+mod genesis_opening;
+mod genesis_input;
+mod genesis_contracts;
+mod genesis_world;
+mod genesis_foundation;
+mod genesis_snapshot;
+mod genesis_peers;
+mod genesis_grants;
+mod ledger_roles;
+mod genesis_sns;
+mod genesis_runtime;
 mod profile_command;
 mod proof_check;
 mod proof_authority;
 mod proof_receipt;
 mod contract_context;
+mod contract_inventory;
+mod deployment_wire;
+mod contract_effects;
 mod contract_review;
 mod wire_archive;
 mod keyed_read;
@@ -19,6 +38,55 @@ use evidence_io::evidence_path;
 use evidence_io::named_input;
 use evidence_io::publish_evidence;
 mod transfer_effects;
+mod transfer_transcripts;
+mod ledger_writes;
+mod instruction_world;
+mod commit_custody;
+mod round_custody;
+mod round_driver;
+mod custody_check;
+mod pulse_signer;
+mod execution_clock;
+mod installed_key;
+mod custody_records;
+mod timeout_authority;
+mod timeout_votes;
+mod custody_history;
+mod genesis_route;
+mod application_h2;
+mod account_changes;
+mod resource_cleanup;
+mod account_authority;
+mod ledger_originals;
+mod application_window;
+mod ordinary_witness;
+mod round_proposal;
+mod round_block;
+mod draft_proposal;
+mod author_round;
+mod produce_round;
+mod proposal_fields;
+mod application_queue;
+mod proposal_vote;
+mod round_signer;
+mod round_votes;
+mod round_relay;
+mod round_session;
+mod service_start;
+mod participant;
+mod service_body;
+mod service_rows;
+mod round_service;
+mod round_stream;
+mod round_store;
+mod next_round;
+mod archived_beacon;
+mod round_seal;
+mod round_time;
+mod execution_journal;
+mod execution_state;
+mod membership_bank;
+use instruction_world::Phase;
 mod supply_proof;
 mod delegated_supply;
 mod holding_read;
@@ -2151,6 +2219,151 @@ fn open_network(profile: &Profile) -> Option<Channel>
     }
 }
 
+fn serve() -> u8
+    uses io
+{
+    let mut attempts = u64::MAX;
+    let mut delay = 250u32;
+    while attempts > 0
+        decreases attempts
+    {
+        let status = observe_round(false, true);
+        if status != 14 {
+            return status;
+        }
+        let slept = os_sleep_ms(delay);
+        if slept != 0 {
+            return 14;
+        }
+        if delay < 4000 {
+            delay *= 2;
+        }
+        attempts -= 1;
+    }
+    14
+}
+
+fn observe_round(following: bool, service: bool) -> u8
+    uses io
+{
+    let role_file = os_tempfile();
+    if role_file < 0 {
+        return 19;
+    }
+    let status = observe_in(role_file, following, service);
+    let closed = os_close(role_file);
+    if closed == 0 { status } else { 19u8 }
+}
+fn observe_in(role_file: i64, following: bool, service: bool) -> u8
+    uses io
+{
+    let index = if service { 6usize } else if following { 7usize } else { 5usize };
+    let mut extra = [0u8; 1];
+    let argc = os_arg(index + 3, &mut extra);
+    if argc != -2 {
+        return 64;
+    }
+    let through = if service {
+        let last = os_arg(8, &mut extra);
+        if last == -2 {
+            u64::MAX
+        } else {
+            let bound = target_arg(8, true);
+            match bound {
+                Some(v) => v,
+                None => {
+                    return 64;
+                }
+            }
+        }
+    } else {
+        0u64
+    };
+    if service && through < 2 {
+        return 64;
+    }
+    let mut encoded = [0u8; 65535];
+    let loaded = file_arg(index, 0, &mut encoded);
+    let n = match loaded {
+        Some(v) => v,
+        None => {
+            return 13;
+        }
+    };
+    let mut secret = [0u8; 32];
+    let read = file_arg(index + 1, 4, &mut secret);
+    let mut profile = peer_profile::empty();
+    let parsed = peer_profile::parse(&encoded, n, secret, &mut profile);
+    let wiped = zeroize::bytes(&mut secret);
+    if read != Some(32) || !parsed || wiped != 0 {
+        return 13;
+    }
+    let checkpoint_bytes = file_arg(3, 0, &mut encoded);
+    let size = match checkpoint_bytes {
+        Some(v) => v,
+        None => {
+            return 13;
+        }
+    };
+    let root = match checkpoint::root(&encoded, size) {
+        Some(v) => v,
+        None => {
+            return 13;
+        }
+    };
+    if profile.config.network != root.network {
+        return 13;
+    }
+    let mut retained: Option<next_round::History> = None;
+    if service {
+        retained = service_start::restore(role_file, &root, 5);
+        match retained {
+            Some(h) => {
+                let active = next_round::history_authority(&h);
+                if active.context.height > through {
+                    let wiped = zeroize::bytes(&mut profile.config.secret);
+                    return 0;
+                }
+            }
+            None => {
+                let wiped = zeroize::bytes(&mut profile.config.secret);
+                return 19;
+            }
+        }
+    }
+    let opened = open_network(&profile);
+    let cleared = zeroize::bytes(&mut profile.config.secret);
+    let mut channel = match opened {
+        Some(v) => v,
+        None => {
+            return 14;
+        }
+    };
+    if cleared != 0 {
+        let closed = credit_session::close(&mut channel);
+        return 13;
+    }
+    let handled = match retained {
+        Some(h) => {
+            let mut history = h;
+            let status = round_session::service(&mut history, through, &profile, 5, &mut channel);
+            status
+        }
+        None => {
+            let status = round_session::observe(
+                following,
+                root.instance,
+                &profile,
+                index + 2,
+                &mut channel,
+            );
+            status
+        }
+    };
+    let closed = credit_session::close(&mut channel);
+    if handled != 0 { handled } else if !closed { 14u8 } else { 0u8 }
+}
+
 fn synchronize(
     authority: &mut Authority,
     root: &checkpoint::Root,
@@ -2729,6 +2942,233 @@ fn main() -> u8
 {
     let mut mode = [0u8; 24];
     let n = os_arg(1, &mut mode);
+    let custody_mode = b"round-custody";
+    if n == custody_mode.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: custody_mode.len() }, &custody_mode) {
+        return custody_check::run();
+    }
+    let participate = b"participate";
+    if n == participate.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: participate.len() }, &participate) {
+        let mut extra = [0u8; 1];
+        let count = os_arg(11, &mut extra);
+        let port = target_arg(9, false);
+        let until = target_arg(10, true);
+        let p = match port {
+            Some(v) => v,
+            None => {
+                return 64;
+            }
+        };
+        let bound = match until {
+            Some(v) => v,
+            None => {
+                return 64;
+            }
+        };
+        if count != -2 || p == 0 || p > 65535 || bound < 2 {
+            return 64;
+        }
+        let code = participant::run(p as u16, bound);
+        return code;
+    }
+    let service = b"serve";
+    if n == service.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: service.len() }, &service) {
+        let code = serve();
+        return code;
+    }
+    let observe = b"observe-round";
+    if n == observe.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: observe.len() }, &observe) {
+        let code = observe_round(false, false);
+        return code;
+    }
+    let observe_next = b"observe-next-round";
+    if n == observe_next.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: observe_next.len() }, &observe_next) {
+        let code = observe_round(true, false);
+        return code;
+    }
+    let session = b"run-round-session";
+    if n == session.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: session.len() }, &session) {
+        let code = round_relay::session(false);
+        return code;
+    }
+    let next_session = b"run-next-session";
+    if n == next_session.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: next_session.len() }, &next_session) {
+        let code = round_relay::session(true);
+        return code;
+    }
+    let relay = b"replay-round-relays";
+    let next = b"replay-next-relays";
+    if n == relay.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: relay.len() }, &relay) {
+        let code = round_relay::run(false);
+        return code;
+    }
+    if n == next.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: next.len() }, &next) {
+        let code = round_relay::run(true);
+        return code;
+    }
+    let execute = b"execute-instructions";
+    let window = b"execute-scheduled";
+    let author = b"author-round";
+    if n == author.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: author.len() }, &author) {
+        let status = produce_round::command();
+        return status;
+    }
+    let sign_pulse = b"sign-pulse";
+    if n == sign_pulse.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: sign_pulse.len() }, &sign_pulse) {
+        let status = pulse_signer::command();
+        return status;
+    }
+    let pulse = b"form-pulse";
+    if n == pulse.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: pulse.len() }, &pulse) {
+        let status = next_round::form_pulse();
+        return status;
+    }
+    let build = b"build-round";
+    if n == build.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: build.len() }, &build) {
+        let status = author_round::command(true);
+        return status;
+    }
+    let draft = b"draft-round";
+    if n == draft.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: draft.len() }, &draft) {
+        let status = author_round::command(false);
+        return status;
+    }
+    let idle = b"await-timeout";
+    if n == idle.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: idle.len() }, &idle) {
+        let status = timeout_votes::idle();
+        return status;
+    }
+    let join = b"join-timeout";
+    if n == join.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: join.len() }, &join) {
+        let status = timeout_votes::command(true);
+        return status;
+    }
+    let form_timeout = b"form-timeout";
+    if n == form_timeout.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: form_timeout.len() }, &form_timeout) {
+        let status = timeout_votes::command(false);
+        return status;
+    }
+    let packet = b"round-packet";
+    if n == packet.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: packet.len() }, &packet) {
+        let status = round_votes::packet();
+        return status;
+    }
+    let finalize = b"finalize-round";
+    if n == finalize.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: finalize.len() }, &finalize) {
+        let status = instruction_world::finalize_round();
+        return status;
+    }
+    let form = b"form-round";
+    if n == form.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: form.len() }, &form) {
+        let status = round_votes::form(false);
+        return status;
+    }
+    let recover = b"resume-round";
+    if n == recover.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: recover.len() }, &recover) {
+        let status = round_signer::resume();
+        return status;
+    }
+    let next_form = b"form-next-round";
+    if n == next_form.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: next_form.len() }, &next_form) {
+        let status = round_votes::form(true);
+        return status;
+    }
+    let next_execute = b"execute-next-round";
+    let next_finalize = b"finalize-next-round";
+    if n == next_execute.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: next_execute.len() }, &next_execute) {
+        let status = instruction_world::next(false);
+        return status;
+    }
+    if n == next_finalize.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: next_finalize.len() }, &next_finalize) {
+        let status = instruction_world::next(true);
+        return status;
+    }
+    let next_round_mode = b"open-next-round";
+    if n == next_round_mode.len() as i64
+        && operator_json::same(
+            &mode,
+            Span { start: 0, end: next_round_mode.len() },
+            &next_round_mode,
+        ) {
+        let status = next_round::command();
+        return status;
+    }
+    let next_prepare = b"prepare-next-round";
+    let next_commit = b"commit-next-round";
+    let following_prepare = n == next_prepare.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: next_prepare.len() }, &next_prepare);
+    let following_commit = n == next_commit.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: next_commit.len() }, &next_commit);
+    if following_prepare || following_commit {
+        return proposal_vote::run(following_prepare, true);
+    }
+    let prepare_round = b"prepare-round";
+    let commit_round = b"commit-round";
+    let prepare = n == prepare_round.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: prepare_round.len() }, &prepare_round);
+    let commit = n == commit_round.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: commit_round.len() }, &commit_round);
+    if prepare || commit {
+        return proposal_vote::run(prepare, false);
+    }
+    let opening_round = b"execute-round";
+    if n == opening_round.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: opening_round.len() }, &opening_round) {
+        let status = instruction_world::run_round();
+        return status;
+    }
+    let gate = b"artifact-gate";
+    if n == gate.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: gate.len() }, &gate) {
+        return contract_context::artifact_gate();
+    }
+    let block = b"execute-block";
+    let instructions = n == execute.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: execute.len() }, &execute);
+    let scheduled = n == window.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: window.len() }, &window);
+    let block_effects = n == block.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: block.len() }, &block);
+    if instructions || scheduled || block_effects {
+        let height = match height_arg(6) {
+            Some(v) => v,
+            None => {
+                return 64;
+            }
+        };
+        let phase = if block_effects {
+            Phase::Block
+        } else if scheduled {
+            Phase::Scheduled
+        } else {
+            Phase::Instructions
+        };
+        let code = instruction_world::run(height, phase);
+        return code;
+    }
     let cut = b"checkpoint-wire";
     if n == cut.len() as i64
         && operator_json::same(&mode, Span { start: 0, end: cut.len() }, &cut) {
@@ -2759,6 +3199,17 @@ fn main() -> u8
             &mut scratch_bytes(33554432),
             &mut scratch_bytes(16777216),
             &mut scratch_bytes(8388608),
+        );
+        return checked;
+    }
+    let state = b"contract-state";
+    if n == state.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: state.len() }, &state) {
+        let checked = contract_context::run(
+            ContractReceipt::State,
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(16777216),
         );
         return checked;
     }
@@ -2838,6 +3289,15 @@ fn main() -> u8
         && operator_json::same(&mode, Span { start: 0, end: profile.len() }, &profile) {
         let built = profile_command::run(&mut scratch_bytes(8388608));
         return built;
+    }
+    let foundation = b"genesis-world";
+    if n == foundation.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: foundation.len() }, &foundation) {
+        let wrote = genesis_snapshot::export_world(
+            &mut scratch_bytes(8388608),
+            &mut scratch_bytes(1048576),
+        );
+        return wrote;
     }
     let create = b"genesis-anchor";
     if n == create.len() as i64
@@ -2920,7 +3380,7 @@ fn main() -> u8
     if (!derive && !sync && !follow && !replay_only && !effects && !fetch && !collect && !lookup)
         || surplus != -2 {
         print_str(
-            "usage: iroha3_peer checkpoint-wire CHECKPOINT EVIDENCE_DIR HEIGHT OUTPUT_DIR [CHAIN_LABEL] | follow-wire CHECKPOINT EVIDENCE_DIR TORII_ORIGIN READER_SEED TARGET | replay-wire CHECKPOINT EVIDENCE_DIR HEIGHT | contract-identity CHECKPOINT EVIDENCE_DIR HEIGHT | contract-boolean CHECKPOINT EVIDENCE_DIR HEIGHT | contract-chain-id CHECKPOINT EVIDENCE_DIR HEIGHT | contract-authority CHECKPOINT EVIDENCE_DIR HEIGHT | contract-context CHECKPOINT EVIDENCE_DIR HEIGHT | proof-receipt CHECKPOINT EVIDENCE_DIR VESTA_PARAMS [HEIGHT] | verify-confidential RELATION PROOF_BACKEND ENVELOPE KEY_BACKEND COMPILED_KEY EXPECTED_COLUMN VESTA_PARAMS | peer-profile OBSERVER_TOML SIGNED_GENESIS GENESIS_SHA256 REMOTE_BLS_KEY_HEX POLICY_JSON OUTPUT_DIR | genesis-anchor SIGNED_GENESIS GENESIS_SHA256 GENESIS_RESULT OUTPUT_DIR CHAIN_LABEL GENESIS_ED25519_KEY_HEX [CHAIN_DISCRIMINANT] | genesis-roster CHECKPOINT SIGNED_GENESIS GENESIS_SHA256 [GENESIS_ED25519_KEY_HEX] | checkpoint-at CHECKPOINT HISTORY HEIGHT OUTPUT_DIR [CHAIN_LABEL] | keyed-directory SCHEMA_PIN_FILE BUNDLE OUTPUT_DIR | replay CHECKPOINT HISTORY | follow-evidence CHECKPOINT HISTORY HEIGHT_OR_FOREVER PROFILE PRIVATE_KEY TORII_ORIGIN EVIDENCE_DIR READER_SEED FROM [OPENING.json|- [PROFILE TORII_ORIGIN]...] | fetch-evidence CHECKPOINT HISTORY HEIGHT EVIDENCE_DIR TORII_ORIGIN READER_SEED [OPENING.json] | lookup-state CHECKPOINT HISTORY HEIGHT EVIDENCE_DIR TORII_ORIGIN READER_SEED SELECTION DIRECTORY TABLE KEY_FILE [TABLE KEY_FILE]... | transfer-effects CHECKPOINT HISTORY THROUGH OPENING.json EVIDENCE_DIR | sync CHECKPOINT HISTORY HEIGHT PROFILE PRIVATE_KEY [TORII_ORIGIN] | follow CHECKPOINT HISTORY HEIGHT_OR_FOREVER PROFILE PRIVATE_KEY [TORII_ORIGIN [PROFILE TORII_ORIGIN]...]",
+            "usage: iroha3_peer sign-pulse GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR HEIGHT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR | form-pulse GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR HEIGHT OUTPUT_DIR PARTIAL_FILE... | build-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR HEIGHT OUTPUT_DIR SIGNED_TX... | await-timeout GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR | join-timeout GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR TIMEOUT_FILE... | form-timeout GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR OUTPUT_DIR TIMEOUT_FILE... | author-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR PROPOSAL_DIR CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR | draft-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR PROPOSAL_DIR OUTPUT_DIR | round-packet VOTE_OR_QC OUTPUT_DIR | prepare-next-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR | commit-next-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR PREPARE_QC | prepare-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR | commit-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR PREPARE_QC | finalize-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMIT_QC OUTPUT_DIR | form-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT prepare|commit OUTPUT_DIR VOTE_FILE... | resume-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR | execute-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT | execute-block INPUT_DIR NETWORK_ID PARENT_WORLD_ROOT PARENT_IROHA_HASH HEIGHT [OUTPUT_DIR [PARENT_STATE PARENT_MEMBERSHIP]] | execute-instructions|execute-scheduled INPUT_DIR NETWORK_ID PARENT_WORLD_ROOT PARENT_IROHA_HASH HEIGHT [OUTPUT_DIR] | checkpoint-wire CHECKPOINT EVIDENCE_DIR HEIGHT OUTPUT_DIR [CHAIN_LABEL] | follow-wire CHECKPOINT EVIDENCE_DIR TORII_ORIGIN READER_SEED TARGET | replay-wire CHECKPOINT EVIDENCE_DIR HEIGHT | contract-identity CHECKPOINT EVIDENCE_DIR HEIGHT | contract-boolean CHECKPOINT EVIDENCE_DIR HEIGHT | contract-state CHECKPOINT EVIDENCE_DIR HEIGHT | contract-chain-id CHECKPOINT EVIDENCE_DIR HEIGHT | contract-authority CHECKPOINT EVIDENCE_DIR HEIGHT | contract-context CHECKPOINT EVIDENCE_DIR HEIGHT | proof-receipt CHECKPOINT EVIDENCE_DIR VESTA_PARAMS [HEIGHT] | verify-confidential RELATION PROOF_BACKEND ENVELOPE KEY_BACKEND COMPILED_KEY EXPECTED_COLUMN VESTA_PARAMS | peer-profile OBSERVER_TOML SIGNED_GENESIS GENESIS_SHA256 REMOTE_BLS_KEY_HEX POLICY_JSON OUTPUT_DIR | genesis-world SIGNED_GENESIS DEPLOYED_HEADER_HASH OUTPUT_DIR | genesis-anchor SIGNED_GENESIS GENESIS_SHA256 GENESIS_RESULT OUTPUT_DIR CHAIN_LABEL GENESIS_ED25519_KEY_HEX [CHAIN_DISCRIMINANT] | genesis-roster CHECKPOINT SIGNED_GENESIS GENESIS_SHA256 [GENESIS_ED25519_KEY_HEX] | checkpoint-at CHECKPOINT HISTORY HEIGHT OUTPUT_DIR [CHAIN_LABEL] | keyed-directory SCHEMA_PIN_FILE BUNDLE OUTPUT_DIR | form-next-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT prepare|commit OUTPUT_DIR VOTE_FILE... | finalize-next-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT COMMIT_QC OUTPUT_DIR | open-next-round|execute-next-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT | replay CHECKPOINT HISTORY | follow-evidence CHECKPOINT HISTORY HEIGHT_OR_FOREVER PROFILE PRIVATE_KEY TORII_ORIGIN EVIDENCE_DIR READER_SEED FROM [OPENING.json|- [PROFILE TORII_ORIGIN]...] | fetch-evidence CHECKPOINT HISTORY HEIGHT EVIDENCE_DIR TORII_ORIGIN READER_SEED [OPENING.json] | lookup-state CHECKPOINT HISTORY HEIGHT EVIDENCE_DIR TORII_ORIGIN READER_SEED SELECTION DIRECTORY TABLE KEY_FILE [TABLE KEY_FILE]... | transfer-effects CHECKPOINT HISTORY THROUGH OPENING.json EVIDENCE_DIR | sync CHECKPOINT HISTORY HEIGHT PROFILE PRIVATE_KEY [TORII_ORIGIN] | follow CHECKPOINT HISTORY HEIGHT_OR_FOREVER PROFILE PRIVATE_KEY [TORII_ORIGIN [PROFILE TORII_ORIGIN]...]",
         );
         println();
         return 64;

@@ -1,0 +1,272 @@
+use sumeragi::VoteKind;
+
+fn argument(index: usize, maximum: u32) -> Option<u32>
+    uses io
+{
+    let mut digits = [0u8; 6];
+    let size = os_arg(index, &mut digits);
+    if size <= 0 || size > 5 || (size > 1 && digits[0] == 48) {
+        return None;
+    }
+    let mut value: u32 = 0;
+    let mut i: usize = 0;
+    while i < size as usize
+        decreases (size as usize) - i
+    {
+        if digits[i] < 48 || digits[i] > 57 {
+            return None;
+        }
+        value = 10 * value + (digits[i] - 48u8) as u32;
+        i += 1;
+    }
+    if value <= maximum { Some(value) } else { None }
+}
+
+fn record(endpoints: &round_stream::Endpoints, out: &mut [u8], scratch: &mut [u8]) -> Option<usize>
+    uses io
+{
+    let received = round_stream::receive(&endpoints, &mut out, &mut scratch);
+    match received {
+        Some(v) => Some(v.used),
+        None => None,
+    }
+}
+
+fn handle(
+    round: &instruction_world::VerifiedRound,
+    endpoints: &round_stream::Endpoints,
+    wire: &mut [u8],
+    original: &mut [u8],
+) -> u8
+    uses io
+{
+    let received = record(&endpoints, &mut wire, &mut original);
+    let n = match received {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    if !instruction_world::original_message(&round.execution, &wire, n) {
+        return 19;
+    }
+    let mut count = [0u8; 1];
+    let read = os_read(endpoints.stream, &mut count, 0, 1);
+    if read != 1 || count[0] == 0 || count[0] > 31 {
+        return 19;
+    }
+    let context = instruction_world::verified_context(&round.execution);
+    let view = instruction_world::verified_view(&round.execution);
+    let block = instruction_world::verified_block(&round.execution);
+    let execution = instruction_world::verified_result(&round.execution);
+    let mut small = [0u8; 512];
+    let mut envelope = [0u8; 2048];
+    let mut votes: Option<qc_wire::VotePool> = None;
+    let mut kind = VoteKind::Prepare;
+    let mut i: usize = 0;
+    while i < count[0] as usize
+        decreases (count[0] as usize) - i
+    {
+        let received = record(&endpoints, &mut small, &mut envelope);
+        let size = match received {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let vote = match sync_wire::vote(&small, size) {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        if i == 0 {
+            kind = vote.subject.kind;
+            let subject = sumeragi::Qc { kind: kind, context: context, view: view };
+            votes = qc_wire::start_votes(&round.roster, subject, &block, &execution);
+        }
+        let mut pool = match votes {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let accepted = qc_wire::insert_vote(&mut pool, &vote);
+        if !accepted {
+            return 19;
+        }
+        votes = Some(pool);
+        i += 1;
+    }
+    let final_pool = match votes {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let formed = match qc_wire::form_votes(&final_pool) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let received = record(&endpoints, &mut small, &mut envelope);
+    let size = match received {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let quorum = match sync_wire::certificate(&small, size) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    if quorum.subject.kind != kind || quorum.subject.view != view {
+        return 19;
+    }
+    let valid = if kind == VoteKind::Prepare {
+        qc_wire::verify_prepare_admitted(&quorum, context, view, &round.roster, &block, &execution)
+    } else {
+        qc_wire::verify_commit_admitted(&quorum, context, &round.roster, &block, &execution)
+    };
+    if !valid {
+        return 19;
+    }
+    let received = os_read(endpoints.stream, &mut count, 0, 1);
+    if received != 0 {
+        return 19;
+    }
+    let encoded = qc_wire::encode_frame(&formed, &mut small);
+    let size = match encoded {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let packet = sync_wire::control(&small, size, &mut envelope);
+    let size = match packet {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let mut written: usize = 0;
+    while written < size
+        decreases size - written
+    {
+        let n = os_write(endpoints.stream, &envelope, written, size - written);
+        if n <= 0 || n as usize > size - written {
+            return 12;
+        }
+        written += n as usize;
+    }
+    0
+}
+
+fn connect(following: bool, durable: bool) -> u8
+    uses io
+{
+    let index = if following { 7usize } else { 5usize };
+    let source = argument(index, 30);
+    let local = argument(index + 1, 30);
+    let port = argument(index + 2, 65535);
+    let mut extra = [0u8; 1];
+    let end_at = if durable { index + 4 } else { index + 3 };
+    let end = os_arg(end_at, &mut extra);
+    if end != -2 || source == None || local == None || source == local {
+        return 64;
+    }
+    let mut owner: Option<instruction_world::VerifiedRound> = None;
+    let status = if following {
+        let checked = instruction_world::verify_next_round(&mut owner);
+        checked
+    } else {
+        let checked = instruction_world::verify_round(&mut owner);
+        checked
+    };
+    if status != 0 {
+        return status;
+    }
+    let round = match owner {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let source = match source {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let local = match local {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let origin = match qc_wire::roster_key(&round.roster, source) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let target = match qc_wire::roster_key(&round.roster, local) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let ctx = instruction_world::verified_context(&round.execution);
+    let port = match port {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    if port == 0 {
+        return 64;
+    }
+    let host = b"127.0.0.1";
+    let fd = os_connect(&host, host.len(), port as u16, 30000);
+    if fd < 0 {
+        return 14;
+    }
+    let endpoints = round_stream::Endpoints {
+        stream: fd,
+        source: origin,
+        recipient: target,
+        instance: ctx.instance,
+    };
+    let answer = if durable {
+        let status = round_session::run(
+            &round,
+            &endpoints,
+            local,
+            index + 3,
+            &mut scratch_bytes(16777216),
+            &mut scratch_bytes(33554432),
+        );
+        status
+    } else {
+        let status = handle(
+            &round,
+            &endpoints,
+            &mut scratch_bytes(16777216),
+            &mut scratch_bytes(33554432),
+        );
+        status
+    };
+    let closed = os_close(fd);
+    answer
+}
+
+pub fn run(following: bool) -> u8 {
+    connect(following, false)
+}
+
+pub fn session(following: bool) -> u8 {
+    connect(following, true)
+}

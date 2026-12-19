@@ -1,0 +1,140 @@
+// Test entry point compiled with the peer. Feed the participant's publication
+// path the same original message, available body and final QC at every height.
+fn replay_one(
+    height: u64,
+    recent: Option<next_round::Recent>,
+    membership: &mut membership_bank::Carry,
+    membership_arena: &mut [u8],
+    message: &mut [u8],
+    body: &mut [u8],
+) -> u8
+    uses io
+{
+    let proposal = b".proposal";
+    let payload_file = b".payload";
+    let certificate = b".qc";
+    let read = evidence_io::read_named(6, height, &proposal, &mut message);
+    let n = match read {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    let read_body = evidence_io::read_named(6, height, &payload_file, &mut body);
+    let size = match read_body {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    let saved = service_body::retain(5, &message, n, &body, size);
+    if !saved {
+        return 12;
+    }
+    let read_qc = evidence_io::read_named(6, height, &certificate, &mut body);
+    let length = match read_qc {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    let qc = match qc_wire::decode_frame(&body, length) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    if qc.subject.context.height != height {
+        return 19;
+    }
+    let opened = round_store::open_writer(5);
+    let writer = match opened {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    let status = instruction_world::publish_received(
+        recent,
+        &mut membership,
+        &mut membership_arena,
+        height > 2,
+        &qc,
+        &writer,
+        &mut message,
+        n,
+    );
+    let closed = round_store::close_writer(&writer);
+    if closed { status } else { 12u8 }
+}
+
+fn replay_chain(fd: i64, through: u64, membership_arena: &mut [u8]) -> u8
+    uses io
+{
+    let mut raw = [0u8; 65535];
+    let got = evidence_io::file_arg(3, 0, &mut raw);
+    let n = match got {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    let anchor = match checkpoint::root(&raw, n) {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let opened = service_start::restore(fd, &anchor, 5);
+    let mut history = match opened {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    let parent = next_round::history_checkpoint(&history);
+    let mut height = parent.tip.height;
+    let mut recent: Option<next_round::Recent> = None;
+    let mut membership = membership_bank::no_carry();
+    while height < through
+        decreases through - height
+    {
+        height += 1;
+        let prior = history;
+        let status = replay_one(
+            height,
+            recent,
+            &mut membership,
+            &mut membership_arena,
+            &mut scratch_bytes(16777216),
+            &mut scratch_bytes(16777216),
+        );
+        if status != 0 {
+            return status;
+        }
+        let advanced = service_start::advance(&mut history, 5);
+        if !advanced {
+            return 19;
+        }
+        recent = next_round::recent(&prior, &history);
+    }
+    0
+}
+
+fn main() -> u8
+    uses io
+{
+    let through = match target_arg(7, false) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let fd = os_tempfile();
+    if fd < 0 {
+        return 12;
+    }
+    let status = replay_chain(fd, through, &mut scratch_bytes(16777216));
+    let closed = os_close(fd);
+    if closed == 0 { status } else { 12u8 }
+}

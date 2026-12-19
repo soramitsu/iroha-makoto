@@ -1,0 +1,13 @@
+-- @goal contract_effects::rollback#s15.termination.1 sha256:18b02dfc26ddd7f9881b863e20d6183c02924519a6a75628439e138e06163af4
+intros
+expose_names
+have bound := of_decide_eq_true (h25.symm.trans h26)
+clear h1 h2 h23 h27 h30 h32 h33 h34 h36 h38 h39
+omega
+
+-- @goal contract_effects::rollback#s25.overflow.1 sha256:ecc3c0c3fdcb98f59abbec3b1b828549082c8af08ebcd80ecbc0b5ee12d497c6
+intros
+expose_names
+have bound := of_decide_eq_true (h25.symm.trans h26)
+clear h1 h2 h23 h27 h30 h32 h33 h34 h36 h38 h39
+omega

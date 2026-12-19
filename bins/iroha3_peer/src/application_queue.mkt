@@ -1,0 +1,392 @@
+use payload::Layout;
+use proposal_fields::number;
+use proposal_fields::octets;
+
+pub fn empty() -> Selection {
+    Selection { count: 0, used: 0, offsets: [0u32; 4097], times: [0u64; 4096], ttls: [0u64; 4096] }
+}
+
+fn at(selected: &Selection, envelopes: &[u8], i: usize) -> Item {
+    let mut digest = [0u8; 32];
+    let mut j: usize = 0;
+    while j < 32
+        decreases 32 - j
+    {
+        digest[j] = envelopes[selected.offsets[i] as usize + j];
+        j += 1;
+    }
+    Item {
+        digest: digest,
+        envelope: Span {
+            start: selected.offsets[i] as usize + 32,
+            end: selected.offsets[i + 1] as usize,
+        },
+    }
+}
+
+pub fn insert(
+    selected: &mut Selection,
+    envelopes: &mut [u8],
+    input: &[u8],
+    used: usize,
+    network: [u8; 32],
+) -> bool {
+    if selected.count >= selected.times.len() || selected.used > envelopes.len() {
+        return false;
+    }
+    let name = b"iroha_data_model::transaction::signed::model::SignedTransaction";
+    let schema = sha256::schema_hash(&name);
+    let envelope = match compact_record::compact_frame(
+        &input,
+        Span { start: 0, end: used },
+        &schema,
+    ) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let body = match transaction::authenticated_payload(&input, envelope, network) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let hash = match transaction::external_hash(&input, body) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let time = match transaction::timing_at(&input, body, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let ttl = match transaction::time_to_live_ms(&time) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let n = envelope.end - envelope.start;
+    let room = envelopes.len() - selected.used;
+    if room < 32 || n > room - 32 || selected.used + 32 + n > u32::MAX as usize {
+        return false;
+    }
+    let mut position: usize = 0;
+    while position < selected.count
+        decreases selected.count - position
+    {
+        let original = at(&selected, &envelopes, position);
+        if original.digest == hash {
+            return false;
+        }
+        position += 1;
+    }
+    let start = selected.used;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        envelopes[start + 32 + i] = input[envelope.start + i];
+        i += 1;
+    }
+    selected.used += 32 + n;
+    let index = selected.count;
+    selected.times[index] = time.creation_time_ms;
+    selected.ttls[index] = ttl;
+    selected.offsets[index + 1] = selected.used as u32;
+    i = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        envelopes[start + i] = hash[i];
+        i += 1;
+    }
+    selected.count += 1;
+    true
+}
+
+pub fn payable(selected: &Selection, now: u64) -> bool {
+    if selected.count == 0 || selected.count > selected.times.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < selected.count
+        decreases selected.count - i
+    {
+        if !proposal_admission::in_window(selected.times[i], selected.ttls[i], u64::MAX, now) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn field_at(data: &[u8], source: Span, index: usize) -> Span {
+    let mut r = compact_record::reader(&data, source);
+    let mut i: usize = 0;
+    while i < index
+        decreases index - i
+    {
+        let ignored = compact_record::field(&data, &mut r);
+        i += 1;
+    }
+    let item = compact_record::field(&data, &mut r);
+    item
+}
+
+fn original(w: &mut encoder::Writer, out: &mut [u8], data: &[u8], part: Span) {
+    let f = encoder::begin_field(&mut w, &mut out);
+    octets(&mut w, &mut out, &data, part.start, part.end);
+    encoder::finish_field(&mut w, &mut out, f);
+}
+
+fn some(w: &mut encoder::Writer, out: &mut [u8], data: &[u8], part: Span) {
+    let f = encoder::begin_field(&mut w, &mut out);
+    encoder::write_bool(&mut w, &mut out, true);
+    original(&mut w, &mut out, &data, part);
+    encoder::finish_field(&mut w, &mut out, f);
+}
+
+fn optional_hash(w: &mut encoder::Writer, out: &mut [u8], hash: &[u8; 32]) {
+    let f = encoder::begin_field(&mut w, &mut out);
+    encoder::write_option(&mut w, &mut out, true, &hash);
+    encoder::finish_field(&mut w, &mut out, f);
+}
+
+fn global_route(w: &mut encoder::Writer, out: &mut [u8]) {
+    let lane = encoder::begin_field(&mut w, &mut out);
+    number(&mut w, &mut out, 4, 0);
+    encoder::finish_field(&mut w, &mut out, lane);
+    let space = encoder::begin_field(&mut w, &mut out);
+    number(&mut w, &mut out, 8, 0);
+    encoder::finish_field(&mut w, &mut out, space);
+}
+
+fn execution_context(selected: &Selection, envelopes: &[u8], out: &mut [u8]) -> Option<usize> {
+    let domain = b"iroha:routing-plan:v1\0\0\0\0\0\0\0\0\0\0\0\0";
+    let plan = iroha_hash::hash_bytes(&domain);
+    let mut w = encoder::start(Layout::Compact, 8);
+    number(&mut w, &mut out, 1, 1);
+    let external = encoder::begin_field(&mut w, &mut out);
+    encoder::write_count(&mut w, &mut out, selected.count as u64);
+    let mut i: usize = 0;
+    while i < selected.count
+        decreases selected.count - i
+    {
+        let row = encoder::begin_field(&mut w, &mut out);
+        let item = at(&selected, &envelopes, i);
+        encoder::write_field(&mut w, &mut out, &item.digest);
+        global_route(&mut w, &mut out);
+        encoder::write_field(&mut w, &mut out, &plan);
+        let legs = encoder::begin_field(&mut w, &mut out);
+        encoder::write_count(&mut w, &mut out, 1);
+        let leg = encoder::begin_field(&mut w, &mut out);
+        global_route(&mut w, &mut out);
+        number(&mut w, &mut out, 4, 0);
+        encoder::finish_field(&mut w, &mut out, leg);
+        encoder::finish_field(&mut w, &mut out, legs);
+        encoder::finish_field(&mut w, &mut out, row);
+        i += 1;
+    }
+    encoder::finish_field(&mut w, &mut out, external);
+    number(&mut w, &mut out, 1, 0);
+    let name = b"iroha_data_model::block::execution_context::BlockExecutionContextBundle";
+    let schema = sha256::schema_hash(&name);
+    let sealed = encoder::seal(&w, &mut out, &schema);
+    sealed
+}
+
+fn service(qc: &qc_wire::Certificate, out: &mut [u8]) -> Option<usize> {
+    let mut cert = [0u8; 512];
+    let encoded = qc_wire::encode_frame(&qc, &mut cert);
+    let n = match encoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut w = encoder::start(Layout::Compact, 8);
+    let field = encoder::begin_field(&mut w, &mut out);
+    encoder::write_bool(&mut w, &mut out, true);
+    let attachment = encoder::begin_field(&mut w, &mut out);
+    encoder::write_count(&mut w, &mut out, n as u64);
+    octets(&mut w, &mut out, &cert, 0, n);
+    encoder::finish_field(&mut w, &mut out, attachment);
+    encoder::finish_field(&mut w, &mut out, field);
+    number(&mut w, &mut out, 8, 0);
+    number(&mut w, &mut out, 8, 0);
+    // Only the bare effects enter the Iroha header and payload.
+    let schema = [0u8; 16];
+    let sealed = encoder::seal(&w, &mut out, &schema);
+    sealed
+}
+
+pub fn build(
+    selected: &Selection,
+    envelopes: &[u8],
+    context: &mut [u8],
+    frame: &mut [u8],
+    genesis: &[u8],
+    genesis_used: usize,
+    parent: block_header::Identity,
+    cert: Option<qc_wire::Certificate>,
+    cadence: u64,
+    observed: u64,
+    out: &mut [u8],
+) -> Option<usize> {
+    if selected.used > envelopes.len()
+        || parent.height == 0
+        || parent.height == u64::MAX
+        || !payable(&selected, observed)
+        || !round_time::parent_elapsed(parent.creation_time_ms, observed, cadence) {
+        return None;
+    }
+    let g = match compact_record::signed_block(&genesis, genesis_used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let gp = field_at(&genesis, g, 1);
+    let gh = field_at(&genesis, gp, 0);
+    let policies = field_at(&genesis, gp, 3);
+    let policy_hash = field_at(&genesis, gh, 3);
+    let features = field_at(&genesis, gh, 9);
+    if policies.start >= policies.end
+        || policy_hash.start >= policy_hash.end
+        || features.start >= features.end {
+        return None;
+    }
+    let mut tree = iroha_merkle::empty();
+    let mut i: usize = 0;
+    while i < selected.count
+        decreases selected.count - i
+    {
+        let item = at(&selected, &envelopes, i);
+        let added = iroha_merkle::append(&mut tree, &item.digest);
+        if !added {
+            return None;
+        }
+        i += 1;
+    }
+    let root = match iroha_merkle::root(&tree) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let ctx = execution_context(&selected, &envelopes, &mut context);
+    let cn = match ctx {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let ctx_hash = match iroha_hash::hash_range(&context, 40, cn - 40) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut effects = [0u8; 1024];
+    let mut en: usize = 0;
+    let mut eh = [0u8; 32];
+    match cert {
+        Some(qc) => {
+            if parent.height < 2 || qc.subject.context.height != parent.height {
+                return None;
+            }
+            let prepared = service(&qc, &mut effects);
+            en = match prepared {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            eh = match iroha_hash::hash_range(&effects, 40, en - 40) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+        }
+        None => {
+            if parent.height != 1 {
+                return None;
+            }
+        }
+    }
+    let mut w = encoder::start(Layout::Compact, 8);
+    number(&mut w, &mut frame, 8, 0);
+    let payload = encoder::begin_field(&mut w, &mut frame);
+    let header = encoder::begin_field(&mut w, &mut frame);
+    number(&mut w, &mut frame, 8, parent.height + 1);
+    optional_hash(&mut w, &mut frame, &parent.hash);
+    optional_hash(&mut w, &mut frame, &root);
+    original(&mut w, &mut frame, &genesis, policy_hash);
+    number(&mut w, &mut frame, 1, 0);
+    number(&mut w, &mut frame, 1, 0);
+    if en > 0 {
+        optional_hash(&mut w, &mut frame, &eh);
+    } else {
+        number(&mut w, &mut frame, 1, 0);
+    }
+    number(&mut w, &mut frame, 8, observed);
+    number(&mut w, &mut frame, 8, 0);
+    original(&mut w, &mut frame, &genesis, features);
+    optional_hash(&mut w, &mut frame, &ctx_hash);
+    number(&mut w, &mut frame, 1, 0);
+    encoder::finish_field(&mut w, &mut frame, header);
+    let entries = encoder::begin_field(&mut w, &mut frame);
+    encoder::write_count(&mut w, &mut frame, selected.count as u64);
+    i = 0;
+    while i < selected.count
+        decreases selected.count - i
+    {
+        let entry = encoder::begin_field(&mut w, &mut frame);
+        encoder::write_tag(&mut w, &mut frame, 0);
+        let item = at(&selected, &envelopes, i);
+        original(&mut w, &mut frame, &envelopes, item.envelope);
+        encoder::finish_field(&mut w, &mut frame, entry);
+        i += 1;
+    }
+    encoder::finish_field(&mut w, &mut frame, entries);
+    number(&mut w, &mut frame, 1, 0);
+    original(&mut w, &mut frame, &genesis, policies);
+    number(&mut w, &mut frame, 1, 0);
+    if en > 0 {
+        some(&mut w, &mut frame, &effects, Span { start: 40, end: en });
+    } else {
+        number(&mut w, &mut frame, 1, 0);
+    }
+    number(&mut w, &mut frame, 1, 0);
+    some(&mut w, &mut frame, &context, Span { start: 40, end: cn });
+    encoder::finish_field(&mut w, &mut frame, payload);
+    number(&mut w, &mut frame, 1, 0);
+    number(&mut w, &mut frame, 1, 0);
+    let name = b"iroha_data_model::block::model::SignedBlock";
+    let schema = sha256::schema_hash(&name);
+    let encoded = encoder::seal(&w, &mut frame, &schema);
+    let n = match encoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if n >= out.len() {
+        return None;
+    }
+    out[0] = 1;
+    i = 0;
+    while i < n
+        decreases n - i
+    {
+        out[i + 1] = frame[i];
+        i += 1;
+    }
+    Some(n + 1)
+}

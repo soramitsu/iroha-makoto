@@ -1,0 +1,245 @@
+use asset_amount_isi::Kind;
+
+pub fn start(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+    lane: [u8; 32],
+    asset_inc: [u8; 32],
+    fee_inc: [u8; 32],
+) -> Option<Capture> {
+    if height == 0 || (network[31] & lane[31] & asset_inc[31] & fee_inc[31] & 1) == 0 {
+        return None;
+    }
+    let entries = match transfer_input::entries(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut reader = compact_record::reader(&proposal, entries);
+    let count = compact_record::count(&proposal, &mut reader);
+    if !reader.ok || count > u32::MAX as usize {
+        return None;
+    }
+    let wire_set = match fastpq_source::wire_set(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Capture {
+        network: network,
+        height: height,
+        time: time,
+        lane: lane,
+        asset_inc: asset_inc,
+        fee_inc: fee_inc,
+        wire_set: wire_set,
+        expected: count,
+        recorded: 0,
+    })
+}
+pub fn open(
+    capture: Capture,
+    data: &[u8],
+    envelope: payload::Span,
+    index: usize,
+) -> Option<Invocation> {
+    let mut r = compact_record::reader(&data, envelope);
+    let signature = compact_record::field(&data, &mut r);
+    let body = compact_record::field(&data, &mut r);
+    if !r.ok {
+        return None;
+    }
+    let input = match transaction::external_hash(&data, body) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let entry = fastpq_source::Entry {
+        network: capture.network,
+        height: capture.height,
+        lane_incarnation: capture.lane,
+        input: input,
+    };
+    Some(Invocation {
+        index: index,
+        entry: entry,
+        asset_inc: capture.asset_inc,
+        fee_inc: capture.fee_inc,
+        journal: fastpq_source::begin(entry),
+    })
+}
+pub fn change(
+    invocation: &mut Invocation,
+    incarnation: [u8; 32],
+    signer: [u8; 32],
+    leg: asset_amount_isi::Instruction,
+    facts: fastpq_source::SupplyFacts,
+) -> bool {
+    if leg.kind == Kind::Transfer {
+        return false;
+    }
+    let applied = fastpq_source::supply(
+        &mut invocation.journal,
+        leg.asset.definition,
+        incarnation,
+        signer,
+        leg.asset.holder,
+        leg.amount,
+        facts,
+        leg.kind == Kind::Mint,
+    );
+    applied
+}
+pub fn transfer(
+    invocation: &mut Invocation,
+    groups: &mut transfer_transcripts::Groups,
+    slots: &mut [u8],
+    incarnation: [u8; 32],
+    signer: [u8; 32],
+    leg: asset_amount_isi::Instruction,
+    from_before: quantity::Quantity,
+    from_after: quantity::Quantity,
+    to_before: quantity::Quantity,
+    to_after: quantity::Quantity,
+) -> bool {
+    if leg.kind != Kind::Transfer {
+        return false;
+    }
+    let zero = quantity::zero();
+    let facts = fastpq_source::Facts {
+        source_before: from_before,
+        source_after: from_after,
+        destination_before: to_before,
+        destination_after: to_after,
+        fee_before: zero,
+        fee_after: zero,
+        supply_before: zero,
+        supply_after: zero,
+    };
+    let applied = fastpq_source::transfer(
+        &mut invocation.journal,
+        leg.asset.definition,
+        incarnation,
+        signer,
+        leg.asset.holder,
+        leg.recipient,
+        leg.amount,
+        facts,
+    );
+    if !applied {
+        return false;
+    }
+    let recorded = transfer_transcripts::record(
+        &mut groups,
+        &mut slots,
+        invocation.index,
+        invocation.entry.input,
+        signer,
+        leg,
+        from_before,
+        from_after,
+        to_before,
+        to_after,
+    );
+    recorded
+}
+pub fn record(
+    capture: &mut Capture,
+    tape: &mut [u8],
+    invocation: Invocation,
+    accepted: bool,
+    payer: [u8; 32],
+    fee_asset: [u8; 16],
+    fee: quantity::Quantity,
+    facts: fastpq_source::Facts,
+) -> bool {
+    let entry = invocation.entry;
+    let mut journal = if accepted { invocation.journal } else { fastpq_source::begin(entry) };
+    if fee != quantity::zero() {
+        let burned = fastpq_source::fee(
+            &mut journal,
+            fee_asset,
+            capture.fee_inc,
+            payer,
+            fee,
+            facts,
+        );
+        if !burned {
+            return false;
+        }
+    }
+    if invocation.index != capture.recorded
+        || capture.recorded >= capture.expected
+        || entry.network != capture.network
+        || entry.height != capture.height
+        || entry.lane_incarnation != capture.lane {
+        return false;
+    }
+    let saved = fastpq_source::defer(journal, capture.recorded, &mut tape);
+    if !saved {
+        return false;
+    }
+    capture.recorded += 1;
+    true
+}
+pub fn finish(
+    capture: Capture,
+    tape: &[u8],
+    permission_root: [u8; 32],
+    out: &mut [u8],
+) -> Option<usize> {
+    if capture.recorded != capture.expected {
+        return None;
+    }
+    let mut census = fastpq_source::census(
+        capture.network,
+        capture.height,
+        capture.expected as u32,
+    );
+    let mut i: usize = 0;
+    while i < capture.expected
+        decreases capture.expected - i
+    {
+        let observed = fastpq_source::observe_deferred(
+            &mut census,
+            &tape,
+            capture.lane,
+            capture.time,
+            permission_root,
+            capture.wire_set,
+        );
+        if !observed {
+            return None;
+        }
+        i += 1;
+    }
+    let size = fastpq_source::close(census, &mut out);
+    size
+}
+
+pub fn retire_holding(
+    invocation: &mut Invocation,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    signer: [u8; 32],
+    holder: [u8; 32],
+    amount: quantity::Quantity,
+    total: quantity::Quantity,
+) -> bool {
+    let ok = fastpq_source::retire_holding(
+        &mut invocation.journal,
+        asset,
+        incarnation,
+        signer,
+        holder,
+        amount,
+        total,
+    );
+    ok
+}

@@ -1,0 +1,77 @@
+mod author_round;
+mod commit_custody;
+mod custody_records;
+mod custody_history;
+mod evidence_io;
+mod instruction_world;
+mod timeout_authority;
+
+fn main() -> u8
+    uses io
+{
+    let mut dir = [0u8; 1024];
+    let n = os_arg(1, &mut dir);
+    if n <= 0 {
+        return 1;
+    }
+    let mut keys = [0u8; 204];
+    let mut pops = [0u8; 384];
+    let mut id = [0u8; 16];
+    let mut wanted = [0u8; 512];
+    let k = evidence_io::file_arg(2, 0, &mut keys);
+    let p = evidence_io::file_arg(3, 0, &mut pops);
+    let d = evidence_io::file_arg(4, 0, &mut id);
+    let w = evidence_io::file_arg(5, 0, &mut wanted);
+    let mut args = [0u8; 2];
+    let a = os_arg(6, &mut args);
+    if k != Some(204) || p != Some(384) || d != Some(16) || a != 2 || args[0] < 48 || args[0] > 51 {
+        return 2;
+    }
+    let seat = (args[0] - 48) as u32;
+    let mode = args[1];
+    let mut block = [3u8; 32];
+    let mut control = [0u8; 1];
+    let gate = os_arg(7, &mut control);
+    let first = gate == 1;
+    if first {
+        let input = evidence_io::file_arg(8, 0, &mut block);
+        if input != Some(32) { return 8; }
+    }
+    let owner = instruction_world::fixture(mode, &block, control[0] == 49);
+    let ctx = instruction_world::verified_context(&owner);
+    let roster = match qc_wire::prepare_roster(ctx, &keys, keys.len(), &pops, pops.len()) {
+        Some(v) => v,
+        None => {
+            return 3;
+        }
+    };
+    if mode == 105 {
+        id[0] ^= 1;
+    }
+    let vote = if first {
+        commit_custody::prepare(&owner, &roster, seat, &dir, n as usize, &id)
+    } else {
+        commit_custody::resume(&owner, &roster, seat, &dir, n as usize, &id)
+    };
+    if w == None {
+        return if vote == None { 0 } else { 4 };
+    }
+    let size = match w {
+        Some(v) => v,
+        None => {
+            return 5;
+        }
+    };
+    let v = match vote {
+        Some(v) => v,
+        None => {
+            return 6;
+        }
+    };
+    let mut made = [0u8; 512];
+    let encoded = qc_wire::encode_vote_frame(&v, &mut made);
+    if encoded != Some(size) || made != wanted {
+        return 7;
+    }
+    0
+}

@@ -1,0 +1,180 @@
+/// Original and transaction-local account membership for all registration targets.
+/// Every account the block names or whose direct set a removal cleans is a slot in the
+/// role file, so this path puts no fixed bound on the accounts one block changes (a block
+/// still removes at most one domain, and asset legs stay within the selected ledger). The
+/// slot and signer roots are persistent: copying the overlay checkpoints a transaction.
+#[derive(Copy)]
+pub struct Overlay {
+    pub before_values: ledger_originals::Book,
+    pub values: ledger_originals::Book,
+    pub removed: ordinary_events::Removed,
+    count: usize,
+    slots: usize,
+    signers: usize,
+    roles_verified: bool,
+    removed_domain: [u8; 32],
+    domain_value: [u8; 32],
+    asset_signers: [bool; 128],
+    pub chain: u32,
+}
+
+/// One account's flags: details checked, opening direct set authenticated, present in
+/// the opening World, present now, the removal fee policy, and the world.accounts key
+/// hash (zero for a holder that only a removal's cleanup touches).
+#[derive(Copy)]
+struct Slot {
+    checked: bool,
+    permissions: bool,
+    original: bool,
+    current: bool,
+    monetary: u8,
+    hash: [u8; 32],
+}
+
+/// The most claims one World verification, value read or page materialization takes.
+pub const CLAIM_BATCH: usize = 512;
+/// The most claims one page of account changes holds before it is materialized.
+pub const PAGE: usize = 256;
+
+pub fn resource(
+    staged: &mut Overlay,
+    data: &[u8],
+    op: resource_lifecycle::Change,
+    signer: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    currencies: Option<CurrencyLinks>,
+    keys: &[u8],
+    accounts: usize,
+) -> Option<u8>
+    uses io;
+pub fn empty() -> Overlay;
+
+/// Collect distinct target IDs from the signed proposal. Open their membership against
+/// the complete predecessor, independent of the existing holdings list.
+pub fn prepare(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params: usize,
+    book: &ledger_originals::Book,
+    chain: u32,
+    keys: &[u8],
+    accounts: usize,
+    definition: [u8; 16],
+    owner: Option<[u8; 32]>,
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<Overlay>
+    uses io;
+
+/// Apply the native Initial executor's authorization before the ledger existence check.
+/// A newly registered ID is visible to subsequent instructions in the staged overlay.
+pub fn register(
+    staged: &mut Overlay,
+    data: &[u8],
+    op: account_registration::Registration,
+) -> Option<u8>
+    uses io;
+
+/// Apply the removed domain, each changed account row and each changed direct set to
+/// the World in pages of at most PAGE claims, each authenticated against the previous
+/// page's snapshot. world[..used] and root advance to the successor; returns its size.
+/// These positions are disjoint from every other claim of the block.
+pub fn apply(
+    staged: &Overlay,
+    world: &mut [u8],
+    used: usize,
+    root: &mut [u8; 32],
+    scratch: &mut [u8],
+    output: &mut [u8],
+) -> Option<usize>
+    uses io;
+
+/// The number of accounts the overlay holds.
+pub fn accounts(staged: &Overlay) -> usize;
+
+/// Publish the account's direct-set delta although no instruction of the block names it:
+/// a removal's cleanup changed its set. Its account row is left alone.
+pub fn mark_permission(staged: &mut Overlay, key: [u8; 32]) -> bool
+    uses io;
+
+pub fn set_value(
+    staged: &mut Overlay,
+    data: &[u8],
+    change: account_metadata::Change,
+    signer: [u8; 32],
+) -> Option<u8>
+    uses io;
+
+/// Return the ordinary asset decision using direct permissions and every role assigned to
+/// this signed authority in the prepared proposal. The initial executor admits
+/// definition-wide grants and exact account or asset grants.
+pub fn asset_allowed(
+    staged: &Overlay,
+    signer_index: usize,
+    signer: [u8; 32],
+    leg: asset_amount_isi::Instruction,
+) -> Option<bool>
+    uses io;
+
+/// A missing assignment is evidence only after prepare verified both complete
+/// role tables. Return 1 to continue with token authority, 150 for non-possession.
+pub fn amendment_gate(
+    staged: &Overlay,
+    change: grant_history::Grant,
+    signer: [u8; 32],
+    policy: u8,
+) -> Option<u8>
+    uses io;
+/// Stage a membership, role permission or direct grant or revocation. The governed scope, account
+/// membership and complete predecessor permission sets were opened during prepare. The scoped owner
+/// and a signer holding the identical delegable token directly or through a role can grant and revoke it.
+/// Repetition and absence use only the destination set. A grant to a role takes the block height.
+pub fn change_permission(
+    staged: &mut Overlay,
+    data: &[u8],
+    change: grant_history::Grant,
+    height: u64,
+    signer: [u8; 32],
+    allowed: bool,
+) -> Option<u8>
+    uses io;
+
+/// Evaluate a supported seed, direct grant or amendment against the current overlay.
+pub fn may_delegate(
+    staged: &Overlay,
+    data: &[u8],
+    token: payload::Span,
+    signer: [u8; 32],
+    definition: [u8; 16],
+    definition_owner: Option<[u8; 32]>,
+) -> Option<bool>
+    uses io;
+/// Resolve the initial account against staged registrations. A rollback restores
+/// both the role book and the original values used to reconstruct events.
+pub fn lifecycle(
+    staged: &mut Overlay,
+    data: &[u8],
+    op: grant_history::Lifecycle,
+    height: u64,
+    signer: [u8; 32],
+    seed: u8,
+) -> Option<u8>
+    uses io;
+
+/// The first owned definition in Rust key order determines the rejection.
+/// An account with balances needs quantity retirement before removal.
+#[derive(Copy)]
+pub struct CurrencyLinks {
+    pub owned: [u8; 16],
+    pub clear: bool,
+}
+
+/// Whether a transaction of this block removed the account. None for an unreadable overlay.
+pub fn deleted(staged: &Overlay, key: [u8; 32]) -> Option<bool>
+    uses io;

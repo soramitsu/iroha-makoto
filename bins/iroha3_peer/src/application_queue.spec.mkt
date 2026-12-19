@@ -1,0 +1,46 @@
+use payload::Span;
+#[derive(Copy)]
+struct Item {
+    digest: [u8; 32],
+    envelope: Span,
+}
+
+/// Ordered, original signed inputs for the ordinary application profile.
+#[derive(Copy)]
+pub struct Selection {
+    count: usize,
+    used: usize,
+    // Each offset addresses a 32-byte intent hash followed by the original envelope.
+    offsets: [u32; 4097],
+    times: [u64; 4096],
+    ttls: [u64; 4096],
+}
+pub fn empty() -> Selection;
+/// Admit an original typed SignedTransaction for this deployment. Reject duplicates.
+pub fn insert(
+    selected: &mut Selection,
+    envelopes: &mut [u8],
+    input: &[u8],
+    used: usize,
+    network: [u8; 32],
+) -> bool;
+
+/// Every retained paid input must still be within its signed lifetime at queue selection.
+pub fn payable(selected: &Selection, now: u64) -> bool;
+
+/// Build a fresh ordinary full-State payload at the captured local time after the
+/// parent cadence and every signed input's time floor are payable. The caller
+/// supplies the certified predecessor's Iroha identity and service commitment.
+pub fn build(
+    selected: &Selection,
+    envelopes: &[u8],
+    context: &mut [u8],
+    frame: &mut [u8],
+    genesis: &[u8],
+    genesis_used: usize,
+    parent: block_header::Identity,
+    cert: Option<qc_wire::Certificate>,
+    cadence: u64,
+    observed: u64,
+    out: &mut [u8],
+) -> Option<usize>;

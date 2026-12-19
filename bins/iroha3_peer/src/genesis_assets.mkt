@@ -1,0 +1,677 @@
+use grant_history::GrantKind;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+use compact_record::variant;
+use payload::Layout;
+use asset_amount_isi::Kind;
+
+fn find_key(list: &[u8], count: usize, key: &[u8]) -> Option<usize> {
+    if key.len() == 0 || count > list.len() / key.len() {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let at = i * key.len();
+        let mut j: usize = 0;
+        while j < key.len() && list[at + j] == key[j]
+            decreases key.len() - j
+        {
+            j += 1;
+        }
+        if j == key.len() {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+fn insert(list: &mut [u8], i: usize, key: &[u8]) -> bool {
+    if key.len() == 0 || i >= list.len() / key.len() {
+        return false;
+    }
+    let at = i * key.len();
+    let mut j: usize = 0;
+    while j < key.len()
+        decreases key.len() - j
+    {
+        list[at + j] = key[j];
+        j += 1;
+    }
+    true
+}
+pub fn account(inventory: &Inventory, index: usize) -> Option<[u8; 32]> {
+    if index >= inventory.accounts || index >= 128 {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        key[i] = inventory.keys[index * 32 + i];
+        i += 1;
+    }
+    Some(key)
+}
+pub fn asset(inventory: &Inventory, index: usize) -> Option<[u8; 16]> {
+    if index >= inventory.definitions || index >= 128 {
+        return None;
+    }
+    let mut id = [0u8; 16];
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        id[i] = inventory.ids[index * 16 + i];
+        i += 1;
+    }
+    Some(id)
+}
+pub fn index(inventory: &Inventory, id: [u8; 16]) -> Option<usize> {
+    find_key(&inventory.ids, inventory.definitions, &id)
+}
+fn registration(
+    data: &[u8],
+    wrapped: Span,
+    registration: Span,
+    issuer: Span,
+    inventory: &mut Inventory,
+) -> bool
+    uses io
+{
+    let tag = match payload::read_tag(
+        &data,
+        registration.start,
+        registration.end,
+        Layout::Compact,
+    ) {
+        Some(v) => v.value,
+        None => {
+            return false;
+        }
+    };
+    if tag == 0 {
+        return true;
+    }
+    if tag == 2 {
+        let a = match account_registration::decode(&data, wrapped) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if a.restricted || find_key(&inventory.keys, inventory.accounts, &a.key) != None {
+            return false;
+        }
+        let position = inventory.accounts;
+        let kept = insert(&mut inventory.keys, position, &a.key);
+        if !kept {
+            return false;
+        }
+        inventory.accounts += 1;
+        return true;
+    }
+    if tag == 5 {
+        let registered = ledger_roles::register(&mut inventory.roles, &data, registration);
+        let member = match registered {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        return find_key(&inventory.keys, inventory.accounts, &member) != None;
+    }
+    if tag != 3 {
+        return false;
+    }
+    let object = match variant(&data, registration, 3) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut r = reader(&data, object);
+    let original = field(&data, &mut r);
+    if !done(&r) {
+        return false;
+    }
+    let mut fields = reader(&data, original);
+    let key = field(&data, &mut fields);
+    let id = match transfer_input::asset(&data, key) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let k = inventory.definitions;
+    if k >= 128 || index(&inventory, id) != None {
+        return false;
+    }
+    let kept = insert(&mut inventory.ids, k, &id);
+    if !kept {
+        return false;
+    }
+    inventory.originals[k * 2] = original.start;
+    inventory.originals[k * 2 + 1] = original.end;
+    inventory.owners[k * 2] = issuer.start;
+    inventory.owners[k * 2 + 1] = issuer.end;
+    inventory.definitions += 1;
+    true
+}
+fn same(data: &[u8], a: Span, b: Span) -> bool {
+    if a.end - a.start != b.end - b.start {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.end - a.start
+        decreases a.end - a.start - i
+    {
+        if data[a.start + i] != data[b.start + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+fn transfer_owner(data: &[u8], record: Span, inventory: &mut Inventory) -> bool {
+    let value = match variant(&data, record, 1) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut r = reader(&data, value);
+    let from = field(&data, &mut r);
+    let key = field(&data, &mut r);
+    let to = field(&data, &mut r);
+    if !done(&r) {
+        return false;
+    }
+    let id = match transfer_input::asset(&data, key) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let k = match index(&inventory, id) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let dest = match account_id::ed25519_key_at(&data, to.start, to.end) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if find_key(&inventory.keys, inventory.accounts, &dest) == None
+        || !same(
+            &data,
+            from,
+            Span { start: inventory.owners[k * 2], end: inventory.owners[k * 2 + 1] },
+        ) {
+        return false;
+    }
+    inventory.owners[k * 2] = to.start;
+    inventory.owners[k * 2 + 1] = to.end;
+    true
+}
+fn apply(data: &[u8], op: Span, issuer: Span, inventory: &mut Inventory) -> bool
+    uses io
+{
+    let register = b"\x0eiroha.register";
+    let register_type = b"iroha_data_model::isi::register::RegisterBox";
+    match transfer_input::typed_box(&data, op, &register, &register_type) {
+        Some(v) => {
+            let kept = registration(&data, op, v, issuer, &mut inventory);
+            return kept;
+        }
+        None => {}
+    }
+    match asset_amount_isi::decode(&data, op) {
+        Some(v) => {
+            if v.kind != Kind::Mint || v.amount == quantity::zero() || inventory.issued >= 512 {
+                return false;
+            }
+            let currency = match index(&inventory, v.asset.definition) {
+                Some(i) => i,
+                None => {
+                    return false;
+                }
+            };
+            let holder = match find_key(&inventory.keys, inventory.accounts, &v.recipient) {
+                Some(i) => i,
+                None => {
+                    return false;
+                }
+            };
+            let n = inventory.issued;
+            inventory.funding[2 * n] = op.start;
+            inventory.funding[2 * n + 1] = op.end;
+            inventory.holders[n] = holder;
+            inventory.currencies[n] = currency;
+            inventory.issued += 1;
+            return true;
+        }
+        None => {}
+    }
+    let transfer = b"\x0eiroha.transfer";
+    let transfer_type = b"iroha_data_model::isi::transfer::TransferBox";
+    match transfer_input::typed_box(&data, op, &transfer, &transfer_type) {
+        Some(v) => {
+            let kept = transfer_owner(&data, v, &mut inventory);
+            return kept;
+        }
+        None => {}
+    }
+    let parameter = b"\x13iroha.set_parameter";
+    let parameter_type = b"iroha_data_model::isi::transparent::SetParameter";
+    if transfer_input::typed_box(&data, op, &parameter, &parameter_type) != None {
+        return true;
+    }
+    match grant_history::direct_instruction(&data, op) {
+        Some(g) => !g.remove && find_key(&inventory.keys, inventory.accounts, &g.target) != None,
+        None => {
+            let member = ledger_roles::assign(&mut inventory.roles, &data, op);
+            match member {
+                Some(v) => find_key(&inventory.keys, inventory.accounts, &v) != None,
+                None => false,
+            }
+        }
+    }
+}
+pub fn replay(role_file: i64, data: &[u8], program: &Program) -> Option<Inventory> {
+    let signer = match account_id::ed25519_key_at(&data, program.issuer.start, program.issuer.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut originals = ledger_originals::empty();
+    originals.roles = role_rows::empty(role_file);
+    originals.direct = direct_rows::empty(role_file);
+    let mut inventory = Inventory {
+        roles: originals,
+        accounts: 1,
+        keys: [0u8; 4096],
+        definitions: 0,
+        ids: [0u8; 2048],
+        originals: [0usize; 256],
+        owners: [0usize; 256],
+        calls: [0usize; 256],
+        ordinal: [0u64; 128],
+        issued: 0,
+        funding: [0usize; 1024],
+        holders: [0usize; 512],
+        currencies: [0usize; 512],
+    };
+    let first = insert(&mut inventory.keys, 0, &signer);
+    if !first {
+        return None;
+    }
+    let mut i: usize = 0;
+    let mut last: usize = 0;
+    let mut ordinal: u64 = 0;
+    while i < program.count
+        decreases program.count - i
+    {
+        let op = match genesis_program::instruction(&program, i) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let call = match genesis_program::call_body(&program, i) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if call.start != last {
+            last = call.start;
+            ordinal = 0;
+        }
+        let previous_count = inventory.definitions;
+        let ok = apply(&data, op, program.issuer, &mut inventory);
+        if !ok {
+            return None;
+        }
+        if inventory.definitions > previous_count {
+            inventory.calls[2 * previous_count] = call.start;
+            inventory.calls[2 * previous_count + 1] = call.end;
+            inventory.ordinal[previous_count] = ordinal;
+            ordinal += 1;
+        }
+        i += 1;
+    }
+    Some(inventory)
+}
+pub fn balance(
+    data: &[u8],
+    inventory: &Inventory,
+    asset: usize,
+    holder: usize,
+) -> Option<Quantity> {
+    if asset >= inventory.definitions || (holder != usize::MAX && holder >= inventory.accounts) {
+        return None;
+    }
+    let mut sum = quantity::zero();
+    let mut i: usize = 0;
+    while i < inventory.issued
+        decreases inventory.issued - i
+    {
+        if inventory.currencies[i] == asset
+            && (holder == usize::MAX || inventory.holders[i] == holder) {
+            let item = Span { start: inventory.funding[i * 2], end: inventory.funding[i * 2 + 1] };
+            let mint = match asset_amount_isi::decode(&data, item) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            sum = match quantity::checked_add(sum, mint.amount) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+        }
+        i += 1;
+    }
+    Some(sum)
+}
+pub fn definition(
+    data: &[u8],
+    inventory: &Inventory,
+    index: usize,
+    out: &mut [u8],
+) -> Option<usize> {
+    let id = match asset(&inventory, index) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let original = Span {
+        start: inventory.originals[2 * index],
+        end: inventory.originals[2 * index + 1],
+    };
+    let owner = Span { start: inventory.owners[2 * index], end: inventory.owners[2 * index + 1] };
+    let total = match balance(&data, &inventory, index, usize::MAX) {
+        Some(q) => q,
+        None => {
+            return None;
+        }
+    };
+    let mut qty = [0u8; 75];
+    let written = asset_rows::write_quantity(total, &mut qty);
+    let n = match written {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut fields = reader(&data, original);
+    let mut at: usize = 0;
+    let mut i: usize = 0;
+    while i < 10
+        decreases 10 - i
+    {
+        let f = field(&data, &mut fields);
+        if !fields.ok {
+            return None;
+        }
+        if i == 5 {
+            let budget = match mint_budget::read(&data, f) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let mut issued = 0u64;
+            let mut j: usize = 0;
+            while j < inventory.issued
+                decreases inventory.issued - j
+            {
+                if inventory.currencies[j] == index {
+                    issued += 1;
+                }
+                j += 1;
+            }
+            let after = match mint_budget::consume(budget, issued) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let mut encoded = [0u8; 10];
+            let encoded_result = mint_budget::write(after, &mut encoded);
+            let n = match encoded_result {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            at = genesis_program::put_field(&encoded, Span { start: 0, end: n }, &mut out, at);
+        } else {
+            at = genesis_program::put_field(&data, f, &mut out, at);
+        }
+        i += 1;
+    }
+    if !done(&fields) {
+        return None;
+    }
+    at = genesis_program::put_field(&data, owner, &mut out, at);
+    at = genesis_program::put_field(&qty, Span { start: 0, end: n }, &mut out, at);
+    // TransparentOnly mode and four absent optional confidential settings.
+    let policy = b"\x04\0\0\0\0\x01\0\x01\0\x01\0\x01\0";
+    at = genesis_program::put_field(&policy, Span { start: 0, end: policy.len() }, &mut out, at);
+    if at == usize::MAX || asset_rows::definition_fields(&out, at, id) == None {
+        return None;
+    }
+    Some(at)
+}
+
+pub fn selected(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    fees: [u8; 16],
+    previous: [u8; 16],
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<[u8; 16]> {
+    let touched = match currencies(&proposal, used, network, measured) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut i: usize = 0;
+    while i < touched.count
+        decreases touched.count - i
+    {
+        let id = match asset_totals::id_at(&touched, i) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if id != fees {
+            return Some(id);
+        }
+        i += 1;
+    }
+    if touched.count > 0 { Some(fees) } else { Some(previous) }
+}
+pub fn currencies(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<asset_totals::Table> {
+    let entries = match transfer_input::entries(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut seq = reader(&proposal, entries);
+    let n = compact_record::count(&proposal, &mut seq);
+    let mut touched = asset_totals::empty();
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let row = field(&proposal, &mut seq);
+        if !seq.ok {
+            return None;
+        }
+        let envelope = match transfer_input::envelope(&proposal, row) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let mut batch = match transfer_input::open_measured(
+            &proposal,
+            envelope,
+            network,
+            measured,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let mut j: usize = 0;
+        let total = batch.remaining;
+        while j < total
+            decreases total - j
+        {
+            let next = transfer_input::next_box(&proposal, &mut batch);
+            let op = match next {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            match grant_history::lifecycle(&proposal, op) {
+                Some(change) => {
+                    if !change.remove && !change.reserved {
+                        let mut seeds = compact_record::reader(&proposal, change.seeds);
+                        let n = compact_record::count(&proposal, &mut seeds);
+                        if !seeds.ok || n > 511 {
+                            return None;
+                        }
+                        let mut k: usize = 0;
+                        while k < n
+                            decreases n - k
+                        {
+                            let token = compact_record::field(&proposal, &mut seeds);
+                            if !seeds.ok {
+                                return None;
+                            }
+                            match supply_permission::owner_definition(&proposal, token) {
+                                Some(currency) => {
+                                    let recorded = asset_totals::set(
+                                        &mut touched,
+                                        currency,
+                                        quantity::zero(),
+                                    );
+                                    if !recorded {
+                                        return None;
+                                    }
+                                }
+                                None => {}
+                            }
+                            k += 1;
+                        }
+                        if !done(&seeds) {
+                            return None;
+                        }
+                    }
+                }
+                None => {}
+            }
+            let requested = match asset_amount_isi::decode(&proposal, op) {
+                Some(v) => Some(v.asset.definition),
+                None => match grant_history::grant(&proposal, op) {
+                    Some(change) => if change.kind != GrantKind::Direct {
+                        None
+                    } else {
+                        supply_permission::owner_definition(&proposal, change.token)
+                    },
+                    None => None,
+                },
+            };
+            match requested {
+                Some(id) => {
+                    let recorded = asset_totals::set(&mut touched, id, quantity::zero());
+                    if !recorded {
+                        return None;
+                    }
+                }
+                None => {}
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    if done(&seq) { Some(touched) } else { None }
+}
+
+pub fn incarnation(
+    data: &[u8],
+    inventory: &Inventory,
+    index: usize,
+    network: [u8; 32],
+) -> Option<[u8; 32]> {
+    let id = match asset(&inventory, index) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let call = match transaction::external_hash(
+        &data,
+        Span { start: inventory.calls[2 * index], end: inventory.calls[2 * index + 1] },
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let domain = b"iroha:axt:asset-incarnation:v1\0";
+    let mut bytes = [0u8; 160];
+    let mut n: usize = 0;
+    while n < domain.len()
+        decreases domain.len() - n
+    {
+        bytes[n] = domain[n];
+        n += 1;
+    }
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        bytes[n + i] = network[i];
+        if i < 16 {
+            bytes[n + 32 + i] = id[i];
+        }
+        bytes[n + 48 + i] = network[i];
+        bytes[n + 80 + i] = call[i];
+        i += 1;
+    }
+    i = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        bytes[n + 112 + i] = ((inventory.ordinal[index] >> ((7 - i) * 8) as u32) & 255) as u8;
+        i += 1;
+    }
+    Some(iroha_hash::hash_prefix(&bytes, n + 120))
+}
