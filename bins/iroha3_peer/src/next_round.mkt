@@ -1065,7 +1065,15 @@ pub fn advance(
     let roots = match execution_state::detached(fields) {
         Some(count) => {
             let paged = role_archive::reopen_direct(directory, cut.tip.result_hash, &mut direct);
-            if !paged {
+            // The pages carry no hash of their own: every set must equal the World's.
+            if !paged
+                || !resource_cleanup::census(
+                    &direct,
+                    &world,
+                    world_len,
+                    fields.local_root,
+                    [0u8; 32],
+                ) {
                 return None;
             }
             let checked = role_archive::reopen(

@@ -8,8 +8,14 @@ former 16,384-byte encoder for a small set, grow one set past 511 records and
 also mark 129 and then 1,000 accounts whose sets change, more than the block
 overlay's former 128 accounts and one World update's 512 claims, apply the
 deltas in pages, and require the World built directly from the closing sets.
-Last, they list the net changes since a begin (as a detached State pages them),
+They list the net changes since a begin (as a detached State pages them),
 replay them onto the opening sets, and rebuild every set from a full listing.
+The census (resource_cleanup::census) accepts exactly the World of the store's
+sets plus at most one genesis alias set, and refuses the removal of that set's
+holder. Published pages replay to sealed sets; a page set missing an entry or
+carrying a substituted record replays and only the census refuses it; thirteen
+malformed page sets are refused by the reader. Last, the census of 257 and 1,041
+holders is timed against the former World authentication per holder.
 """
 import argparse
 from pathlib import Path
@@ -37,9 +43,12 @@ if __name__ == "__main__":
     args = parser.parse_args()
     # Keep the peer manifest's relative library paths valid.
     with tempfile.TemporaryDirectory(dir=HERE.parents[1] / "bins") as temp:
-        status = subprocess.run([build(args.kamotsu, Path(temp))]).returncode
+        binary = build(args.kamotsu, Path(temp))
+        with tempfile.TemporaryDirectory() as evidence:
+            status = subprocess.run([binary, evidence]).returncode
         assert status == 0, f"direct store check failed with {status}"
         print("Direct permission sets: compact-set hashes, growth past 511 records and 16 KiB, "
               "a 20 KiB record, checkpoints, snapshot restore and kind-1 rows of older States agree; "
               "129 and 1,000 changed accounts reach the expected World in pages; "
-              "the paged net changes and a full listing reproduce every set.")
+              "the paged net changes and a full listing reproduce every set; "
+              "the census and the page reader accept and refuse as specified.")

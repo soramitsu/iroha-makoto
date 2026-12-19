@@ -24,8 +24,9 @@ PROFILES = {
     "resources": ("domain-reserved", "domain-permission", "domain-rollback", "domain-delete",
                   "domain-gone", "account-absent", "account-create", "account-permission",
                   "account-rollback", "account-delete", "account-recreate", "funded-rollback", "funded-delete", "funded-recreate"),
-    "direct_scale": ("direct-many", "direct-large", "direct-revoke", "direct-holders", "direct-remove",
-                     "direct-empty"),
+    "direct_scale": ("direct-many", "direct-large", "direct-revoke", "wide-register", "wide-grant",
+                     "wide-block", "direct-holders", "direct-remove", "direct-empty", "text-payloads",
+                     "text-upgrade"),
     "role_scale": ("scale-open", "scale-bytes", "scale-slots", "scale-over", "scale-recreate",
                    *(f"scale-{i:02}" for i in range(40)), "scale-delete", "scale-restart"),
     # The verifier-owned bound-edge chains differ in their later cases (verify-replace or
@@ -384,15 +385,27 @@ def check_direct_rows(book, name):
     largest = max(rows, key=lambda r: r[1])
     print(f"{name}: {len(rows)} direct sets, largest {largest[0]} records in {largest[1]} bytes.", flush=True)
     transfers = max(sum(b"CanTransferAsset" in r for r in row[3]) for row in rows)
-    expected = {"direct-many": 150, "direct-large": 150, "direct-revoke": 50, "direct-holders": 50,
-                "direct-remove": 50, "direct-empty": 0}[name]
+    expected = {"direct-many": 150, "direct-large": 150, "direct-revoke": 50, "wide-register": 50,
+                "wide-grant": 50, "wide-block": 50, "direct-holders": 50, "direct-remove": 50,
+                "direct-empty": 2, "text-payloads": 2}[name]
     assert transfers == expected, (name, transfers)
+    # Sets holding exactly one or two transfer tokens: the 1,000 accounts one block registers,
+    # 129 granted in one transaction and all 1,000 in one block, past 128 accounts and 512 claims.
+    wide = sorted(sum(b"CanTransferAsset" in r for r in row[3]) for row in rows
+                  if 0 < sum(b"CanTransferAsset" in r for r in row[3]) <= 2)
+    if name in ("direct-many", "direct-large", "direct-revoke", "wide-register"):
+        expected_wide = []
+    elif name == "wide-grant":
+        expected_wide = [1] * 129
+    else:
+        expected_wide = [1] * 871 + [2] * 129
+    assert wide == expected_wide, (name, len(wide))
     if name in ("direct-many", "direct-large"):
         assert largest[1] > 16384
     if name == "direct-large":
         assert max(row[2] for row in rows) > 16384
     holders = sum(any(b"CanMintAssetToAccount" in r for r in row[3]) for row in rows)
-    assert holders == (41 if name == "direct-holders" else 0), (name, holders)
+    assert holders == (1041 if name == "direct-holders" else 0), (name, holders)
 
 
 def fixture_cases(fixtures):
@@ -726,6 +739,14 @@ def check(peer, fixtures, work, profile, former_permissions=None):
             require_refusal(run("draft-round", *anchor, altered, app, draft), "altered direct grant", 18)
             assert not list(draft.iterdir())
             print(f"H{height} accepted the reframed State and refused the altered direct grant.")
+        if name == "text-upgrade":
+            # The peer does not execute Upgrade: it must stop rather than commit a result.
+            stopped = run("draft-round", *anchor, archive, app, draft)
+            assert stopped.returncode != 0 and not stopped.stdout, (stopped.returncode, stopped.stderr)
+            assert not list(draft.iterdir())
+            print(f"H{height} {name}: the peer stops at the rejected executor upgrade with exit "
+                  f"{stopped.returncode}; Rust commits R {expected['result']}.", flush=True)
+            break
         qualified = run("draft-round", *anchor, archive, app, draft)
         assert qualified.returncode == 0, (height, qualified.returncode, qualified.stderr)
         result = (draft / "result.bin").read_bytes().hex()

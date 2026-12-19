@@ -199,84 +199,141 @@ fn inherited(
     None
 }
 
+// Genesis implicitly grants the genesis signer exactly three dataspace alias
+// permissions, which the store never holds. None refer to an individual domain or
+// account, so no cleanup changes them; but the holder's own removal would have to
+// delete that row, which the store's delta cannot express, so it stops instead.
 pub fn complete_grants(
     book: &Book,
     world: &[u8],
     size: usize,
     root: [u8; 32],
-    keys: &[u8],
-    accounts: usize,
+    removed: [u8; 32],
 ) -> bool {
-    let mut cursor = role_rows::first([0u8; 32]);
-    let mut more = true;
-    let mut n = 0u32;
-    while more && n < u32::MAX
-        decreases u32::MAX - n
-    {
-        let found = direct_rows::next_account(&book.direct, &mut cursor);
-        let key = match found {
+    census(&book.direct, &world, size, root, removed)
+}
+
+// Claims go 512 to a World authentication. One more authenticated walk counts the
+// World's sets and those equal to the genesis alias set.
+pub fn census(
+    store: &direct_rows::Store,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    absent: [u8; 32],
+) -> bool {
+    let schema = asset_rows::baseline_schema();
+    let mut seed = [0u8; 512];
+    let made = genesis_grants::seeded(&mut seed);
+    let seeded = match made {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let alias = match world_snapshot::value_hash(&seed, seeded.start, seeded.end) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut pending = [0u8; 49152];
+    let mut queued: usize = 0;
+    if absent != [0u8; 32] {
+        let h = match direct_rows::header(&store, absent) {
             Some(v) => v,
             None => {
                 return false;
             }
         };
-        if key == [0u8; 32] {
-            more = false;
-        } else {
-            if !account_authority::matches(&world, size, root, &book, key) {
+        if h.root == 0 {
+            let made = supply_authority::permission_value_row(&mut pending, 0, absent, None);
+            if !made {
                 return false;
             }
-            n += 1;
+            queued = 1;
         }
     }
-    if more {
+    let mut n: u64 = 0;
+    let mut same: u64 = 0;
+    let mut cursor = role_rows::first([0u8; 32]);
+    let mut more = true;
+    while more && n < u64::MAX
+        decreases u64::MAX - n
+    {
+        let found = direct_rows::next_account(&store, &mut cursor);
+        let account = match found {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if account == [0u8; 32] {
+            more = false;
+        } else {
+            let h = match direct_rows::value(&store, account) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            if h.root == 0 {
+                return false;
+            }
+            if queued == 512 {
+                if !world_snapshot::verify(&world, size, schema, root, &pending, queued) {
+                    return false;
+                }
+                queued = 0;
+            }
+            let made = supply_authority::permission_value_row(
+                &mut pending,
+                queued,
+                account,
+                Some(h.digest),
+            );
+            if !made {
+                return false;
+            }
+            queued += 1;
+            n += 1;
+            if h.digest == alias {
+                same += 1;
+            }
+        }
+    }
+    if more
+        || (queued > 0 && !world_snapshot::verify(&world, size, schema, root, &pending, queued)) {
         return false;
     }
-    let mut claim = [0u8; 96];
-    let name = b"world.account_permissions";
-    let made = world_snapshot::table_count(&mut claim, 0, &name, n);
-    let schema = asset_rows::baseline_schema();
-    if !made {
-        return false;
-    }
-    if world_snapshot::verify(&world, size, schema, root, &claim, 1) {
-        return true;
-    }
-    // Genesis implicitly grants exactly three dataspace alias permissions.
-    // None refer to an individual domain or account. An omitted set is safe
-    // only if its exact value and the complete census both authenticate.
-    let extra = world_snapshot::table_count(&mut claim, 0, &name, n + 1);
-    if !extra
-        || accounts > keys.len() / 32
-        || !world_snapshot::verify(&world, size, schema, root, &claim, 1) {
-        return false;
-    }
-    let mut bytes = [0u8; 512];
-    let made = genesis_grants::seeded(&mut bytes);
-    let seed = match made {
-        Some(s) => s,
+    let walked = world_snapshot::authenticated_rows(&world, size, schema, root);
+    let mut remaining = match walked {
+        Some(v) => v,
         None => {
             return false;
         }
     };
-    let mut i: usize = 0;
-    while i < accounts
-        decreases accounts - i
+    let name = b"world.account_permissions";
+    let mut total: u64 = 0;
+    let mut aliases: u64 = 0;
+    while remaining.start < remaining.end
+        decreases remaining.end - remaining.start
     {
-        let key = hash(&keys, i * 32);
-        let absent = match direct_rows::header(&book.direct, key) {
-            Some(h) => h.root == 0,
-            None => false,
+        let read = world_snapshot::next_row(&world, &mut remaining);
+        let row = match read {
+            Some(v) => v,
+            None => {
+                return false;
+            }
         };
-        if absent {
-            let exact = supply_authority::permission_row(&mut claim, 0, key, &bytes, seed);
-            if exact && world_snapshot::verify(&world, size, schema, root, &claim, 1) {
-                return true;
+        if row.kind == 0 && named(&world, row.name, &name) {
+            total += 1;
+            if row.value == alias {
+                aliases += 1;
             }
         }
-        i += 1;
     }
-    false
+    (total == n && aliases == same) || (total == n + 1 && aliases == same + 1)
 }
 
 pub fn direct(

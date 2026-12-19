@@ -17,16 +17,30 @@ pub fn authorized(
     chain: u32,
 ) -> Option<bool>
     uses io;
-/// Authenticate every opening direct grant and the table count. The
-/// separately reconstructed genesis alias grants are independent of both
-/// resources. Teardown tests the live overlay, including earlier writes.
+/// Authenticate every set of the store against the World (512 claims to a World
+/// authentication) and require that the World holds no other permission set, except
+/// at most one equal to the genesis alias set. Rust seeds that set implicitly for the
+/// genesis signer and the store never holds it; no cleanup changes it. A nonzero
+/// `absent` the store holds no set for must hold none in the World either.
+pub fn census(
+    store: &direct_rows::Store,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    absent: [u8; 32],
+) -> bool
+    uses io;
+/// Authenticate every opening direct set and the table count (census).
+/// The genesis signer's implicit alias set, which the store never holds, is
+/// independent of every resource; a removed account (nonzero `removed`) must hold no
+/// set the store omits, since its row could not be deleted. Teardown tests the live
+/// overlay, including earlier writes.
 pub fn complete_grants(
     book: &Book,
     world: &[u8],
     size: usize,
     root: [u8; 32],
-    keys: &[u8],
-    accounts: usize,
+    removed: [u8; 32],
 ) -> bool
     uses io;
 /// Remove the account's own set, or every record of another account's set that

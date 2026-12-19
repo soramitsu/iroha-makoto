@@ -165,7 +165,7 @@ fn direct_pages(
 }
 
 pub fn reopen_direct(dir: usize, result_id: [u8; 32], store: &mut direct_rows::Store) -> bool {
-    let mut staged = store;
+    let mut staged = direct_rows::restoring(&store);
     let ok = read_direct(dir, result_id, &mut staged, &mut scratch_bytes(DIRECT_PAGE));
     if !ok {
         return false;
@@ -229,6 +229,13 @@ fn read_direct(
                 ) {
                 return false;
             }
+            // Seal each replayed set once its entries end, as a restored row is sealed.
+            if fresh && entries > 0 {
+                let sealed = direct_rows::seal(&mut store, previous);
+                if !sealed {
+                    return false;
+                }
+            }
             let mut record = Span { start: 0, end: 0 };
             if tag == direct_rows::CLEAR {
                 if !fresh {
@@ -270,7 +277,11 @@ fn read_direct(
         }
         unused = bytes.len() - used;
     }
-    true
+    if entries == 0 {
+        return true;
+    }
+    let sealed = direct_rows::seal(&mut store, previous);
+    sealed
 }
 // Pages contain the net changes in (role digest, account key) order.
 // The all-zero account position sorts the role before its assignments.

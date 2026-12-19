@@ -2,8 +2,16 @@
 /// retain only changed keys, in immutable pages named by the certified result.
 /// The history walk applies each page to private roots and checks the combined
 /// World before advancing. An interrupted writer can retry under the same lock.
-/// Direct permission sets follow the same rule in their own pages: the first detached
-/// State retains every set, later States only the records that changed.
+/// Direct permission sets have their own pages: the first detached State retains every
+/// set, later States only the records that changed. The walk checks the combined World
+/// for roles only; replayed direct sets are checked by resource_cleanup::census against
+/// the result's World, since their pages carry no hash. A direct page is a continuation
+/// byte (1 if another page follows), then entries in ascending account order: a tag (1
+/// add, 2 remove, 3 clear), the account key and, for an addition or removal, a four-byte
+/// length and the record (at most 1,056,784 bytes). A clear comes first for its account.
+/// A page holds at most 1,056,806 bytes and ends only where the next entry does not fit;
+/// only the first page may be empty. Replayed sets are sealed and journal nothing. A State
+/// detaches once its direct sets pass 1 MiB of encoded records.
 #[derive(Copy)]
 pub struct Pages {
     pub roles: role_rows::Store,

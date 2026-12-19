@@ -2,7 +2,8 @@ use payload::Span;
 /// Every account's direct permission set, kept in the private append-only role file so
 /// that its size is bounded only by what Rust commits. A set is a persistent AVL tree
 /// ordered as Rust orders Permission (name, then JSON text, bytewise, shorter first).
-/// Copying the store checkpoints every set; a rollback drops the appended bytes.
+/// Copying the store checkpoints every set; a rollback restores the copied roots, and
+/// the bytes appended since stay in the file, unreachable.
 #[derive(Copy)]
 pub struct Store {
     pub fd: i64,
@@ -14,6 +15,9 @@ pub struct Store {
     prior: usize,
     /// Page every set in full at the next published State.
     dump: bool,
+    /// Whether changes are journaled: from begin on. A store built by restoring rows or
+    /// replaying pages journals nothing, so the role file does not copy those records.
+    noting: bool,
     /// The encoded size of all sets: each record and its compact length.
     pub bytes: u64,
 }
@@ -124,6 +128,10 @@ pub fn walk(store: &Store, account: [u8; 32]) -> Option<Walk>
 /// at the start of out. An empty span ends the walk.
 pub fn next(store: &Store, w: &mut Walk, out: &mut [u8]) -> Option<Span>
     uses io;
+/// Store the account's World value hash in its header, so that later claims need not
+/// rehash the set. An empty set needs nothing.
+pub fn seal(store: &mut Store, account: [u8; 32]) -> bool
+    uses io;
 /// The next account at or after the cursor with a non-empty set; zero ends the scan.
 pub fn next_account(store: &Store, cursor: &mut role_rows::Cursor) -> Option<[u8; 32]>
     uses io;
@@ -139,6 +147,8 @@ pub fn save(store: &Store, out: &mut [u8], at: usize) -> Option<usize>
 /// trailing bytes, and an account that already has a set. Returns the end of the row.
 pub fn restore_row(store: &mut Store, data: &[u8], at: usize, end: usize) -> Option<usize>
     uses io;
+/// A copy that journals nothing until the next begin, for replaying pages.
+pub fn restoring(store: &Store) -> Store;
 /// Record changes against the current sets from here: the next published State pages
 /// only what changes after this point.
 pub fn begin(store: &Store) -> Store;

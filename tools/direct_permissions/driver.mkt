@@ -4,6 +4,7 @@ use compact_record::reader;
 use compact_record::field;
 use compact_record::done;
 use grant_history::Status;
+use hex::LetterCase;
 
 // Native checks of the file-backed direct permission store (direct_rows). The
 // interpreter has no files, so check.py builds the peer with this entry point.
@@ -34,6 +35,26 @@ fn main() -> u8
     let listed = paged();
     if listed != 0 {
         return 60 + listed;
+    }
+    let journaled = journal_checks();
+    if journaled != 0 {
+        return 70 + journaled;
+    }
+    let counted = census_checks();
+    if counted != 0 {
+        return 80 + counted;
+    }
+    let read = pages_checks();
+    if read != 0 {
+        return 100 + read;
+    }
+    let small = cost(257);
+    if small != 0 {
+        return 140 + small;
+    }
+    let large = cost(1041);
+    if large != 0 {
+        return 150 + large;
     }
     println();
     0
@@ -1078,6 +1099,711 @@ fn paged() -> u8
     let closed = os_close(fd);
     if closed != 0 {
         return 10;
+    }
+    0
+}
+
+// The World of the sets the store holds for accounts [1; 32] to [last; 32], plus the
+// genesis alias set for each nonzero entry of seeded.
+fn sets_world(
+    store: &direct_rows::Store,
+    last: u8,
+    seeded: [u8; 2],
+    world: &mut [u8],
+    root: &mut [u8; 32],
+    work: &mut [u8],
+) -> Option<usize>
+    uses io
+{
+    let field = b"world.account_permissions";
+    let mut names = [0u8; 8192];
+    let mut rows = [0u8; 4096];
+    let mut order = [0u8; 1024];
+    let mut seed = [0u8; 512];
+    let made = genesis_grants::seeded(&mut seed);
+    let span = match made {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut claim = [0u8; 96];
+    let mut count: usize = 0;
+    let mut a: usize = 1;
+    while a < last as usize + 3
+        decreases last as usize + 3 - a
+    {
+        let mut present = false;
+        if a <= last as usize {
+            let h = match direct_rows::value(&store, [a as u8; 32]) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if h.root != 0 {
+                let ok = direct_rows::claim(&store, [a as u8; 32], &mut claim, 0);
+                if !ok {
+                    return None;
+                }
+                present = true;
+            }
+        } else {
+            let s = seeded[a - last as usize - 1];
+            if s != 0 {
+                let ok = supply_authority::permission_row(&mut claim, 0, [s; 32], &seed, span);
+                if !ok {
+                    return None;
+                }
+                present = true;
+            }
+        }
+        if present {
+            let mut key = [0u8; 32];
+            let mut value = [0u8; 32];
+            let mut j: usize = 0;
+            while j < 32
+                decreases 32 - j
+            {
+                key[j] = claim[32 + j];
+                value[j] = claim[64 + j];
+                j += 1;
+            }
+            let ok = world_snapshot::source_row(
+                &mut names,
+                &mut rows,
+                count,
+                &field,
+                field.len(),
+                Some(key),
+                value,
+            );
+            if !ok {
+                return None;
+            }
+            count += 1;
+        }
+        a += 1;
+    }
+    world_snapshot::construct(
+        asset_rows::baseline_schema(),
+        &names,
+        &rows,
+        count,
+        &mut order,
+        &mut work,
+        &mut world,
+        &mut root,
+    )
+}
+
+// Accounts 1 to last hold 1 to last records.
+fn ladder(fd: i64, last: u8) -> Option<direct_rows::Store>
+    uses io
+{
+    let mut store = direct_rows::empty(fd);
+    let mut account: u8 = 1;
+    while account <= last
+        decreases last as usize + 1 - account as usize
+    {
+        let mut v: usize = 0;
+        while v < account as usize
+            decreases account as usize - v
+        {
+            let ok = grant(&mut store, account, v, false);
+            if !ok {
+                return None;
+            }
+            v += 1;
+        }
+        account += 1;
+    }
+    Some(store)
+}
+
+fn census_checks() -> u8
+    uses io
+{
+    let verdict = census_run(&mut scratch_bytes(65536), &mut scratch_bytes(262144));
+    verdict
+}
+
+// The census accepts exactly the World of the store's sets, with at most one extra
+// genesis alias set, and a removed account must not hold the set the store omits.
+fn census_run(world: &mut [u8], work: &mut [u8]) -> u8
+    uses io
+{
+    let fd = os_tempfile();
+    assert fd > 0;
+    let built = ladder(fd, 5);
+    let store = match built {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let zero = [0u8; 32];
+    let mut root = [0u8; 32];
+    let plain = sets_world(&store, 5, [0u8, 0u8], &mut world, &mut root, &mut work);
+    let size = match plain {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    if !resource_cleanup::census(&store, &world, size, root, zero)
+        || !resource_cleanup::census(&store, &world, size, root, [9u8; 32]) {
+        return 3;
+    }
+    // The store lacks a set the World holds, one record, or holds another record.
+    let mut fewer = store;
+    let cleared = direct_rows::clear(&mut fewer, [5u8; 32]);
+    let mut short = store;
+    let dropped = grant(&mut short, 3, 2, true);
+    let mut swapped = short;
+    let replaced = grant(&mut swapped, 3, 77, false);
+    let mut more = store;
+    let added = grant(&mut more, 6, 0, false);
+    if !cleared || !dropped || !replaced || !added {
+        return 4;
+    }
+    if resource_cleanup::census(&fewer, &world, size, root, zero)
+        || resource_cleanup::census(&short, &world, size, root, zero)
+        || resource_cleanup::census(&swapped, &world, size, root, zero)
+        || resource_cleanup::census(&more, &world, size, root, zero) {
+        return 5;
+    }
+    // One genesis alias set the store omits; a removal of its holder stops.
+    let omitted = sets_world(&store, 5, [9u8, 0u8], &mut world, &mut root, &mut work);
+    let size = match omitted {
+        Some(v) => v,
+        None => {
+            return 6;
+        }
+    };
+    if !resource_cleanup::census(&store, &world, size, root, zero)
+        || !resource_cleanup::census(&store, &world, size, root, [8u8; 32])
+        || !resource_cleanup::census(&store, &world, size, root, [2u8; 32])
+        || resource_cleanup::census(&store, &world, size, root, [9u8; 32]) {
+        return 7;
+    }
+    let mut book = ledger_originals::empty();
+    book.roles = role_rows::empty(fd);
+    book.direct = store;
+    if !resource_cleanup::complete_grants(&book, &world, size, root, zero)
+        || !resource_cleanup::complete_grants(&book, &world, size, root, [3u8; 32])
+        || resource_cleanup::complete_grants(&book, &world, size, root, [9u8; 32]) {
+        return 8;
+    }
+    // Two alias sets beyond the store are refused.
+    let two = sets_world(&store, 5, [9u8, 8u8], &mut world, &mut root, &mut work);
+    let size = match two {
+        Some(v) => v,
+        None => {
+            return 9;
+        }
+    };
+    if resource_cleanup::census(&store, &world, size, root, zero) {
+        return 10;
+    }
+    // A store account may itself hold exactly the alias set.
+    let mut seed = [0u8; 512];
+    let made = genesis_grants::seeded(&mut seed);
+    let span = match made {
+        Some(v) => v,
+        None => {
+            return 11;
+        }
+    };
+    let mut alias = store;
+    let held = direct_rows::add_set(&mut alias, [6u8; 32], &seed, span);
+    if !held {
+        return 11;
+    }
+    let both = sets_world(&alias, 6, [9u8, 0u8], &mut world, &mut root, &mut work);
+    let size = match both {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    if !resource_cleanup::census(&alias, &world, size, root, zero)
+        || resource_cleanup::census(&store, &world, size, root, zero) {
+        return 13;
+    }
+    let closed = os_close(fd);
+    if closed != 0 {
+        return 14;
+    }
+    0
+}
+
+fn cost(n: usize) -> u8
+    uses io
+{
+    let verdict = cost_run(
+        n,
+        &mut scratch_bytes(4194304),
+        &mut scratch_bytes(4194304),
+        &mut scratch_bytes(262144),
+        &mut scratch_bytes(131072),
+        &mut scratch_bytes(16384),
+    );
+    verdict
+}
+
+// The census of n holders against the former World authentication per holder.
+fn cost_run(
+    n: usize,
+    world: &mut [u8],
+    work: &mut [u8],
+    names: &mut [u8],
+    rows: &mut [u8],
+    order: &mut [u8],
+) -> u8
+    uses io
+{
+    let fd = os_tempfile();
+    assert fd > 0;
+    let mut book = ledger_originals::empty();
+    book.roles = role_rows::empty(fd);
+    book.direct = direct_rows::empty(fd);
+    let mut buffer = [0u8; 128];
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let token = numbered(i % 9000, &mut buffer);
+        let added = direct_rows::change(&mut book.direct, wide_key(i), &buffer, token, false);
+        if added != Some(Status::Applied) {
+            return 1;
+        }
+        let sealed = direct_rows::seal(&mut book.direct, wide_key(i));
+        if !sealed {
+            return 1;
+        }
+        i += 1;
+    }
+    let mut root = [0u8; 32];
+    let built = permission_world(&book.direct, n, &mut world, &mut root, &mut names, &mut rows, &mut order, &mut work);
+    let size = match built {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    let start = os_steady_ms();
+    if !resource_cleanup::complete_grants(&book, &world, size, root, [0u8; 32]) {
+        return 3;
+    }
+    let middle = os_steady_ms();
+    i = 0;
+    while i < n
+        decreases n - i
+    {
+        if !account_authority::matches(&world, size, root, &book, wide_key(i)) {
+            return 4;
+        }
+        i += 1;
+    }
+    let end = os_steady_ms();
+    print_str("census of ");
+    print_uint(n as u64);
+    print_str(" holders: ");
+    print_uint((middle - start) as u64);
+    print_str(" ms; one authentication per holder: ");
+    print_uint((end - middle) as u64);
+    print_str(" ms");
+    println();
+    let closed = os_close(fd);
+    if closed != 0 {
+        return 5;
+    }
+    0
+}
+
+fn direct_name(id: [u8; 32]) -> [u8; 71] {
+    let mut name = [0u8; 71];
+    let mut digits = [0u8; 64];
+    let ok = hex::encode(&id, &mut digits, LetterCase::Lower);
+    let tail = b".direct";
+    let mut i: usize = 0;
+    while i < 71
+        decreases 71 - i
+    {
+        name[i] = if i < 64 { digits[i] } else { tail[i - 64] };
+        i += 1;
+    }
+    name
+}
+
+fn put_page(directory: i64, id: [u8; 32], page: u64, bytes: &[u8], n: usize) -> bool
+    uses io
+{
+    let name = direct_name(id);
+    let mut path = [0u8; 1024];
+    let found = evidence_io::named_input(1, page, &name, &mut path);
+    let len = match found {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let ok = evidence_io::immutable(1, directory, &path, len, &bytes, n);
+    ok
+}
+
+// Append one page entry at at: a tag, the account and, unless a clear, the record of value.
+fn entry(bytes: &mut [u8], at: usize, tag: u8, account: u8, value: usize) -> usize {
+    bytes[at] = tag;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        bytes[at + 1 + i] = account;
+        i += 1;
+    }
+    if tag == direct_rows::CLEAR {
+        return at + 33;
+    }
+    let mut buf = [0u8; 128];
+    let r = numbered(value, &mut buf);
+    let n = r.end - r.start;
+    let framed = payload::write_word(&mut bytes, at + 33, 4, n as u64);
+    if framed != Some(at + 37) {
+        return 0;
+    }
+    let mut j: usize = 0;
+    while j < n
+        decreases n - j
+    {
+        bytes[at + 37 + j] = buf[r.start + j];
+        j += 1;
+    }
+    at + 37 + n
+}
+
+// Whether a one-page listing under a fresh id replays onto a copy of base.
+fn replays(directory: i64, id: u8, bytes: &[u8], n: usize, base: &direct_rows::Store) -> Option<bool>
+    uses io
+{
+    let written = put_page(directory, [id; 32], 1, &bytes, n);
+    if !written {
+        return None;
+    }
+    let mut copy = base;
+    let ok = role_archive::reopen_direct(1, [id; 32], &mut copy);
+    Some(ok)
+}
+
+fn pages_checks() -> u8
+    uses io
+{
+    let verdict = pages_run(
+        &mut scratch_bytes(1056806),
+        &mut scratch_bytes(65536),
+        &mut scratch_bytes(262144),
+    );
+    verdict
+}
+
+// Published pages replay to sealed sets that the census accepts. A page set missing an
+// entry or carrying a substituted record is well formed, so only the census refuses it.
+// Every malformed page set is refused by the reader.
+fn pages_run(page: &mut [u8], world: &mut [u8], work: &mut [u8]) -> u8
+    uses io
+{
+    let fd = os_tempfile();
+    assert fd > 0;
+    let opened = round_store::open_writer(1);
+    let writer = match opened {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let built = ladder(fd, 6);
+    let store = match built {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    let detached = role_archive::Pages { roles: role_rows::empty(fd), direct: direct_rows::dump_all(&store) };
+    let id = [17u8; 32];
+    let published = role_archive::publish(1, writer.directory, id, &detached);
+    if !published {
+        return 3;
+    }
+    let empty = direct_rows::empty(fd);
+    let mut replayed = empty;
+    let reopened = role_archive::reopen_direct(1, id, &mut replayed);
+    if !reopened || !same_sets(&store, &replayed) || replayed.bytes != store.bytes {
+        return 4;
+    }
+    let mut a: u8 = 1;
+    while a <= 6
+        decreases 7 - a
+    {
+        let h = match direct_rows::header(&replayed, [a; 32]) {
+            Some(v) => v,
+            None => {
+                return 5;
+            }
+        };
+        if !h.valid {
+            return 5;
+        }
+        a += 1;
+    }
+    let mut root = [0u8; 32];
+    let made = sets_world(&store, 6, [0u8, 0u8], &mut world, &mut root, &mut work);
+    let size = match made {
+        Some(v) => v,
+        None => {
+            return 6;
+        }
+    };
+    if !resource_cleanup::census(&replayed, &world, size, root, [0u8; 32]) {
+        return 6;
+    }
+    // The published listing: 21 additions in account order.
+    let name = direct_name(id);
+    let got = evidence_io::read_named(1, 1, &name, &mut page);
+    let used = match got {
+        Some(v) => v,
+        None => {
+            return 7;
+        }
+    };
+    if used < 2 || page[0] != 0 {
+        return 7;
+    }
+    // Without its last entry (account 6, record 5) the page set still replays.
+    let mut last: usize = 1;
+    let mut pos: usize = 1;
+    let mut entries: usize = 0;
+    while pos < used && entries < 64
+        decreases 64 - entries
+    {
+        last = pos;
+        let len = match compact_record::word(&page, Span { start: pos + 33, end: pos + 37 }, 4) {
+            Some(v) => v as usize,
+            None => {
+                return 8;
+            }
+        };
+        pos += 37 + len;
+        entries += 1;
+    }
+    if entries != 21 || pos != used || page[last] != direct_rows::ADD || page[last + 1] != 6 {
+        return 8;
+    }
+    let short = replays(writer.directory, 30, &page, last, &empty);
+    if short != Some(true) {
+        return 9;
+    }
+    let mut cut = empty;
+    let recut = role_archive::reopen_direct(1, [30u8; 32], &mut cut);
+    if !recut || resource_cleanup::census(&cut, &world, size, root, [0u8; 32]) {
+        return 10;
+    }
+    // A substituted record of the same length also replays; the census refuses it.
+    let swapped_end = entry(&mut page, last, direct_rows::ADD, 6, 7);
+    if swapped_end != used {
+        return 11;
+    }
+    let swapped = replays(writer.directory, 31, &page, used, &empty);
+    let mut other = empty;
+    let reswapped = role_archive::reopen_direct(1, [31u8; 32], &mut other);
+    if swapped != Some(true) || !reswapped || resource_cleanup::census(&other, &world, size, root, [0u8; 32]) {
+        return 12;
+    }
+    // Accepted: an empty listing, and a clear followed by additions.
+    page[0] = 0;
+    let nothing = replays(writer.directory, 32, &page, 1, &store);
+    let mut at = entry(&mut page, 1, direct_rows::CLEAR, 2, 0);
+    at = entry(&mut page, at, direct_rows::ADD, 2, 40);
+    at = entry(&mut page, at, direct_rows::REMOVE, 3, 1);
+    let rewritten = replays(writer.directory, 33, &page, at, &store);
+    if nothing != Some(true) || rewritten != Some(true) {
+        return 13;
+    }
+    // Refused: each malformed page set.
+    let mut verdicts = [0u8; 16];
+    let mut k: usize = 0;
+    while k < 13
+        decreases 13 - k
+    {
+        page[0] = 0;
+        let mut n: usize = 0;
+        if k == 0 {
+            // A continuation byte other than zero or one.
+            page[0] = 2;
+            n = entry(&mut page, 1, direct_rows::ADD, 1, 50);
+        } else if k == 1 {
+            // Accounts out of order.
+            n = entry(&mut page, 1, direct_rows::ADD, 2, 50);
+            n = entry(&mut page, n, direct_rows::ADD, 1, 50);
+        } else if k == 2 {
+            // A clear after the account's first entry.
+            n = entry(&mut page, 1, direct_rows::ADD, 1, 50);
+            n = entry(&mut page, n, direct_rows::CLEAR, 1, 0);
+        } else if k == 3 {
+            // An unknown tag.
+            n = entry(&mut page, 1, 9, 1, 50);
+        } else if k == 4 {
+            // The zero account.
+            n = entry(&mut page, 1, direct_rows::ADD, 0, 50);
+        } else if k == 5 {
+            // A record of length zero.
+            n = entry(&mut page, 1, direct_rows::ADD, 1, 50);
+            let framed = payload::write_word(&mut page, 34, 4, 0);
+            n = 38;
+        } else if k == 6 {
+            // A record longer than the page.
+            n = entry(&mut page, 1, direct_rows::ADD, 1, 50);
+            let framed = payload::write_word(&mut page, 34, 4, 4096);
+        } else if k == 7 {
+            // A truncated entry header.
+            n = entry(&mut page, 1, direct_rows::ADD, 1, 50);
+            n = 20;
+        } else if k == 8 {
+            // Removing a record the account does not hold.
+            n = entry(&mut page, 1, direct_rows::REMOVE, 1, 50);
+        } else if k == 9 {
+            // Adding a record the account holds.
+            n = entry(&mut page, 1, direct_rows::ADD, 1, 0);
+        } else if k == 10 {
+            // A first page announcing a second that does not exist.
+            page[0] = 1;
+            n = entry(&mut page, 1, direct_rows::ADD, 1, 50);
+        } else if k == 11 {
+            // A second page whose first entry fits in the first page.
+            page[0] = 1;
+            n = entry(&mut page, 1, direct_rows::ADD, 1, 50);
+            let first = put_page(writer.directory, [(60 + k) as u8; 32], 1, &page, n);
+            page[0] = 0;
+            n = entry(&mut page, 1, direct_rows::ADD, 2, 50);
+            let second = put_page(writer.directory, [(60 + k) as u8; 32], 2, &page, n);
+            if !first || !second {
+                return 14;
+            }
+        } else {
+            // An empty page after the first.
+            page[0] = 1;
+            n = entry(&mut page, 1, direct_rows::ADD, 1, 50);
+            let first = put_page(writer.directory, [(60 + k) as u8; 32], 1, &page, n);
+            page[0] = 0;
+            let second = put_page(writer.directory, [(60 + k) as u8; 32], 2, &page, 1);
+            if !first || !second {
+                return 14;
+            }
+        }
+        let mut copy = store;
+        if k < 11 {
+            let written = put_page(writer.directory, [(60 + k) as u8; 32], 1, &page, n);
+            if !written {
+                return 14;
+            }
+        }
+        let accepted = role_archive::reopen_direct(1, [(60 + k) as u8; 32], &mut copy);
+        if accepted {
+            verdicts[k] = 1;
+        }
+        k += 1;
+    }
+    k = 0;
+    while k < 13
+        decreases 13 - k
+    {
+        if verdicts[k] != 0 {
+            return 20 + k as u8;
+        }
+        k += 1;
+    }
+    let closed = round_store::close_writer(&writer);
+    let dropped = os_close(fd);
+    if !closed || dropped != 0 {
+        return 15;
+    }
+    0
+}
+
+// Changes are journaled from begin on; a restoring copy journals nothing.
+fn journal_checks() -> u8
+    uses io
+{
+    let fd = os_tempfile();
+    assert fd > 0;
+    let mut fresh = direct_rows::empty(fd);
+    let filled = grant(&mut fresh, 1, 0, false);
+    let mut out = [0u8; 4096];
+    let mut c = direct_rows::changes(&fresh);
+    let listed = direct_rows::next_change(&fresh, &mut c, &mut out);
+    if !filled || listed == None {
+        return 1;
+    }
+    let first = match listed {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    // A store that never began journals nothing.
+    if first.tag != direct_rows::END {
+        return 2;
+    }
+    let mut begun = direct_rows::begin(&fresh);
+    let mut quiet = direct_rows::restoring(&begun);
+    let noted = grant(&mut begun, 2, 0, false);
+    let skipped = grant(&mut quiet, 2, 0, false);
+    let cleared = direct_rows::clear(&mut quiet, [1u8; 32]);
+    if !noted || !skipped || !cleared {
+        return 3;
+    }
+    let mut a = direct_rows::changes(&begun);
+    let one = direct_rows::next_change(&begun, &mut a, &mut out);
+    let mut b = direct_rows::changes(&quiet);
+    let none = direct_rows::next_change(&quiet, &mut b, &mut out);
+    let added = match one {
+        Some(v) => v.tag == direct_rows::ADD,
+        None => false,
+    };
+    let ended = match none {
+        Some(v) => v.tag == direct_rows::END,
+        None => false,
+    };
+    if !added || !ended {
+        return 4;
+    }
+    // A total size below the set's own refuses a removal and a clear.
+    let mut short = begun;
+    short.bytes = 0;
+    let mut buf = [0u8; 128];
+    let r = numbered(0, &mut buf);
+    let removed = direct_rows::change(&mut short, [2u8; 32], &buf, r, true);
+    let mut drained = begun;
+    drained.bytes = 0;
+    let dropped = direct_rows::clear(&mut drained, [2u8; 32]);
+    if removed != None || dropped {
+        return 7;
+    }
+    // The next begin journals again.
+    let mut again = direct_rows::begin(&quiet);
+    let renoted = grant(&mut again, 3, 0, false);
+    let mut d = direct_rows::changes(&again);
+    let later = direct_rows::next_change(&again, &mut d, &mut out);
+    let relisted = match later {
+        Some(v) => v.tag == direct_rows::ADD,
+        None => false,
+    };
+    if !renoted || !relisted {
+        return 5;
+    }
+    let closed = os_close(fd);
+    if closed != 0 {
+        return 6;
     }
     0
 }

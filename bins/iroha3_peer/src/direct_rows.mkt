@@ -9,7 +9,7 @@ use role_index::pair;
 // An AVL tree of n nodes is at most 1.4405 log2(n + 2) high, below 93 for n < 2^64.
 // Recursion and walks carry this budget so that a damaged file cannot loop.
 pub fn empty(fd: i64) -> Store {
-    Store { fd: fd, accounts: 0, journal: 0, prior: 0, dump: false, bytes: 0 }
+    Store { fd: fd, accounts: 0, journal: 0, prior: 0, dump: false, noting: false, bytes: 0 }
 }
 
 fn read(fd: i64, pos: usize) -> Option<Node>
@@ -755,6 +755,9 @@ pub fn change(
 fn note(store: &mut Store, account: [u8; 32], data: &[u8], token: Span) -> bool
     uses io
 {
+    if !store.noting {
+        return true;
+    }
     let digest = match world_snapshot::value_hash(&data, token.start, token.end) {
         Some(v) => v,
         None => {
@@ -798,6 +801,13 @@ pub fn begin(store: &Store) -> Store {
     next.journal = 0;
     next.prior = store.accounts;
     next.dump = false;
+    next.noting = true;
+    next
+}
+
+pub fn restoring(store: &Store) -> Store {
+    let mut next = store;
+    next.noting = false;
     next
 }
 
@@ -936,6 +946,7 @@ pub fn next_change(store: &Store, c: &mut Changes, out: &mut [u8]) -> Option<Cha
                     journal: 0,
                     prior: 0,
                     dump: false,
+                    noting: false,
                     bytes: 0,
                 };
                 let was_header = match header(&earlier, account) {
@@ -986,21 +997,23 @@ pub fn clear(store: &mut Store, account: [u8; 32]) -> bool {
     if store.bytes < h.bytes {
         return false;
     }
-    let marker = [1u8; 1];
-    let kept = role_index::append(store.fd, &marker, Span { start: 0, end: 1 });
-    let part = match kept {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let placed = role_index::put(store.fd, store.journal, pair(account, [0u8; 32]), part);
-    store.journal = match placed {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
+    if store.noting {
+        let marker = [1u8; 1];
+        let kept = role_index::append(store.fd, &marker, Span { start: 0, end: 1 });
+        let part = match kept {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let placed = role_index::put(store.fd, store.journal, pair(account, [0u8; 32]), part);
+        store.journal = match placed {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+    }
     store.bytes -= h.bytes;
     let ok = set_header(&mut store, account, none);
     ok
@@ -1218,6 +1231,20 @@ pub fn claim(store: &Store, account: [u8; 32], claims: &mut [u8], index: usize) 
     };
     let digest = if h.root == 0 { None } else { Some(h.digest) };
     supply_authority::permission_value_row(&mut claims, index, account, digest)
+}
+
+pub fn seal(store: &mut Store, account: [u8; 32]) -> bool {
+    let h = match value(&store, account) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if h.root == 0 {
+        return true;
+    }
+    let placed = set_header(&mut store, account, h);
+    placed
 }
 
 pub fn next_account(store: &Store, cursor: &mut role_rows::Cursor) -> Option<[u8; 32]> {

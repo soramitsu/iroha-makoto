@@ -1513,14 +1513,8 @@ pub fn resource(
     if !links.clear {
         return None;
     }
-    if !resource_cleanup::complete_grants(
-        &staged.before_values,
-        &world,
-        size,
-        root,
-        &keys,
-        accounts,
-    ) {
+    let removed = if domain { [0u8; 32] } else { op.key };
+    if !resource_cleanup::complete_grants(&staged.before_values, &world, size, root, removed) {
         return None;
     }
     let chain = staged.chain;

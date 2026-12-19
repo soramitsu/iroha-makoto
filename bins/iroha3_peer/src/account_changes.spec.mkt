@@ -1,6 +1,7 @@
 /// Original and transaction-local account membership for all registration targets.
 /// Every account the block names or whose direct set a removal cleans is a slot in the
-/// role file, so the number of accounts one block can change has no fixed bound. The
+/// role file, so this path puts no fixed bound on the accounts one block changes (a block
+/// still removes at most one domain, and asset legs stay within the selected ledger). The
 /// slot and signer roots are persistent: copying the overlay checkpoints a transaction.
 #[derive(Copy)]
 pub struct Overlay {
