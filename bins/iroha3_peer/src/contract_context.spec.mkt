@@ -139,7 +139,11 @@ pub struct CurrentExecution {
     pub gas: u64,
 }
 
-/// Require a public Kotoage. For a signed Boolean state entry,
+/// Require a public Kotoage. For two to eight declarations, authenticate
+/// each original in physical path order, share the output meter and publish
+/// all closing originals atomically with the World. Arithmetic pointer
+/// failures retain the staged PointerAbiFaultV1 discriminant.
+/// For a signed single-slot state entry,
 /// authenticate the signed slot in the address-scoped predecessor World.
 /// Absent slots need no original. For a present slot, require state.bare
 /// to match its authenticated hash before exposing its length. Rust

@@ -10,7 +10,17 @@ use baseline_host::Written;
 use byteorder::Endian;
 
 pub fn no_current_state() -> CurrentState {
-    CurrentState { active: false, key: [0u8; 32], prior: [0u8; 32], value: [0u8; 1032], size: 0 }
+    CurrentState {
+        active: false,
+        key: [0u8; 32],
+        prior: [0u8; 32],
+        value: [0u8; 8256],
+        size: 0,
+        group: false,
+        changes: 0,
+        before: [0u8; 768],
+        after: [0u8; 768],
+    }
 }
 
 fn empty_slot() -> Slot {
@@ -256,7 +266,7 @@ pub fn bind(journal: &mut Journal, prior: [u8; 32]) {
     journal.active = true;
 }
 
-pub fn pack(record: &[u8], n: usize, out: &mut [u8; 1032]) -> Option<usize> {
+pub fn pack(record: &[u8], n: usize, out: &mut [u8]) -> Option<usize> {
     if n == 0 || n > record.len() || n > 1024 {
         return None;
     }
@@ -395,9 +405,41 @@ pub fn open_states(
     root: [u8; 32],
     book: &ledger_originals::Book,
 ) -> bool {
+    let mut tags = [0u8; 8];
+    let resolved = resolve_group(
+        &mut journal,
+        scope,
+        &image,
+        after,
+        &world,
+        size,
+        root,
+        asset_rows::baseline_schema(),
+        &mut tags,
+    );
+    if !resolved {
+        return false;
+    }
+    let bound = bind_group(&mut journal, &mut host, &tags, &book);
+    if !bound {
+        journal.slot_count = 0;
+    }
+    bound
+}
+
+fn resolve_group(
+    journal: &mut Journal,
+    scope: [u8; 32],
+    image: &[u8],
+    after: usize,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    schema: [u8; 32],
+    tags: &mut [u8; 8],
+) -> bool {
     let mut starts = [0usize; 8];
     let mut ends = [0usize; 8];
-    let mut tags = [0u8; 8];
     let count = ordered(&image, after, &mut starts, &mut ends, &mut tags);
     if count < 2 || count > 8 || journal.slot_count != 0 {
         return false;
@@ -438,7 +480,7 @@ pub fn open_states(
     let opened = world_snapshot::read_table_values(
         &world,
         size,
-        asset_rows::baseline_schema(),
+        schema,
         root,
         &claims,
         count,
@@ -447,8 +489,6 @@ pub fn open_states(
     if !opened {
         return false;
     }
-    let mut rows = [0u8; 24632];
-    let mut used = 0usize;
     i = 0;
     while i < count
         decreases count - i
@@ -460,6 +500,34 @@ pub fn open_states(
             return false;
         }
         let mut slot = read_slot(&journal, i);
+        slot.prior = prior;
+        write_slot(&mut journal, i, slot);
+        i += 1;
+    }
+    journal.scope = scope;
+    journal.slot_count = count;
+    true
+}
+
+fn bind_group(
+    journal: &mut Journal,
+    host: &mut State,
+    tags: &[u8; 8],
+    book: &ledger_originals::Book,
+) -> bool {
+    let count = journal.slot_count;
+    if count < 2 || count > 8 {
+        return false;
+    }
+
+    let mut rows = [0u8; 24632];
+    let mut used = 0usize;
+    let mut i = 0usize;
+    while i < count
+        decreases count - i
+    {
+        let slot = read_slot(&journal, i);
+        let prior = slot.prior;
         let retained = match original(prior, slot.key, &book) {
             Some(v) => v,
             None => {
@@ -485,17 +553,160 @@ pub fn open_states(
                 return false;
             }
         };
-        slot.prior = prior;
-        write_slot(&mut journal, i, slot);
         i += 1;
     }
-    let bound = baseline_host::bind_states(&mut host, scope, &rows, used);
+    let bound = baseline_host::bind_states(&mut host, journal.scope, &rows, used);
     if !bound {
         journal.refusal = Refusal::Invariant;
         return false;
     }
-    journal.scope = scope;
-    journal.slot_count = count;
+    true
+}
+
+pub fn open_current_group(
+    journal: &mut Journal,
+    host: &mut State,
+    scope: [u8; 32],
+    image: &[u8],
+    after: usize,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    raw: &mut [u8],
+    missing: &mut bool,
+) -> bool {
+    let mut tags = [0u8; 8];
+    let resolved = resolve_group(
+        &mut journal,
+        scope,
+        &image,
+        after,
+        &world,
+        size,
+        root,
+        asset_rows::current_schema(),
+        &mut tags,
+    );
+    if !resolved {
+        return false;
+    }
+    let mut book = ledger_originals::empty();
+    let count = journal.slot_count;
+    let mut i = 0usize;
+    let mut at = 0usize;
+    let mut used = 0usize;
+    while i < count
+        decreases count - i
+    {
+        let mut slot = read_slot(&journal, i);
+        if slot.prior != [0u8; 32] {
+            if at == 0 {
+                let name = b"state.bare";
+                let loaded = evidence_io::read_named(2, 0, &name, &mut raw);
+                used = match loaded {
+                    Some(v) => v,
+                    None => {
+                        missing = true;
+                        return false;
+                    }
+                };
+            }
+            if at > used || used - at < 8 {
+                return false;
+            }
+            let length = match byteorder::read_uint(&raw, at, used, 8, Endian::Little) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            if length == 0 || length > 1024 || length > (used - at - 8) as u64 {
+                return false;
+            }
+            let span = Span { start: at, end: at + 8 + length as usize };
+            let kept = ledger_originals::set(&mut book, slot.key, 5, &raw, span);
+            if !kept {
+                return false;
+            }
+            let copied = world_snapshot::append_span(&mut slot.value, 0, &raw, span);
+            if copied != Some(span.end - at) {
+                return false;
+            }
+            slot.size = span.end - at;
+            write_slot(&mut journal, i, slot);
+            at = span.end;
+        }
+        i += 1;
+    }
+    if at != used {
+        return false;
+    }
+    let bound = bind_group(&mut journal, &mut host, &tags, &book);
+    bound
+}
+
+pub fn close_current_group(
+    journal: &mut Journal,
+    host: &State,
+    state: &mut CurrentState,
+    fault: transfer_input::CallFault,
+) -> bool {
+    let count = journal.slot_count;
+    if !state.active || count < 2 || count > 8 || state.group || state.size != 0 {
+        return false;
+    }
+    journal.fault = fault;
+    let captured = capture_slots(&mut journal, &host);
+    if !captured {
+        return false;
+    }
+    let verdict = match transfer_input::invocation_verdict(fault) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut before = [0u8; 768];
+    let mut after = [0u8; 768];
+    let mut i = 0usize;
+    while i < count
+        decreases count - i
+    {
+        let slot = read_slot(&journal, i);
+        let added = claim_slot(
+            slot.key,
+            slot.prior,
+            &slot.value,
+            slot.size,
+            verdict,
+            state.changes,
+            &mut before,
+            &mut after,
+        );
+        state.changes = match added {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let at = state.size;
+        let copied = world_snapshot::append_span(
+            &mut state.value,
+            at,
+            &slot.value,
+            Span { start: 0, end: slot.size },
+        );
+        state.size = match copied {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        i += 1;
+    }
+    state.before = before;
+    state.after = after;
+    state.group = true;
     true
 }
 
@@ -667,10 +878,31 @@ pub fn append_current(
     if !state.active {
         return Some(at);
     }
+    if state.group {
+        let n = state.changes;
+        if n == 0 {
+            return Some(at);
+        }
+        if verdict != 1
+            || n > 8
+            || at > before.len() / 96
+            || at > after.len() / 96
+            || n > before.len() / 96 - at
+            || n > after.len() / 96 - at {
+            return None;
+        }
+        let range = Span { start: 0, end: 96 * n };
+        let a = world_snapshot::append_span(&mut before, 96 * at, &state.before, range);
+        let b = world_snapshot::append_span(&mut after, 96 * at, &state.after, range);
+        if a != Some(96 * (at + n)) || b != a {
+            return None;
+        }
+        return Some(at + n);
+    }
     let size = state.size;
     if size != 0
         && (size < 8
-            || size > state.value.len()
+            || size > 1032
             || byteorder::read_uint(&state.value, 0, size, 8, Endian::Little)
                 != Some((size - 8) as u64)) {
         return None;

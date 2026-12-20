@@ -59,6 +59,11 @@ class Scenario:
     state_probe: str | None = None
     typed_args: tuple[str, ...] = ()
     state_type: str = "bool"
+    state_names: tuple[bytes, ...] = ()
+
+    @property
+    def deletes_group(self):
+        return self.typed_args[:1] == ("multi-delete",)
 
     @property
     def seeded_writer(self):
@@ -96,8 +101,11 @@ class Scenario:
                       "chain": certified.CHAIN, "issuer": certified.ISSUER}
             if self.typed_args:
                 origin["example_revision"] = "e89023becea760c13673c01597c671f0e653133e"
-            if self.state_type != "bool" or self.typed_args == ("no-result",):
+            if (self.state_names or self.state_type != "bool" or self.typed_args == ("no-result",)
+                    or self.typed_args and self.typed_args[0].startswith("math-")):
                 origin["example_revision"] = "07ff34887b687532ae64c630db077c4823a82166"
+            if self.typed_args == ("pointer",):
+                origin["example_revision"] = "f97cf37652abd98d451e055c7d511a0d0398dd47"
             if self.state_probe == "present":
                 origin["driver_patch"] = "tools/current_state_seed.patch"
             if self.state_probe == "output-short":
@@ -118,7 +126,7 @@ class Scenario:
             *(f"fresh-height-{h}/{name}" for h in self.expected
               for name in (*calls.PROPOSAL, *calls.REFERENCE) if name != "opening.nrt"),
             *(f"{call.name}.record" for call in self.invocations if self.record is not None),
-            *(("state.bare",) if self.state_probe == "present" or self.seeded_writer else ()),
+            *(("state.bare",) if self.state_probe == "present" or self.seeded_writer or self.deletes_group else ()),
             *(("schema.nrt",) if self.schema is not None else ()),
             *(f"fresh-height-3/{name}.{ext}" for name in self.denied for ext in ("nrt", "txt", "hash")),
             *(f"fresh-height-{h}/closing-state.bare" for h, call in enumerate(self.invocations, 3)
@@ -200,6 +208,8 @@ def load_rust(root, program, scenario):
         prior = folder
     tip = f"{scenario.heights[-1]}.wire"
     files[tip] = (prior / tip).read_bytes()
+    if scenario.state_names:
+        group_originals(root, files, scenario)
     if scenario.seeded_writer:
         key = value_hash(state_path(files, scenario, b"balance")).hex()
         files["state.bare"] = (root / f"1.state-{key}.bare").read_bytes()
@@ -296,7 +306,77 @@ def state_literal(image, index):
     return vector(payload)
 
 
+def group_originals(root, files, scenario):
+    """Combine only the signed keys, in physical path order, for the local peer."""
+    def collect(folder, prefix, names):
+        keys = [value_hash(state_path(files, scenario, n)).hex() for n in sorted(names)]
+        return b"".join((folder / f"{prefix}-{key}.bare").read_bytes() for key in keys)
+
+    if scenario.deletes_group:
+        files["state.bare"] = collect(root, "1.state", scenario.state_names)
+    for h, call in enumerate(scenario.invocations, 3):
+        if call.publishes_record:
+            folder = f"fresh-height-{h}"
+            live = scenario.state_names[1::2] if scenario.deletes_group else scenario.state_names
+            files[f"{folder}/closing-state.bare"] = collect(root / folder, "closing-state", live)
+
+
+def group_inputs(files, cases, scenario):
+    """Reconstruct the Rust group's KRV1 bytes and World claims independently."""
+    mode, argument = scenario.typed_args
+    limit = int(argument) if mode in ("items", "items-get") else 4096
+    names = scenario.state_names
+    table = "world.smart_contract_state"
+    keys = {name: value_hash(state_path(files, scenario, name)).hex() for name in names}
+    if len(set(keys.values())) != len(names):
+        raise AssertionError("duplicate physical key in group")
+    values = ({name: balance_record(i == 0) for i, name in enumerate(names)}
+              if scenario.deletes_group else {})
+
+    def packed():
+        return b"".join(values[k] for k in sorted(values))
+
+    def verify_world(wire):
+        rows = world_rows(wire)
+        expected = {}
+        for name, key in keys.items():
+            expected[key] = value_hash(values[name]).hex() if name in values else None
+            if rows.get((table, key)) != expected[key]:
+                raise AssertionError(f"wrong group state for {name!r}")
+        return expected
+
+    if values and files["state.bare"] != packed():
+        raise AssertionError("wrong seeded group originals")
+    for h, (manifest, inputs) in cases.items():
+        policy = inputs["parameters.bare"]
+        contracts = fields(policy, 0, len(policy), 6)[4]
+        if fields(contracts, 0, len(contracts), 5)[3:] != [u64(limit), u64(8 << 20)]:
+            raise AssertionError("wrong output limits for group")
+        before = verify_world(inputs["opening.nrt"])
+        if h > 2:
+            if values:
+                inputs["state.bare"] = packed()
+            call = scenario.invocations[h - 3]
+            if call.decision == 1:
+                if scenario.deletes_group:
+                    values = {name: values[name] for name in names[1::2]}
+                else:
+                    values = {name: balance_record(h == 3) for name in names}
+            if values:
+                original = files[f"fresh-height-{h}/closing-state.bare"]
+                if original != packed():
+                    raise AssertionError("wrong grouped publication")
+                inputs["closing-state.bare"] = original
+        after = verify_world(inputs["closing.nrt"])
+        expected = [{"field": table, "key": k, "before": before[k], "after": after[k]}
+                    for k in sorted(before) if before[k] != after[k]]
+        if [c for c in manifest["execution_changes"] if c["field"] == table] != expected:
+            raise AssertionError(f"unexpected grouped changes at height {h}")
+
+
 def state_inputs(files, cases, scenario):
+    if scenario.state_names:
+        return group_inputs(files, cases, scenario)
     limits = {"output-short": 226, "output-exact": 227, "output-above": 228}
     key = b"pkdeploy_verified_lane_relay_shadow" if scenario.state_probe == "reserved" else b"balance"
     if scenario.typed_args == ("native",):
@@ -371,6 +451,12 @@ def state_refusals(files, scenario, cases, refuse):
                                    ("trailing byte", correct + b"\0")):
             refuse(f"{label} balance", source_height=height, changes={"state.bare": replacement},
                    expected=(12,) if replacement is None else (19,))
+        if scenario.state_names:
+            # More than one row can have the same value hash. Change just
+            # the last original and retain the signed World and other rows.
+            refuse("altered last original", source_height=height,
+                   changes={"state.bare": correct[:-1] + bytes([correct[-1] ^ 1])})
+            continue
         opening = cases[height][1]["opening.nrt"]
         # Keep the supplied root fixed. The sibling key sorts in the same
         # position. The alternate value is a complete, valid Boolean record.

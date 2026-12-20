@@ -3942,14 +3942,40 @@ pub fn measure_current(
     }
     let mut machine = c10_run::start(executable, effective, 0, &initial);
     let mut state = contract_effects::no_current_state();
+    let mut limits = contract_effects::empty();
+    let group = c10_run::state_group(&executable);
     if c10_run::writes_state(&executable) {
-        let mut limits = contract_effects::empty();
         let governed = contract_effects::configure(&mut limits, &parameters, params_size);
         if !governed {
             return None;
         }
         contract_effects::install_limits(&limits, &mut machine.host);
         state.active = true;
+    }
+    match group {
+        Some(after) => {
+            let installed = baseline_host::set_contract_address(&mut machine.host, &literal);
+            if !installed {
+                return None;
+            }
+            let scope = iroha_hash::hash_bytes(&literal);
+            let bound = contract_effects::open_current_group(
+                &mut limits,
+                &mut machine.host,
+                scope,
+                &image,
+                after,
+                &world,
+                size,
+                root,
+                &mut raw,
+                &mut missing,
+            );
+            if !bound {
+                return None;
+            }
+        }
+        None => {}
     }
     match c10_run::state_slot(&executable) {
         Some(slot) => {
@@ -4025,7 +4051,12 @@ pub fn measure_current(
                         fault.pc = failure.pc;
                         fault.kind = match failure.kind {
                             StateTrap::Host => match host_trap(machine.host.fault) {
-                                Some(v) => v,
+                                Some(v) => {
+                                    if v == Trap::Pointer {
+                                        fault.detail = machine.host.staged.fault_tag;
+                                    }
+                                    v
+                                }
                                 None => {
                                     return None;
                                 }
@@ -4048,7 +4079,17 @@ pub fn measure_current(
     }
     // A writer exposes the final view only after the VM has completed
     // return validation or rolled the journal back to the opening cell.
-    if state.active && baseline_host::scalar_present(&machine.host) {
+    if group != None {
+        let closed = contract_effects::close_current_group(
+            &mut limits,
+            &machine.host,
+            &mut state,
+            fault,
+        );
+        if !closed {
+            return None;
+        }
+    } else if state.active && baseline_host::scalar_present(&machine.host) {
         let mut record = [0u8; 1024];
         let written = baseline_host::write_record(&machine.host, &mut record);
         let n = match written {

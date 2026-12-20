@@ -1,7 +1,9 @@
 use payload::Span;
 use baseline_host::State;
 
-/// The final state of a single authenticated, writable C10 scalar.
+/// The final state of an authenticated C10 writer. A group carries up to
+/// eight claims, and concatenates the present bare originals in ascending
+/// physical path order. For the single-slot representation,
 /// key is the World hash of the bare physical StatePath, prior the parent
 /// value hash or zero for absence. A present value includes its eight-byte
 /// Vec length. Only a missing row has size zero. Faults carry the original.
@@ -10,7 +12,11 @@ pub struct CurrentState {
     pub active: bool,
     pub key: [u8; 32],
     pub prior: [u8; 32],
-    pub value: [u8; 1032],
+    group: bool,
+    changes: usize,
+    before: [u8; 768],
+    after: [u8; 768],
+    pub value: [u8; 8256],
     pub size: usize,
 }
 
@@ -28,7 +34,7 @@ pub fn append_current(
     after: &mut [u8],
 ) -> Option<usize>
     ensures match result {
-        Some(end) => end == at || (verdict == 1 && end as int == at as int + 1),
+        Some(end) => end == at || (verdict == 1 && end > at && end - at <= 8),
         None => true,
     };
 
@@ -133,7 +139,7 @@ pub fn bind(journal: &mut Journal, prior: [u8; 32]);
 
 /// Store one canonical KRV1 payload as the exact World Vec<u8> original.
 /// Its eight-byte little-endian length is independent of the Compact path length.
-pub fn pack(record: &[u8], n: usize, out: &mut [u8; 1032]) -> Option<usize>
+pub fn pack(record: &[u8], n: usize, out: &mut [u8]) -> Option<usize>
     ensures match result {
         Some(end) => n > 0
             && n <= record.len()
@@ -158,6 +164,33 @@ pub fn open_states(
     book: &ledger_originals::Book,
 ) -> bool
     ensures !result || (journal.slot_count >= 2 && journal.slot_count <= 8);
+
+/// Open the complete signed declaration group against the current World.
+/// Each present row consumes one bare byte vector from state.bare, in
+/// physical path order. Absences consume no bytes. Verify every hash and
+/// reject trailing bytes before handing the ordered rows to the VM.
+pub fn open_current_group(
+    journal: &mut Journal,
+    host: &mut State,
+    scope: [u8; 32],
+    image: &[u8],
+    after: usize,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    raw: &mut [u8],
+    missing: &mut bool,
+) -> bool
+    uses io;
+
+/// Capture changed claims and all closing originals from the same journal.
+/// The initial originals survive a paid failure, including a partial SET.
+pub fn close_current_group(
+    journal: &mut Journal,
+    host: &State,
+    state: &mut CurrentState,
+    fault: transfer_input::CallFault,
+) -> bool;
 
 /// Capture the retained typed record after contract_run closes its protected frame.
 /// A failed call must expose the original value and no staged mutation.

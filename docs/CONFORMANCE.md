@@ -111,6 +111,22 @@ do
 done
 ```
 
+The [numeric failures](../tools/check_current_state_math.py) exercise every numeric tag besides division by zero, covered above, and three pointer faults. The [grouped writers](../tools/check_current_state_group.py) share an output limit between physical keys. Use `07ff34887b` for the original math and group probes. The two wrong-type pointer fixtures use Iroha `f97cf37652`. This exporter rejects an unsupported scalar for arithmetic, divide or pointer before it can emit an unrelated successful write. The captures use the same cached core and applied-root check described above.
+
+Use `--oracle "$EXAMPLE" --regenerate` in place of `--recorded` for fresh histories. For each item limit and populated group also append `--genesis-anchor` to the corresponding Rust command in a separate directory. Check `genesis.sha256`, `header_hash.hex` and `result.hex` against the independent pins in [the certified replay](../tools/check_current_certified.py). HAS and GET share a genesis at the same limit.
+
+```sh
+for mode in math-mantissa math-scale math-repeat math-exact-scale math-bad-scale \
+            math-inexact math-negative-quantity math-underflow math-rounding \
+            math-mode math-reserved math-root math-address int-pointer decimal-pointer; do
+    python3 -B tools/check_current_state_math.py --recorded --case "$mode" --peer "$peer" || exit 1
+done
+for mode in items-1 items-2 items-get-1 items-get-2 multi-slots-3 \
+            multi-slots-8 multi-delete-2 multi-delete-8; do
+    python3 -B tools/check_current_state_group.py --recorded --case "$mode" --peer "$peer" || exit 1
+done
+```
+
 The [mixed comparison](../tools/check_current_mixed.py) executes a Boolean choice between two signed integers. The 84-byte and 100-byte envelopes occupy separate aligned allocations. The first branch returns −2 for 1,064 gas and the other returns 2¹²⁸ for 1,082 gas. The record needs at least 798 gas to prepare. The nine signed refusals include a wrong kind in each position and a cap of 797. Run `python3 -B tools/check_current_mixed.py --recorded --peer "$peer"` or replace `--recorded` with `--regenerate --oracle "$driver"`. A second run reproduced all 111 Rust files.
 
 The [16-argument comparison](../tools/check_current_conjunction.py) executes a conjunction of the first, ninth and last Boolean values. The 194-byte signed record overlaps the size range of single-Int records. At a gas cap of 1,052 Rust finishes preparation but cannot pay the last result validation charge. The trap at byte 72 leaves five gas unused. A limit of 1,051 refuses preparation and creates no fee receipt.

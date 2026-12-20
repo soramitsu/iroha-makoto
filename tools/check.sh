@@ -84,6 +84,15 @@ for mode in string-write bytes-write name-write unit-write quantity-write \
             int-write decimal-write int-divide decimal-divide int-arithmetic decimal-arithmetic; do
     python3 -B tools/check_current_state_record.py --recorded --case "$mode" --peer "$peer"
 done
+for mode in math-mantissa math-scale math-repeat math-exact-scale math-bad-scale \
+            math-inexact math-negative-quantity math-underflow math-rounding \
+            math-mode math-reserved math-root math-address int-pointer decimal-pointer; do
+    python3 -B tools/check_current_state_math.py --recorded --case "$mode" --peer "$peer"
+done
+for mode in items-1 items-2 items-get-1 items-get-2 multi-slots-3 \
+            multi-slots-8 multi-delete-2 multi-delete-8; do
+    python3 -B tools/check_current_state_group.py --recorded --case "$mode" --peer "$peer"
+done
 python3 -B tools/check_current_denied.py --recorded --peer "$peer" --bindings "$bindings/unit-a1fce15b31.bin.gz"
 python3 -B tools/check_current_outputs.py --recorded --peer "$peer" --unit-bindings "$bindings/unit-a1fce15b31.bin.gz" --bool-bindings "$bindings/bool-a1fce15b31.bin.gz"
 python3 -B tools/check_current_result.py --recorded --peer "$peer" --unit-bindings "$bindings/unit-a1fce15b31.bin.gz" --bool-bindings "$bindings/bool-a1fce15b31.bin.gz"

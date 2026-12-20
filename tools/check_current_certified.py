@@ -43,8 +43,24 @@ PINS = {
                "3b08fc18c689d71304843cbdb9d3c33b7fd3b8b7af0dddc6ffd16f092626992f",
                "69b01b85b9910652e497b99119cfb7713d06fc46ade41a345216a90112eace96"),
 }
-# Each output byte limit is signed into a distinct genesis.
+# Each output byte or item limit is signed into a distinct genesis.
 OUTPUT_PINS = {
+    "state-group-items-1": (
+        "87ea53439ef6264aa6eb9b1ed5f6e9085bc2785aff78d04d8565d34c8363ca8f",
+        "e68e354e350435ab746f2f1befabab16d69ebe06997f96fa22ce1a08e407d809",
+        "99376bf230c62f807318130c632dd731f053b31bbd31a9e53804d9ed9e1b36e7"),
+    "state-group-items-2": (
+        "5abcd1fe673db134e93abe6ab5912f848a77426d337864247b321e59f7dd7737",
+        "b8b03d8354517a4b8a2ef7a21bdaaed21a0d13b8070b0d583e371dc6312367cb",
+        "60373afc5f1ef08668f7c7b0a0113acf21efabd36429baa080a717afdd4fd5a5"),
+    "state-group-multi-delete-2": (
+        "aacee6abfbd0852c60f1bb709167f3111b548f1e1e2b85df8465335c88a91bcd",
+        "61c0e5b36037eaff5521909ba8d047cc3c08c26e5035a87fe7499feac9ac6fa9",
+        "b796e554ac52f1adc8f10aee870da8ce202008d7c96ef0f33cf44cdafc144962"),
+    "state-group-multi-delete-8": (
+        "aacee6abfbd0852c60f1bb709167f3111b548f1e1e2b85df8465335c88a91bcd",
+        "61c0e5b36037eaff5521909ba8d047cc3c08c26e5035a87fe7499feac9ac6fa9",
+        "162d21d160651d179c6af86de0c69ed75e69ea93322c51b74cd367b30e94b328"),
     "state-output-short": (
         "297a94a466d224c9f2f95b55847a14603f37b3a0d4f2952f15fdcd9f08dffb4e",
         "5912a733c4b041b61b1c23242c26ed3dd844e2d05f4f2143868b9cfcb2860cb3",
@@ -120,7 +136,9 @@ def damaged(wire):
 def certified_history(peer, verifier, directory, guest, cases, saved, originals, evidence, *, heights=None):
     directory.mkdir()
     anchor = "denied" if guest == "denied" else "unit"
-    digest, network, initial = OUTPUT_PINS.get(guest, PINS[anchor])
+    # HAS and GET probes use the same signed item limit.
+    policy = guest.replace("state-group-items-get-", "state-group-items-")
+    digest, network, initial = OUTPUT_PINS.get(policy, PINS[anchor])
     if guest == "state-present":
         # The same signed genesis opens over a populated test World.
         # Rust's H1 carrier authenticates a distinct genesis result.
