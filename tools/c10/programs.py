@@ -91,8 +91,10 @@ def programs(values_only=False, host_only=False):
         additional_host(case)
         return cases
     if values_only:
+        from account_values import account_values
         from values import values
         values(case)
+        account_values(case)
         return cases
     admission(case)
     arithmetic(case)

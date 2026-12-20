@@ -5,8 +5,8 @@ from programs import HALT, HEAP, MAX, OUTPUT, add, literal, load, store, syscall
 from values import norito, read_result
 
 # Closed public standalone surface, grouped by the selected header profile.
-# These are the remaining calls after execution and values. Check names, numbers
-# and the exact partition against Rust whenever the host transcript is rebuilt.
+# These complement execution and values. The account record calls also retain
+# their original null, invalid pointer and short gas probes in the host suite.
 ORDINARY = {
     0x3: "DEBUG_LOG",
     0x4: "CONTRACT_ABORT",
@@ -140,7 +140,12 @@ def check_surface(rust, suites):
             for (word,) in iter_unpack("<I", code):
                 if word >> 24 == 0x60:
                     covered.add((profile, word & 0xffffff))
-    missing = {key: name for key, name in inventory.items() if key not in covered}
+    # Require both account operations in the typed value suite while keeping
+    # their host controls. Every other profile/number has a single owner.
+    shared = {(0, 0x10050), (0, 0x10053)}
+    if not shared.issubset(covered):
+        raise SystemExit(f"missing account value probes: {shared - covered}")
+    missing = {key: name for key, name in inventory.items() if key not in covered or key in shared}
     listed = {(profile, number): name for profile, calls in enumerate((ORDINARY, CARRIER))
               for number, name in calls.items()}
     if missing != listed or not covered.issubset(inventory):

@@ -84,6 +84,8 @@ def check_reference(rows, values_only, host_only):
                 raise SystemExit(f"guest did not read back the {mode} round trip")
         return
     if values_only:
+        from account_values import check_account_values
+        check_account_values(rows)
         for tag in range(1, 14):
             expected = 11 if tag == 3 else 22 + tag - (tag > 3)
             row = rows[f"value/numeric-trap-{tag}"]
@@ -167,7 +169,7 @@ def compare(label, expected, actual, fields=FIELDS):
 
 def check_local_deferrals(command, *, rust):
     """Pin Rust's guest verdicts separately from Makoto's local binding limits."""
-    from programs import HALT, HEAP, INPUT, STACK, add, frame, literal, store, syscall, table
+    from programs import HALT, HEAP, STACK, frame, literal, syscall, table
     from values import norito
 
     cases, expected = {}, {}
@@ -199,21 +201,6 @@ def check_local_deferrals(command, *, rust):
         document = tlv(norito(body, "db404a728cd8c93f7e44a888133f6719", 2), 4)
         sample("NeedsIdna/" + label, document, key, {}, (literal(10), literal(11, 1)),
                0x7c, 99998, (32, 32 + len(document)), verdict)
-
-    # VALUE_ENCODE reads one AccountId from an owned HEAP table. Rust publishes
-    # the complete commitment used in values.py and rejects a truncated body.
-    schema = bytes.fromhex("12010000000000000009050000000407000000")
-    leaf = tlv(norito(schema, "e2dd09d87565ab3ce3fdea1968812ed3", 2), 9)
-    commitment = bytes.fromhex(
-        "0401e8e885793cf8f8c9b48b2c06414ccadc8ca9490abe2fad797c796e0104e17753"
-        "6156d6a62d923013882c2307bc486e10")
-    setup = (syscall(0xf0), add(11, 10, 0), literal(13, 1), store(13, 11), literal(10))
-    for label, data, verdict in (("complete", commitment, (0, 296, 99395, 7, INPUT)),
-                                 ("short", commitment[:-1], (15, 288, 99632, 5, 32))):
-        body = pack("<Q", len(commitment)) + data
-        account = tlv(norito(body, "60e81473aed0a1276f1c5776d0f69c38"), 1)
-        sample("UnsupportedController/" + label, leaf, account, {10: 8, 12: 1}, setup,
-               0x10050, 99987, (32, HEAP, 1, 32 + len(leaf)), verdict)
 
     compare("Rust" if rust else "Makoto", expected, run_batch(command, cases))
 
@@ -290,7 +277,7 @@ def main():
             count = check_framing(command, cases[name], expected[name])
             checks.append(f"{count} framing checks")
     if deferrals and (args.ivm_rlib or args.peer):
-        checks.append("4 local deferral checks")
+        checks.append("2 local deferral checks")
     if args.write_fixture:
         record(fixture, cases, expected)
         if recorded_results(fixture, cases) != expected:

@@ -17,7 +17,8 @@ python3 -B tools/c10/int_math.py --peer "$peer"
 Standalone execution, value and host fixtures store the complete request bytes in hex. Signed call fixtures bind the request by SHA-256. Boolean and Int rows also store the original argument record. The comparisons check admission, terminal status, PC, remaining gas, completed cycles and every architectural register. Contract calls additionally check the completed result count and word. The [peer guide](../../bins/iroha3_peer/README.md#execute-a-c10-program) documents the input and output formats.
 
 - `programs.py` covers whole images, both standalone profiles, scalar and control instructions, memory permissions, aliasing, gas boundaries and trace limits. The worker also receives truncated and invalid streams.
-- `values.py` constructs typed literals, numeric operations, signatures and JSON fields. Guest loads bring output bytes back through registers for comparison. The AccountId cases include single-key, multisignature and protocol commitments, a retired ID and damaged text. Four additional controls check the Rust guest result and the Makoto local refusal separately for unsupported domain and controller inputs. The local refusal must preserve the instruction, registers and gas.
+- `values.py` constructs typed literals, numeric operations, signatures and JSON fields. Guest loads bring output bytes back through registers for comparison. The AccountId cases include single-key, multisignature and protocol commitments, a retired ID and damaged text. Two additional controls compare the Rust guest result and Makoto local refusal for domain labels requiring IDNA. The local refusal must preserve the instruction, registers and gas.
+- [AccountId return records](account_values.py) cover the complete 275-byte Blob returned by `VALUE_ENCODE`. The test follows the guest pointer and reads the whole record in two runs. The current profile expects a fixed 98-byte AccountId frame containing a counted 50-byte commitment. All three controller classes, unknown single-key curves, wrong schema and controller combinations, the retired Ed25519 encoding and gas boundaries are covered. `VALUE_TO_STRING` rejects this schema before it inspects the table.
 - `host.py` fills in the remaining public syscall numbers. Regeneration checks the combined inventory against Rust's policy. A number exercised with a missing operand establishes that refusal only. A default-host trap says nothing about a ledger host with an authenticated World.
 - The signed call runners consume the [admission library's bindings](../../libraries/ivm_artifact_admission/conformance/executable). The tests change the signed image, selector, manifest, signer and registered hash independently. Validly signed programs also exercise frame faults, return integrity and noncanonical results. Boolean calls carry the canonical argument record when required by the schema. Int calls validate the returned pointer and all eight little-endian 64-bit limbs of the signed result.
 
@@ -102,3 +103,27 @@ python3 -B tools/c10/int_call.py "$@" --ivm-abi-rlib "$deps"/libivm_abi-*.rlib \
 python3 -B tools/c10/int_math.py "$@" --ivm-abi-rlib "$deps"/libivm_abi-*.rlib \
     --iroha-primitives-rlib "$deps"/libiroha_primitives-*.rlib --write-fixture --peer "$peer"
 ```
+
+## Repeat the VM source comparison
+
+The execution transcripts are pinned to `a1fce15b31`. The separate comparison at
+`521bc2adef` used that later VM source with the pinned dependencies. It also
+checked the four Rust cases in `crates/ivm/tests/json_admission.rs`. The ABI
+source directory was identical across these two revisions. Use a fresh directory
+for each build. Run the eight execution commands above without `--write-fixture`
+to compare the later VM with the original transcripts.
+
+```sh
+work=$(mktemp -d)
+mkdir "$work/rust"
+git -C ../iroha archive a1fce15b31 | tar -xf - -C "$work/rust"
+git -C ../iroha archive 521bc2adef crates/ivm/src crates/ivm/tests/json_admission.rs \
+    | tar -xf - -C "$work/rust"
+(cd "$work/rust" && RUSTC_WRAPPER= CARGO_TARGET_DIR="$work/build" CARGO_INCREMENTAL=0 \
+    CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -j 2 -p ivm --lib \
+    --no-default-features --features dev-tools)
+deps="$work/build/debug/deps"
+```
+
+This check covers the VM source. A full reference update also needs fresh
+model, core, ledger and network comparisons.

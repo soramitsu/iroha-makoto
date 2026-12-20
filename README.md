@@ -62,7 +62,7 @@ tools/check.sh --revision blake2=557f16a --revision blst=0122778 --revision curv
     --revision iroha_data_model=8b54565 --revision iroha_executor_data_model=871b738 \
     --revision iroha_genesis=cc89852 --revision iroha_model_base=d809d44 \
     --revision iroha_p2p=42a8b8b --revision iroha_primitives=a72b58a \
-    --revision iroha_sumeragi=4b26968 --revision ivm=569e735 \
+    --revision iroha_sumeragi=4b26968 --revision ivm=9e62e82 \
     --revision ivm_abi=d5c5d9c --revision ivm_artifact_admission=85fb791
 ```
 
