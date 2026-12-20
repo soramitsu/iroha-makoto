@@ -74,6 +74,8 @@ With an output directory, append `--outputs` to either C10 command to report the
 
 Use `--result` in place of `--outputs` to include the parent, post-execution and ordinary write witness roots and the final consensus result. Supply the original `genesis-amx.bare` and `asset-incarnation.bare` as well. The peer checks the lane against the authenticated parameters and the fee asset incarnation against the World. It constructs the complete effect record, state witness and result preimage locally. The command requires a single currency, a retained direct burn and an empty role table. [Check the Rust results](../../tools/check_current_result.py)
 
+To require finality before publication, use `--certified CHECKPOINT` in place of `--result` and include `HEIGHT.wire` in the input directory. The operator supplies an independently trusted current checkpoint for height `HEIGHT - 1`. The peer verifies both parent links, the counted BLS CommitQC and signed availability, and requires the exact proposal, execution result preimage and closing World from local execution. On success the last line reports the certified height, block hash and result hash. This command publishes the World once and leaves the checkpoint unchanged. [Replay the signed histories](../../tools/check_current_certified.py)
+
 ## Execute a C10 program
 
 These local workers run public programs on a fresh VM. They do not vote, change the World or accept an authenticated ledger invocation.

@@ -68,3 +68,25 @@ pub fn before_target(
     originals: &mut [u8],
 ) -> Option<[u8; 32]>
     uses io;
+
+/// Verify the current successor under a trusted immediate parent checkpoint.
+/// Bind both parent links and the operator's network to the local execution.
+/// Authenticate the proposal's signed availability, its executed bytes and
+/// CommitQC. Require the complete result preimage, digest and closing World
+/// derived locally. No receipt or World may be published before success.
+pub fn executed_tip(
+    config: &[u8],
+    size: usize,
+    network: [u8; 32],
+    application: [u8; 32],
+    previous: checkpoint::Tip,
+    proposal: &[u8],
+    proposal_size: usize,
+    wire: &[u8],
+    used: usize,
+    closing: [u8; 32],
+    preimage: &[u8],
+    preimage_size: usize,
+    digest: [u8; 32],
+    stripe: &mut [u8],
+) -> Option<checkpoint::Tip>;

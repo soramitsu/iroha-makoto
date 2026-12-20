@@ -36,6 +36,7 @@ python3 -B tools/check_current_bool.py --recorded --peer "$peer"
 python3 -B tools/check_current_denied.py --recorded --peer "$peer"
 python3 -B tools/check_current_outputs.py --recorded --peer "$peer"
 python3 -B tools/check_current_result.py --recorded --peer "$peer"
+python3 -B tools/check_current_certified.py --recorded --peer "$peer"
 python3 -B tools/c10/compare.py --peer "$peer"
 python3 -B tools/c10/compare.py --peer "$peer" --values
 python3 -B tools/c10/compare.py --peer "$peer" --host
@@ -61,6 +62,8 @@ The [Boolean deployment and calls](../tools/check_current_bool.py) bind both Boo
 The [output comparison](../tools/check_current_outputs.py) uses the same three Rust runs as the World comparisons. It checks the fee receipt, complete typed Network output, transaction input and output roots and the executed block before certification for every height. This includes the final alias denial and the Unit out-of-gas result. Regenerate with the same patched example and `--regenerate --oracle "$driver" --peer "$peer"`. The peer receives proposal and parent inputs only. The checker retains the expected bytes separately.
 
 The [consensus result comparison](../tools/check_current_result.py) additionally supplies the lane configuration and asset incarnation. The peer derives the fee burn from physical balances and total supply. The checker independently reconstructs the FASTPQ source manifest, sparse witness and execution projection. It reads the original result preimage from Rust’s certified block. Regenerate this archive with the same arguments as the output comparison.
+
+The [certified comparison](../tools/check_current_certified.py) derives a checkpoint from each independently pinned signed genesis and advances the checkpoint through these original Rust histories. The local execution must agree with the full preimage of the certified result. The comparison also substitutes a different valid block for the same height. Supply `--rust-verifier "$verifier"` to check each valid and damaged history against [the Rust receipt verifier](../tools/first_release_receipts.rs) as well. The signed examples run in a single process. They exercise stored certificates without testing live validator participation.
 
 The [C10 execution suites](../tools/c10/README.md) compare whole-program admission, terminal state, gas, cycles and registers, including protected Unit and Boolean result words. Their Rust adapters also check every public standalone syscall number against the pinned profile. The signed fixtures require the specified admission-library revision.
 

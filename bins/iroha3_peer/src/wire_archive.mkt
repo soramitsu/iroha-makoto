@@ -489,3 +489,94 @@ fn traverse(
     }
     Some(before)
 }
+
+fn same_preimage(wire: &[u8], original: Span, local: &[u8], size: usize) -> bool {
+    if original.start > original.end
+        || original.end > wire.len()
+        || original.end - original.start != size
+        || size == 0
+        || size > local.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < size
+        decreases size - i
+    {
+        if wire[original.start + i] != local[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn executed_tip(
+    config: &[u8],
+    size: usize,
+    network: [u8; 32],
+    application: [u8; 32],
+    previous: Tip,
+    proposal: &[u8],
+    proposal_size: usize,
+    wire: &[u8],
+    used: usize,
+    closing: [u8; 32],
+    preimage: &[u8],
+    preimage_size: usize,
+    digest: [u8; 32],
+    stripe: &mut [u8],
+) -> Option<Tip> {
+    let parent = match checkpoint::root(&config, size) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !parent.current_wire
+        || parent.network != network
+        || parent.iroha_block_hash != application
+        || parent.tip != previous
+        || previous.height >= u64::MAX - 1 {
+        return None;
+    }
+    let authority = match checkpoint::successor(&config, &parent, &parent.tip) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let checked = cut_wire::certified(&wire, used, &parent, &authority, &mut stripe);
+    let cut = match checked {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let domain = b"sumeragi/payload";
+    let payload_hash = sync_wire::domain_hash(
+        &domain,
+        &proposal,
+        Span { start: 0, end: proposal_size },
+    );
+    if cut.tip.result_hash != digest
+        || cut.core.payload_len as usize != proposal_size
+        || payload_hash != Some(cut.core.payload_hash)
+        || !same_preimage(&wire, cut.preimage, &preimage, preimage_size)
+        || certified_outputs::world_root(&wire, used, cut.tip.height, &digest) != Some(closing) {
+        return None;
+    }
+    Some(cut.tip)
+}
+
+#[test]
+fn certified_execution_requires_the_entire_local_preimage() {
+    let wire = [8u8, 4, 1, 5, 9];
+    let local = [4u8, 1, 5, 3];
+    let span = Span { start: 1, end: 4 };
+    let valid = same_preimage(&wire, span, &local, 3);
+    let truncated = same_preimage(&wire, span, &local, 2);
+    let trailing = same_preimage(&wire, span, &local, 4);
+    let changed = same_preimage(&wire, Span { start: 2, end: 5 }, &local, 3);
+    let invalid = same_preimage(&wire, Span { start: 3, end: 6 }, &local, 3);
+    assert valid && !truncated && !trailing && !changed && !invalid;
+}

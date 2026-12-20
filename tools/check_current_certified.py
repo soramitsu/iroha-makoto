@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Join the seven current C10 executions to their original Rust commit certificates.
+
+    python3 -B tools/check_current_certified.py --recorded --peer PEER
+
+Use --oracle EXAMPLE or --unit-fixtures DIR --bool-fixtures DIR --denied-fixtures
+DIR as in check_current_result.py. Add --rust-verifier VERIFIER to replay every
+history and each damaged carrier with tools/first_release_receipts.rs linked to
+the reference model. Add --regenerate to save a successful fresh comparison.
+
+The independent genesis pins come from the Rust example's --genesis-anchor
+export for --contract-state and --contract-no-grant. Unit and Bool have the
+same signed genesis but distinct valid H2 proposals. The peer must verify the
+certificate and match its proposal, execution bytes and result to local work
+before publishing. Each next checkpoint comes from verified observer replay.
+"""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+import check_current_contract as calls
+import check_current_deployment as deployment
+import check_current_outputs as outputs
+import check_current_result as result
+from bench_replay import native_receipts
+from check_native_finality import run, rust_rows
+from tamper_replay import Block, compact, fields, reframe
+
+
+BUNDLE = calls.BUNDLE.with_name("certified.zip")
+CHAIN = "sumeragi-certified-test-chain"
+ISSUER = "53840868cb293a6e0a636b1f2245befbe1988fb287bd6a9d84df5df4a519dd11"
+# SHA-256 of the signed genesis, genesis header hash and local execution result.
+PINS = {
+    "unit": ("aacee6abfbd0852c60f1bb709167f3111b548f1e1e2b85df8465335c88a91bcd",
+             "61c0e5b36037eaff5521909ba8d047cc3c08c26e5035a87fe7499feac9ac6fa9",
+             "bcaa3fd737762b992c8eab36c99f59153869281f7f8b1538b4a1f3c9cb468474"),
+    "denied": ("d78a7cdf06fae4de05ad17a457df11e168be49811544827f22d204a5600b1adb",
+               "3b08fc18c689d71304843cbdb9d3c33b7fd3b8b7af0dddc6ffd16f092626992f",
+               "69b01b85b9910652e497b99119cfb7713d06fc46ade41a345216a90112eace96"),
+}
+ORIGIN = {**result.ORIGIN, "result": "result.zip", "chain": CHAIN, "issuer": ISSUER,
+          "verifier": "tools/first_release_receipts.rs"}
+# The other certified blocks already occur as the next proposal's parent.wire.
+FILES = ("unit/genesis.wire", "denied/genesis.wire", "unit/4.wire", "bool/4.wire", "denied/2.wire")
+
+
+def unpack(data):
+    return calls.unpack(data, FILES, origin=ORIGIN)
+
+
+def load_rust(roots, cases):
+    saved = {f"{key}/genesis.wire": (roots[key] / "genesis.wire").read_bytes() for key in PINS}
+    for guest, heights in outputs.HEIGHTS.items():
+        anchor = "denied" if guest == "denied" else "unit"
+        for h in heights:
+            folder = roots[guest] if h == 2 else roots[guest] / f"fresh-height-{h}"
+            if (folder / "genesis.wire").read_bytes() != saved[f"{anchor}/genesis.wire"]:
+                raise AssertionError(f"{guest}/{h}: different signed genesis")
+            wire = (folder / f"{h}.wire").read_bytes()
+            if h == heights[-1]:
+                saved[f"{guest}/{h}.wire"] = wire
+            elif wire != cases[guest][h + 1][1]["parent.wire"]:
+                raise AssertionError(f"{guest}/{h}: next parent differs from the certified block")
+    return saved
+
+
+def damaged(wire):
+    """Keep outer and nested checksums valid for all five substitutions."""
+    yield next(calls.damaged_transactions(wire))
+    block = Block(wire)
+    body = block.preimage[221:]
+    original = fields(body, 40, len(body), 5)
+    projection = fields(original[1], 0, len(original[1]), 10)
+    # Replace the closing World root with the opening root, retaining
+    # canonical field lengths, hash shape, and both frame checksums.
+    if projection[4] == projection[3]:
+        raise AssertionError("missing World change")
+    projection[4] = projection[3]
+    original[1] = compact(*projection)
+    block.preimage = block.preimage[:221] + reframe(body, compact(*original))
+    yield "preimage", block.wire()
+    block = Block(wire)
+    # A changed receipt must fail independently of the signed input and QC.
+    entry = fields(block.proposal, 0, len(block.proposal), 8)[1]
+    signed, = fields(entry, 8, len(entry), 1)
+    tx, = fields(signed, 4, len(signed), 1)
+    source = calls.iroha_hash(outputs.u32(0) + compact(fields(tx, 0, len(tx), 4)[1]))
+    if block.result.count(source) != 1:
+        raise AssertionError("missing unique receipt source")
+    block.result = block.result.replace(source, bytes([source[0] ^ 1]) + source[1:])
+    yield "executed receipt", block.wire()
+    block = Block(wire)
+    block.qc = reframe(block.qc, block.qc[40:-1] + bytes([block.qc[-1] ^ 1]))
+    yield "commit signature", block.wire()
+    block = Block(wire)
+    block.table = block.table[:-1] + bytes([block.table[-1] ^ 1])
+    yield "availability signature", block.wire()
+
+
+def certified_history(peer, verifier, directory, guest, cases, saved, originals, evidence):
+    directory.mkdir()
+    anchor = "denied" if guest == "denied" else "unit"
+    digest, network, initial = PINS[anchor]
+    genesis = saved[f"{anchor}/genesis.wire"]
+    if hashlib.sha256(genesis).hexdigest() != digest:
+        raise AssertionError(f"{guest}: wrong genesis pin")
+    signed = directory / "genesis.wire"
+    signed.write_bytes(genesis)
+    # Rust verifies the committed H1 carrier separately from the signed genesis.
+    (directory / "1.wire").write_bytes(cases[guest][2][1]["parent.wire"])
+    run([peer, "genesis-anchor-current", signed, digest, initial, directory, CHAIN, ISSUER])
+    checkpoint = directory / "checkpoint.json"
+    heights = outputs.HEIGHTS[guest]
+    rows = [(1, network, initial)]
+    accepted = {}
+    for height in heights:
+        label = f"{guest}/{height}"
+        manifest, files = cases[guest][height]
+        opening = json.loads(files["opening.json"])
+        parent = json.loads(checkpoint.read_bytes())
+        if (parent["wire_profile"] != 2 or parent["genesis_hash"] != network
+                or manifest["network_id"] != network
+                or parent["iroha_block_hash"] != manifest["parent_iroha_hash"]
+                or (parent["height"], parent["block_hash"], parent["execution_result"]) != rows[-1]
+                or (opening["parent_height"], opening["parent_hash"], opening["parent_result"]) != rows[-1]):
+            raise AssertionError(f"{label}: parent pin differs from replay")
+        wire = (saved[f"{guest}/{height}.wire"] if height == heights[-1]
+                else cases[guest][height + 1][1]["parent.wire"])
+        block = Block(wire)
+        executed = calls.block_parts(originals[f"{label}/executed.wire"])[0]
+        if (block.header != originals[f"{label}/core-header.nrt"]
+                or block.preimage != evidence[f"{label}/preimage.bin"]
+                or [block.signatures, block.proposal, block.result] != executed[:3]):
+            raise AssertionError(f"{label}: certified block differs from the Rust execution")
+        core = outputs.core_hash(block.header, files["block.nrt"], opening, height)
+        rows.append((height, core, manifest["result"]))
+        path = directory / f"{height}.wire"
+        path.write_bytes(wire)
+        exported = directory / f"tip-{height}"
+        exported.mkdir()
+        report = run([peer, "checkpoint-wire", checkpoint, directory, str(height), exported])
+        tip = exported / "checkpoint.json"
+        application = calls.application_hash(calls.block_parts(wire)[2]).hex()
+        if (native_receipts(report) != rows[-1:]
+                or json.loads(tip.read_bytes())["iroha_block_hash"] != application):
+            raise AssertionError(f"{label}: wrong certified receipt or application hash")
+        accepted[label] = (checkpoint, wire, report.strip())
+        checkpoint = tip
+
+    if verifier:
+        command = [verifier, directory, CHAIN, network, str(heights[-1]), "--include-genesis"]
+        if rust_rows(command) != rows:
+            raise AssertionError(f"{guest}: Rust finality receipts differ")
+        for height in heights:
+            path = directory / f"{height}.wire"
+            wire = path.read_bytes()
+            for name, invalid in damaged(wire):
+                path.write_bytes(invalid)
+                if rust_rows(command, 1) != rows[:height - 1]:
+                    raise AssertionError(f"{guest}/{height}: Rust accepted changed {name}")
+            path.write_bytes(wire)
+    return accepted
+
+
+def check(peer, work, row, evidence, histories):
+    label, manifest, *_ = row
+    guest = label.split("/")[0]
+    height = manifest["height"]
+    checkpoint, wire, receipt = histories[label]
+    inputs, lines = result.controls(row, evidence)
+    name = f"{height}.wire"
+    inputs[name] = wire
+    outputs.check(peer, work, *row, extra_inputs=inputs, result_lines=[*lines, receipt],
+                  option_args=("--certified", checkpoint))
+    folder = work / label / "inputs"
+    refused = work / label / "refused"
+    mode = deployment.MODE if height == 2 else calls.MODE
+
+    def reject(case, carrier, parent=checkpoint):
+        (folder / name).write_bytes(carrier)
+        command = [peer, mode, folder, manifest["network_id"], manifest["opening_root"],
+                   manifest["parent_iroha_hash"], str(height), refused, "--certified", parent]
+        observed = subprocess.run(command, cwd=folder, env={**os.environ, "PATH": ""},
+                                  capture_output=True, timeout=300)
+        if observed.returncode != 19 or observed.stdout or any(refused.iterdir()):
+            raise AssertionError(f"{label}: {case} leaked output or returned {observed.returncode}")
+
+    for cause, changed in damaged(wire):
+        reject(cause, changed)
+    # Both H2 proposals certify against exactly the same parent. A valid QC
+    # for the other proposal must never authorize publication of this World.
+    other = "bool" if guest == "unit" else "unit"
+    reject("different certified block", histories[f"{other}/{height}"][1])
+    wrong = work / label / "wrong.json"
+    for key in ("execution_result", "wire_profile", "block_hash", "iroha_block_hash"):
+        if height == 2 and key in ("block_hash", "iroha_block_hash"):
+            continue  # Genesis has one header, pinned independently above.
+        parent = json.loads(checkpoint.read_bytes())
+        if key == "wire_profile":
+            del parent[key]
+        else:
+            parent[key] = calls.changed_hash(parent[key])
+        wrong.write_text(json.dumps(parent))
+        reject("wrong checkpoint " + key, wire, wrong)
+
+
+def main():
+    args = outputs.parse_args(__doc__, certified=True)
+    peer = args.peer.resolve(strict=True)
+    verifier = args.rust_verifier.resolve(strict=True) if args.rust_verifier else None
+    cases = outputs.checked_cases(args)
+    originals = outputs.unpack(outputs.BUNDLE.read_bytes())
+    rows = outputs.validate(cases, originals)
+    evidence = result.unpack(result.BUNDLE.read_bytes())
+    with tempfile.TemporaryDirectory(prefix="makoto-current-certified-") as tmp:
+        work = Path(tmp)
+        if args.recorded:
+            saved = unpack(BUNDLE.read_bytes())
+        else:
+            roots = outputs.export(args, work)
+            if (outputs.load_rust(roots, cases) != originals
+                    or result.load_rust(roots, rows) != evidence):
+                raise AssertionError("fresh Rust executions differ from outputs.zip or result.zip")
+            saved = load_rust(roots, cases)
+        histories = {}
+        for guest in outputs.HEIGHTS:
+            histories.update(certified_history(peer, verifier, work / f"chain-{guest}", guest,
+                                               cases, saved, originals, evidence))
+        for row in rows:
+            check(peer, work, row, evidence, histories)
+        if args.regenerate:
+            data = calls.pack(saved, FILES, origin=ORIGIN)
+            if unpack(data) != saved:
+                raise AssertionError("certified history archive did not round-trip")
+            with tempfile.TemporaryDirectory(dir=BUNDLE.parent) as staging:
+                target = Path(staging) / BUNDLE.name
+                target.write_bytes(data)
+                target.replace(BUNDLE)
+        elif not args.recorded and unpack(BUNDLE.read_bytes()) != saved:
+            raise AssertionError("fresh Rust certificates differ from the saved history")
+    print("Matched seven certified C10 executions, their full receipts, result digests and published Worlds. "
+          "Rejected altered carriers, other certified blocks, wrong checkpoints and missing evidence.")
+
+
+if __name__ == "__main__":
+    main()

@@ -483,6 +483,7 @@ enum Purpose {
     Report,
     Outputs,
     Commitment,
+    Certified,
     Authorize,
     Local,
     CollectPrepare,
@@ -1166,7 +1167,9 @@ fn execute(
         let mut witness: Option<ordinary_witness::Cut> = None;
         let mut commitment = [0u8; 32];
         let mut commitment_size: usize = 0;
-        if purpose == Purpose::Outputs || purpose == Purpose::Commitment {
+        let certify = purpose == Purpose::Certified;
+        let mut authenticated: Option<checkpoint::Tip> = None;
+        if purpose == Purpose::Outputs || purpose == Purpose::Commitment || certify {
             let meter = match measured {
                 Some(v) => v,
                 None => {
@@ -1194,7 +1197,7 @@ fn execute(
                 }
             };
             report = Some(block);
-            if purpose == Purpose::Commitment {
+            if purpose == Purpose::Commitment || certify {
                 let facts = match retained {
                     Some(v) => v,
                     None => {
@@ -1294,6 +1297,51 @@ fn execute(
                         return 19;
                     }
                 };
+                if certify {
+                    // A local copy of the operator checkpoint pins the roster.
+                    // The untrusted carrier can supply neither its own authority
+                    // nor any of the locally executed inputs and outputs.
+                    let mut config = [0u8; 65535];
+                    let config_read = evidence_io::file_arg(9, 0, &mut config);
+                    let size_config = match config_read {
+                        Some(v) => v,
+                        None => {
+                            return 12;
+                        }
+                    };
+                    let suffix = b".wire";
+                    let carrier = evidence_io::read_named(2, height, &suffix, &mut bank);
+                    let stored = match carrier {
+                        Some(v) => v,
+                        None => {
+                            return 12;
+                        }
+                    };
+                    let previous = checkpoint::Tip {
+                        height: ledger.parent_height,
+                        hash: ledger.parent_hash,
+                        result_hash: ledger.parent_result,
+                    };
+                    authenticated = wire_archive::executed_tip(
+                        &config,
+                        size_config,
+                        network,
+                        expected_hash,
+                        previous,
+                        &proposal,
+                        used,
+                        &bank,
+                        stored,
+                        closing,
+                        &parent_wire,
+                        commitment_size,
+                        commitment,
+                        &mut arena,
+                    );
+                    if authenticated == None {
+                        return 19;
+                    }
+                }
             }
         }
         if export {
@@ -1348,6 +1396,12 @@ fn execute(
                 print_str(" ");
                 print_uint(commitment_size as u64);
                 print_digest(commitment);
+            }
+            None => {}
+        }
+        match authenticated {
+            Some(tip) => {
+                wire_archive::receipt(&tip);
             }
             None => {}
         }
@@ -2852,8 +2906,17 @@ pub fn run(height: u64, phase: Phase) -> u8 {
         && arg8 == commit.len() as i64
         && path_size > 0
         && operator_json::same(&path, Span { start: 0, end: commit.len() }, &commit);
-    let extra = if outputs || commitment { -2i64 } else { arg8 };
-    let pin_arg = os_arg(9, &mut path);
+    let verify = b"--certified";
+    let certified = (phase == Phase::CurrentContract || phase == Phase::CurrentDeployment)
+        && arg8 == verify.len() as i64
+        && path_size > 0
+        && operator_json::same(&path, Span { start: 0, end: verify.len() }, &verify);
+    let extra = if outputs || commitment || certified { -2i64 } else { arg8 };
+    let arg9 = os_arg(9, &mut path);
+    if certified && arg9 <= 0 {
+        return 64;
+    }
+    let pin_arg = if certified { -2i64 } else { arg9 };
     let end = os_arg(10, &mut path);
     if end != -2
         || (extra == -2) != (pin_arg == -2)
@@ -2905,7 +2968,9 @@ pub fn run(height: u64, phase: Phase) -> u8 {
         extra > 0,
         pin,
         None,
-        if commitment {
+        if certified {
+            Purpose::Certified
+        } else if commitment {
             Purpose::Commitment
         } else if outputs {
             Purpose::Outputs
