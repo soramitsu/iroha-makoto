@@ -3815,7 +3815,77 @@ fn execute_current_item(
     Some(fault)
 }
 
+pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractTransfer> {
+    if execution.has_transfer { Some(execution.transfer) } else { None }
+}
+
+fn transfer_grant(
+    subject: [u8; 58],
+    chain: u16,
+    payer: [u8; 32],
+    definition: [u8; 16],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    missing: &mut bool,
+    raw: &mut [u8],
+) -> Option<bool>
+    uses io
+{
+    let key = match world_snapshot::value_hash(&subject, 0, subject.len()) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut claims = [0u8; 192];
+    let grants = b"world.account_permissions";
+    let roles = b"world.account_roles";
+    let schema = asset_rows::current_schema();
+    let absent = world_snapshot::claim(&mut claims, 0, &grants, key, None);
+    let empty = world_snapshot::table_count(&mut claims, 1, &roles, 0);
+    if absent && empty && world_snapshot::verify(&world, size, schema, root, &claims, 2) {
+        return Some(false);
+    }
+    let name = b"subject-permissions.bare";
+    let loaded = evidence_io::read_named(2, 0, &name, &mut raw);
+    let n = match loaded {
+        Some(v) => v,
+        None => {
+            missing = true;
+            return None;
+        }
+    };
+    let digest = world_snapshot::value_hash(&raw, 0, n);
+    let claimed = world_snapshot::claim(&mut claims, 0, &grants, key, digest);
+    if digest == None
+        || !claimed
+        || !world_snapshot::verify(&world, size, schema, root, &claims, 1) {
+        return None;
+    }
+    let mut set = reader(&raw, Span { start: 0, end: n });
+    let mut left = compact_record::count(&raw, &mut set);
+    if !set.ok || left == 0 || left > n {
+        return None;
+    }
+    let mut authorized = false;
+    while left > 0
+        decreases left
+    {
+        let row = field(&raw, &mut set);
+        if !set.ok {
+            return None;
+        }
+        authorized = authorized
+            || transfer_input::transfer_token(&raw, row, chain, payer, definition);
+        left -= 1;
+    }
+    if done(&set) && authorized { Some(true) } else { None }
+}
+
 pub fn measure_current(
+    grant: &mut contract_grant::Rows,
+    handlers: &mut transfer_effects::HandlerEvents,
     proposal: &[u8],
     used: usize,
     network: [u8; 32],
@@ -3847,7 +3917,26 @@ pub fn measure_current(
     let tx = match first {
         Some(v) => v,
         None => {
-            return None;
+            // A single native, owner-signed grant can sit between
+            // registration and a call. The grant decoder must verify
+            // the entire signed entry before staging its own event.
+            if count != 1 {
+                return None;
+            }
+            let plan = measure_grant(
+                &proposal,
+                used,
+                network,
+                &world,
+                size,
+                root,
+                &parameters,
+                params_size,
+                &ledger,
+                &mut grant,
+                &mut handlers,
+            );
+            return plan;
         }
     };
     if !transfer_effects::admits_call(&ledger, tx)
@@ -4028,6 +4117,18 @@ pub fn measure_current(
             return None;
         }
     };
+    let transfers = c10_run::needs_transfer(&executable);
+    if transfers
+        && (count != 1
+            || tx.batched
+            || tx.repetitions != 1
+            || ledger.definition != tx.fee_asset
+            || ledger.fees.asset != tx.fee_asset) {
+        return None;
+    }
+    let mut effect = fastpq_source::empty_transfers();
+    let mut retained_transfer = false;
+    let mut settlement = Completion::Invocation;
     let reads_balance = c10_run::needs_balance(&executable);
     let mut opening_balance: Option<quantity::Quantity> = None;
     if reads_balance {
@@ -4320,6 +4421,12 @@ pub fn measure_current(
                     return None;
                 }
             }
+            if transfers {
+                let bound = c10_run::bind_current_transfer(&mut machine, current.fee_asset);
+                if !bound {
+                    return None;
+                }
+            }
             let outcome = execute_current_item(&image, &mut machine, current.code);
             fault = match outcome {
                 Some(v) => v,
@@ -4327,12 +4434,117 @@ pub fn measure_current(
                     return None;
                 }
             };
+            if transfers && fault.kind == Trap::Clear {
+                let sent = c10_run::transfer_count(&machine);
+                let recipient = c10_run::transfer_recipient(&machine);
+                if sent > 32 || (sent == 0) != (recipient == None) {
+                    return None;
+                }
+                match recipient {
+                    Some(id) => {
+                        let subject = match authority_account::protocol_subject(&literal) {
+                            Some(v) => v,
+                            None => {
+                                return None;
+                            }
+                        };
+                        let chain = match root_fee_policy::current_account_context(
+                            &parameters,
+                            params_size,
+                        ) {
+                            Some(v) => v,
+                            None => {
+                                return None;
+                            }
+                        };
+                        let encoded = account_commitment::write(
+                            &mut effect.subject,
+                            0,
+                            Layout::Compact,
+                            &subject,
+                        );
+                        if encoded != Some(58) {
+                            return None;
+                        }
+                        let grant = transfer_grant(
+                            effect.subject,
+                            chain,
+                            current.authority,
+                            current.fee_asset,
+                            &world,
+                            size,
+                            root,
+                            &mut missing,
+                            &mut raw,
+                        );
+                        if grant == None {
+                            return None;
+                        }
+                        if grant == Some(false) {
+                            settlement = Completion::TransferDenied;
+                        } else {
+                            let mut target = [0u8; 58];
+                            let n = account_commitment::write(&mut target, 0, Layout::Compact, &id);
+                            if n != Some(58) {
+                                return None;
+                            }
+                            effect.recipient = match asset_amount_isi::selected_account(
+                                &target,
+                                Span { start: 0, end: 58 },
+                                &ledger.keys,
+                                ledger.accounts,
+                            ) {
+                                Some(v) => v,
+                                None => {
+                                    return None;
+                                }
+                            };
+                            let mut at = 0usize;
+                            while at < sent
+                                decreases sent - at
+                            {
+                                let q = match c10_run::transfer_at(&machine, at) {
+                                    Some(v) => v,
+                                    None => {
+                                        return None;
+                                    }
+                                };
+                                let pushed = fastpq_source::push_transfer(&mut effect, q);
+                                if !pushed {
+                                    return None;
+                                }
+                                at += 1;
+                            }
+                            if machine.gas > effective {
+                                return None;
+                            }
+                            settlement = match transfer_effects::transfer_settlement(
+                                &ledger,
+                                current.authority,
+                                current.payload_bytes,
+                                effective - machine.gas,
+                                &effect,
+                            ) {
+                                Some(v) => v,
+                                None => {
+                                    return None;
+                                }
+                            };
+                            retained_transfer = settlement == Completion::Invocation;
+                        }
+                    }
+                    None => {}
+                }
+            }
             pending -= 1;
-            if fault.kind != Trap::Clear {
+            if fault.kind != Trap::Clear || settlement != Completion::Invocation {
+                // Keep the authenticated opening active. A paid ledger
+                // rejection must republish its exact previous original,
+                // even if the guest had completed a provisional SET.
                 limits = opening;
                 pending = 0;
             }
-            if state.active {
+            if state.active && settlement == Completion::Invocation {
                 let retained = contract_effects::retain_current_item(
                     &mut limits,
                     &machine.host,
@@ -4361,7 +4573,8 @@ pub fn measure_current(
                 return None;
             }
         }
-        let row = transfer_input::measured_invocation(current.source, used_here, fault);
+        let mut row = transfer_input::measured_invocation(current.source, used_here, fault);
+        row.completion = settlement;
         match head {
             Some(v) => {
                 let mut prior = v;
@@ -4376,7 +4589,8 @@ pub fn measure_current(
             }
         }
         total += used_here;
-        committed = committed || fault.kind == Trap::Clear;
+        committed = committed
+            || (fault.kind == Trap::Clear && settlement == Completion::Invocation);
         index += 1;
     }
     if !done(&entries) {
@@ -4400,7 +4614,14 @@ pub fn measure_current(
             return None;
         }
     }
-    Some(CurrentExecution { state: state, measured: measured, owner: tx.authority, gas: total })
+    Some(CurrentExecution {
+        has_transfer: retained_transfer,
+        transfer: effect,
+        state: state,
+        measured: measured,
+        owner: tx.authority,
+        gas: total,
+    })
 }
 
 // Rust State::try_block, using the canonical CustomParameter entries
@@ -4658,9 +4879,72 @@ pub fn measure_deployment(
         measured.completion = Completion::AliasDenied;
     }
     Some(CurrentExecution {
+        has_transfer: false,
+        transfer: fastpq_source::empty_transfers(),
         state: contract_effects::no_current_state(),
         measured: measured,
         owner: authority,
+        gas: gas,
+    })
+}
+
+pub fn measure_grant(
+    data: &[u8],
+    used: usize,
+    network: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params: usize,
+    ledger: &transfer_effects::Ledger,
+    rows: &mut contract_grant::Rows,
+    handlers: &mut transfer_effects::HandlerEvents,
+) -> Option<CurrentExecution> {
+    let envelope = match current_envelope(&data, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let current = match transfer_input::current_transfer_grant(&data, envelope, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let gas = transfer_input::transfer_grant_gas();
+    if !transfer_effects::admits_grant(&ledger, current.batch)
+        || execution_limit(&parameters, params, gas) != Some(gas) {
+        return None;
+    }
+    let staged = contract_grant::stage(
+        &data,
+        current,
+        network,
+        &world,
+        size,
+        root,
+        &parameters,
+        params,
+        &mut rows,
+        &mut handlers,
+    );
+    if !staged {
+        return None;
+    }
+    let mut measured = transfer_input::measured_invocation(
+        current.source,
+        gas,
+        transfer_input::no_fault(),
+    );
+    measured.completion = Completion::TransferGranted;
+    Some(CurrentExecution {
+        has_transfer: false,
+        transfer: fastpq_source::empty_transfers(),
+        state: contract_effects::no_current_state(),
+        measured: measured,
+        owner: current.batch.authority,
         gas: gas,
     })
 }

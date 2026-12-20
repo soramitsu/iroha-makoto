@@ -29,6 +29,8 @@ pub fn no_current_state() -> CurrentState;
 /// writes across a later rollback. The signed atomic Batch is one payment.
 /// Stateless signed calls must also match each measured outcome in order,
 /// even though their only World changes come from settlement and scheduling.
+/// A post-return transfer rejection keeps the active state opening paired
+/// with the new World. Its prior value must remain byte-identical.
 pub fn append_current_block(
     state: &CurrentState,
     measured: &transfer_input::MeasuredCall,

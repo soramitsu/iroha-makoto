@@ -25,6 +25,20 @@ pub fn record(
     to_after: Quantity,
 ) -> bool;
 
+/// One to 32 Global transfers from a successful deployed call. Preserve
+/// each single-delta occurrence in execution order. Use both 58-byte
+/// AccountId commitments in the delta and the Poseidon input, and the
+/// immutable contract subject for the authority digest. The enclosing
+/// transaction's input hash keys the group and terminates the preimage.
+pub fn current(
+    batch_hash: [u8; 32],
+    payer: [u8; 32],
+    definition: [u8; 16],
+    effect: fastpq_source::ContractTransfer,
+    facts: fastpq_source::Facts,
+    out: &mut [u8],
+) -> Option<usize>;
+
 /// Discard a failed transaction’s trailing originals and reclaim their arena space.
 pub fn rollback(groups: &mut Groups, index: usize) -> bool;
 

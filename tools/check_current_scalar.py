@@ -470,7 +470,8 @@ def group_inputs(files, cases, scenario):
 def state_inputs(files, cases, scenario):
     if scenario.state_names:
         return group_inputs(files, cases, scenario)
-    limits = {"output-short": 226, "output-exact": 227, "output-above": 228}
+    limits = {"output-short": 226, "output-exact": 227, "output-above": 228,
+              "ledger-transfer-bytes": 531, "ledger-pair-bytes": 836}
     key = b"pkdeploy_verified_lane_relay_shadow" if scenario.state_probe == "reserved" else b"balance"
     if scenario.typed_args == ("native",):
         key = b"multisig"
@@ -515,10 +516,10 @@ def state_inputs(files, cases, scenario):
             raise AssertionError(f"unexpected state effects at height {h}")
 
 
-def state_refusals(files, scenario, cases, refuse):
+def state_refusals(files, scenario, cases, refuse, *, heights=None):
     balance = value_hash(state_path(files, scenario, b"balance"))
     sibling = value_hash(state_path(files, scenario, b"balance_extra"))
-    for height in scenario.expected:
+    for height in scenario.expected if heights is None else heights:
         if scenario.typed_args:
             inventory = cases[height][1]["contract-keys.bare"]
             count = int.from_bytes(inventory[:8], "little")
@@ -765,7 +766,7 @@ def check(peer, verifier, files, work, scenario):
           f"Refused {refuse.count} altered calls{detail}.")
 
 
-def run(description, scenario, binding_path=None, image=None, *, scenarios=None):
+def run(description, scenario, binding_path=None, image=None, *, scenarios=None, checker=check):
     parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     if scenarios:
         parser.add_argument("--case", choices=tuple(scenarios), default=next(iter(scenarios)),
@@ -795,7 +796,7 @@ def run(description, scenario, binding_path=None, image=None, *, scenarios=None)
                 raise AssertionError("signed binding differs from the deployed image")
         else:
             files = load_rust(export(args, work, program, scenario), program, scenario)
-        check(peer, verifier, files, work, scenario)
+        checker(peer, verifier, files, work, scenario)
         if args.regenerate:
             data = calls.pack(files, scenario.files, origin=scenario.origin)
             if scenario.unpack(data) != files:

@@ -1098,9 +1098,12 @@ pub fn append_current_block(
     if count == 0 || count > verdicts.len() || count != transfer_input::payment_count(&measured) {
         return None;
     }
+    let call = measured.completion == Completion::Invocation
+        || measured.completion == Completion::TransferDenied
+        || measured.completion == Completion::TransferOverdrawn
+        || measured.completion == Completion::TransferFeeShort;
     if (state.active || count > 1)
-        && (measured.completion != Completion::Invocation
-            || !transfer_input::payments_match(&measured, &verdicts, count)) {
+        && (!call || !transfer_input::payments_match(&measured, &verdicts, count)) {
         return None;
     }
     let mut verdict = verdicts[0];

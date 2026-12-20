@@ -115,6 +115,7 @@ pub fn complete(
 }
 
 pub fn current(
+    movement: Option<fastpq_source::ContractTransfer>,
     proposal: &[u8],
     used: usize,
     network: [u8; 32],
@@ -187,7 +188,8 @@ pub fn current(
         input: input,
     };
     let mut d7 = [0u8; 1024];
-    let written = fastpq_source::current_fee_frame(
+    let written = fastpq_source::current_call_frame(
+        movement,
         &proposal,
         used,
         source,

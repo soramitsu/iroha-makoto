@@ -108,7 +108,12 @@ def receipt(manifest, opening, signed, intent, gas, index=0):
     height = manifest["height"]
     body = fields(signed[1], 0, len(signed[1]), 9)
     asset = compact(*(bytes([x]) for x in bytes.fromhex(opening["definition"])))
-    count = 3 if height == 2 else 0
+    count = 0
+    if body[3][:4] == u32(0):
+        instructions, = fields(body[3], 4, len(body[3]), 1)
+        count = int.from_bytes(instructions[:8], "little")
+        if count != (3 if height == 2 else 1):
+            raise AssertionError("unexpected instruction count")
     fee = gas + count + 2
     if manifest["fees"][index] != str(fee) or body[6].count(asset) != 1:
         raise AssertionError("unexpected Rust fee or signed fee asset")
@@ -150,6 +155,17 @@ def execution_row(verdict, fee, files, *, index=0, fault_pc=36, numeric_tag=None
         site = compact(code, u32(1) + compact(u32(0)), u32(1) + compact(u64(fault_pc)))
         fault = u32(4) + compact(compact(reason, site))
         decision = b"\1" + compact(u32(2) + compact(fault))
+    elif verdict == 0:
+        # InstructionFailed(Math(NotEnoughQuantity)) after an authorized return.
+        error = u32(2) + compact(u32(6) + compact(u32(1)))
+        decision = b"\1" + compact(u32(2) + compact(error))
+    elif verdict == 130:
+        text = b"insufficient fee custody balance"
+        error = u32(2) + compact(u32(10) + compact(compact(text)))
+        decision = b"\1" + compact(u32(2) + compact(error))
+    elif verdict == 142:
+        text = b"Can't transfer asset: source asset owner must sign the transaction"
+        decision = b"\1" + compact(u32(2) + compact(u32(0) + compact(compact(text))))
     elif verdict == 181:
         text = b"authority is not permitted to manage contract alias `state_probe::universal`"
         error = u32(2) + compact(u32(10) + compact(compact(text)))
@@ -179,7 +195,8 @@ def merkle_root(hashes):
     return nodes[0]
 
 
-def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None, fault_kind=None):
+def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None, fault_kind=None,
+           transcripts=u64(0)):
     """Reconstruct every receipt, output, both trees and the complete executed block."""
     raw = files["block.nrt"]
     block, proposal, header = calls.block_parts(raw)
@@ -221,7 +238,7 @@ def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None, fault_ki
                 or (direction == "input" and header[2] != b"\1" + compact(root))):
             raise AssertionError(f"wrong Rust {direction} commitment")
     tree = b"\1\1" + compact(u64(count) + compact(*merkle_leaves(hashes)))
-    body = compact(u64(count) + compact(*rows), tree, u64(count), u64(0), u64(0),
+    body = compact(u64(count) + compact(*rows), tree, u64(count), transcripts, u64(0),
                    compact(u64(0), u64(0)), u64(0))
     block[2] = b"\1" + compact(body)
     executed = raw[:1] + reframe(raw[1:], compact(*block))
@@ -260,8 +277,8 @@ def check(peer, work, label, manifest, files, evidence, execution, *, extra_inpu
     height = manifest["height"]
     deploy = height == 2
     names = deployment.INPUTS if deploy else (*calls.PROPOSAL, *calls.DEPLOYMENT)
-    if not deploy and "state.bare" in files:
-        names += ("state.bare",)
+    if not deploy:
+        names += tuple(name for name in ("state.bare", "subject-permissions.bare") if name in files)
     mode = deployment.MODE if deploy else calls.MODE
     inputs, store = work / label / "inputs", work / label / "published"
     inputs.mkdir(parents=True)
@@ -308,8 +325,9 @@ def check(peer, work, label, manifest, files, evidence, execution, *, extra_inpu
     expected = {world}
     state = calls.published_state(store, files)
     if state is not None:
-        expected.add(store / "state.bare")
-        calls.check_conflict(store, run)
+        name = calls.paired_name(files)
+        expected.add(store / name)
+        calls.check_conflict(store, run, name)
     if (published not in (expected, expected | {lock}) or (lock in published and lock.read_bytes())
             or world.read_bytes() != files["closing.nrt"]):
         raise AssertionError(f"{label}: unexpected files or published World")

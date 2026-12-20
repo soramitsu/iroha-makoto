@@ -231,7 +231,12 @@ pub fn no_events() -> HandlerEvents;
 /// and checks the signed transaction, proposal timing and governed limits first.
 /// Consume events only on success. Issuance that closes a mint budget requires
 /// an additional change event and is outside this scope.
+/// Queued transfers require a successful single measured invocation
+/// and its authenticated contract delegation. Run the ordinary asset
+/// handler and emit events per instruction before the single fee burn.
+/// Never charge the metered instructions twice.
 pub fn apply_current_world(
+    movement: Option<fastpq_source::ContractTransfer>,
     measured: Option<transfer_input::MeasuredCall>,
     ledger: &mut Ledger,
     data: &[u8],
@@ -294,3 +299,21 @@ pub fn current_fee_reader(
 /// Direct admission quote for the three registration instructions and one
 /// previously absent single-key controller record. Verify its absence separately.
 pub fn admits_deployment(ledger: &Ledger, batch: transfer_input::Batch) -> bool;
+
+/// The native Grant charges for one signed instruction and its full
+/// native gas quote before publishing any permission or fee changes.
+pub fn admits_grant(ledger: &Ledger, batch: transfer_input::Batch) -> bool;
+
+/// Check each authorized debit in order against the selected Global
+/// holdings. A later debit sees all earlier credits in this invocation.
+/// A nonempty source may be overdrawn during the queue, or the final
+/// balance may fall below the fee for the measured gas. Either refusal
+/// rolls back the entire invocation. Defer unsupported or missing rows.
+/// The caller authenticates both opening rows before publication.
+pub fn transfer_settlement(
+    ledger: &Ledger,
+    owner: [u8; 32],
+    bytes: u64,
+    gas: u64,
+    effect: &fastpq_source::ContractTransfer,
+) -> Option<transfer_input::Completion>;

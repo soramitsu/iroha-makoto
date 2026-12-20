@@ -1,0 +1,54 @@
+/// One new direct CanTransferAsset for the protocol subject of the
+/// signer's first Universal deployment. Rust 7365a1a9c3, typed bool
+/// ledger-transfer and ledger-transfer-ds, H3. Neither the World original
+/// nor its event can come from an input sidecar.
+#[derive(Copy)]
+pub struct Rows {
+    key: [u8; 32],
+    value: [u8; 512],
+    size: usize,
+}
+
+/// Until successful staging there is no original to publish.
+pub fn empty() -> Rows;
+
+/// The caller authenticates the signed grant with current_transfer_grant,
+/// including the exact I105 payer, Global holding and fee asset. Require
+/// the authenticated chain, current deployer and controller, the derived
+/// contract account and registration, and proven absence of a prior set.
+/// Stage the first permission and append its PermissionAdded leaf before
+/// the fee and time events. Failure leaves both output buffers untouched.
+pub fn stage(
+    data: &[u8],
+    current: transfer_input::CurrentGrant,
+    network: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params: usize,
+    rows: &mut Rows,
+    handlers: &mut transfer_effects::HandlerEvents,
+) -> bool;
+
+/// Append the single absent-to-present change after successful settlement.
+/// Return the next free slot. A missing grant or different verdict cannot
+/// authorize a change.
+pub fn append(
+    rows: &Rows,
+    verdict: u8,
+    at: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+) -> Option<usize>
+    ensures match result {
+        Some(end) => verdict == 1
+            && end as int == at as int + 1
+            && end as int * 96 <= before.len() as int
+            && end as int * 96 <= after.len() as int,
+        None => true,
+    };
+
+/// Publish exactly the bare compact permission set whose hash was committed
+/// by append. Use this original as subject-permissions.bare in the next call.
+pub fn original(rows: &Rows, out: &mut [u8]) -> Option<usize>;

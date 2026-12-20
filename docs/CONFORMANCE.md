@@ -186,6 +186,15 @@ done
 
 The named `asset:balance` ledger hint and the State write hint cover independent access classes. The signer must still be authorized to read that holding. The batch spends 4,952 gas under one signature. A 3,200 cap instead stops its second item at the balance query after 3,146 gas, and the first SET disappears. Under separate signatures the first call pays its own fee, including when it fails. The final history inserts a value, runs out of gas at PC 72 and then fails the stale comparison at PC 100. Iroha previously overwrote the first fault diagnostic with the second. Its exporter now writes `fault-1.bare` and `fault-2.bare` at the corresponding network input positions. The checker reconstructs both positions independently from their signed outputs.
 
+The [contract ledger comparison](../tools/check_current_ledger.py) starts from the signed deployment. For authorized transfers the peer executes the height-three grant and carries the published permission original forward. The two-transfer guest sends 30 and 17 in order. The repeat-overdraw guest sends 300,000 and 200,000 at height four. At height five the second debit fails and the original Boolean survives. The fee-shortfall guest can transfer 999,000 but would have only 177 left for the 830 fee. Both rejections roll back all guest effects. The checker verifies the full sequence of quantities, raw events, exact transfer transcripts, fee receipts, FASTPQ source effects, World rows and certificate bytes.
+
+```sh
+for mode in ledger-transfer ledger-transfer-ds ledger-transfer-denied ledger-transfer-fail ledger-transfer-items ledger-transfer-bytes \
+        ledger-transfer-return ledger-pair ledger-pair-bytes ledger-overdraw ledger-repeat ledger-short; do
+    python3 -B tools/check_current_ledger.py --recorded --case "$mode" --peer "$peer" || exit 1
+done
+```
+
 The [range cases](../tools/check_current_state_range.py) use Rust `f97cf37652` with `--contract-typed bool`. For a fresh export select each case in the loop above and replace `--recorded` with `--regenerate --oracle "$EXAMPLE"`. The populated genesis contains both canonical Boolean keys plus a lexical neighbour. The checker removes each position separately from the inventory. The five short-budget calls followed by the separate exact-boundary case check the reservation and actual charge independently.
 
 The [single-key boundary](../tools/check_current_state_large.py) uses `--contract-typed bytes large-write` at Iroha `7c60ceff30`. A 1,918-byte Blob fills the 2,048-byte KRV1. The second call fails under a ten-gas cap, preserving the insertion. The third replaces it with the two bytes `00 ff`. The comparison rebuilds both records and checks the submitted World originals, including substitutions of 1,917, 1,918 and 1,919 bytes. The signed deployment also appears in the Rust admission stream.
@@ -302,6 +311,21 @@ python3 -B tools/check_native_sync.py --rust "$rust" --peer "$peer" \
 python3 -B tools/check_native_shadow.py --rust "$rust" --shadow "$shadow" \
     --rust-core-lib "$work"/core/debug/deps/libiroha_core-*.rlib
 ```
+
+### Regenerate the signed contract ledger histories
+
+The ledger exporter at Iroha `10f26b14a44110c22fb6f56fb9376b37d0ab6510` includes the corrected scoped-transfer return. Use a separate checkout of that revision as `$ledger_rust`. The exporter uses a single-process certified test chain.
+
+```sh
+(cd "$ledger_rust" && RUSTC_WRAPPER= CARGO_TARGET_DIR="$work/ledger-build" CARGO_INCREMENTAL=0 \
+    CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -j 4 -p iroha_core --features dev-tools,iroha-core-tests \
+    --example makoto_certified_world_execution)
+exporter="$work/ledger-build/debug/examples/makoto_certified_world_execution"
+(ulimit -s hard && python3 -B tools/check_current_ledger.py --case ledger-pair --peer "$peer" \
+    --oracle "$exporter" --regenerate)
+```
+
+Select each case from the ledger loop above. To reuse a single captured directory, replace `--oracle "$exporter"` with `--fixtures "$directory"`. Without `--regenerate`, the checker compares the fresh export with the recorded archive. Repeating the first six captures with the corrected host reproduced all 1,620 original files. The additional return probe copies `r10` directly into the Unit result slot.
 
 ### Regenerate the instruction and fee Worlds
 

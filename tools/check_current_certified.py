@@ -45,6 +45,14 @@ PINS = {
 }
 # Each output byte or item limit is signed into a distinct genesis.
 OUTPUT_PINS = {
+    "ledger-pair-bytes": (
+        "a0ddb673e548472c59f6537b7e8bb551e952787aff23c675e02a5a63ae0797d6",
+        "b6d0444f1aab5bc97a66d5057ab95aab9797e40649938477138ef17aae2db19d",
+        "b863984ccc2fec6fe8522a9b2ed33edfceb5b0f83274cd79befefdeb87b58df9"),
+    "ledger-transfer-bytes": (
+        "bb52c0f8ca1026b1c967cab4fcc44c485733ab9df29c2739f90d48a479698c3a",
+        "59bf5225ec37301b85f8d0c192c2689e4667589ebed5511eb89349d22ab0581b",
+        "3be39faddbac569599988a42c7e573b3d7d3358a072bc3429a5c4613550f8e61"),
     "state-group-multi-large-open": (
         "aacee6abfbd0852c60f1bb709167f3111b548f1e1e2b85df8465335c88a91bcd",
         "61c0e5b36037eaff5521909ba8d047cc3c08c26e5035a87fe7499feac9ac6fa9",
@@ -150,12 +158,23 @@ def damaged(wire):
         result_fields[2] = wrong_count.to_bytes(8, "little")
         block.result = b"\x01" + compact(compact(*result_fields))
         yield "committed fragment count", block.wire()
+    # A transfer also carries the intent in its transcript map key and
+    # value. Mutate the receipt alone, preserving those two references.
+    executed = result_fields[0]
     for i, (_, tx) in enumerate(calls.signed_transactions(proposal, count)):
         source = calls.iroha_hash(outputs.u32(0) + compact(tx[1]))
-        if original.count(source) != 1:
+        if executed.count(source) != 1:
             raise AssertionError("missing unique receipt source")
-        block.result = original.replace(source, bytes([source[0] ^ 1]) + source[1:])
+        result_fields[0] = executed.replace(source, bytes([source[0] ^ 1]) + source[1:])
+        result_fields[2] = count.to_bytes(8, "little")
+        block.result = b"\x01" + compact(compact(*result_fields))
         yield f"executed receipt {i}", block.wire()
+    transcripts = result_fields[3]
+    if transcripts != bytes(8):
+        result_fields[0] = executed
+        result_fields[3] = transcripts[:-1] + bytes([transcripts[-1] ^ 1])
+        block.result = b"\x01" + compact(compact(*result_fields))
+        yield "transfer transcript", block.wire()
     block = Block(wire)
     block.qc = reframe(block.qc, block.qc[40:-1] + bytes([block.qc[-1] ^ 1]))
     yield "commit signature", block.wire()
@@ -170,6 +189,8 @@ def certified_history(peer, verifier, directory, guest, cases, saved, originals,
     # HAS, GET and atomic batches use the same signed item limit.
     policy = guest.replace("state-group-items-get-", "state-group-items-")
     policy = policy.replace("state-batch-items-", "state-group-items-")
+    if guest == "ledger-transfer-items":
+        policy = "state-group-items-1"
     digest, network, initial = OUTPUT_PINS.get(policy, PINS[anchor])
     if guest == "state-present":
         # The same signed genesis opens over a populated test World.
@@ -244,12 +265,12 @@ def certified_history(peer, verifier, directory, guest, cases, saved, originals,
     return accepted
 
 
-def check(peer, work, row, evidence, histories, *, other_wire=None):
+def check(peer, work, row, evidence, histories, *, other_wire=None, transfer=None):
     label, manifest, *_ = row
     guest = label.split("/")[0]
     height = manifest["height"]
     checkpoint, wire, receipt = histories[label]
-    inputs, lines = result.controls(row, evidence)
+    inputs, lines = result.controls(row, evidence, transfer=transfer)
     name = f"{height}.wire"
     inputs[name] = wire
     outputs.check(peer, work, *row, extra_inputs=inputs, result_lines=[*lines, receipt],

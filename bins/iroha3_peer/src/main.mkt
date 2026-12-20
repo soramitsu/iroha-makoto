@@ -25,6 +25,7 @@ mod proof_check;
 mod proof_authority;
 mod proof_receipt;
 mod contract_context;
+mod contract_grant;
 mod current_permissions;
 mod contract_inventory;
 mod deployment_wire;

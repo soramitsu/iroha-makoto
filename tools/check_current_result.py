@@ -68,7 +68,7 @@ def fast_frame(name, payload):
     return reframe(b"NRT0\0\0" + schema + b"\0", payload, flags=2)
 
 
-def burn_effect(receipt, incarnation, balance, supply, fee):
+def burn_effect(receipt, incarnation, balance, supply, fee, ordinal=0):
     """Encode the isolated fee burn, including both authorization digests."""
     payer, asset, quantity = receipt[5][5:], receipt[6], receipt[9]
     authority = calls.iroha_hash(b"iroha:fastpq:v1:authority|" + payer)
@@ -83,10 +83,10 @@ def burn_effect(receipt, incarnation, balance, supply, fee):
     account = compact(compact(asset, incarnation), payer, u32(0))
     amounts = (balance, balance - fee, supply, supply - fee)
     burn = compact(account, quantity, *(outputs.amount(n) for n in amounts))
-    return compact(u32(0), authority, binding, u32(2) + compact(burn))
+    return compact(u32(ordinal), authority, binding, u32(2) + compact(burn))
 
 
-def fast_manifest(manifest, files, originals, incarnation, amx, observations):
+def fast_manifest(manifest, files, originals, incarnation, amx, observations, transfer=None):
     """Rebuild every ordinary statement and its D7 manifest from signed inputs and fees."""
     digest = calls.iroha_hash
     context = compact(bytes.fromhex(manifest["network_id"]), u64(manifest["height"]))
@@ -108,18 +108,25 @@ def fast_manifest(manifest, files, originals, incarnation, amx, observations):
         entry = fast_frame(b"SourceExecutionEntry", compact(*parts))
         source = compact(context, entry[40:])
         # Each signed transaction pays even when its contract writes roll back.
-        # Source ordinals advance, while the single burn within each journal is zero.
+        journal = []
+        if transfer is not None:
+            if count != 1 or manifest["decisions"] != [1]:
+                raise AssertionError("unexpected successful transfer journal")
+            journal.extend(transfer.effects)
+            balance -= transfer.quantity
         fee = int(charge)
-        effect = burn_effect(receipt, incarnation, balance, supply, fee)
+        journal.append(burn_effect(receipt, incarnation, balance, supply, fee, len(journal)))
         balance -= fee
         supply -= fee
-        effects = fast_frame(b"ExecutionEffects", compact(source, u64(1) + compact(effect)))
+        effects = fast_frame(b"ExecutionEffects", compact(source, u64(len(journal)) + compact(*journal)))
         domain = b"fastpq:execution-effects:v1:"
-        value = digest(domain + b"effect|" + fast_frame(b"ExecutionEffect", effect))
-        chain = digest(domain + b"step|" + digest(domain + b"empty|") + u32(0) + value)
+        chain = digest(domain + b"empty|")
+        for ordinal, effect in enumerate(journal):
+            value = digest(domain + b"effect|" + fast_frame(b"ExecutionEffect", effect))
+            chain = digest(domain + b"step|" + chain + u32(ordinal) + value)
         ctx = digest(domain + b"context|" + fast_frame(b"ExecutionEffectContext", source))
-        journal_hash = digest(domain + b"source|" + ctx + u32(1) + chain)
-        leaf = compact(context, u32(i), u32(i), u32(1), *parts, journal_hash,
+        journal_hash = digest(domain + b"source|" + ctx + u32(len(journal)) + chain)
+        leaf = compact(context, u32(i), u32(i), u32(len(journal)), *parts, journal_hash,
                        u64(manifest["block_time_ms"] * 1_000_000), bytes(32), wire_set)
         statement = fast_frame(b"OrdinarySourceStatementLeaf", leaf)
         for name, expected, actual in zip(fast_files(i), (entry, effects, statement), observed, strict=True):
@@ -133,11 +140,11 @@ def fast_manifest(manifest, files, originals, incarnation, amx, observations):
                       compact(context, u32(count), ordered, u32(0), u32(count), root))
 
 
-def witnessed_root(wire, expected):
+def witnessed_root(wire, expected, transcripts=u64(0)):
     """Project the five original writes into the 256-bit sparse tree, low bit first."""
     reads, writes, proofs, other = fields(wire, 40, len(wire), 4)
     if (wire[:4] != b"NRT0" or wire != reframe(wire, wire[40:])
-            or reads != u64(0) or proofs != u64(0) or other != u64(0) or writes[:8] != u64(5)):
+            or reads != u64(0) or proofs != transcripts or other != u64(0) or writes[:8] != u64(5)):
         raise AssertionError("unexpected witness structure or nonempty read set")
     nodes = {}
     d7 = None
@@ -171,7 +178,7 @@ def verify_inputs(files, receipt, amx, incarnation):
         raise AssertionError("AMX fingerprint or asset incarnation differs from the opening World")
 
 
-def verify_result(preimage, manifest, execution, witness, source):
+def verify_result(preimage, manifest, execution, witness, source, transcripts=u64(0)):
     """Recompute the domain-separated result and check all execution fields it binds."""
     height = manifest["height"]
     prefix, body = preimage[:221], preimage[221:]
@@ -186,7 +193,7 @@ def verify_result(preimage, manifest, execution, witness, source):
     def commitment(root, count):
         return b"\1" + compact(compact(bytes.fromhex(root), u64(count)))
 
-    parent, post = calls.iroha_hash(b""), witnessed_root(witness, source)
+    parent, post = calls.iroha_hash(b""), witnessed_root(witness, source, transcripts)
     count = len(manifest["decisions"])
     actual_height, projection, _, _, _ = fields(body, 40, len(body), 5)
     expected = compact(parent, post, post, bytes.fromhex(manifest["opening_root"]),
@@ -211,16 +218,17 @@ def unpack(data):
     return calls.unpack(data, FILES, origin=ORIGIN)
 
 
-def controls(row, evidence):
+def controls(row, evidence, *, transfer=None):
     """Authenticate the two extra peer inputs and derive result lines from Rust originals."""
     label, manifest, files, execution_files, execution = row
     inputs = {AMX: evidence[AMX], INCARNATION: evidence[f"{label}/{INCARNATION}"]}
     verify_inputs(files, execution_files["receipt-0.bare"], inputs[AMX], inputs[INCARNATION])
     observations = [tuple(evidence[f"{label}/{name}"] for name in fast_files(i))
                     for i in range(len(manifest["decisions"]))]
-    source = fast_manifest(manifest, files, execution_files, inputs[INCARNATION], inputs[AMX], observations)
+    source = fast_manifest(manifest, files, execution_files, inputs[INCARNATION], inputs[AMX], observations, transfer)
     lines = verify_result(evidence[f"{label}/preimage.bin"], manifest, execution,
-                          evidence[f"{label}/witness.nrt"], source)
+                          evidence[f"{label}/witness.nrt"], source,
+                          transfer.witness if transfer is not None else u64(0))
     return inputs, lines
 
 

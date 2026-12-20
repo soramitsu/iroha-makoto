@@ -1,3 +1,4 @@
+use transfer_input::Completion;
 use resource_lifecycle::ResourceKind;
 use grant_history::GrantKind;
 use payload::Span;
@@ -1354,6 +1355,7 @@ fn apply(
     let mut ignored = no_events();
     let projected_count = project(
         None,
+        None,
         &mut ignored,
         false,
         &mut unused,
@@ -1369,6 +1371,7 @@ fn apply(
 }
 
 fn project(
+    movement: Option<fastpq_source::ContractTransfer>,
     measured: Option<transfer_input::MeasuredCall>,
     events: &mut HandlerEvents,
     selected: bool,
@@ -1391,6 +1394,7 @@ fn project(
     let mut no_failure = ordinary_results::empty_failures();
     let no_world = [0u8; 0];
     let applied = apply_block(
+        movement,
         &mut events,
         &no_world,
         0,
@@ -1479,6 +1483,141 @@ fn affordable(
         None => quantity::zero(),
     };
     quantity::at_most(bound, limit) && quantity::at_most(bound, available)
+}
+
+fn queue_result(
+    opening: Option<Quantity>,
+    recipient: Option<Quantity>,
+    same: bool,
+    scale: u32,
+    fee: Quantity,
+    effect: &fastpq_source::ContractTransfer,
+) -> Option<Completion> {
+    if effect.count == 0 || effect.count > 32 {
+        return None;
+    }
+    let mut source = opening;
+    let mut destination = recipient;
+    let mut i = 0usize;
+    while i < effect.count
+        decreases effect.count - i
+    {
+        let q = match fastpq_source::transfer_amount(&effect, i) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let held = match source {
+            Some(v) => v,
+            // A depleted holding has a distinct Find::Asset rejection.
+            None => {
+                return None;
+            }
+        };
+        if q.scale > scale {
+            return None;
+        }
+        if !quantity::at_most(q, held) {
+            return Some(Completion::TransferOverdrawn);
+        }
+        let step = match asset_balance::transfer(source, destination, q, same, scale) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        source = if step.source_present { Some(step.source) } else { None };
+        destination = Some(step.destination);
+        i += 1;
+    }
+    let available = match source {
+        Some(q) => q,
+        None => quantity::zero(),
+    };
+    if quantity::at_most(fee, available) {
+        Some(Completion::Invocation)
+    } else {
+        Some(Completion::TransferFeeShort)
+    }
+}
+
+pub fn transfer_settlement(
+    ledger: &Ledger,
+    owner: [u8; 32],
+    bytes: u64,
+    gas: u64,
+    effect: &fastpq_source::ContractTransfer,
+) -> Option<Completion> {
+    if ledger.accounts == 0
+        || ledger.accounts > 128
+        || ledger.definition != ledger.fees.asset
+        || !ledger.terms.unscoped
+        || ledger.terms.issuer_subjects.required {
+        return None;
+    }
+    let from = match account(&ledger, owner) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let to = match account(&ledger, effect.recipient) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fee = match fee_receipt::charge_metered(ledger.fees, bytes, 0, gas) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    queue_result(
+        balance(&ledger.holdings, from),
+        balance(&ledger.holdings, to),
+        from == to,
+        ledger.terms.max_scale,
+        fee,
+        &effect,
+    )
+}
+
+#[test]
+fn a_later_debit_opens_the_prior_credit_or_the_reduced_balance() {
+    let mut effect = fastpq_source::empty_transfers();
+    let a = fastpq_source::push_transfer(&mut effect, quantity::from_u64(600000));
+    let b = fastpq_source::push_transfer(&mut effect, quantity::from_u64(500000));
+    let first = Some(quantity::from_u64(999177));
+    let over = queue_result(first, None, false, 0, quantity::zero(), &effect);
+    let shared = queue_result(first, first, true, 0, quantity::zero(), &effect);
+    let depleted = queue_result(
+        Some(quantity::from_u64(600000)),
+        None,
+        false,
+        0,
+        quantity::zero(),
+        &effect,
+    );
+    let exact = queue_result(
+        Some(quantity::from_u64(1100000)),
+        None,
+        false,
+        0,
+        quantity::zero(),
+        &effect,
+    );
+    let fee = quantity::from_u64(1017);
+    let short = queue_result(Some(quantity::from_u64(1101016)), None, false, 0, fee, &effect);
+    let covered = queue_result(Some(quantity::from_u64(1101017)), None, false, 0, fee, &effect);
+    assert short == Some(Completion::TransferFeeShort) && covered == Some(Completion::Invocation);
+    assert a
+        && b
+        && over == Some(Completion::TransferOverdrawn)
+        && shared == Some(Completion::Invocation)
+        && exact == Some(Completion::Invocation)
+        && depleted == None;
 }
 
 pub fn current_fee_reader(
@@ -1722,6 +1861,19 @@ fn admission_reserves_the_full_gas_limit_before_actual_settlement() {
     assert covered && !too_low && !short && enough;
 }
 
+pub fn admits_grant(ledger: &Ledger, batch: Batch) -> bool {
+    batch.count == 1
+        && batch.fee_asset == ledger.fees.asset
+        && affordable(
+            &ledger,
+            batch.authority,
+            batch.payload_bytes,
+            1,
+            transfer_input::transfer_grant_gas(),
+            batch.fee_limit,
+        )
+}
+
 pub fn admits_deployment(ledger: &Ledger, batch: Batch) -> bool {
     batch.count == 3
         && batch.fee_asset == ledger.fees.asset
@@ -1736,6 +1888,7 @@ pub fn admits_deployment(ledger: &Ledger, batch: Batch) -> bool {
 }
 
 pub fn apply_current_world(
+    movement: Option<fastpq_source::ContractTransfer>,
     measured: Option<transfer_input::MeasuredCall>,
     ledger: &mut Ledger,
     data: &[u8],
@@ -1845,6 +1998,7 @@ pub fn apply_current_world(
     }
     let mut kinds = [0u8; 128];
     let projected_count = project(
+        movement,
         measured,
         &mut events,
         true,
@@ -1888,6 +2042,7 @@ pub fn apply_selected(
     staged.capture_permissions = false;
     let mut ignored = no_events();
     let projected = apply_block(
+        None,
         &mut ignored,
         &world,
         world_size,
@@ -1924,6 +2079,7 @@ fn amount_at(h: &Holdings, index: usize) -> Quantity {
 }
 
 fn apply_block(
+    movement: Option<fastpq_source::ContractTransfer>,
     events: &mut HandlerEvents,
     world: &[u8],
     world_size: usize,
@@ -2097,6 +2253,85 @@ fn apply_block(
                 return None;
             }
         };
+        // A successful guest authorizes an instruction through its
+        // immutable subject. Its gas was already charged by the syscall.
+        // Keep the changes in the same overlay as native instructions
+        // until the payer can also satisfy the direct burn.
+        match movement {
+            Some(effect) => {
+                if !current
+                    || !selected_signers
+                    || !shared
+                    || measured == None
+                    || execution.kind != 6
+                    || execution.code != 1
+                    || count.value != 1
+                    || invocation != None {
+                    return None;
+                }
+                if effect.count == 0 || effect.count > 32 {
+                    return None;
+                }
+                let mut position = 0usize;
+                while position < effect.count
+                    decreases effect.count - position
+                {
+                    let value = match fastpq_source::transfer_amount(&effect, position) {
+                        Some(v) => v,
+                        None => {
+                            return None;
+                        }
+                    };
+                    let leg = asset_amount_isi::Instruction {
+                        kind: Kind::Transfer,
+                        asset: transfer_input::Bucket {
+                            holder: batch.authority,
+                            definition: ledger.definition,
+                        },
+                        recipient: effect.recipient,
+                        amount: value,
+                    };
+                    let mut profile = ledger.terms;
+                    let mut inserted = false;
+                    let applied = apply_asset(
+                        leg,
+                        batch.authority,
+                        &registrations,
+                        &mut profile,
+                        [0u8; 32],
+                        &mut invocation,
+                        &mut groups,
+                        &mut transcript_slots,
+                        &mut ledger,
+                        &mut staged,
+                        &mut total,
+                        1,
+                        &mut inserted,
+                    );
+                    if applied != Some(1) {
+                        return None;
+                    }
+                    let emitted = ordinary_events::current_asset(
+                        &mut pending.tree,
+                        leg,
+                        total,
+                        inserted,
+                    );
+                    let added = match emitted {
+                        Some(n) => n,
+                        None => {
+                            return None;
+                        }
+                    };
+                    if pending.count > u64::MAX - added {
+                        return None;
+                    }
+                    pending.count += added;
+                    position += 1;
+                }
+            }
+            None => {}
+        }
         kinds[i] = execution.kind;
         let mut code = execution.code;
         let fee = match fee_receipt::charge_metered(

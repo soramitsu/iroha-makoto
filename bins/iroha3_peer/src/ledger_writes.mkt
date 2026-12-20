@@ -416,7 +416,11 @@ pub fn derive_current(
     retained: &mut Option<fastpq_source::Facts>,
 ) -> Option<usize> {
     let deployer = match execution {
-        Some(v) => if v.measured.completion == Completion::Invocation {
+        Some(v) => if v.measured.completion == Completion::Invocation
+            || v.measured.completion == Completion::TransferGranted
+            || v.measured.completion == Completion::TransferDenied
+            || v.measured.completion == Completion::TransferOverdrawn
+            || v.measured.completion == Completion::TransferFeeShort {
             Some(v.owner)
         } else {
             None
@@ -431,7 +435,12 @@ pub fn derive_current(
         return None;
     }
     let mut next: Ledger = parent;
+    let movement = match execution {
+        Some(call) => contract_context::movement(&call),
+        None => None,
+    };
     let applied = transfer_effects::apply_current_world(
+        movement,
         measured,
         &mut next,
         &proposal,
@@ -498,7 +507,7 @@ pub fn derive_current(
                         Some(q) => q,
                         None => zero,
                     };
-                    retained = Some(fastpq_source::Facts {
+                    let mut facts = fastpq_source::Facts {
                         source_before: zero,
                         source_after: zero,
                         destination_before: zero,
@@ -507,7 +516,88 @@ pub fn derive_current(
                         fee_after: last,
                         supply_before: transfer_effects::total(&parent, true),
                         supply_after: transfer_effects::total(&next, true),
-                    });
+                    };
+                    match movement {
+                        Some(effect) => {
+                            // Opening and closing proofs cover every selected
+                            // holding. Reconstruct the intermediate debit, even
+                            // when debit and credit name the same physical row.
+                            if payments != 1 || verdicts[0] != 1 {
+                                return None;
+                            }
+                            let mut j: usize = 0;
+                            while j < parent.accounts
+                                && transfer_effects::key_at(&parent, j) != effect.recipient
+                                decreases parent.accounts - j
+                            {
+                                j += 1;
+                            }
+                            if j == parent.accounts {
+                                return None;
+                            }
+                            facts.source_before = first;
+                            // Reopen the intermediate debit from independent
+                            // closing quantities. A shared holding returns to
+                            // its original value after every individual credit.
+                            if effect.count == 0 || effect.count > 32 {
+                                return None;
+                            }
+                            if j == i {
+                                let q = match fastpq_source::transfer_amount(
+                                    &effect,
+                                    effect.count - 1,
+                                ) {
+                                    Some(v) => v,
+                                    None => {
+                                        return None;
+                                    }
+                                };
+                                facts.source_after = match quantity::checked_sub(first, q) {
+                                    Some(v) => v,
+                                    None => {
+                                        return None;
+                                    }
+                                };
+                                facts.destination_before = facts.source_after;
+                                facts.destination_after = first;
+                            } else {
+                                facts.destination_before = match transfer_effects::fee_balance(
+                                    &parent,
+                                    j,
+                                ) {
+                                    Some(v) => v,
+                                    None => zero,
+                                };
+                                facts.destination_after = match transfer_effects::fee_balance(
+                                    &next,
+                                    j,
+                                ) {
+                                    Some(v) => v,
+                                    None => {
+                                        return None;
+                                    }
+                                };
+                                let burn = match quantity::checked_sub(
+                                    facts.supply_before,
+                                    facts.supply_after,
+                                ) {
+                                    Some(v) => v,
+                                    None => {
+                                        return None;
+                                    }
+                                };
+                                facts.source_after = match quantity::checked_add(last, burn) {
+                                    Some(v) => v,
+                                    None => {
+                                        return None;
+                                    }
+                                };
+                                facts.fee_before = facts.source_after;
+                            }
+                        }
+                        None => {}
+                    }
+                    retained = Some(facts);
                     return changed;
                 }
                 i += 1;

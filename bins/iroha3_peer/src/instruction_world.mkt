@@ -963,6 +963,7 @@ fn execute(
             return 19;
         }
         let mut registration = deployment_wire::empty_rows();
+        let mut grant = contract_grant::empty();
         let mut handlers = transfer_effects::no_events();
         let mut prior_time = 0u64;
         let mut gas_rows = [0u64; 128];
@@ -1018,6 +1019,8 @@ fn execute(
                 plan
             } else {
                 let measurement = contract_context::measure_current(
+                    &mut grant,
+                    &mut handlers,
                     &proposal,
                     used,
                     network,
@@ -1125,6 +1128,25 @@ fn execute(
                 return 19;
             }
         };
+        let granting = match measured {
+            Some(v) => v.completion == Completion::TransferGranted,
+            None => false,
+        };
+        if granting {
+            let appended = contract_grant::append(
+                &grant,
+                verdict[0],
+                changed,
+                &mut prior_changes,
+                &mut next_changes,
+            );
+            changed = match appended {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+        }
         if deploying {
             let registered = deployment_wire::append_current(
                 &registration,
@@ -1236,7 +1258,41 @@ fn execute(
             };
             let built = if transactions == 1 {
                 let mut row = [0u8; 1024];
-                let one = ordinary_executed_block::write_current(
+                let mut transcripts = [0u8; 36864];
+                let mut n = 8usize;
+                match execution {
+                    Some(call) => {
+                        match contract_context::movement(&call) {
+                            Some(effect) => {
+                                let facts = match retained {
+                                    Some(v) => v,
+                                    None => {
+                                        return 19;
+                                    }
+                                };
+                                let packed = transfer_transcripts::current(
+                                    meter.source,
+                                    call.owner,
+                                    ledger.definition,
+                                    effect,
+                                    facts,
+                                    &mut transcripts,
+                                );
+                                n = match packed {
+                                    Some(v) => v,
+                                    None => {
+                                        return 19;
+                                    }
+                                };
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+                let one = ordinary_executed_block::write_current_transfer(
+                    &transcripts,
+                    n,
                     &proposal,
                     used,
                     network,
@@ -1337,7 +1393,12 @@ fn execute(
                 let mut lane = [0u8; 512];
                 let mut siblings = [0u8; 8192];
                 let closed = if transactions == 1 {
+                    let movement = match execution {
+                        Some(call) => contract_context::movement(&call),
+                        None => None,
+                    };
                     let resolved = ordinary_witness::current(
+                        movement,
                         &proposal,
                         used,
                         network,
@@ -1477,7 +1538,27 @@ fn execute(
                 Some(v) => v.state,
                 None => contract_effects::no_current_state(),
             };
-            let published = if state.active {
+            let published = if granting {
+                let original = b"subject-permissions.bare";
+                let mut value = [0u8; 512];
+                let written = contract_grant::original(&grant, &mut value);
+                let n = match written {
+                    Some(v) => v,
+                    None => {
+                        return 19;
+                    }
+                };
+                let saved = evidence_io::publish_new_pair(
+                    7,
+                    &original,
+                    &value,
+                    n,
+                    &name,
+                    &successor,
+                    size,
+                );
+                saved
+            } else if state.active {
                 let original = b"state.bare";
                 let saved = evidence_io::publish_new_pair(
                     7,

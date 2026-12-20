@@ -134,11 +134,26 @@ pub fn artifact_gate() -> u8
 /// State records the final group relative to the original block opening.
 #[derive(Copy)]
 pub struct CurrentExecution {
+    has_transfer: bool,
+    transfer: fastpq_source::ContractTransfer,
     pub state: contract_effects::CurrentState,
     pub measured: transfer_input::MeasuredCall,
     pub owner: [u8; 32],
     pub gas: u64,
 }
+
+/// A Global TRANSFER_ASSET_SCOPED is queued under the immutable
+/// subject and executed only after a successful return. The subject
+/// must have an exact CanTransferAsset for the payer's Global holding.
+/// Without a permission row or roles Rust returns NotPermitted, retains
+/// the fee and discards the complete State overlay. In one invocation
+/// up to 32 transfers to the same registered recipient execute in order.
+/// An overdraw against a nonempty holding discards all provisional legs
+/// and State while retaining the paid Math::NotEnoughQuantity rejection.
+/// A fee shortfall after the final credit also restores the original
+/// record. A paid rollback must republish the unchanged opening bytes.
+/// Other unproved authorizations and multiple transfer-bearing calls defer.
+pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractTransfer>;
 
 /// Require a public Kotoage. If the signed review is present it must
 /// identify this address, code and selector and contain the exact one
@@ -224,7 +239,12 @@ pub struct CurrentExecution {
 /// Clamp execution gas to the positive ivm_gas_limit_per_block or the Rust
 /// default 4,000,000 when absent, zero or another JSON type. Invalid
 /// parameter framing and noncanonical JSON cannot supply an override.
+/// An owner may first authorize the immutable deployed subject by
+/// a single native Grant of CanTransferAsset for its exact Global
+/// holding. Such an entry has its own signed limit, event and burn.
 pub fn measure_current(
+    grant: &mut contract_grant::Rows,
+    handlers: &mut transfer_effects::HandlerEvents,
     proposal: &[u8],
     used: usize,
     network: [u8; 32],
@@ -266,4 +286,21 @@ pub fn measure_deployment(
     handlers: &mut transfer_effects::HandlerEvents,
     raw: &mut [u8],
     image: &mut [u8],
+) -> Option<CurrentExecution>;
+
+/// One authority-signed native CanTransferAsset grant to the first
+/// deployed subject. Charge the direct instruction and its measured
+/// 96 gas. The authenticated controller already exists after deployment.
+pub fn measure_grant(
+    data: &[u8],
+    used: usize,
+    network: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params: usize,
+    ledger: &transfer_effects::Ledger,
+    rows: &mut contract_grant::Rows,
+    handlers: &mut transfer_effects::HandlerEvents,
 ) -> Option<CurrentExecution>;

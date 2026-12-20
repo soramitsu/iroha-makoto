@@ -71,6 +71,10 @@ python3 -B tools/check_current_review.py --case block-argument --recorded --peer
 python3 -B tools/check_current_review.py --case block-argument-write --recorded --peer "$peer"
 python3 -B tools/check_current_review.py --case batch-argument-write --recorded --peer "$peer"
 python3 -B tools/check_current_review.py --case batch-argument-many --recorded --peer "$peer"
+for mode in ledger-transfer ledger-transfer-ds ledger-transfer-denied ledger-transfer-fail ledger-transfer-items ledger-transfer-bytes \
+        ledger-transfer-return ledger-pair ledger-pair-bytes ledger-overdraw ledger-repeat ledger-short; do
+    python3 -B tools/check_current_ledger.py --case "$mode" --recorded --peer "$peer"
+done
 python3 -B tools/check_current_mixed.py --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
 python3 -B tools/check_current_mixed.py --case block-mixed --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
 python3 -B tools/check_current_pair.py --recorded --peer "$peer" --bindings "$bindings/multi-bool-a1fce15b31.bin.gz"

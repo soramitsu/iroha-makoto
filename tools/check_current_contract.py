@@ -282,10 +282,19 @@ def mismatched_deployment(files):
     return changed
 
 
+def paired_name(files):
+    if "closing-subject-permissions.bare" in files:
+        if "closing-state.bare" in files:
+            raise AssertionError("grant published a guest State write")
+        return "subject-permissions.bare"
+    return "state.bare"
+
+
 def published_state(store, files):
     """Check the retained value, including after a paid rollback."""
-    path = store / "state.bare"
-    expected = files.get("closing-state.bare")
+    name = paired_name(files)
+    path = store / name
+    expected = files.get("closing-" + name)
     if expected is None:
         if path.exists():
             raise AssertionError("unexpected state publication")
@@ -296,9 +305,9 @@ def published_state(store, files):
     return stat.st_ino, stat.st_mtime_ns
 
 
-def check_conflict(store, run):
+def check_conflict(store, run, original="state.bare"):
     """A conflicting half of a pair must leave the other half absent."""
-    for name in ("state.bare", "instruction-world.nrt"):
+    for name in (original, "instruction-world.nrt"):
         slot = store.parent / f"{store.name}-occupied-{name}"
         slot.mkdir()
         path = slot / name
@@ -312,12 +321,14 @@ def check_conflict(store, run):
                 or set(slot.iterdir()) - {path, lock} or (lock.exists() and lock.read_bytes())):
             raise AssertionError(f"conflicting {name} changed a publication")
 
+    if not (store / original).exists():
+        return
     # A process may exit after publishing the state original but before
     # publishing its World. Recover only the identical original in place.
     partial = store.parent / f"{store.name}-interrupted"
     partial.mkdir()
-    state = partial / "state.bare"
-    expected = (store / "state.bare").read_bytes()
+    state = partial / original
+    expected = (store / original).read_bytes()
     state.write_bytes(expected)
     before = state.stat()
     recovered = run(partial)
@@ -345,7 +356,7 @@ def compare_call(peer, work, mode, manifest, files, names, gas):
     before = published.stat()
     state = published_state(store, files)
     if state is not None:
-        check_conflict(store, lambda output: run(peer, inputs, manifest, output, mode=mode))
+        check_conflict(store, lambda output: run(peer, inputs, manifest, output, mode=mode), paired_name(files))
     again = run(peer, inputs, manifest, store, mode=mode)
     after = published.stat()
     if (again.returncode != 12 or again.stdout or before.st_ino != after.st_ino
@@ -415,8 +426,9 @@ def check_first_word(peer, work, case, wire):
 
 
 def call_refusals(peer, cases, work):
-    refuse = refusal_checks(peer, work, cases, MODE, 3)
-    _, files = cases[3]
+    first = min(cases)
+    refuse = refusal_checks(peer, work, cases, MODE, first)
+    _, files = cases[first]
     refuse("instruction profile", mode="execute-instructions-current", expected=(18, 19))
     for name in (*PROPOSAL, *DEPLOYMENT):
         refuse(f"truncated {name}", changes={name: files[name][:-1]})
@@ -431,7 +443,7 @@ def call_refusals(peer, cases, work):
     foreign = compact(compact((1).to_bytes(8, "little")), code)
     refuse("non-Universal artifact", changes={"artifact.bare": foreign})
     for height in cases:
-        if height == 3:
+        if height == first:
             continue
         for name in ("block.nrt", "opening.nrt", "parent.wire", "consensus-schedule.bare",
                      "opening.json", "fee-holdings.json", "definition.bare", "fee-definition.bare"):

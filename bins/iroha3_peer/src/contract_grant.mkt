@@ -1,0 +1,299 @@
+use grant_history::Status;
+use payload::Layout;
+use payload::Span;
+
+pub fn empty() -> Rows {
+    Rows { key: [0u8; 32], value: [0u8; 512], size: 0 }
+}
+
+fn address_key(address: &[u8; 60]) -> Option<[u8; 32]> {
+    // The World key includes the compact length of the address text.
+    let mut bare = [0u8; 61];
+    bare[0] = 60;
+    let mut i = 0usize;
+    while i < address.len()
+        decreases address.len() - i
+    {
+        bare[i + 1] = address[i];
+        i += 1;
+    }
+    world_snapshot::value_hash(&bare, 0, bare.len())
+}
+
+fn recipient(
+    network: [u8; 32],
+    owner: [u8; 32],
+    subject: &[u8; 58],
+    key: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+) -> bool {
+    let address = match deployment_wire::current_address(network, owner) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let id = match authority_account::protocol_subject(&address) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut expected = [0u8; 58];
+    let written = account_commitment::write(&mut expected, 0, Layout::Compact, &id);
+    if written != Some(58)
+        || expected != subject
+        || !deployment_wire::recorded(owner, &world, size, root) {
+        return false;
+    }
+    let position = match address_key(&address) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let initial = account_details::initial();
+    let value = world_snapshot::value_hash(&initial, 0, initial.len());
+    let accounts = b"world.accounts";
+    let bindings = b"world.contract_subject_bindings";
+    let instances = b"world.contract_instances";
+    let permissions = b"world.account_permissions";
+    let mut guards = [0u8; 480];
+    let deployer = deployment_wire::current_deployer(&mut guards, 0, owner);
+    let account = world_snapshot::claim(&mut guards, 1, &accounts, key, value);
+    let registered = world_snapshot::present(&mut guards, 2, &bindings, position);
+    let instance = world_snapshot::present(&mut guards, 3, &instances, position);
+    let absent = world_snapshot::claim(&mut guards, 4, &permissions, key, None);
+    value != None
+        && deployer
+        && account
+        && registered
+        && instance
+        && absent
+        && world_snapshot::verify(&world, size, asset_rows::current_schema(), root, &guards, 5)
+}
+
+// EventBox::Data, SharedDataEvent, DataEvent::Account,
+// AccountEvent::PermissionAdded. The encoded single-entry set after its
+// eight-byte count already contains the exact compact Permission field.
+fn permission_event(subject: &[u8; 58], rows: &Rows) -> Option<[u8; 32]> {
+    if rows.size <= 8 || rows.size > rows.value.len() {
+        return None;
+    }
+    let mut wire = [0u8; 704];
+    let mut writer = encoder::start(Layout::Compact, 8);
+    encoder::write_tag(&mut writer, &mut wire, 2);
+    let event = encoder::begin_field(&mut writer, &mut wire);
+    let shared = encoder::begin_field(&mut writer, &mut wire);
+    let payload = encoder::begin_field(&mut writer, &mut wire);
+    encoder::write_tag(&mut writer, &mut wire, 2);
+    let category = encoder::begin_field(&mut writer, &mut wire);
+    encoder::write_tag(&mut writer, &mut wire, 3);
+    let body = encoder::begin_field(&mut writer, &mut wire);
+    encoder::write_field(&mut writer, &mut wire, &subject);
+    let mut i = 8usize;
+    while i < rows.size
+        decreases rows.size - i
+    {
+        encoder::write_word(&mut writer, &mut wire, 1, rows.value[i] as u64);
+        i += 1;
+    }
+    encoder::finish_field(&mut writer, &mut wire, body);
+    encoder::finish_field(&mut writer, &mut wire, category);
+    encoder::finish_field(&mut writer, &mut wire, payload);
+    encoder::finish_field(&mut writer, &mut wire, shared);
+    encoder::finish_field(&mut writer, &mut wire, event);
+    let name = b"iroha_data_model::events::model::EventBox";
+    let schema = sha256::schema_hash(&name);
+    let sealed = encoder::seal(&writer, &mut wire, &schema);
+    let end = match sealed {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    iroha_hash::hash_range(&wire, 40, end - 40)
+}
+
+fn singleton(data: &[u8], token: Span, key: [u8; 32]) -> Option<Rows> {
+    let mut next = empty();
+    let prior = [0u8; 8];
+    let applied = grant_history::update_permissions(
+        &prior,
+        Span { start: 0, end: prior.len() },
+        &data,
+        token,
+        false,
+        &mut next.value,
+    );
+    let change = match applied {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if change.status != Status::Applied || change.size <= 8 || change.size > next.value.len() {
+        return None;
+    }
+    next.key = key;
+    next.size = change.size;
+    Some(next)
+}
+
+pub fn stage(
+    data: &[u8],
+    current: transfer_input::CurrentGrant,
+    network: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params: usize,
+    rows: &mut Rows,
+    handlers: &mut transfer_effects::HandlerEvents,
+) -> bool {
+    if rows.size != 0
+        || handlers.count != 0
+        || root_fee_policy::current_account_context(&parameters, params)
+            != Some(current.grant.chain) {
+        return false;
+    }
+    let mut subject = [0u8; 58];
+    let copied = wire_archive::copy_span(&data, current.grant.subject, &mut subject);
+    if copied != Some(58) {
+        return false;
+    }
+    let key = match world_snapshot::value_hash(&subject, 0, subject.len()) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if !recipient(network, current.batch.authority, &subject, key, &world, size, root) {
+        return false;
+    }
+    let next = match singleton(&data, current.grant.token, key) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let event = match permission_event(&subject, &next) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut tree = handlers.tree;
+    let emitted = iroha_merkle::append(&mut tree, &event);
+    if !emitted {
+        return false;
+    }
+    handlers.tree = tree;
+    handlers.count = 1;
+    rows = next;
+    true
+}
+
+pub fn append(
+    rows: &Rows,
+    verdict: u8,
+    at: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+) -> Option<usize> {
+    if verdict != decision_code::APPLIED
+        || rows.size <= 8
+        || rows.size > rows.value.len()
+        || at >= before.len() / 96
+        || at >= after.len() / 96 {
+        return None;
+    }
+    let value = world_snapshot::value_hash(&rows.value, 0, rows.size);
+    if value == None {
+        return None;
+    }
+    let name = b"world.account_permissions";
+    let absent = world_snapshot::claim(&mut before, at, &name, rows.key, None);
+    let granted = world_snapshot::claim(&mut after, at, &name, rows.key, value);
+    if absent && granted { Some(at + 1) } else { None }
+}
+
+pub fn original(rows: &Rows, out: &mut [u8]) -> Option<usize> {
+    if rows.size <= 8 || rows.size > rows.value.len() || rows.size > out.len() {
+        return None;
+    }
+    let copied = wire_archive::copy_span(&rows.value, Span { start: 0, end: rows.size }, &mut out);
+    copied
+}
+
+// Rust 7365a1a9c3, ledger-transfer H3. The protocol identity, direct
+// permission and event are shared by the explicit dataspace guest.
+#[test]
+fn rust_direct_permission_original_and_event() {
+    let owner = b"\x19\x7fk#\xe1l\x852\xc6\xab\xc88\xfa\xcd^\xa7\x89\xbe\x0cv\xb2\x92\x034\x03\x9b\xfa\x8b=6\x8da";
+    let network = b"a\xc0\xe5\xb3`7\xea\xffU!\x90\x9b\xa8\xd0G\xcc<\x08\xc2nP5\xa8\x7f\xe7I\x9f\xea\xc9\xaco\xa9";
+    let address = b"irohac1qyqqqqqqqqqqqq8vsudw4hrllzf4vxt8vrcuay8nr4rjr5gmwldaz";
+    let expected = deployment_wire::current_address(network, owner);
+    let location = address_key(&address);
+    assert expected == Some(address)
+        && location
+            == Some(b"\x12\xb5sY\xd3dp\xd6\x05\xa4VJ!\xec\xe4#G\xc1\x92\xaf\x85\xa9&V\xbd\xf2\x0f\x1e\x83Z\xe5?");
+    let subject = b"2\x00\x00\x00\x00\x00\x00\x00\x14\x00HY/\xf7\x12\x0dN\xb1\xb8zp:\x93\x09^\x0b\xc0\xc5(\x07\xa2\x22\x1e\xc1\xdb\xf7\x94\x80`I\xf3:\x1a\xc9\x94\xe8\x84\x8e\xb5\x8a,{\x9a\xe7\x03\x1d\x1d\x06";
+    let key = b"\x08\x08<2i\xd1xc\xaa\xd6\xfd\xb4b\x9c\x1eBH\xd5\x9c\x1d\xd9\xd4y[\x18Y\xedbX\x90\x88\xed";
+    let checked = world_snapshot::value_hash(&subject, 0, subject.len());
+    assert checked == Some(key);
+    let token = b"\x11\x10CanTransferAsset\xae\x01\xac\x01\xaa\x01{\x22asset\x22:\x226TEAJqbb8oEPmLncoNiMRbLEK6tw#soraQ\xef\xbe\x8c8dPY\xef\xbd\xb8\xef\xbd\xb36eF\xef\xbe\x85\xef\xbe\x95jwts\xef\xbe\x9bs\xef\xbe\x908\xef\xbe\x84o\xef\xbe\x8c\xe3\x83\xb1W\xef\xbd\xb2\xef\xbd\xbf\xef\xbe\x89KJ\xef\xbe\x81X\xef\xbe\x8a\xef\xbd\xba\xe3\x83\xb1\xef\xbd\xb6\xef\xbe\x94p\xef\xbe\x82V\xef\xbd\xa6\xef\xbe\x8bj\xef\xbd\xb6vk\xef\xbe\x9bEmaD\xef\xbd\xbf\xef\xbd\xb9y\xef\xbd\xba\xef\xbe\x92\xef\xbe\x81\xe3\x83\xb0J2584Y\x22}";
+    let grant = singleton(&token, Span { start: 0, end: token.len() }, key);
+    let short = singleton(&token, Span { start: 0, end: token.len() - 1 }, key);
+    assert short == None;
+    let rows = match grant {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let leaf = permission_event(&subject, &rows);
+    assert leaf
+        == Some(b"\xdd6\x06\x0fQ\x18\x1b%<d\xf0C\x9b]\xa2\xdc\x17\x83C\xa9\x84\xc6\x0a\xaa \xd8J\x82\xe3\x15\xc1g");
+    let mut value = [0u8; 205];
+    value[204] = 42;
+    let n = original(&rows, &mut value);
+    let digest = world_snapshot::value_hash(&value, 0, 204);
+    assert n == Some(204usize)
+        && value[204] == 42
+        && digest
+            == Some(b"\x0e\x15}\x16k\x18B\xcb\xde\xb7\xe18\x8f\xb0\xbaA\x15\x08zp\x99h\xaf\xd7-\xd77\xefZ\x7ff\x8d");
+    let mut truncated = [11u8; 203];
+    let failed = original(&rows, &mut truncated);
+    assert failed == None && truncated[0] == 11;
+}
+
+#[test]
+fn only_a_settled_grant_inserts_one_permission_row() {
+    let mut rows = empty();
+    let mut before = [11u8; 192];
+    let mut after = [12u8; 192];
+    let missing = append(&rows, 1, 1, &mut before, &mut after);
+    assert missing == None;
+    rows.key = [3u8; 32];
+    rows.value[0] = 1;
+    rows.size = 9;
+    let rejected = append(&rows, 142, 1, &mut before, &mut after);
+    let short = append(&rows, 1, 2, &mut before, &mut after);
+    let overflow = append(&rows, 1, usize::MAX, &mut before, &mut after);
+    assert rejected == None && short == None && overflow == None;
+    assert before[96] == 11 && after[96] == 12;
+    let inserted = append(&rows, 1, 1, &mut before, &mut after);
+    let mut expected_before = [11u8; 192];
+    let mut expected_after = [12u8; 192];
+    let name = b"world.account_permissions";
+    let hash = world_snapshot::value_hash(&rows.value, 0, rows.size);
+    let absent = world_snapshot::claim(&mut expected_before, 1, &name, rows.key, None);
+    let present = world_snapshot::claim(&mut expected_after, 1, &name, rows.key, hash);
+    assert absent && present && inserted == Some(2usize);
+    assert before == expected_before && after == expected_after;
+}
