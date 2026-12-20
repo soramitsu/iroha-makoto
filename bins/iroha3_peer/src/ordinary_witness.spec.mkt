@@ -23,7 +23,9 @@ pub fn complete(
 /// automatic charge. Derive only the latter from fee_before and fee_after.
 /// A separate business currency needs its own marked incarnation and supply
 /// endpoints.
-/// Verify lane configuration, both incarnations, roles and four ordinary
+/// Each routed definition has a separate marked incarnation. A second
+/// business definition must differ from both the primary and fee currency.
+/// Verify lane configuration, all incarnations, roles and four ordinary
 /// protocol records against the actual local closing World. The caller
 /// supplies the measured transaction identity and authenticated parameters.
 pub fn current(

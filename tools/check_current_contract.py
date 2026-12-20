@@ -447,7 +447,13 @@ def call_refusals(peer, cases, work):
             continue
         for name in ("block.nrt", "opening.nrt", "parent.wire", "consensus-schedule.bare",
                      "opening.json", "fee-holdings.json", "definition.bare", "fee-definition.bare"):
-            refuse(f"stale {name}", source_height=height, changes={name: files[name]})
+            if name == "definition.bare" and files[name] == cases[height][1][name]:
+                # A transfer conserves supply. The same definition remains valid
+                # across heights when a different asset pays the automatic charge.
+                damaged = files[name][:-1] + bytes([files[name][-1] ^ 1])
+                refuse("altered unchanged definition", source_height=height, changes={name: damaged})
+            else:
+                refuse(f"stale {name}", source_height=height, changes={name: files[name]})
     for height, (manifest, source) in cases.items():
         for field in ("network_id", "opening_root", "parent_iroha_hash"):
             refuse(f"height {height} wrong {field}", source_height=height,

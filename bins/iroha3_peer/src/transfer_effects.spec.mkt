@@ -26,6 +26,10 @@ pub struct Ledger {
     pub definition: [u8; 16],
     terms: AssetTerms,
     fee_terms: AssetTerms,
+    /// Zero means no separate transfer-only business definition is selected.
+    pub additional_definition: [u8; 16],
+    additional_terms: AssetTerms,
+    additional_holdings: Holdings,
     pub chain_discriminant: u32,
     definition_claim: [u8; 96],
     opening_definition_hash: [u8; 32],
@@ -316,6 +320,7 @@ pub struct GrantSet {
     pub burn: bool,
     /// A burn scoped to the separate fee holding. Never implied by burn.
     pub secondary_burn: bool,
+    pub additional_transfer: bool,
     pub transfer: bool,
     pub complete: bool,
 }
@@ -338,4 +343,37 @@ pub fn transfer_settlement(
     gas: u64,
     effect: &fastpq_source::ContractTransfer,
     rights: GrantSet,
+) -> Option<transfer_input::Completion>;
+
+/// Add one Global transfer currency under the same parent and account
+/// ordering. Authenticate its definition and balance rows. World projection
+/// also proves absence of metadata on each selected physical holding.
+/// A distinct business definition cannot alias either selected bucket.
+pub fn bind_additional(
+    ledger: &mut Ledger,
+    data: &[u8],
+    used: usize,
+    definition: &[u8],
+    size: usize,
+    world: &[u8],
+    world_size: usize,
+    root: [u8; 32],
+) -> bool;
+
+pub fn additional_balance(ledger: &Ledger, index: usize) -> Option<Quantity>;
+
+/// Rust ledger-routes and ledger-recipients. Each committed transfer
+/// observes this currency's provisional payer and destination holdings.
+/// Check its exact scope before the debit. A later refusal drops all legs.
+/// Only consume the recorded prefix for Completion::Invocation. A missing
+/// source row, including after exact depletion, is Find::Asset (144).
+/// Overdrawing a present row is Math::NotEnoughQuantity (0).
+pub fn routed_settlement(
+    ledger: &Ledger,
+    owner: [u8; 32],
+    bytes: u64,
+    gas: u64,
+    machine: &c10_run::Machine,
+    rights: GrantSet,
+    effect: &mut fastpq_source::ContractTransfer,
 ) -> Option<transfer_input::Completion>;

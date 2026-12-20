@@ -196,7 +196,11 @@ for mode in ledger-transfer ledger-transfer-ds ledger-transfer-denied ledger-tra
         ledger-burn-read ledger-burn-wrong-grant ledger-mint-wrong-grant ledger-transfer-wrong-grant \
         ledger-mixed ledger-mixed-reverse ledger-mixed-denied ledger-mixed-bytes \
         ledger-other ledger-other-reverse ledger-other-denied ledger-other-overdraw ledger-other-funded \
-        ledger-dual ledger-dual-short ledger-dual-reverse ledger-dual-denied; do
+        ledger-dual ledger-dual-short ledger-dual-reverse ledger-dual-denied \
+        ledger-routes ledger-routes-one ledger-routes-reverse ledger-routes-denied \
+        ledger-routes-overdraw ledger-routes-repeat ledger-recipients ledger-recipients-overdraw \
+        ledger-routes-additional ledger-routes-self ledger-routes-drain ledger-routes-missing \
+        ledger-routes-create ledger-routes-create-rollback; do
     python3 -B tools/check_current_ledger.py --recorded --case "$mode" --peer "$peer" || exit 1
 done
 ```
@@ -320,7 +324,7 @@ python3 -B tools/check_native_shadow.py --rust "$rust" --shadow "$shadow" \
 
 ### Regenerate the signed contract ledger histories
 
-Use Iroha `10f26b14a44110c22fb6f56fb9376b37d0ab6510` for the first twelve transfer cases through `ledger-short`. For the sixteen cases starting at `ledger-mint`, including `ledger-transfer-wrong-grant`, use Iroha `8bdcfffc2cb081915429bf62f357229eb7a6dd7d`. The nine `ledger-mixed` and `ledger-other` cases use Iroha `ade996001d9c83255681899d9514b9a8a168dc52`. The four `ledger-dual` cases use Iroha `91d9084b1d6d140aa089f205c19c37d56ae213ac`. Set `$ledger_rust` to a separate checkout of the selected revision. The exporter uses a single-process certified test chain.
+Use Iroha `10f26b14a44110c22fb6f56fb9376b37d0ab6510` for the first twelve transfer cases through `ledger-short`. For the sixteen cases starting at `ledger-mint`, including `ledger-transfer-wrong-grant`, use Iroha `8bdcfffc2cb081915429bf62f357229eb7a6dd7d`. The nine `ledger-mixed` and `ledger-other` cases use Iroha `ade996001d9c83255681899d9514b9a8a168dc52`. The four `ledger-dual` cases use Iroha `91d9084b1d6d140aa089f205c19c37d56ae213ac`. The first eight cases starting at `ledger-routes` use Iroha `1623ab78524468957d11cd382fb878502dbc6168`. For the four starting at `ledger-routes-additional`, use `7a791a2b90dac8fc8fed2e0c0ff2e4d5b411f5ca`. The two `ledger-routes-create` cases use `e30b2f1acbcdd626da92350f6239f257f6c7c596`. Set `$ledger_rust` to a separate checkout of the selected revision. The exporter uses a single-process certified test chain.
 
 ```sh
 (cd "$ledger_rust" && RUSTC_WRAPPER= CARGO_TARGET_DIR="$work/ledger-build" CARGO_INCREMENTAL=0 \
@@ -333,10 +337,10 @@ exporter="$work/ledger-build/debug/examples/makoto_certified_world_execution"
 
 Select each case from the ledger loop above. To reuse a single captured directory, replace `--oracle "$exporter"` with `--fixtures "$directory"`. Without `--regenerate`, the checker compares the fresh export with the recorded archive. Repeating the first six captures with the corrected host reproduced all 1,620 original files. The additional return probe copies `r10` directly into the Unit result slot.
 
-Regenerate the supply and mixed genesis anchors with the mixed exporter.
+Regenerate the supply, mixed and three-currency genesis anchors with the last exporter.
 
 ```sh
-for mode in ledger-mint ledger-mint-bytes ledger-mint-pair-bytes ledger-other ledger-mixed-bytes; do
+for mode in ledger-mint ledger-mint-bytes ledger-mint-pair-bytes ledger-other ledger-mixed-bytes ledger-routes ledger-routes-create; do
     (ulimit -s hard && "$exporter" "$work/genesis-$mode" --contract-typed bool "$mode" --genesis-anchor) || exit 1
 done
 ```
@@ -350,6 +354,14 @@ For mixed calls the signer grants mint, burn and transfer in that order. The can
 The `ledger-other` histories add a second definition at genesis, with 1,000 units for the caller and 100 for the recipient. Starting at H3 the opening selects these holdings, while `fee-holdings.json` still names the original currency balances. Supply both `asset-incarnation.bare` and `fee-asset-incarnation.bare` to verify the result. In `ledger-other-funded`, minting 30 funds a transfer of 1,017 and a burn of 9. Repeating this call with 4 units rolls back all business effects and preserves the previously published State.
 
 The `ledger-dual` histories reuse the two-definition genesis. The guest mints and transfers the business currency but burns the fee currency. Verify that the signed burn and the automatic charge have distinct authorities and effect ordinals. The reverse case starts with the explicit burn. The denied case grants a burn on the wrong asset. In the short case the second burn of 498,500 would leave 838 units to cover a fee of 1,233. Both holdings revert before the ordinary charge and the prior State survives.
+
+The `ledger-recipients` cases use one business definition and two recipients. The `ledger-routes` cases add a second business definition. All fourteen have three registered accounts and pay fees in a third currency. The first twelve start from the same genesis. From H3 on, use `additional-opening.json` and `additional-definition.bare` for the second business asset. Supply `additional-asset-incarnation.bare` for result and certified execution. The order of accounts must match `opening.json`. Only transfer permissions apply to this additional asset.
+
+The [independent transfer checks](../tools/current_routes.py) replay each debit and credit in guest order. In `ledger-routes`, H4 leaves the first asset at 956, 135 and 59 and the second at 222, 91 and 57. In `ledger-routes-repeat`, the first call leaves 95 of the second currency. A new transfer of 80 fits but the subsequent 75 does not. Check that only the H5 fee survives and H4 State and business balances are preserved.
+
+The second business holding may be the only one spent. In `ledger-routes-self` the credit reopens the intermediate debit on the same physical row. In `ledger-routes-drain`, the H4 debit of 250 removes the source row. The H5 opening must contain JSON `null` for it. The next debit fails with `Find::Asset` (144) and names that exact committed Global AssetId. In `ledger-routes-missing` the deletion is provisional and the same error restores both currencies. Compare with a debit exceeding a present holding, which returns `Math::NotEnoughQuantity` (0).
+
+In `ledger-routes-create` the second recipient starts without a holding of the additional asset. The first credit of 17 emits one zero-valued `Created` event before the transfer events. A later credit of 9 reopens the holding at 17. H4 has 13 events, H5 has 12. The rollback case instead tries to credit 234 after spending 17 of 250. The source remains at 250 and the new holding stays absent. Only the fee and time events survive.
 
 ### Regenerate the instruction and fee Worlds
 

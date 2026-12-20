@@ -92,6 +92,9 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool;
 /// the business supply separately from the fee currency's supply. Retain
 /// the fee balance after explicit burns and before the automatic charge,
 /// so an explicit burn cannot be included in the fee receipt.
+/// In ledger-routes, select each physical row by definition and account.
+/// Repeated credits to one row have one net World change. No change to
+/// business supply is emitted for a transfer, including a full debit.
 /// Keep the signed measurements in proposal order and apply the net
 /// authenticated State rows once after settlement. A failed transaction
 /// preserves the preceding successful writes and pays its own fee.

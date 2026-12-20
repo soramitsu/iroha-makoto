@@ -3,7 +3,9 @@
 /// Rust 7365a1a9c3 and 8bdcfffc2c cover singletons. In ledger-mixed and
 /// ledger-other, H3 grants mint, burn, transfer in that order. The World
 /// stores one canonical set in permission name and Json order. PermissionAdded
-/// leaves follow signed instruction order.
+/// leaves follow signed instruction order. Rust 1623ab7852 ledger-routes
+/// grants two transfers to the same subject. Preserve both original
+/// payloads in the permission set even though their names coincide.
 #[derive(Copy)]
 pub struct Rows {
     key: [u8; 32],

@@ -19,6 +19,8 @@ import check_current_deployment as deployment
 import check_current_outputs as outputs
 import check_current_result as result
 import check_current_scalar as scalar
+import current_routes
+from current_routes import ROUTES, TransferLeg
 from check_current_context import ACCOUNT, ASSET, check_literals, frame, quantity_frame
 from check_current_denied import value_hash, world_rows
 from check_current_outputs import amount, u32, u64
@@ -29,6 +31,9 @@ REVISION = "10f26b14a44110c22fb6f56fb9376b37d0ab6510"
 SUPPLY_REVISION = "8bdcfffc2cb081915429bf62f357229eb7a6dd7d"
 MIXED_REVISION = "ade996001d9c83255681899d9514b9a8a168dc52"
 DUAL_REVISION = "91d9084b1d6d140aa089f205c19c37d56ae213ac"
+ROUTE_REVISION = "1623ab78524468957d11cd382fb878502dbc6168"
+DEPLETION_REVISION = "7a791a2b90dac8fc8fed2e0c0ff2e4d5b411f5ca"
+CREATION_REVISION = "e30b2f1acbcdd626da92350f6239f257f6c7c596"
 PERMISSIONS = "subject-permissions.bare"
 # Operation, singleton permission original and signed H3 entry.
 GRANTS = {
@@ -138,7 +143,32 @@ POSEIDON = {
 }
 
 
+ROUTE_GRANTS = {
+    1: ("4371f94cc11e4a44a1c8794cd1793b753295a0f515dae470214dcf27780ef019",
+        "b357a04321c7c6c1abc16aa621e1fcc52e50da78bb44e9c9a51db6f579ed045a"),
+    2: ("64a5ec6e05aa0ef3251ec69cea75ab77f3f8563d1098ccb1476a76f9a2029c3f",
+        "769b98d5ec8ff2d3dbee08feb0b7f0deca0843cf272267a0bdcb983c32810c7d"),
+}
+ROUTE_IMAGE = "a7ee06fc0c4e61de8d053570d8daf0580fb26b1497c27ac00a31f23d3f43e480"
+
+
 class Ledger(scalar.Scenario):
+    @property
+    def routes(self):
+        return ROUTES.get(self.guest, ())
+
+    @property
+    def creates_holding(self):
+        return self.guest.startswith("ledger-routes-create")
+
+    @property
+    def multi(self):
+        return bool(self.routes)
+
+    @property
+    def additional(self):
+        return any(asset for asset, _, _ in self.routes)
+
     @property
     def has_grant(self):
         return self.invocations[0].name == "grant"
@@ -149,11 +179,11 @@ class Ledger(scalar.Scenario):
 
     @property
     def separate(self):
-        return self.dual or self.guest.startswith("ledger-other")
+        return self.multi or self.dual or self.guest.startswith("ledger-other")
 
     @property
     def mixed(self):
-        return self.separate or self.guest.startswith("ledger-mixed")
+        return self.dual or self.guest.startswith(("ledger-mixed", "ledger-other"))
 
     @property
     def operation(self):
@@ -172,6 +202,8 @@ class Ledger(scalar.Scenario):
     def grant_operations(self):
         if not self.has_grant:
             return ()
+        if self.additional and not self.guest.endswith("-denied"):
+            return ("transfer", "transfer")
         if not self.mixed:
             return (self.grant_operation,)
         if self.guest.endswith("-denied") and not self.dual:
@@ -180,6 +212,11 @@ class Ledger(scalar.Scenario):
 
     @property
     def grant_pins(self):
+        if self.creates_holding:
+            # Same two permissions, signed against the reduced genesis supply.
+            return ROUTE_GRANTS[2][0], "d1ddd2ee2df90fa7ec3f43481ff8e13af4ffccb04030e82c519d4a9dd432ff91"
+        if self.multi:
+            return ROUTE_GRANTS[len(self.grant_operations)]
         if not self.mixed:
             return GRANTS[self.grant_operation][1:]
         if self.dual:
@@ -195,6 +232,8 @@ class Ledger(scalar.Scenario):
 
     @property
     def quantities(self):
+        if self.multi:
+            return tuple(amount for _, _, amount in self.routes)
         if self.mixed:
             transfer = {"ledger-other-overdraw": 1031, "ledger-other-funded": 1017}.get(self.guest, 17)
             burn = 498500 if self.guest == "ledger-dual-short" else 9
@@ -215,19 +254,27 @@ class Ledger(scalar.Scenario):
 
     def observations(self, height):
         extra = (result.FEE_INCARNATION,) if self.separate and height >= 3 else ()
+        if self.additional and height >= 3:
+            extra += (*outputs.ADDITIONAL_INPUTS, result.ADDITIONAL_INCARNATION)
         return (*super().observations(height), "events.nrt", *extra)
 
 
 def scenario(name, image=IMAGE, *, failure=None, gas=828, pc=112, reason=None):
+    extended = name in ("ledger-routes-additional", "ledger-routes-self", "ledger-routes-drain", "ledger-routes-missing")
     dual = name.startswith("ledger-dual")
     mixed = dual or name.startswith(("ledger-mixed", "ledger-other"))
-    if mixed and failure != 183:
-        gas = 1143
-        invocations = (scalar.Call("grant", 0, 0, 192 if failure == 138 and not dual else 288, 1),)
+    if name in ROUTES or mixed and failure != 183:
+        if name in ROUTES:
+            grant_gas = 192 if name.startswith("ledger-routes") and failure != 142 else 96
+        else:
+            gas = 1143
+            grant_gas = 192 if failure == 138 and not dual else 288
+        invocations = (scalar.Call("grant", 0, 0, grant_gas, 1),)
         if failure is not None:
             invocations += (scalar.Call("rollback", 0, 200000, gas, failure),)
         else:
-            rollback = {"ledger-other-funded": 0, "ledger-dual-short": 130}
+            rollback = {"ledger-other-funded": 0, "ledger-dual-short": 130, "ledger-routes-repeat": 0,
+                        "ledger-routes-drain": 144}
             repeat = name in rollback
             invocations += (scalar.Call("insert", 0, 200000, gas, 1, True),
                             scalar.Call("rollback" if repeat else "replace", 0, 200000, gas + 88,
@@ -250,7 +297,9 @@ def scenario(name, image=IMAGE, *, failure=None, gas=828, pc=112, reason=None):
     return Ledger(name, calls.BUNDLE.with_name(f"{name}.zip"), None, None, image,
                   invocations, 0, {}, None, fault_pc=pc, fault_kind=reason,
                   state_probe=name, typed_args=(name,),
-                  exporter_revision=(DUAL_REVISION if dual else MIXED_REVISION if mixed
+                  exporter_revision=(CREATION_REVISION if name.startswith("ledger-routes-create")
+                                     else DEPLETION_REVISION if extended else ROUTE_REVISION if name in ROUTES
+                                     else DUAL_REVISION if dual else MIXED_REVISION if mixed
                                      else SUPPLY_REVISION if supply else REVISION))
 
 
@@ -296,6 +345,21 @@ SCENARIOS = {case.guest: case for case in (
     scenario("ledger-transfer-fail", FAILED, failure=183, reason="decode"),
     scenario("ledger-transfer-items", failure=183, gas=810, pc=88, reason="output-items"),
     scenario("ledger-transfer-bytes", failure=183, gas=810, pc=88, reason="output-bytes"),
+    scenario("ledger-routes", ROUTE_IMAGE, gas=1587),
+    scenario("ledger-routes-create", "b643c2af844c6f5059a8197a162cc8d5e56f508a6aca16df53e5bb13ca7725e4", gas=1207),
+    scenario("ledger-routes-create-rollback", "1092a7445127c2a62a7a15207ac82a6bae5399f8e0eadc4b48d05e2004e9239b", gas=1207, failure=0),
+    scenario("ledger-routes-additional", "a8d0267d5792b77279d65cd20c27db1dc84ac1cc96df3b6287ae55409c250819", gas=1207),
+    scenario("ledger-routes-self", "c0101c6a0426300c8b4bd6c03796718e61d8d28b54896bcb7dedad8f9daa9643", gas=1397),
+    scenario("ledger-routes-drain", "f081a11434a17091edd2da5d2af306766503ec556d7dc98282a60aae45f9a44d", gas=1017),
+    scenario("ledger-routes-missing", "57e989f5f2491f946d1c40eea5ca474d06296d6f71943bf7945969b36c38df5d", gas=1207, failure=144),
+    scenario("ledger-routes-denied", ROUTE_IMAGE, gas=1587, failure=142),
+    scenario("ledger-routes-repeat", "0ebab6f49ef62374dcf743ba0923036fbd728930fffbbd52429cc35676b015ef", gas=1397),
+    scenario("ledger-routes-overdraw", "7a7e81a4f2328c48cbb2f24f9018f012cf5c0fbb2283b12f8b6ceced7a7c4ee8",
+             gas=1397, failure=0),
+    scenario("ledger-routes-reverse", "6acd7848702c806eb6854a275d9fd8f9b1686e955cc91182687cf18a50a4c969", gas=1397),
+    scenario("ledger-routes-one", "1b3d4765de3c8d0beebe1a38129911e909a81f61eaa692845fea770d5afab4c5", gas=1207),
+    scenario("ledger-recipients", "2ca139db2eef140802de882f38fcb13b81ac4fc75ebadac5917c87d23d2bd821", gas=1207),
+    scenario("ledger-recipients-overdraw", "eeec43d79ca50fe487da123e2b7478f54c12867e90e6034da4ff66e63211086e", gas=1017, failure=0),
 )}
 
 
@@ -334,27 +398,37 @@ class LedgerEffects:
     secondary_burn: int = 0
 
 
-def transfer(intent, subject, asset, incarnation, owners, balances, quantities, poseidon, *, offset=0):
-    source, destination = (compact(owner, asset, u32(0)) for owner in owners)
+def transfer_journal(intent, subject, legs, balance_delta, offset=0):
+    """Encode the ordered effects and the single transcript group for this transaction."""
     authority = calls.iroha_hash(b"iroha:fastpq:v1:authority|" + subject)
-    accounts = [compact(compact(asset, incarnation), owner, u32(0)) for owner in owners]
-    debit, credit = balances
     effects, transcripts = [], []
     empty = compact(bytes(32), bytes(32), u64(0), u64(0))
-    digests = (poseidon,) if isinstance(poseidon, str) else poseidon
-    for index, (q, digest) in enumerate(zip(quantities, digests, strict=True)):
+    for index, leg in enumerate(legs, start=offset):
+        q, debit, credit = leg.quantity, leg.debit, leg.credit
         if not 0 < q <= debit:
             raise AssertionError("invalid successful debit")
+        source, destination = (compact(owner, leg.asset, u32(0)) for owner in leg.owners)
         binding = authorization(subject, source, destination, q)
+        accounts = [compact(compact(leg.asset, leg.incarnation), owner, u32(0)) for owner in leg.owners]
         amounts = [amount(x) for x in (q, debit, debit - q, credit, credit + q)]
         payload = compact(*accounts, *amounts)
-        effects.append(compact(u32(index + offset), authority, binding, u32(0) + compact(payload)))
-        delta = compact(*owners, asset, *amounts, empty, empty)
-        transcripts.append(compact(intent, u64(1) + compact(delta), authority, b"\1" + compact(bytes.fromhex(digest))))
+        effects.append(compact(u32(index), authority, binding, u32(0) + compact(payload)))
+        delta = compact(*leg.owners, leg.asset, *amounts, empty, empty)
+        digest = b"\1" + compact(bytes.fromhex(leg.poseidon))
+        transcripts.append(compact(intent, u64(1) + compact(delta), authority, digest))
+    entry = compact(intent, u64(len(transcripts)) + compact(*transcripts))
+    return LedgerEffects(balance_delta, 0, tuple(effects), u64(1) + entry, u64(1) + compact(entry))
+
+
+def transfer(intent, subject, asset, incarnation, owners, balances, quantities, poseidon, *, offset=0):
+    debit, credit = balances
+    digests = (poseidon,) if isinstance(poseidon, str) else poseidon
+    legs = []
+    for q, digest in zip(quantities, digests, strict=True):
+        legs.append(TransferLeg(asset, incarnation, tuple(owners), q, debit, credit, digest))
         debit -= q
         credit += q
-    entry = compact(intent, u64(len(transcripts)) + compact(*transcripts))
-    return LedgerEffects(-sum(quantities), 0, tuple(effects), u64(1) + entry, u64(1) + compact(entry))
+    return transfer_journal(intent, subject, legs, -sum(quantities), offset)
 
 
 def account(key):
@@ -372,6 +446,8 @@ def captures(files, case):
         prior, previous = cases[h - 1]
         data["opening.nrt"] = previous["closing.nrt"]
         data.update({name: files[name] for name in calls.DEPLOYMENT})
+        if case.additional:
+            data.update({name: files[f"{case.guest}/{h}/{name}"] for name in outputs.ADDITIONAL_INPUTS})
         if h == 3 and case.has_grant:
             data["closing-" + PERMISSIONS] = files[PERMISSIONS]
         if h >= 4:
@@ -414,7 +490,7 @@ def ordinary(peer, work, files, case, cases):
     for h in case.expected:
         manifest, inputs = cases[h]
         inputs = carry(work / f"published-{h - 1}", inputs, cases[h - 1][1])
-        names = calls.PROPOSAL
+        names = (*calls.PROPOSAL, *outputs.ADDITIONAL_INPUTS) if case.additional else calls.PROPOSAL
         if h != 3 or not case.has_grant:
             active[h] = manifest, inputs
             names = (*names, *calls.DEPLOYMENT, *(n for n in ("state.bare", PERMISSIONS) if n in inputs))
@@ -429,6 +505,8 @@ def ordinary(peer, work, files, case, cases):
     if case.has_grant:
         reject = calls.refusal_checks(peer, work, cases, calls.MODE, 3)
         grant_inputs = cases[3][1]
+        if case.additional:
+            additional_refusals(reject, grant_inputs, 3)
         for name in calls.PROPOSAL:
             reject(f"truncated grant {name}", changes={name: grant_inputs[name][:-1]}, expected=(12, 19))
         for field, damaged in outputs.damaged_transactions(grant_inputs["block.nrt"]):
@@ -450,16 +528,24 @@ def grant(files, subject, proposal, case):
     # World stores a sorted set. Both events and the signed transaction
     # preserve instruction order, which differs for a mint before a burn.
     tokens = fields(permissions, 8, len(permissions), count)
-    by_name = dict(zip(sorted(names), tokens, strict=True))
+    if case.multi:
+        # Both tokens have the same class. Their two canonical payloads
+        # order by asset ID here, which also matches the signed grant order.
+        for token, asset in zip(tokens, (b"4duzSgjwqUaRgefhy4TQdnpTCMkF", b"4hAC2zJjJ4tYEMd8horLmLxRfxh9")):
+            if b'{"asset":"' + asset + b'#' not in token:
+                raise AssertionError("wrong asset scope or permission set order")
+        ordered = tuple(tokens)
+    else:
+        by_name = dict(zip(sorted(names), tokens, strict=True))
+        ordered = tuple(by_name[name] for name in names)
     schema = bytes.fromhex("0ff2ef6b29cba22cc60985135bec47de")
     instructions = []
-    for name in names:
-        permission = by_name[name]
+    for name, permission in zip(names, ordered, strict=True):
         if fields(permission, 0, len(permission), 2)[0] != compact(name):
             raise AssertionError("unexpected grant class or set order")
         body = frame(schema, u32(0) + compact(compact(permission, subject)), flags=2)
         instructions.append(compact(compact(b"iroha.grant"), vector(body)))
-    return tuple(by_name[name] for name in names), u32(0) + compact(u64(count) + compact(*instructions))
+    return ordered, u32(0) + compact(u64(count) + compact(*instructions))
 
 
 def ordered_movements(operation, movement):
@@ -478,7 +564,7 @@ def ordered_movements(operation, movement):
 
 
 def check_events(raw, manifest, holders, supply, movement, permission, subject, operation,
-                 *, fee_holders, fee_supply, dual):
+                 *, fee_holders, fee_supply, dual, routed_case=None):
     def event(category, variant, *values):
         payload = u32(category) + compact(u32(variant) + compact(compact(*values)))
         return u32(2) + compact(compact(compact(payload)))
@@ -492,7 +578,9 @@ def check_events(raw, manifest, holders, supply, movement, permission, subject, 
     expected = []
     asset = fields(holders[0], 0, len(holders[0]), 3)[1]
     fee_asset = fields(fee_holders[0], 0, len(fee_holders[0]), 3)[1]
-    for kind, q in ordered_movements(operation, movement):
+    if routed_case is not None:
+        pairs = current_routes.event_pairs(holders, routed_case, h, movement)
+    for index, (kind, q) in enumerate(ordered_movements(operation, movement)):
         if dual and kind == "burn":
             fee_supply -= q
             expected.extend((event(4, 6, fee_asset, amount(fee_supply)), event(3, 3, fee_holders[0], amount(q))))
@@ -502,9 +590,15 @@ def check_events(raw, manifest, holders, supply, movement, permission, subject, 
             expected.extend((event(4, 6, asset, amount(supply)),
                              event(3, 2 if kind == "mint" else 3, holders[0], amount(q))))
             continue
-        expected.extend((event(3, 3, holders[0], amount(q)),
-                         event(3, 2, holders[1], amount(q)),
-                         event(3, 4, *holders, amount(q))))
+        if routed_case is not None:
+            source, destination, created = pairs[index]
+            if created:
+                expected.append(event(3, 0, destination, amount(0)))
+        else:
+            source, destination = holders
+        expected.extend((event(3, 3, source, amount(q)),
+                         event(3, 2, destination, amount(q)),
+                         event(3, 4, source, destination, amount(q))))
     # Grant events follow the signed instructions, even when the permission
     # set stored in the World sorts them into a different order.
     for grant in permission or ():
@@ -541,7 +635,7 @@ def check_custody(manifest, inputs, holders, balances, movement, subject, case,
         raise AssertionError(f"height {h}: inconsistent shared fee asset")
     closing = list(balances)
     fee_closing = closing if same_asset else list(fee_balances)
-    for kind, q in ordered_movements(case.operation, movement):
+    for kind, q in ordered_movements(case.operation, () if case.multi else movement):
         if case.dual and kind == "burn":
             if not 0 < q <= fee_closing[0]:
                 raise AssertionError(f"height {h}: invalid secondary burn")
@@ -582,6 +676,10 @@ def check_custody(manifest, inputs, holders, balances, movement, subject, case,
     original = case.grant_digest
     check_row("world.account_permissions", subject, original if h >= 4 else None,
               original if h >= 3 else None)
+    if case.multi:
+        projected = current_routes.custody(case, manifest, inputs, owners, balances, movement, check_row)
+        if h > 2:
+            closing = projected
     check_asset(inputs["definition.bare"], holders, balances, closing)
     if not same_asset:
         check_asset(inputs["fee-definition.bare"], fee_holders, fee_balances, fee_closing)
@@ -601,8 +699,8 @@ def validate(files, case):
     subject = fields(binding, 0, len(binding), 2)[0]
     opening = json.loads(files["opening.json"])
     owners = [account(a["key"]) for a in opening["accounts"]]
-    if owners[0] != owner or len(set(owners)) != 2:
-        raise AssertionError("expected transfer to a distinct registered recipient")
+    if owners[0] != owner or len(set(owners)) != len(owners) or len(owners) != (3 if case.multi else 2):
+        raise AssertionError("expected the signer and the selected registered recipients")
     fee_asset = compact(*(bytes([x]) for x in bytes.fromhex(opening["definition"])))
     fee_holders = [compact(a, fee_asset, u32(0)) for a in owners]
     asset = (compact(*(bytes([x]) for x in bytes.fromhex("05050505050540058005050505050505")))
@@ -611,6 +709,10 @@ def validate(files, case):
     quantities = case.quantities[::-1] if case.operation == "reverse" else case.quantities
     literals = [(1, frame(ACCOUNT, owner)), (1, frame(ACCOUNT, owners[1])),
                 (2, frame(ASSET, asset, flags=2)), *((16, quantity_frame(q)) for q in quantities)]
+    if case.multi:
+        literals.insert(2, (1, frame(ACCOUNT, owners[2])))
+        if case.additional:
+            literals.insert(4, (2, frame(ASSET, current_routes.ADDITIONAL, flags=2)))
     if not case.mixed and case.operation != "transfer":
         del literals[1]
     if case.dual:
@@ -626,6 +728,9 @@ def validate(files, case):
     prior = None
     fee_balances = [1_000_000, 1_000]
     balances = [1_000, 100] if case.separate else fee_balances
+    if case.multi:
+        fee_balances.append(50)
+        balances.append(50)
     for h, (manifest, inputs) in cases.items():
         label = f"{case.guest}/{h}"
         _, proposal, _ = calls.block_parts(inputs["block.nrt"])
@@ -667,7 +772,10 @@ def validate(files, case):
         if movement:
             intent = calls.iroha_hash(u32(0) + compact(compact(*body)))
             incarnation = files[f"{label}/{result.INCARNATION}"]
-            if case.operation == "transfer":
+            if case.multi:
+                legs, delta = current_routes.transfers(case, h, owners, balances, files)
+                journal = transfer_journal(intent, subject, legs, delta)
+            elif case.operation == "transfer":
                 journal = transfer(intent, subject, asset, incarnation, owners, balances, movement,
                                    POSEIDON[case.guest][h - 4])
             else:
@@ -699,14 +807,18 @@ def validate(files, case):
         active = fee_holders if h == 2 else holders
         before = fee_balances if h == 2 else balances
         check_events(files[f"{label}/events.nrt"], manifest, active, sum(before), movement, permission, subject,
-                     case.operation, fee_holders=fee_holders, fee_supply=sum(fee_balances), dual=case.dual)
+                     case.operation, fee_holders=fee_holders, fee_supply=sum(fee_balances), dual=case.dual,
+                     routed_case=case if case.multi and movement else None)
         after, fee_balances = check_custody(
             manifest, inputs, active, before, movement, subject, case,
             fee_holders=fee_holders, fee_balances=fee_balances)
         if h > 2 or not case.separate:
             balances = after
         raw = {name: files[f"{label}/{name}"] for name in outputs.output_files(1)}
-        tip, execution = outputs.verify(manifest, inputs, raw, fault_pc=case.fault_pc,
+        missing = None
+        if manifest["decisions"] == [144]:
+            missing = current_routes.missing_holding(case, h, owner)
+        tip, execution = outputs.verify(manifest, inputs, raw, fault_pc=case.fault_pc, missing_holding=missing,
                                         fault_kind=case.fault_kind, transcripts=journal.executed if journal else u64(0))
         opening = json.loads(inputs["opening.json"])
         if prior and prior != (opening["parent_hash"], opening["parent_result"]):
@@ -720,11 +832,37 @@ def validate(files, case):
     return cases, rows, evidence
 
 
+def additional_refusals(refuse, inputs, h):
+    opening, definition = outputs.ADDITIONAL_INPUTS
+    for name in (opening, definition):
+        refuse(f"missing {name}", source_height=h, changes={name: None}, expected=(12,))
+        refuse(f"truncated {name}", source_height=h, changes={name: inputs[name][:-1]})
+    for name in ("definition.bare", "fee-definition.bare"):
+        refuse(f"additional definition replaced with {name}", source_height=h, changes={definition: inputs[name]})
+    refuse("duplicate primary selection", source_height=h,
+           changes={opening: inputs["opening.json"], definition: inputs["definition.bare"]})
+    for index in range(3):
+        data = json.loads(inputs[opening])
+        data["accounts"][index]["balance"] = "999"
+        refuse(f"wrong additional holding {index}", source_height=h,
+               changes={opening: json.dumps(data, separators=(",", ":")).encode()})
+    data = json.loads(inputs[opening])
+    data["accounts"].reverse()
+    refuse("reordered additional accounts", source_height=h,
+           changes={opening: json.dumps(data, separators=(",", ":")).encode()})
+    data = json.loads(inputs[opening])
+    data["parent_height"] -= 1
+    refuse("stale additional opening", source_height=h,
+           changes={opening: json.dumps(data, separators=(",", ":")).encode()})
+
+
 def ledger_refusals(peer, work, case, cases, refuse):
     for h in case.expected:
         if h == 3 and case.has_grant:
             continue
         inputs = cases[h][1]
+        if case.additional:
+            additional_refusals(refuse, inputs, h)
         if h >= 4:
             value = inputs[PERMISSIONS]
             target = b"4duzS" if case.separate else b"6TEAJ"
@@ -732,7 +870,9 @@ def ledger_refusals(peer, work, case, cases, refuse):
                        ("wrong asset", value.replace(target, b"7TEAJ"))]
             if case.dual and not case.guest.endswith("-denied"):
                 changes.append(("wrong burn scope", value.replace(b"6TEAJ", b"7TEAJ")))
-            if case.mixed:
+            if case.multi and len(case.grant_operations) == 2:
+                changes.append(("wrong second transfer scope", value.replace(b"4hAC2", b"7TEAJ")))
+            if case.mixed or case.multi and len(case.grant_operations) == 2:
                 tokens = fields(value, 8, len(value), len(case.grant_operations))
                 changes.extend((("missing right", u64(len(tokens) - 1) + compact(*tokens[1:])),
                                 ("unsorted rights", value[:8] + compact(*reversed(tokens)))))
@@ -763,7 +903,7 @@ def ledger_refusals(peer, work, case, cases, refuse):
         # Change both supplied descriptions of each amount, leaving the
         # signed World fixed. Even a recipient introduced by a literal
         # must have its own authenticated holding.
-        for index in range(2):
+        for index in range(3 if case.multi else 2):
             for value in (None, "1234"):
                 amounts = json.loads(inputs["fee-holdings.json"])
                 opening = json.loads(inputs["opening.json"])
@@ -791,6 +931,9 @@ def evidence_refusals(row, journal, evidence, case):
             ("wrong trap offset", dict(fault_pc=case.fault_pc ^ 4, fault_kind=case.fault_kind)),
             ("wrong trap kind", dict(fault_pc=case.fault_pc, fault_kind="assertion")),
         ))
+    if manifest["decisions"] == [144]:
+        alternatives.append(("missing source without an AssetId", {}))
+        alternatives.append(("wrong missing source", dict(missing_holding=bytes(97))))
     if manifest["decisions"] != [1]:
         try:
             outputs.verify({**manifest, "decisions": [1]}, inputs, raw)
@@ -864,7 +1007,7 @@ def check(peer, verifier, files, work, case):
         else:
             other = unit[f"fresh-height-{h + 1}/parent.wire"]
         certified.check(peer, work, row, evidence, histories, other_wire=other, transfer=journal)
-    print(f"Matched {case.guest} through H{case.heights[-1]}, including both holdings, fees, "
+    print(f"Matched {case.guest} through H{case.heights[-1]}, including holdings, fees, "
           f"ordered effects and certified results. Refused {refuse.count} altered calls.")
 
 

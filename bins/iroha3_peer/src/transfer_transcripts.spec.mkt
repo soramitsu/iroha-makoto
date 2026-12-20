@@ -41,6 +41,9 @@ pub fn current(
 
 /// Replay all business movements on the selected Global definition.
 /// Check the complete queue before encoding any transfer prefix.
+/// For routed transfers use the selected Global definition and physical
+/// recipient of each leg for both the witness delta and the Poseidon input.
+/// Repeated recipients produce distinct transcripts in execution order.
 /// Only transfers produce transcript entries. Intervening mints and burns
 /// update the next debit opening on their own currency. A secondary burn
 /// advances its fee holding without changing either primary endpoint or

@@ -1033,6 +1033,7 @@ pub fn stage(
         source: source,
         gas: transfer_input::deployment_gas(),
         completion: Completion::Deployed,
+        missing_definition: [0u8; 16],
         fault: transfer_input::no_fault(),
         events: events,
         refusal: transfer_input::no_refusal(),

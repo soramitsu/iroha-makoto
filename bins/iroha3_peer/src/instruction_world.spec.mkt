@@ -21,6 +21,10 @@ pub enum Phase {
 /// and append the authenticated time event once per block. A bound scalar writer exports
 /// the final state.bare original, when present, before instruction-world.nrt.
 /// On a fault this is the matching parent value. Neither file may be replaced.
+/// Select a second business currency by supplying additional-opening.json
+/// and additional-definition.bare together. Match the parent and all
+/// registered accounts in order. The result and certified phases require
+/// its own additional-asset-incarnation.bare under the successor World.
 /// CurrentDeployment handles first Universal public registration, including
 /// a paid alias denial with rollback of every provisional registration row.
 /// An optional --outputs after OUTPUT_DIR on either contract phase prints

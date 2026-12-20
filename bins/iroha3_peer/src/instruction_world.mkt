@@ -933,6 +933,30 @@ fn execute(
     let deploying = phase == Phase::CurrentDeployment;
     let contract = deploying || phase == Phase::CurrentContract;
     let current = contract || phase == Phase::CurrentInstructions;
+    if contract && !deploying {
+        let other_opening = b"additional-opening.json";
+        let n = input(&other_opening, &mut parent_wire);
+        let other_row = b"additional-definition.bare";
+        let d = input(&other_row, &mut executed_wire);
+        if (n == 0) != (d == 0) {
+            return 12;
+        }
+        if n != 0 {
+            let bound = transfer_effects::bind_additional(
+                &mut ledger,
+                &parent_wire,
+                n,
+                &executed_wire,
+                d,
+                &world,
+                world_size,
+                expected_world,
+            );
+            if !bound {
+                return 19;
+            }
+        }
+    }
     let header = if current {
         round_block::current_header(&proposal, used, network)
     } else {
@@ -1427,10 +1451,50 @@ fn execute(
                 let mut lane = [0u8; 512];
                 let mut siblings = [0u8; 8192];
                 let closed = if transactions == 1 {
-                    let movement = match execution {
+                    let mut movement = match execution {
                         Some(call) => contract_context::movement(&call),
                         None => None,
                     };
+                    if ledger.additional_definition != [0u8; 16] {
+                        let name = b"additional-asset-incarnation.bare";
+                        let n = input(&name, &mut original_id);
+                        if n == 0 {
+                            return 12;
+                        }
+                        if n != 33 || original_id[0] != 32 {
+                            return 19;
+                        }
+                        let mut other = [0u8; 32];
+                        let mut k = 0usize;
+                        while k < 32
+                            decreases 32 - k
+                        {
+                            other[k] = original_id[k + 1];
+                            k += 1;
+                        }
+                        if !fastpq_source::verify_current_incarnation(
+                            &successor,
+                            size,
+                            closing,
+                            ledger.additional_definition,
+                            other,
+                        ) {
+                            return 19;
+                        }
+                        match movement {
+                            Some(value) => {
+                                let mut updated = value;
+                                if updated.additional_asset != [0u8; 16] {
+                                    if updated.additional_asset != ledger.additional_definition {
+                                        return 19;
+                                    }
+                                    updated.additional_incarnation = other;
+                                    movement = Some(updated);
+                                }
+                            }
+                            None => {}
+                        }
+                    }
                     let resolved = ordinary_witness::current(
                         movement,
                         business,

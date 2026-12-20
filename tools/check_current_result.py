@@ -7,8 +7,8 @@ Regenerate with --peer PEER --oracle EXAMPLE --regenerate following the isolated
 example build in tools/check_current_contract.py. Existing Rust exports work
 with --unit-fixtures DIR --bool-fixtures DIR --denied-fixtures DIR.
 
-The peer receives genesis AMX parameters, the selected asset incarnation and
-the fee incarnation when the assets differ. Rust's witness, FASTPQ source
+The peer receives genesis AMX parameters and an incarnation for each
+selected business or fee asset. Rust's witness, FASTPQ source
 originals and exact preimage from each certified block stay outside the
 peer input directory. This compares execution and result construction without
 validating the commit certificates.
@@ -22,7 +22,7 @@ import tempfile
 import check_current_contract as calls
 import check_current_outputs as outputs
 from check_current_denied import value_hash, world_rows
-from check_current_outputs import FEE_INCARNATION, INCARNATION, u32, u64
+from check_current_outputs import ADDITIONAL_INCARNATION, FEE_INCARNATION, INCARNATION, u32, u64
 from tamper_replay import Block, byte_vector, compact, fields, reframe
 
 
@@ -195,8 +195,8 @@ def witnessed_root(wire, expected, transcripts=u64(0)):
     return nodes[0]
 
 
-def verify_inputs(files, receipt, amx, incarnation, fee_incarnation=None):
-    """Authenticate the selected definition and the fee definition at their own World keys."""
+def verify_inputs(files, receipt, amx, incarnation, fee_incarnation=None, *, additional_incarnation=None):
+    """Authenticate each selected definition and incarnation under its own World key."""
     parameters = files["parameters.bare"]
     business, fee = outputs.asset_ids(files)
     if fields(receipt, 0, len(receipt), 12)[6] != fee or (business != fee) != (fee_incarnation is not None):
@@ -208,6 +208,11 @@ def verify_inputs(files, receipt, amx, incarnation, fee_incarnation=None):
     originals = [(business, files["definition.bare"], incarnation)]
     if business != fee:
         originals.append((fee, files["fee-definition.bare"], fee_incarnation))
+    additional = outputs.additional_asset(files, rows)
+    if (additional is not None) != (additional_incarnation is not None):
+        raise AssertionError("missing or unexpected additional asset incarnation")
+    if additional is not None:
+        originals.append((additional, files["additional-definition.bare"], additional_incarnation))
     for asset, definition, selected in originals:
         key = value_hash(asset).hex()
         if (len(selected) != 33 or selected[0] != 32
@@ -260,10 +265,12 @@ def controls(row, evidence, *, transfer=None):
     """Authenticate the extra peer inputs and derive result lines from Rust originals."""
     label, manifest, files, execution_files, execution = row
     inputs = {AMX: evidence[AMX], INCARNATION: evidence[f"{label}/{INCARNATION}"]}
-    if f"{label}/{FEE_INCARNATION}" in evidence:
-        inputs[FEE_INCARNATION] = evidence[f"{label}/{FEE_INCARNATION}"]
+    outputs.additional_inputs(label, manifest["height"], files)
+    for name in (FEE_INCARNATION, ADDITIONAL_INCARNATION):
+        if f"{label}/{name}" in evidence:
+            inputs[name] = evidence[f"{label}/{name}"]
     verify_inputs(files, execution_files["receipt-0.bare"], inputs[AMX], inputs[INCARNATION],
-                  inputs.get(FEE_INCARNATION))
+                  inputs.get(FEE_INCARNATION), additional_incarnation=inputs.get(ADDITIONAL_INCARNATION))
     observations = [tuple(evidence[f"{label}/{name}"] for name in fast_files(i))
                     for i in range(len(manifest["decisions"]))]
     fee_incarnation = inputs.get(FEE_INCARNATION, inputs[INCARNATION])

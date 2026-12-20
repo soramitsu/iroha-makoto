@@ -3827,6 +3827,7 @@ fn ledger_grants(
     payer: [u8; 32],
     definition: [u8; 16],
     fee_asset: [u8; 16],
+    additional: [u8; 16],
     world: &[u8],
     size: usize,
     root: [u8; 32],
@@ -3852,6 +3853,7 @@ fn ledger_grants(
         burn: false,
         secondary_burn: false,
         transfer: false,
+        additional_transfer: false,
         complete: true,
     };
     if absent && empty && world_snapshot::verify(&world, size, schema, root, &claims, 2) {
@@ -3905,6 +3907,16 @@ fn ledger_grants(
             AssetGrant::Transfer,
         ) {
             rights.transfer = true;
+        } else if additional != [0u8; 16]
+            && transfer_input::ledger_token(
+                &raw,
+                row,
+                chain,
+                payer,
+                additional,
+                AssetGrant::Transfer,
+            ) {
+            rights.additional_transfer = true;
         } else if definition != fee_asset
             && transfer_input::ledger_token(&raw, row, chain, payer, fee_asset, AssetGrant::Burn) {
             rights.secondary_burn = true;
@@ -4166,6 +4178,7 @@ pub fn measure_current(
     let mut effect = fastpq_source::empty_transfers();
     let mut retained_transfer = false;
     let mut settlement = Completion::Invocation;
+    let mut missing_definition = [0u8; 16];
     let reads_balance = c10_run::needs_balance(&executable);
     let mut opening_balance: Option<quantity::Quantity> = None;
     if reads_balance {
@@ -4472,6 +4485,15 @@ pub fn measure_current(
                         return None;
                     }
                 }
+                if ledger.additional_definition != [0u8; 16] {
+                    let extra = c10_run::bind_current_additional(
+                        &mut machine,
+                        ledger.additional_definition,
+                    );
+                    if !extra {
+                        return None;
+                    }
+                }
             }
             let outcome = execute_current_item(&image, &mut machine, current.code);
             fault = match outcome {
@@ -4516,6 +4538,7 @@ pub fn measure_current(
                         current.authority,
                         ledger.definition,
                         ledger.fees.asset,
+                        ledger.additional_definition,
                         &world,
                         size,
                         root,
@@ -4528,81 +4551,115 @@ pub fn measure_current(
                             return None;
                         }
                     };
-                    let mut at = 0usize;
-                    while at < sent
-                        decreases sent - at
-                    {
-                        let kind = match c10_run::movement_kind(&machine, at) {
-                            0x22 => MovementKind::Mint,
-                            0x23 => MovementKind::Burn,
-                            0x2c => MovementKind::Transfer,
-                            _ => {
-                                return None;
-                            }
-                        };
-                        let q = match c10_run::movement_at(&machine, at) {
+                    if machine.gas > effective {
+                        return None;
+                    }
+                    if c10_run::movement_recipient(&machine) == None
+                        && c10_run::movement_kind(&machine, 0) == 0x2c {
+                        let checked = transfer_effects::routed_settlement(
+                            &ledger,
+                            current.authority,
+                            current.payload_bytes,
+                            effective - machine.gas,
+                            &machine,
+                            rights,
+                            &mut effect,
+                        );
+                        settlement = match checked {
                             Some(v) => v,
                             None => {
                                 return None;
                             }
                         };
-                        let pushed = if c10_run::movement_secondary(&machine, at) {
-                            if kind != MovementKind::Burn
-                                || ledger.definition == ledger.fees.asset {
-                                return None;
-                            }
-                            let added = fastpq_source::push_secondary_burn(&mut effect, q);
-                            added
-                        } else {
-                            let added = fastpq_source::push_movement(&mut effect, kind, q);
-                            added
-                        };
-                        if !pushed {
-                            return None;
-                        }
-                        at += 1;
-                    }
-                    let recipient = c10_run::movement_recipient(&machine);
-                    if fastpq_source::has_transfers(&effect) != (recipient != None) {
-                        return None;
-                    }
-                    effect.recipient = match recipient {
-                        Some(id) => {
-                            let mut target = [0u8; 58];
-                            let n = account_commitment::write(&mut target, 0, Layout::Compact, &id);
-                            if n != Some(58) {
-                                return None;
-                            }
-                            match asset_amount_isi::selected_account(
-                                &target,
-                                Span { start: 0, end: 58 },
-                                &ledger.keys,
-                                ledger.accounts,
-                            ) {
+                    } else {
+                        let mut at = 0usize;
+                        while at < sent
+                            decreases sent - at
+                        {
+                            let kind = match c10_run::movement_kind(&machine, at) {
+                                0x22 => MovementKind::Mint,
+                                0x23 => MovementKind::Burn,
+                                0x2c => MovementKind::Transfer,
+                                _ => {
+                                    return None;
+                                }
+                            };
+                            let q = match c10_run::movement_at(&machine, at) {
                                 Some(v) => v,
                                 None => {
                                     return None;
                                 }
+                            };
+                            let pushed = if c10_run::movement_secondary(&machine, at) {
+                                if kind != MovementKind::Burn
+                                    || ledger.definition == ledger.fees.asset {
+                                    return None;
+                                }
+                                let added = fastpq_source::push_secondary_burn(&mut effect, q);
+                                added
+                            } else {
+                                let added = fastpq_source::push_movement(&mut effect, kind, q);
+                                added
+                            };
+                            if !pushed {
+                                return None;
                             }
+                            at += 1;
                         }
-                        None => current.authority,
-                    };
-                    if machine.gas > effective {
-                        return None;
-                    }
-                    settlement = match transfer_effects::transfer_settlement(
-                        &ledger,
-                        current.authority,
-                        current.payload_bytes,
-                        effective - machine.gas,
-                        &effect,
-                        rights,
-                    ) {
-                        Some(v) => v,
-                        None => {
+                        let recipient = c10_run::movement_recipient(&machine);
+                        if fastpq_source::has_transfers(&effect) != (recipient != None) {
                             return None;
                         }
-                    };
+                        effect.recipient = match recipient {
+                            Some(id) => {
+                                let mut target = [0u8; 58];
+                                let n = account_commitment::write(
+                                    &mut target,
+                                    0,
+                                    Layout::Compact,
+                                    &id,
+                                );
+                                if n != Some(58) {
+                                    return None;
+                                }
+                                match asset_amount_isi::selected_account(
+                                    &target,
+                                    Span { start: 0, end: 58 },
+                                    &ledger.keys,
+                                    ledger.accounts,
+                                ) {
+                                    Some(v) => v,
+                                    None => {
+                                        return None;
+                                    }
+                                }
+                            }
+                            None => current.authority,
+                        };
+                        settlement = match transfer_effects::transfer_settlement(
+                            &ledger,
+                            current.authority,
+                            current.payload_bytes,
+                            effective - machine.gas,
+                            &effect,
+                            rights,
+                        ) {
+                            Some(v) => v,
+                            None => {
+                                return None;
+                            }
+                        };
+                    }
+                    if settlement == Completion::TransferMissing {
+                        // The routed journal contains only the successful prefix.
+                        // The next instruction identifies the absent physical row.
+                        missing_definition = if effect.count < sent
+                            && c10_run::movement_additional(&machine, effect.count) {
+                            ledger.additional_definition
+                        } else {
+                            ledger.definition
+                        };
+                    }
                     retained_transfer = settlement == Completion::Invocation;
                 }
             }
@@ -4645,6 +4702,7 @@ pub fn measure_current(
         }
         let mut row = transfer_input::measured_invocation(current.source, used_here, fault);
         row.completion = settlement;
+        row.missing_definition = missing_definition;
         match head {
             Some(v) => {
                 let mut prior = v;
@@ -4984,8 +5042,10 @@ pub fn measure_grant(
         }
     };
     let secondary = transfer_input::secondary_burn(&current.grant);
+    let additional = transfer_input::additional_transfer(&current.grant);
     if current.grant.definition != ledger.definition
         || (secondary != None && secondary != Some(ledger.fees.asset))
+        || (additional != None && additional != Some(ledger.additional_definition))
         || current.batch.count == 0
         || current.batch.count > 3 {
         return None;

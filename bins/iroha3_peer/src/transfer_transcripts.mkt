@@ -205,7 +205,12 @@ pub fn current_assets(
     // A later instruction can invalidate an earlier transfer. Check the
     // complete physical endpoints before hashing any transfer prefix.
     // A singleton is already checked by movement_step before encode.
-    if effect.count > 1 {
+    let routes = fastpq_source::routed(&effect);
+    if routes {
+        if !fastpq_source::valid_routes(&effect, payer, definition, facts, shared) {
+            return None;
+        }
+    } else if effect.count > 1 {
         let mut closing = facts;
         let mut position = 0usize;
         while position < effect.count
@@ -231,19 +236,11 @@ pub fn current_assets(
             return None;
         }
     };
-    let target = match account_commitment::single_id(0, &effect.recipient, 0, 32) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
     let mut from = [0u8; 58];
     let mut to = [0u8; 58];
     let mut asset = [0u8; 32];
     let a = account_commitment::write(&mut from, 0, Layout::Compact, &source);
-    let b = account_commitment::write(&mut to, 0, Layout::Compact, &target);
-    let c = payload::write_array(&mut asset, 0, Layout::Compact, &definition);
-    if a != Some(58) || b != Some(58) || c != Some(32) {
+    if a != Some(58) {
         return None;
     }
     let mut groups = empty();
@@ -254,7 +251,41 @@ pub fn current_assets(
     while i < effect.count
         decreases effect.count - i
     {
-        let next = fastpq_source::movement_step(&effect, payer, i, facts, shared, &mut leg);
+        if i == 0 || routes {
+            let recipient = if routes {
+                match fastpq_source::route_recipient(&effect, i) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                }
+            } else {
+                effect.recipient
+            };
+            let selected = if fastpq_source::route_additional(&effect, i) {
+                effect.additional_asset
+            } else {
+                definition
+            };
+            let target = match account_commitment::single_id(0, &recipient, 0, 32) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let b = account_commitment::write(&mut to, 0, Layout::Compact, &target);
+            let c = payload::write_array(&mut asset, 0, Layout::Compact, &selected);
+            if b != Some(58) || c != Some(32) {
+                return None;
+            }
+        }
+        let next = if routes {
+            let applied = fastpq_source::route_step(&effect, payer, i, &mut leg);
+            applied
+        } else {
+            let applied = fastpq_source::movement_step(&effect, payer, i, facts, shared, &mut leg);
+            applied
+        };
         let q = match next {
             Some(v) => v,
             None => {
@@ -662,4 +693,31 @@ fn an_explicit_burn_must_reach_the_direct_fee_boundary_before_transcript_publica
     let mut out = [91u8; 1152];
     let stale = current_assets(input, owner, asset, effect, facts, false, &mut out);
     assert a && b && stale == None && out == [91u8; 1152];
+}
+
+#[test]
+fn repeated_route_rejects_a_stale_credit_before_hashing_any_prefix() {
+    let mut effect = fastpq_source::empty_transfers();
+    let payer = [11u8; 32];
+    let recipient = [13u8; 32];
+    let primary = b"\x05\x05\x05\x05\x05\x05@\x05\x80\x05\x05\x05\x05\x05\x05\x05";
+    let amount = quantity::from_u64(2);
+    let opening = quantity::from_u64(10);
+    let step = quantity::from_u64(8);
+    let zero = quantity::zero();
+    let first = fastpq_source::push_route(&mut effect, amount, recipient, false, opening, zero);
+    let second = fastpq_source::push_route(&mut effect, amount, recipient, false, step, zero);
+    let facts = fastpq_source::Facts {
+        source_before: opening,
+        source_after: quantity::from_u64(6),
+        destination_before: zero,
+        destination_after: zero,
+        fee_before: opening,
+        fee_after: step,
+        supply_before: opening,
+        supply_after: step,
+    };
+    let mut out = [91u8; 1152];
+    let stale = current_assets([3u8; 32], payer, primary, effect, facts, false, &mut out);
+    assert first && second && stale == None && out == [91u8; 1152];
 }

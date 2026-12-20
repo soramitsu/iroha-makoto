@@ -28,6 +28,13 @@ fn empty() -> Ledger {
         definition: [0u8; 16],
         terms: unavailable_terms(),
         fee_terms: unavailable_terms(),
+        additional_definition: [0u8; 16],
+        additional_terms: unavailable_terms(),
+        additional_holdings: Holdings {
+            present: [false; 128],
+            magnitudes: [0u8; 8192],
+            scales: [0u32; 128],
+        },
         chain_discriminant: 65536,
         definition_claim: [0u8; 96],
         opening_definition_hash: [0u8; 32],
@@ -1558,8 +1565,11 @@ fn queue_result(
         } else {
             let held = match source {
                 Some(v) => v,
-                // A depleted holding has a distinct Find::Asset rejection.
+                // A full debit deletes the physical source before the next leg.
                 None => {
+                    if kind == MovementKind::Transfer && q.scale <= scale {
+                        return Some(Completion::TransferMissing);
+                    }
                     return None;
                 }
             };
@@ -1677,6 +1687,7 @@ fn supply_queues_reserve_one_fee_against_the_final_holding() {
         mint: true,
         burn: true,
         secondary_burn: false,
+        additional_transfer: false,
         transfer: true,
         complete: true,
     };
@@ -1721,6 +1732,7 @@ fn a_later_debit_opens_the_prior_credit_or_the_reduced_balance() {
         mint: true,
         burn: true,
         secondary_burn: false,
+        additional_transfer: false,
         transfer: true,
         complete: true,
     };
@@ -1781,7 +1793,7 @@ fn a_later_debit_opens_the_prior_credit_or_the_reduced_balance() {
         && over == Some(Completion::TransferOverdrawn)
         && shared == Some(Completion::Invocation)
         && exact == Some(Completion::Invocation)
-        && depleted == None;
+        && depleted == Some(Completion::TransferMissing);
 }
 
 #[test]
@@ -1798,6 +1810,7 @@ fn explicit_fee_currency_burn_precedes_the_automatic_charge() {
         mint: true,
         burn: false,
         secondary_burn: true,
+        additional_transfer: false,
         transfer: true,
         complete: true,
     };
@@ -1845,6 +1858,7 @@ fn mint_funds_the_next_transfer_and_the_last_burn_requires_its_own_right() {
         mint: true,
         burn: true,
         secondary_burn: false,
+        additional_transfer: false,
         transfer: true,
         complete: true,
     };
@@ -2437,6 +2451,10 @@ fn apply_block(
         };
         let shared = ledger.definition == ledger.fees.asset;
         let granted = transfer_input::granted_asset(&batch);
+        let other_grant = transfer_input::granted_additional_transfer(&batch);
+        if other_grant != None && (!current || other_grant != Some(ledger.additional_definition)) {
+            return None;
+        }
         let secondary_grant = transfer_input::granted_secondary_burn(&batch);
         if (granted != None && granted != Some(ledger.definition))
             || (secondary_grant != None && (shared || secondary_grant != Some(ledger.fees.asset))) {
@@ -2453,6 +2471,7 @@ fn apply_block(
         }
         let input = batch;
         let before = staged;
+        let prior_additional = ledger.additional_holdings;
         let prior_budget = ledger.terms.budget;
         let prior_fee_budget = ledger.fee_terms.budget;
         let initial_total = total;
@@ -2582,26 +2601,63 @@ fn apply_block(
                     if secondary && (operation != Kind::Burn || shared) {
                         return None;
                     }
+                    let additional = fastpq_source::route_additional(&effect, position);
+                    if additional
+                        && (operation != Kind::Transfer
+                            || ledger.additional_definition == [0u8; 16]
+                            || ledger.additional_definition != effect.additional_asset) {
+                        return None;
+                    }
+                    let target = if fastpq_source::routed(&effect) {
+                        match fastpq_source::route_recipient(&effect, position) {
+                            Some(v) => v,
+                            None => {
+                                return None;
+                            }
+                        }
+                    } else {
+                        effect.recipient
+                    };
                     let leg = asset_amount_isi::Instruction {
                         kind: operation,
                         asset: transfer_input::Bucket {
                             holder: batch.authority,
-                            definition: if secondary {
+                            definition: if additional {
+                                ledger.additional_definition
+                            } else if secondary {
                                 ledger.fees.asset
                             } else {
                                 ledger.definition
                             },
                         },
                         recipient: if operation == Kind::Transfer {
-                            effect.recipient
+                            target
                         } else {
                             batch.authority
                         },
                         amount: value,
                     };
-                    let mut profile = if secondary { ledger.fee_terms } else { ledger.terms };
-                    let mut amounts = if secondary { ledger.fee_holdings } else { staged };
-                    let mut supply = if secondary { ledger.fee_supply } else { total };
+                    let mut profile = if additional {
+                        ledger.additional_terms
+                    } else if secondary {
+                        ledger.fee_terms
+                    } else {
+                        ledger.terms
+                    };
+                    let mut amounts = if additional {
+                        ledger.additional_holdings
+                    } else if secondary {
+                        ledger.fee_holdings
+                    } else {
+                        staged
+                    };
+                    let mut supply = if additional {
+                        quantity::zero()
+                    } else if secondary {
+                        ledger.fee_supply
+                    } else {
+                        total
+                    };
                     let mut inserted = false;
                     let applied = apply_asset(
                         leg,
@@ -2621,7 +2677,9 @@ fn apply_block(
                     if applied != Some(1) {
                         return None;
                     }
-                    if secondary {
+                    if additional {
+                        ledger.additional_holdings = amounts;
+                    } else if secondary {
                         ledger.fee_holdings = amounts;
                         ledger.fee_supply = supply;
                     } else {
@@ -2714,6 +2772,7 @@ fn apply_block(
                 None => {
                     // The original admission balance covers the fee. Drop every provisional currency and account write.
                     registrations = prior_registrations;
+                    ledger.additional_holdings = prior_additional;
                     ledger.terms.budget = prior_budget;
                     ledger.fee_terms.budget = prior_fee_budget;
                     funds = if shared { before } else { fee_holdings };
@@ -4658,4 +4717,220 @@ pub fn current_command(proposal: &mut [u8]) -> u8 {
     let printed = print_quantity(Some(closing));
     println();
     if printed { 0u8 } else { 18u8 }
+}
+
+pub fn bind_additional(
+    ledger: &mut Ledger,
+    data: &[u8],
+    used: usize,
+    definition: &[u8],
+    size: usize,
+    world: &[u8],
+    world_size: usize,
+    root: [u8; 32],
+) -> bool {
+    let mut other = match opening(&data, used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let id = other.definition;
+    if id == ledger.definition
+        || id == ledger.fees.asset
+        || ledger.additional_definition != [0u8; 16]
+        || other.accounts != ledger.accounts
+        || other.keys != ledger.keys
+        || other.capture_permissions
+        || other.parent_height != ledger.parent_height
+        || other.parent_hash != ledger.parent_hash
+        || other.parent_result != ledger.parent_result {
+        return false;
+    }
+    other.chain_discriminant = ledger.chain_discriminant;
+    let bound = bind_definition(&mut other, &definition, size);
+    if !bound || !other.terms.unscoped || other.terms.issuer_subjects.required {
+        return false;
+    }
+    let mut claims = [0u8; 12384];
+    copy_claim(&mut claims, 0, &other.definition_claim);
+    let mut i = 0usize;
+    while i < ledger.accounts
+        decreases ledger.accounts - i
+    {
+        let made = asset_rows::current_balance_claim(
+            &mut claims,
+            i + 1,
+            id,
+            key_at(&ledger, i),
+            balance(&other.holdings, i),
+        );
+        if !made {
+            return false;
+        }
+        i += 1;
+    }
+    if !world_snapshot::verify(
+        &world,
+        world_size,
+        asset_rows::current_schema(),
+        root,
+        &claims,
+        i + 1,
+    ) {
+        return false;
+    }
+    ledger.additional_definition = id;
+    ledger.additional_terms = other.terms;
+    ledger.additional_holdings = other.holdings;
+    true
+}
+
+pub fn additional_balance(ledger: &Ledger, index: usize) -> Option<Quantity> {
+    if index >= ledger.accounts || index >= 128 || ledger.additional_definition == [0u8; 16] {
+        return None;
+    }
+    balance(&ledger.additional_holdings, index)
+}
+
+fn route_target(ledger: &Ledger, machine: &c10_run::Machine, index: usize) -> Option<[u8; 32]> {
+    let id = match c10_run::movement_recipient_at(&machine, index) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut target = [0u8; 58];
+    let n = account_commitment::write(&mut target, 0, Layout::Compact, &id);
+    if n != Some(58) {
+        return None;
+    }
+    asset_amount_isi::selected_account(
+        &target,
+        Span { start: 0, end: 58 },
+        &ledger.keys,
+        ledger.accounts,
+    )
+}
+
+pub fn routed_settlement(
+    ledger: &Ledger,
+    owner: [u8; 32],
+    bytes: u64,
+    gas: u64,
+    machine: &c10_run::Machine,
+    rights: GrantSet,
+    effect: &mut fastpq_source::ContractTransfer,
+) -> Option<Completion> {
+    let count = c10_run::movement_count(&machine);
+    if count == 0
+        || count > 32
+        || effect.count != 0
+        || ledger.accounts == 0
+        || ledger.accounts > 128
+        || !ledger.terms.unscoped
+        || ledger.terms.issuer_subjects.required {
+        return None;
+    }
+    let payer = match account(&ledger, owner) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut primary = ledger.holdings;
+    let mut other = ledger.additional_holdings;
+    let mut i = 0usize;
+    while i < count
+        decreases count - i
+    {
+        if c10_run::movement_kind(&machine, i) != 0x2c {
+            return None;
+        }
+        let target = match route_target(&ledger, &machine, i) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let to = match account(&ledger, target) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let extra = c10_run::movement_additional(&machine, i);
+        if extra && ledger.additional_definition == [0u8; 16] {
+            return None;
+        }
+        let permitted = if extra { rights.additional_transfer } else { rights.transfer };
+        if !permitted {
+            return if rights.complete { Some(Completion::TransferDenied) } else { None };
+        }
+        let q = match c10_run::movement_at(&machine, i) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let scale = if extra { ledger.additional_terms.max_scale } else { ledger.terms.max_scale };
+        if q.scale > scale {
+            return None;
+        }
+        let mut amounts = if extra { other } else { primary };
+        let debit = match balance(&amounts, payer) {
+            Some(v) => v,
+            None => {
+                return Some(Completion::TransferMissing);
+            }
+        };
+        if !quantity::at_most(q, debit) {
+            return Some(Completion::TransferOverdrawn);
+        }
+        let credit = balance(&amounts, to);
+        let step = match asset_balance::transfer(Some(debit), credit, q, payer == to, scale) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let recorded = fastpq_source::push_route(
+            &mut effect,
+            q,
+            target,
+            extra,
+            debit,
+            amount_at(&amounts, to),
+        );
+        if !recorded {
+            return None;
+        }
+        if payer != to {
+            store(&mut amounts, payer, step.source_present, step.source);
+        }
+        store(&mut amounts, to, true, step.destination);
+        if extra {
+            effect.additional_asset = ledger.additional_definition;
+            other = amounts;
+        } else {
+            primary = amounts;
+        }
+        i += 1;
+    }
+    let fee = match fee_receipt::charge_metered(ledger.fees, bytes, 0, gas) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let available = if ledger.definition == ledger.fees.asset {
+        amount_at(&primary, payer)
+    } else {
+        amount_at(&ledger.fee_holdings, payer)
+    };
+    if quantity::at_most(fee, available) {
+        Some(Completion::Invocation)
+    } else {
+        Some(Completion::TransferFeeShort)
+    }
 }

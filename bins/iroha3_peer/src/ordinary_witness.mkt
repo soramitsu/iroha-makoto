@@ -167,6 +167,29 @@ pub fn current(
         }
         None => {}
     }
+    match movement {
+        Some(effect) => {
+            if effect.additional_asset != [0u8; 16] {
+                let primary = match business {
+                    Some(original) => original.asset,
+                    None => asset,
+                };
+                if !fastpq_source::routed(&effect)
+                    || effect.additional_asset == primary
+                    || effect.additional_asset == asset
+                    || !fastpq_source::verify_current_incarnation(
+                        &world,
+                        world_size,
+                        root,
+                        effect.additional_asset,
+                        effect.additional_incarnation,
+                    ) {
+                    return None;
+                }
+            }
+        }
+        None => {}
+    }
     let permissions = match current_permissions::permission_root(&world, world_size, root) {
         Some(v) => v,
         None => {

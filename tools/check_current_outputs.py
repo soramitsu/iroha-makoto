@@ -17,6 +17,7 @@ wires and checks parent links without validating consensus certificates.
 """
 
 import argparse
+from itertools import combinations
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,8 @@ from tamper_replay import compact, fields, reframe
 BUNDLE = calls.BUNDLE.with_name("outputs.zip")
 INCARNATION = "asset-incarnation.bare"
 FEE_INCARNATION = "fee-asset-incarnation.bare"
+ADDITIONAL_INCARNATION = "additional-asset-incarnation.bare"
+ADDITIONAL_INPUTS = ("additional-opening.json", "additional-definition.bare")
 HEIGHTS = {"unit": (2, 3, 4), "bool": (2, 3, 4), "denied": (2,)}
 EVIDENCE = ("core-header.nrt", "execution.json", "input-0.bare", "receipt-0.bare",
             "output-0.bare", "executed.wire")
@@ -106,20 +109,60 @@ def amount(n):
     return compact(u32(len(coefficient)) + coefficient, u32(0))
 
 
+def definition_fields(files, name):
+    raw = files[name]
+    parts = fields(raw, 0, len(raw), 13)
+    if len(parts[0]) != 32 or parts[0][::2] != b"\1" * 16:
+        raise AssertionError(f"{name}: invalid compact asset identifier")
+    return parts
+
+
 def asset_ids(files):
     """Read the selected business asset and Nexus fee asset, which may coincide."""
     opening = json.loads(files["opening.json"])
-    ids = []
-    for name in ("definition.bare", "fee-definition.bare"):
-        raw = files[name]
-        asset = fields(raw, 0, len(raw), 13)[0]
-        if len(asset) != 32 or asset[::2] != b"\1" * 16:
-            raise AssertionError(f"{name}: invalid compact asset identifier")
-        ids.append(asset)
+    ids = tuple(definition_fields(files, name)[0] for name in ("definition.bare", "fee-definition.bare"))
     if ids[0][1::2].hex() != opening["definition"] or (
             ids[0] == ids[1] and files["definition.bare"] != files["fee-definition.bare"]):
         raise AssertionError("inconsistent selected and fee asset definitions")
-    return tuple(ids)
+    return ids
+
+
+def additional_inputs(label, height, files):
+    """Only the routed two-asset guests select a third definition after deployment."""
+    routed = height >= 3 and label.startswith("ledger-routes")
+    if any((name in files) != routed for name in ADDITIONAL_INPUTS):
+        raise AssertionError(f"{label}: missing or unexpected additional asset inputs")
+    return ADDITIONAL_INPUTS if routed else ()
+
+
+def additional_asset(files, rows=None):
+    """Bind the additional opening to the same parent and its own World definition."""
+    if not any(name in files for name in ADDITIONAL_INPUTS):
+        return None
+    if not all(name in files for name in ADDITIONAL_INPUTS):
+        raise AssertionError("incomplete additional asset inputs")
+    opening = json.loads(files["opening.json"])
+    additional = json.loads(files["additional-opening.json"])
+    definition = definition_fields(files, "additional-definition.bare")
+    asset = definition[0]
+    scale = additional["max_scale"]
+    accounts = additional["accounts"]
+    balances = [row["balance"] for row in accounts if row["balance"] is not None]
+    if (len({*asset_ids(files), asset}) != 3 or asset[1::2].hex() != additional["definition"]
+            or any(additional[k] != opening[k] for k in ("parent_height", "parent_hash", "parent_result"))
+            or type(scale) is not int or not 0 <= scale <= 28
+            or (definition[4] == b"\0" and scale != 28)
+            or definition[4] not in (b"\0", b"\1" + compact(u32(scale)))
+            or [row["key"] for row in accounts] != [row["key"] for row in opening["accounts"]]
+            or any(not isinstance(n, str) or not n.isascii() or not n.isdecimal() or n.startswith("0") for n in balances)
+            or definition[11] != amount(sum(map(int, balances)))):
+        raise AssertionError("inconsistent additional definition, custody or parent")
+    if rows is None:
+        rows = denied.world_rows(files["opening.nrt"])
+    key = denied.value_hash(asset).hex()
+    if rows.get(("world.asset_definitions", key)) != denied.value_hash(files["additional-definition.bare"]).hex():
+        raise AssertionError("additional definition differs from the opening World")
+    return asset
 
 
 def receipt(manifest, fee_asset, signed, intent, gas, index=0):
@@ -152,7 +195,10 @@ def receipt(manifest, fee_asset, signed, intent, gas, index=0):
                    u32(0) + compact(body[1]), asset, b"\0", b"\0", amount(fee), u32(0), schedule)
 
 
-def execution_row(verdict, fee, files, *, index=0, fault_pc=36, numeric_tag=None, fault_kind=None):
+def execution_row(verdict, fee, files, *, index=0, fault_pc=36, numeric_tag=None, fault_kind=None,
+                  missing_holding=None):
+    if (verdict == 144) != (missing_holding is not None):
+        raise AssertionError("Find::Asset requires the exact missing holding")
     if fault_kind is not None and (verdict != 183 or numeric_tag is not None):
         raise AssertionError("inconsistent contract trap classification")
     if verdict == 1:
@@ -187,6 +233,10 @@ def execution_row(verdict, fee, files, *, index=0, fault_pc=36, numeric_tag=None
     elif verdict == 0:
         # InstructionFailed(Math(NotEnoughQuantity)) after an authorized return.
         error = u32(2) + compact(u32(6) + compact(u32(1)))
+        decision = b"\1" + compact(u32(2) + compact(error))
+    elif verdict == 144:
+        find = u32(0) + compact(compact(missing_holding))
+        error = u32(2) + compact(u32(3) + compact(find))
         decision = b"\1" + compact(u32(2) + compact(error))
     elif verdict == 130:
         text = b"insufficient fee custody balance"
@@ -229,13 +279,14 @@ def merkle_root(hashes):
 
 
 def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None, fault_kind=None,
-           transcripts=u64(0)):
+           transcripts=u64(0), missing_holding=None):
     """Reconstruct every receipt, output, both trees and the complete executed block."""
     raw = files["block.nrt"]
     block, proposal, header = calls.block_parts(raw)
     height = manifest["height"]
     opening = json.loads(files["opening.json"])
     _, fee_asset = asset_ids(files)
+    additional_asset(files)
     tip = core_hash(evidence["core-header.nrt"], raw, opening, height)
     count = len(manifest["decisions"])
     if isinstance(fault_pc, tuple):
@@ -255,7 +306,7 @@ def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None, fault_ki
         verdict = manifest["decisions"][i]
         if verdict in (180, 182, 183) and sites[i] is None:
             raise AssertionError(f"transaction {i}: missing expected fault site")
-        output = execution_row(verdict, fee, files, index=i, fault_pc=sites[i],
+        output = execution_row(verdict, fee, files, index=i, fault_pc=sites[i], missing_holding=missing_holding,
                                numeric_tag=numeric_tag if verdict == 183 else None,
                                fault_kind=fault_kind if verdict == 183 else None)
         if (entry != evidence[f"input-{i}.bare"] or fee != evidence[f"receipt-{i}.bare"]
@@ -311,6 +362,7 @@ def check(peer, work, label, manifest, files, evidence, execution, *, extra_inpu
     height = manifest["height"]
     deploy = height == 2
     names = deployment.INPUTS if deploy else (*calls.PROPOSAL, *calls.DEPLOYMENT)
+    names += additional_inputs(label, height, files)
     if not deploy:
         names += tuple(name for name in ("state.bare", "subject-permissions.bare") if name in files)
     mode = deployment.MODE if deploy else calls.MODE
@@ -391,21 +443,23 @@ def check(peer, work, label, manifest, files, evidence, execution, *, extra_inpu
         if altered.returncode != 19 or altered.stdout or any(rejected.iterdir()):
             raise AssertionError(f"{label}: altered {name} produced outputs or exit {altered.returncode}")
         path.write_bytes(data)
-    if extra_inputs and FEE_INCARNATION in extra_inputs:
-        # Both originals are valid in this World. Exchanging their roles
-        # must still fail before the peer publishes anything.
-        selected, fee = extra_inputs[INCARNATION], extra_inputs[FEE_INCARNATION]
-        if selected == fee:
+    # Swap every pair of authenticated originals, including the additional
+    # business asset with both the primary and the fee asset.
+    incarnations = (INCARNATION, FEE_INCARNATION, ADDITIONAL_INCARNATION)
+    for first, second in combinations((n for n in incarnations if n in (extra_inputs or {})), 2):
+        selected, other = extra_inputs[first], extra_inputs[second]
+        if selected == other:
             raise AssertionError(f"{label}: expected two distinct asset incarnations")
         try:
-            (inputs / INCARNATION).write_bytes(fee)
-            (inputs / FEE_INCARNATION).write_bytes(selected)
+            (inputs / first).write_bytes(other)
+            (inputs / second).write_bytes(selected)
             swapped = run(rejected)
             if swapped.returncode != 19 or swapped.stdout or any(rejected.iterdir()):
-                raise AssertionError(f"{label}: exchanged incarnations produced outputs or exit {swapped.returncode}")
+                raise AssertionError(f"{label}: exchanged {first} and {second}, unexpected exit or output "
+                                     f"({swapped.returncode})")
         finally:
-            (inputs / INCARNATION).write_bytes(selected)
-            (inputs / FEE_INCARNATION).write_bytes(fee)
+            (inputs / first).write_bytes(selected)
+            (inputs / second).write_bytes(other)
 
 
 def parse_args(description=__doc__, *, certified=False):

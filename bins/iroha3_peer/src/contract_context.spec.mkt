@@ -143,9 +143,11 @@ pub struct CurrentExecution {
 }
 
 /// A successful protected return exposes up to 32 ordered Global transfers,
-/// mints and burns. Transfers share a registered recipient. All operations
-/// use the business holding except explicit burns, which may also select
-/// the separate fee asset. A grant for one holding never confers permission
+/// mints and burns. A transfer-only queue can use two distinct business
+/// definitions. Each step selects its own registered destination, including
+/// the signer. A mixed mint/burn queue shares one transfer destination.
+/// Explicit burns may select the separate fee asset.
+/// A grant for one holding never confers permission
 /// over the other. Rust ledger-dual-denied pays the ordinary charge and
 /// rejects the third instruction even with a valid business burn grant.
 /// Authenticate direct CanTransferAsset, CanMintAssetToAccount and
@@ -295,9 +297,9 @@ pub fn measure_deployment(
     image: &mut [u8],
 ) -> Option<CurrentExecution>;
 
-/// One authority-signed native asset permission grant to the first
-/// deployed subject. Charge the direct instruction and its measured
-/// 96 gas. The authenticated controller already exists after deployment.
+/// One to three authority-signed native permission grants to the first
+/// deployed subject. Two transfer grants select distinct Global holdings
+/// of the same signer. Charge 96 gas per direct grant. The authenticated controller already exists after deployment.
 pub fn measure_grant(
     data: &[u8],
     used: usize,

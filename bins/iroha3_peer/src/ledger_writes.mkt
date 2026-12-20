@@ -35,7 +35,9 @@ fn ordinary_accounts(
     root: [u8; 32],
 ) -> bool {
     // 128 accounts, up to two distinct global buckets each, plus seven executor/trigger claims.
+    // A third bucket gets its own proof to stay within 512 claims per check.
     let mut claims = [0u8; 37536];
+    let mut additional = [0u8; 12288];
     let data = b"triggers.data";
     let time = b"triggers.time";
     let pipeline = b"triggers.pipeline";
@@ -75,6 +77,18 @@ fn ordinary_accounts(
             return false;
         }
         count += 2;
+        if ledger.additional_definition != [0u8; 16] {
+            let checked = no_metadata(
+                current,
+                &mut additional,
+                i,
+                ledger.additional_definition,
+                key,
+            );
+            if !current || !checked {
+                return false;
+            }
+        }
         if ledger.fees.asset != ledger.definition {
             let fee = no_metadata(current, &mut claims, count, ledger.fees.asset, key);
             if !fee {
@@ -86,6 +100,8 @@ fn ordinary_accounts(
     }
     let schema = if current { asset_rows::current_schema() } else { asset_rows::baseline_schema() };
     world_snapshot::verify(&world, used, schema, root, &claims, count)
+        && (ledger.additional_definition == [0u8; 16]
+            || world_snapshot::verify(&world, used, schema, root, &additional, ledger.accounts))
 }
 
 pub fn authenticate(
@@ -204,30 +220,40 @@ pub fn authenticate(
     Some(Opening { ledger: state, registry: registry, other_supplies: other })
 }
 
+enum BalanceBucket {
+    Primary,
+    Fees,
+    Additional,
+}
+
 fn balance_writes(
     current: bool,
     parent: &Ledger,
     next: &Ledger,
-    fees: bool,
+    bucket: BalanceBucket,
     before: &mut [u8],
     after: &mut [u8],
     start: usize,
 ) -> Option<usize> {
-    let id = if fees { parent.fees.asset } else { parent.definition };
+    let id = match bucket {
+        BalanceBucket::Primary => parent.definition,
+        BalanceBucket::Fees => parent.fees.asset,
+        BalanceBucket::Additional => parent.additional_definition,
+    };
     let mut at = start;
     let mut i: usize = 0;
     while i < parent.accounts
         decreases parent.accounts - i
     {
-        let prior = if fees {
-            transfer_effects::fee_balance(&parent, i)
-        } else {
-            transfer_effects::selected_balance(&parent, i)
+        let prior = match bucket {
+            BalanceBucket::Fees => transfer_effects::fee_balance(&parent, i),
+            BalanceBucket::Primary => transfer_effects::selected_balance(&parent, i),
+            BalanceBucket::Additional => transfer_effects::additional_balance(&parent, i),
         };
-        let value = if fees {
-            transfer_effects::fee_balance(&next, i)
-        } else {
-            transfer_effects::selected_balance(&next, i)
+        let value = match bucket {
+            BalanceBucket::Fees => transfer_effects::fee_balance(&next, i),
+            BalanceBucket::Primary => transfer_effects::selected_balance(&next, i),
+            BalanceBucket::Additional => transfer_effects::additional_balance(&next, i),
         };
         if prior != value {
             let key = transfer_effects::key_at(&parent, i);
@@ -318,7 +344,8 @@ fn asset_writes(
     after: &mut [u8],
     start: usize,
 ) -> Option<usize> {
-    let holdings = balance_writes(current, &parent, &next, fees, &mut before, &mut after, start);
+    let bucket = if fees { BalanceBucket::Fees } else { BalanceBucket::Primary };
+    let holdings = balance_writes(current, &parent, &next, bucket, &mut before, &mut after, start);
     let at = match holdings {
         Some(n) => n,
         None => {
@@ -476,6 +503,25 @@ pub fn derive_current(
             return None;
         }
     };
+    let count = if parent.additional_definition != [0u8; 16] {
+        let added = balance_writes(
+            true,
+            &parent,
+            &next,
+            BalanceBucket::Additional,
+            &mut before,
+            &mut after,
+            count,
+        );
+        match added {
+            Some(n) => n,
+            None => {
+                return None;
+            }
+        }
+    } else {
+        count
+    };
     retained = None;
     business_supply = transfer_effects::total(&next, false);
     match execution {
@@ -525,8 +571,10 @@ pub fn derive_current(
                             if payments != 1 || verdicts[0] != 1 {
                                 return None;
                             }
+                            let routes = fastpq_source::routed(&effect);
                             let mut j: usize = 0;
-                            while j < parent.accounts
+                            while !routes
+                                && j < parent.accounts
                                 && transfer_effects::key_at(&parent, j) != effect.recipient
                                 decreases parent.accounts - j
                             {
@@ -572,7 +620,11 @@ pub fn derive_current(
                                     let updated = match movement_type {
                                         MovementKind::Mint => quantity::checked_add(current, q),
                                         MovementKind::Burn => quantity::checked_sub(current, q),
-                                        MovementKind::Transfer => if i == j {
+                                        MovementKind::Transfer => if (routes
+                                            && (fastpq_source::route_additional(&effect, k)
+                                                || fastpq_source::route_recipient(&effect, k)
+                                                    == Some(call.owner)))
+                                            || (!routes && i == j) {
                                             Some(current)
                                         } else {
                                             quantity::checked_sub(current, q)
@@ -622,6 +674,11 @@ pub fn derive_current(
                                     None => zero,
                                 };
                             }
+                            if routes {
+                                // Each routed leg has its own physical opening and recipient.
+                                retained = Some(facts);
+                                return changed;
+                            }
                             if j == i {
                                 facts.destination_before = facts.source_before;
                                 facts.destination_after = facts.source_after;
@@ -653,7 +710,7 @@ pub fn derive_current(
         }
         None => {}
     }
-    projected_count
+    Some(count)
 }
 
 pub fn derive(
@@ -915,7 +972,15 @@ fn a_net_transfer_derives_one_removal_and_one_insertion() {
     };
     let mut before = [0u8; 192];
     let mut after = [0u8; 192];
-    let n = balance_writes(false, &parent, &next, false, &mut before, &mut after, 0);
+    let n = balance_writes(
+        false,
+        &parent,
+        &next,
+        BalanceBucket::Primary,
+        &mut before,
+        &mut after,
+        0,
+    );
     let mut expected_before = [0u8; 192];
     let mut expected_after = [0u8; 192];
     let first = [17u8; 32];
@@ -934,7 +999,23 @@ fn a_net_transfer_derives_one_removal_and_one_insertion() {
         && after == expected_after;
     let mut empty = [0u8; 0];
     let mut spare = [0u8; 0];
-    let unchanged = balance_writes(false, &parent, &parent, false, &mut empty, &mut spare, 0);
-    let small = balance_writes(false, &parent, &next, false, &mut empty, &mut spare, 0);
+    let unchanged = balance_writes(
+        false,
+        &parent,
+        &parent,
+        BalanceBucket::Primary,
+        &mut empty,
+        &mut spare,
+        0,
+    );
+    let small = balance_writes(
+        false,
+        &parent,
+        &next,
+        BalanceBucket::Primary,
+        &mut empty,
+        &mut spare,
+        0,
+    );
     assert unchanged == Some(0usize) && small == None;
 }
