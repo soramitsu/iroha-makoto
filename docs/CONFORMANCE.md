@@ -217,6 +217,11 @@ for mode in ledger-transfer ledger-transfer-ds ledger-transfer-denied ledger-tra
         ledger-cross-payers-denied ledger-cross-payers-missing; do
     python3 -B tools/check_current_ledger.py --recorded --case "$mode" --peer "$peer" || exit 1
 done
+for mode in ledger-cross-targets ledger-cross-targets-same ledger-cross-targets-reverse \
+        ledger-cross-targets-gas ledger-cross-targets-denied ledger-cross-targets-return \
+        ledger-cross-targets-reopen; do
+    python3 -B tools/check_current_targets.py --case "$mode" --recorded --peer "$peer" || exit 1
+done
 ```
 
 The [range cases](../tools/check_current_state_range.py) use Rust `f97cf37652` with `--contract-typed bool`. For a fresh export select each case in the loop above and replace `--recorded` with `--regenerate --oracle "$EXAMPLE"`. The populated genesis contains both canonical Boolean keys plus a lexical neighbour. The checker removes each position separately from the inventory. The five short-budget calls followed by the separate exact-boundary case check the reservation and actual charge independently.
@@ -402,6 +407,39 @@ The seven `ledger-cross-payers` histories keep the program, grants and business 
 Under Iroha `specs/account_id_commitment.md` section 7.1 the first controller insert costs 64 plus 79 gas. Reserve it against the block and quote it separately from VM work. In the gas case, work uses 876 of the 1,000 signed allowance, but the receipt bills 1,019 gas and the fee is 1,021. A paid failure keeps the controller. The third signature in the reuse case pays for 1,737 gas without a second controller charge. The gas case instead returns to the first payer. In both cases reconstruct the same retained State and business holdings.
 
 For each signature check the original external input, signed limit, transaction gas and verdict, then reconstruct that source’s settlement before opening the next. Compare the net World once, after the last signature. Reject an earlier opening reused for a later debit, a changed transfer group, and a reversal of the signed proposal order.
+
+### Interleaved ledger contracts
+
+Build the ledger exporter as above at Iroha `84ac1c57eba58f59b701c8b640cf8423fcb59fe3` for the first six histories. Use `8be7243fb92d4f0c08d1082c5b97b6cbd9559a83` for `ledger-cross-targets-reopen`. Set `exporter` and `reopen_exporter` to the corresponding executables. Both use a local certified test chain.
+
+```sh
+for mode in ledger-cross-targets ledger-cross-targets-same ledger-cross-targets-reverse \
+        ledger-cross-targets-gas ledger-cross-targets-denied ledger-cross-targets-return \
+        ledger-cross-targets-reopen; do
+    driver="$exporter"
+    if [ "$mode" = ledger-cross-targets-reopen ]; then driver="$reopen_exporter"; fi
+    (ulimit -s hard && python3 -B tools/check_current_targets.py --case "$mode" \
+        --peer "$peer" --rust-verifier "$verifier" --oracle "$driver" --regenerate) || exit 1
+done
+```
+
+To use an existing export, replace `--oracle "$driver"` with `--fixtures "$directory"`, where the directory contains `genesis.wire`, `genesis-originals` and the `fresh-height-*` directories from that export.
+
+The [checker](../tools/check_current_targets.py) starts at the signed genesis and runs each block against the preceding publication. At H2 the owner activates two addresses with nonces zero and one using the original genesis permission set. Separate registrations cost 1,295 gas and produce eight contract events. Shared code costs 847 gas and produces seven. Check the single controller record, both subjects, both aliases, the owner nonce and all lifecycle entries. Each subject has its own activation and permission row even when the code is identical.
+
+At H3 the owner signs twelve grants in deployment order, or eleven when B lacks a burn grant. Match the 96 gas per instruction, one automatic fee, the ordered event leaves and the two sorted permission sets. Reopen the published sets in H4 proposal order. The deployment and the grants each produce one fee witness for the entire signed batch.
+
+Each H4 transaction has one signature and one target. In A, B, A the calls cost 1,649, 1,839 and 1,737 gas. Only the last call finds an existing key. A finishes with false and B with true. The shared-image case uses 1,649 gas for B. In B, A, B the first two calls insert in the opposite order and the final B costs 1,927 gas. Match the ordered fees, supply changes, receipts, transaction outputs, State originals, complete World and certified result. Supply the evidence in order of first use as described in the [peer guide](../bins/iroha3_peer/README.md).
+
+| Case | Rust outcome at H4 |
+| --- | --- |
+| `-gas` | B exhausts gas at offset 120 and pays 978. Only A has a closing key. |
+| `-denied` | B lacks a burn grant. Its rejection (138) costs 1,841 and leaves A's previously committed work intact. |
+| `-return` | A exhausts gas at offset 104 on its second call and pays 878. Both earlier insertions survive. |
+
+In `-reopen`, H4 calls A, B, B and closes with A true and B false. Use the published State in reversed address order for H5. B, A, B costs 1,927, 876 and 1,927 gas. A encounters an out-of-gas trap at offset 104 after a provisional replacement. Its fee is 878. Both addresses retain their H4 values, so the State inventory and values stay unchanged while the ledger changes. Compare the two original records again in the new publication order.
+
+For each address check the code, binding, manifest, provenance and direct grants against the parent. Refuse a redirected signature, exchanged bindings, the other target's code or a damaged inventory before publishing.
 
 ### Regenerate the instruction and fee Worlds
 

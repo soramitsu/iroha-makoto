@@ -553,10 +553,10 @@ class BlockEffects:
     missing: tuple[bytes | None, ...]
 
 
-def cross_effects(label, bodies, subject, owners, files, replayed, fee_asset):
+def cross_effects(label, bodies, subjects, owners, files, replayed, fee_asset):
     entries, groups = [], {}
     many = len(bodies) > 1
-    for body, outcome in zip(bodies, replayed, strict=True):
+    for body, outcome, subject in zip(bodies, replayed, subjects, strict=True):
         if not outcome.steps:
             entries.append(None)
             continue
@@ -710,11 +710,15 @@ def ordinary(peer, work, files, case, cases):
 
 
 def grant(files, subject, proposal, case):
-    original, signed_hash = case.grant_pins
+    _, signed_hash = case.grant_pins
     entry, signed = calls.signed_transactions(proposal, 1)[0]
     if hashlib.sha256(entry).hexdigest() != signed_hash or signed[2] != b"\0":
         raise AssertionError("unexpected grant signature or payload")
-    permissions = files[PERMISSIONS]
+    return grant_body(files[PERMISSIONS], subject, case)
+
+
+def grant_body(permissions, subject, case):
+    original = case.grant_digest
     names = [GRANTS[op][0] for op in case.grant_operations]
     count = len(names)
     if permissions[:8] != u64(count) or value_hash(permissions).hex() != original:
@@ -767,7 +771,8 @@ def ordered_movements(operation, movement):
 
 
 def check_events(raw, manifest, holders, supply, movement, permission, subject, operation,
-                 *, fee_holders, fee_supply, payers, dual, routed_case=None, replayed=None):
+                 *, fee_holders, fee_supply, payers, dual, routed_case=None, replayed=None,
+                 other_grants=(), deployment_events=()):
     def event(category, variant, *values):
         payload = u32(category) + compact(u32(variant) + compact(compact(*values)))
         return u32(2) + compact(compact(compact(payload)))
@@ -778,7 +783,7 @@ def check_events(raw, manifest, holders, supply, movement, permission, subject, 
     if (raw[:4] != b"NRT0" or raw != reframe(raw, u64(count) + compact(*rows))
             or outputs.merkle_root([calls.iroha_hash(row) for row in rows]).hex() != manifest["event_root"]):
         raise AssertionError(f"height {h}: wrong ordered event commitment")
-    expected = []
+    expected = [event(*args) for args in deployment_events]
     asset = fields(holders[0], 0, len(holders[0]), 3)[1]
     fee_asset = fields(fee_holders[0], 0, len(fee_holders[0]), 3)[1]
     if routed_case is not None:
@@ -804,8 +809,9 @@ def check_events(raw, manifest, holders, supply, movement, permission, subject, 
                          event(3, 4, source, destination, amount(q))))
     # Grant events follow the signed instructions, even when the permission
     # set stored in the World sorts them into a different order.
-    for grant in permission or ():
-        expected.append(event(2, 3, subject, grant))
+    for recipient, tokens in ((subject, permission or ()), *other_grants):
+        for grant in tokens:
+            expected.append(event(2, 3, recipient, grant))
     prior = manifest["parent_time_ms"]
     interval = compact(u64(prior), u64(manifest["block_time_ms"] - prior))
     if holders == fee_holders:
@@ -820,14 +826,14 @@ def check_events(raw, manifest, holders, supply, movement, permission, subject, 
         expected.extend((event(4, 6, fee_asset, amount(fee_supply)),
                          event(3, 3, fee_holders[payers[i]], amount(fee))))
     expected.append(u32(3) + compact(compact(interval)))
-    if h == 2:  # Four deployment events precede the fee and interval.
+    if h == 2 and not deployment_events:  # The single-deployment profile checks the first four separately.
         rows = rows[4:]
     if rows != expected:
         raise AssertionError(f"height {h}: wrong asset, permission or fee events")
 
 
 def check_custody(manifest, inputs, holders, balances, movement, subject, case,
-                  *, fee_holders, fee_balances, replayed=None, originals=None):
+                  *, fee_holders, fee_balances, replayed=None, originals=None, other_grants=()):
     """Check each holding and definition, fee burn and grants in both World snapshots."""
     h = manifest["height"]
     asset = fields(holders[0], 0, len(holders[0]), 3)[1]
@@ -897,9 +903,9 @@ def check_custody(manifest, inputs, holders, balances, movement, subject, case,
         before = controller if index == 0 and h > 2 else None
         after = controller if index in case.payers(h) else before
         check_row("world.account_controllers", owners[index], before, after)
-    original = case.grant_digest
-    check_row("world.account_permissions", subject, original if h >= 4 else None,
-              original if h >= 3 else None)
+    for recipient, digest in ((subject, case.grant_digest), *other_grants):
+        check_row("world.account_permissions", recipient, digest if h >= 4 else None,
+                  digest if h >= 3 else None)
     if case.cross:
         current_cross.custody(inputs, owners, h, replayed, check_asset, originals)
         if h > 2:
@@ -1017,7 +1023,7 @@ def validate(files, case):
         if case.cross:
             replayed = current_cross.replay(case.guest, manifest, business, fee_balances, payers)
         if case.cross and h >= 4:
-            journal = cross_effects(label, bodies, subject, owners, files, replayed, fee_asset)
+            journal = cross_effects(label, bodies, (subject,) * len(bodies), owners, files, replayed, fee_asset)
         elif movement:
             intent = calls.iroha_hash(u32(0) + compact(compact(*bodies[0])))
             incarnation = files[f"{label}/{result.INCARNATION}"]

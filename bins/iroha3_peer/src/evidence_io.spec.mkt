@@ -69,3 +69,10 @@ pub fn publish_new_pair(
     used: usize,
 ) -> bool
     uses io;
+
+/// Files of target zero have the original name. Later targets use
+/// their decimal first-encounter index and a dash before the same name.
+/// The index only selects evidence. The caller must authenticate its
+/// contents against the signed address, selected code and opening World.
+pub fn read_target(target: usize, suffix: &[u8], out: &mut [u8]) -> Option<usize>
+    uses io;

@@ -231,7 +231,8 @@ def damaged(wire):
     yield "availability signature", block.wire()
 
 
-def certified_history(peer, verifier, directory, guest, cases, saved, originals, evidence, *, heights=None):
+def certified_history(peer, verifier, directory, guest, cases, saved, originals, evidence, *,
+                      heights=None, genesis_pins=None):
     directory.mkdir()
     anchor = "denied" if guest == "denied" else "unit"
     # HAS, GET and atomic batches use the same signed item limit.
@@ -253,7 +254,7 @@ def certified_history(peer, verifier, directory, guest, cases, saved, originals,
         policy = guest.replace("-burn-", "-mint-")
     elif guest == "ledger-transfer-items":
         policy = "state-group-items-1"
-    digest, network, initial = OUTPUT_PINS.get(policy, PINS[anchor])
+    digest, network, initial = OUTPUT_PINS.get(policy, PINS[anchor]) if genesis_pins is None else genesis_pins
     if guest == "state-present":
         # The same signed genesis opens over a populated test World.
         # Rust's H1 carrier authenticates a distinct genesis result.

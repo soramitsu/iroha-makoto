@@ -134,6 +134,9 @@ pub fn artifact_gate() -> u8
 /// State records the final group relative to the original block opening.
 #[derive(Copy)]
 pub struct CurrentExecution {
+    /// Distinct direct addresses authenticated in first-encounter order.
+    /// A deploy has no executed target. A grant names one subject.
+    pub targets: usize,
     has_transfer: bool,
     transfer: fastpq_source::ContractTransfer,
     pub state: contract_effects::CurrentState,
@@ -211,6 +214,14 @@ pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractT
 /// later invocation. Its context and fee quote use that signer. Each
 /// guest AssetId and each grant still name the original holder. Reject
 /// a change of payer on a balance reader. See ledger-cross-payers-gas.
+/// In a mixed ledger block the first appearance of each address selects
+/// the next evidence index. Verify its code, signer, manifest, lifecycle,
+/// protocol subject and grants against the same parent. Each target
+/// is a direct scalar writer with the same deployer. Keep its original
+/// World proof and its latest successful value across switches. The
+/// block gas, signer balances and issued quantities follow proposal
+/// order across all targets. See Rust ledger-cross-targets-reverse,
+/// ledger-cross-targets-gas and ledger-cross-targets-return.
 /// Reopen scalar records from the
 /// preceding successful item and refresh the exact prefix row. Rust CoreHost
 /// applies each completed overlay to the transaction World before the next
@@ -268,7 +279,7 @@ pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractT
 /// Iroha 8bdcfffc2c, ledger-burn-read, H4 and H5.
 pub fn measure_current(
     movements: &mut call_movements::Block,
-    grant: &mut contract_grant::Rows,
+    grant: &mut contract_grant::Sets,
     handlers: &mut transfer_effects::HandlerEvents,
     proposal: &[u8],
     used: usize,
@@ -288,10 +299,12 @@ pub fn measure_current(
 ) -> Option<CurrentExecution>
     uses io;
 
-/// Authenticate the first current Universal deployment, a signed public C10
-/// Unit, Bool or Int entry registered by its Ed25519 owner. The signed instructions supply
-/// all executable, provenance and binding material. Include the initial
-/// controller write. Success emits four event leaves before fee settlement.
+/// Authenticate one or two current Universal deployments, signed public
+/// C10 Unit, Bool or Int entries registered by their Ed25519 owner. Verify
+/// every signed executable, provenance and binding. Include the initial
+/// controller write once. Iroha ledger-cross-targets H2 emits eight
+/// leaves before fee settlement. Reusing one code registration in the
+/// same transaction emits seven. A single deployment emits four.
 /// A proved alias denial emits no deployment events and retains only the
 /// initial controller write, direct fee effects and schedule advance.
 pub fn measure_deployment(
@@ -313,9 +326,11 @@ pub fn measure_deployment(
     image: &mut [u8],
 ) -> Option<CurrentExecution>;
 
-/// One to seven authority-signed native permission grants to the first
-/// deployed subject. Two transfer grants select distinct Global holdings
-/// of the same signer. Charge 96 gas per direct grant. The authenticated controller already exists after deployment.
+/// Authenticate the full signed group of direct grants to the first
+/// one or two deployed subjects. Each may receive up to seven distinct
+/// grants. The definitions and source account must match the opening
+/// Global holdings. Charge 96 gas per instruction and one fee for the
+/// entire transaction. The controller exists after deployment.
 pub fn measure_grant(
     data: &[u8],
     used: usize,
@@ -326,6 +341,6 @@ pub fn measure_grant(
     parameters: &[u8],
     params: usize,
     ledger: &transfer_effects::Ledger,
-    rows: &mut contract_grant::Rows,
+    rows: &mut contract_grant::Sets,
     handlers: &mut transfer_effects::HandlerEvents,
 ) -> Option<CurrentExecution>;

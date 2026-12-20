@@ -5,8 +5,10 @@ use fastpq_source::Facts;
 /// though the witness transfer map is in source hash order. Each source
 /// gets a slice of the committed movements. A paid refusal has an empty
 /// slice and its own fee. Store up to 128 signatures and 128 movements
-/// in total, with at most 32 movements per signature. The subject and
-/// additional definition are common to calls of the same entrypoint.
+/// in total, with at most 32 movements per signature. A separate
+/// protocol subject belongs to each signed source. Even two instances
+/// of identical code have different grant sets and transfer authorities.
+/// See Rust ledger-cross-targets-same, ledger-cross-targets-denied.
 pub struct Block {
     entries: usize,
     inserted: usize,
@@ -14,7 +16,7 @@ pub struct Block {
     settled: usize,
     used: usize,
     sources: [u8; 4096],
-    subject: [u8; 58],
+    subjects: [u8; 7424],
     additional: [u8; 16],
     starts: [usize; 128],
     sizes: [usize; 128],

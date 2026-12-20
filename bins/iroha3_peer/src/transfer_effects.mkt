@@ -2197,7 +2197,7 @@ fn admission_reserves_the_full_gas_limit_before_actual_settlement() {
 
 pub fn admits_grant(ledger: &Ledger, batch: Batch) -> bool {
     batch.count > 0
-        && batch.count <= 7
+        && batch.count <= 14
         && batch.fee_asset == ledger.fees.asset
         && affordable(
             &ledger,
@@ -2210,14 +2210,19 @@ pub fn admits_grant(ledger: &Ledger, batch: Batch) -> bool {
 }
 
 pub fn admits_deployment(ledger: &Ledger, batch: Batch) -> bool {
-    batch.count == 3
-        && batch.fee_asset == ledger.fees.asset
+    let gas = match transfer_input::current_registration_gas(batch.count) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    batch.fee_asset == ledger.fees.asset
         && affordable(
             &ledger,
             batch.authority,
             batch.payload_bytes,
-            3,
-            transfer_input::current_deployment_gas(),
+            batch.count as u64,
+            gas,
             batch.fee_limit,
         )
 }

@@ -3662,6 +3662,7 @@ fn prepare_current_input(
 // address. The optional original supplies the length of a present value.
 // Neither a file nor its absence establishes whether the key exists.
 fn bind_current_slot(
+    target: usize,
     host: &mut baseline_host::State,
     state: &mut contract_effects::CurrentState,
     tag: u8,
@@ -3695,7 +3696,7 @@ fn bind_current_slot(
     let mut length: Option<usize> = None;
     if present {
         let name = b"state.bare";
-        let opened = evidence_io::read_named(2, 0, &name, &mut raw);
+        let opened = evidence_io::read_target(target, &name, &mut raw);
         let n = match opened {
             Some(v) => v,
             None => {
@@ -3821,6 +3822,7 @@ pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractT
 }
 
 fn ledger_grants(
+    target: usize,
     subject: [u8; 58],
     chain: u16,
     payer: [u8; 32],
@@ -3861,7 +3863,7 @@ fn ledger_grants(
         return Some(rights);
     }
     let name = b"subject-permissions.bare";
-    let loaded = evidence_io::read_named(2, 0, &name, &mut raw);
+    let loaded = evidence_io::read_target(target, &name, &mut raw);
     let n = match loaded {
         Some(v) => v,
         None => {
@@ -3943,9 +3945,209 @@ fn ledger_grants(
     Some(rights)
 }
 
+#[derive(Copy)]
+struct CurrentTarget {
+    call: Call,
+    template: c10_run::Executable,
+}
+
+// The signed address selects a deployment. The evidence index is only
+// a filename convention. Authenticate every binding independently, even
+// when two addresses share the same registered code or the same signer.
+fn load_target(
+    target: usize,
+    deployer: [u8; 32],
+    tx: transfer_input::CurrentCall,
+    proposal: &[u8],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    missing: &mut bool,
+    raw: &mut [u8],
+    image: &mut [u8],
+) -> Option<CurrentTarget>
+    uses io
+{
+    let address = match world_snapshot::value_hash(&proposal, tx.address.start, tx.address.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut literal = [0u8; 60];
+    let mut selector = [0u8; 64];
+    let copied = wire_archive::copy_span(
+        &proposal,
+        Span { start: tx.address.start + 1, end: tx.address.end },
+        &mut literal,
+    );
+    let selected = wire_archive::copy_span(&proposal, tx.selector, &mut selector);
+    let n = match selected {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if copied != Some(60) {
+        return None;
+    }
+    let id = match account_commitment::single_id(0, &deployer, 0, 32) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut bytes = [0u8; 58];
+    let width = account_commitment::write(&mut bytes, 0, Layout::Compact, &id);
+    if width != Some(58) {
+        return None;
+    }
+    let account = match world_snapshot::value_hash(&bytes, 0, 58) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let call = Call {
+        account: account,
+        caller: deployer,
+        address: address,
+        address_text: literal,
+        registered: tx.code,
+        selector: selector,
+        name_len: n,
+        argument: [0u8; 89],
+        argument_size: 0,
+        review: BooleanReview { name: [0u8; 64], size: 0, value: false },
+        gas: tx.gas,
+        creation_time_ms: 0,
+    };
+    let binding = b"subject-binding.bare";
+    let loaded = evidence_io::read_target(target, &binding, &mut raw);
+    let binding_size = match loaded {
+        Some(v) => v,
+        None => {
+            missing = true;
+            return None;
+        }
+    };
+    if !direct_binding(true, call, &raw, binding_size, &world, size, root) {
+        return None;
+    }
+    let artifact = b"artifact.bare";
+    let fetched = evidence_io::read_target(target, &artifact, &mut raw);
+    let ka = match fetched {
+        Some(v) => v,
+        None => {
+            missing = true;
+            return None;
+        }
+    };
+    let key = match artifact_key(&raw, ka, call.registered) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let code = b"code.bare";
+    let got_code = evidence_io::read_target(target, &code, &mut raw);
+    let nc = match got_code {
+        Some(v) => v,
+        None => {
+            missing = true;
+            return None;
+        }
+    };
+    let code_pin = match world_snapshot::value_hash(&raw, 0, nc) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let content = match payload::read_bytes(&raw, 0, nc, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if content.end != nc {
+        return None;
+    }
+    let copied_code = wire_archive::copy_span(&raw, content, &mut image);
+    let ni = match copied_code {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let manifest = b"manifest.bare";
+    let got_manifest = evidence_io::read_target(target, &manifest, &mut raw);
+    let nm = match got_manifest {
+        Some(v) => v,
+        None => {
+            missing = true;
+            return None;
+        }
+    };
+    let manifest_pin = match world_snapshot::value_hash(&raw, 0, nm) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !world_matches(true, call, &world, size, root, key, code_pin, manifest_pin) {
+        return None;
+    }
+    let mut frame = [0u8; 65535];
+    let signing = b"signing.nrt";
+    let got_frame = evidence_io::read_target(target, &signing, &mut frame);
+    let nf = match got_frame {
+        Some(v) => v,
+        None => {
+            missing = true;
+            return None;
+        }
+    };
+    let signer = match provenance(&raw, nm, &frame, nf) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if signer.key != deployer {
+        return None;
+    }
+    let declared = match deployment_wire::transaction_selector(&raw, Span { start: 0, end: nm }) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !equal_range(&raw, declared, &proposal, tx.selector) {
+        return None;
+    }
+    let executable = match c10_run::deployed_call(
+        &image,
+        ni,
+        &frame,
+        nf,
+        &signer.key,
+        &signer.signature,
+        &tx.code,
+        &selector,
+        n,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(CurrentTarget { call: call, template: executable })
+}
+
 pub fn measure_current(
     movements: &mut call_movements::Block,
-    grant: &mut contract_grant::Rows,
+    grant: &mut contract_grant::Sets,
     handlers: &mut transfer_effects::HandlerEvents,
     proposal: &[u8],
     used: usize,
@@ -4004,180 +4206,32 @@ pub fn measure_current(
         || !deployment_wire::recorded(tx.authority, &world, size, root) {
         return None;
     }
-    let address = match world_snapshot::value_hash(&proposal, tx.address.start, tx.address.end) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let mut literal = [0u8; 60];
-    let mut selector = [0u8; 64];
-    let copied = wire_archive::copy_span(
+    let opened = load_target(
+        0,
+        tx.authority,
+        tx,
         &proposal,
-        Span { start: tx.address.start + 1, end: tx.address.end },
-        &mut literal,
+        &world,
+        size,
+        root,
+        &mut missing,
+        &mut raw,
+        &mut image,
     );
-    let selected = wire_archive::copy_span(&proposal, tx.selector, &mut selector);
-    let n = match selected {
+    let first_target = match opened {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    if copied != Some(60) {
-        return None;
-    }
-    let id = match account_commitment::single_id(0, &tx.authority, 0, 32) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let mut bytes = [0u8; 58];
-    let width = account_commitment::write(&mut bytes, 0, Layout::Compact, &id);
-    if width != Some(58) {
-        return None;
-    }
-    let account = match world_snapshot::value_hash(&bytes, 0, 58) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let call = Call {
-        account: account,
-        caller: tx.authority,
-        address: address,
-        address_text: literal,
-        registered: tx.code,
-        selector: selector,
-        name_len: n,
-        argument: [0u8; 89],
-        argument_size: 0,
-        review: BooleanReview { name: [0u8; 64], size: 0, value: false },
-        gas: tx.gas,
-        creation_time_ms: 0,
-    };
-    let binding = b"subject-binding.bare";
-    let loaded = evidence_io::read_named(2, 0, &binding, &mut raw);
-    let binding_size = match loaded {
-        Some(v) => v,
-        None => {
-            missing = true;
-            return None;
-        }
-    };
-    if !direct_binding(true, call, &raw, binding_size, &world, size, root) {
-        return None;
-    }
-    let artifact = b"artifact.bare";
-    let fetched = evidence_io::read_named(2, 0, &artifact, &mut raw);
-    let ka = match fetched {
-        Some(v) => v,
-        None => {
-            missing = true;
-            return None;
-        }
-    };
-    let key = match artifact_key(&raw, ka, call.registered) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let code = b"code.bare";
-    let got_code = evidence_io::read_named(2, 0, &code, &mut raw);
-    let nc = match got_code {
-        Some(v) => v,
-        None => {
-            missing = true;
-            return None;
-        }
-    };
-    let code_pin = match world_snapshot::value_hash(&raw, 0, nc) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let content = match payload::read_bytes(&raw, 0, nc, Layout::Compact) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    if content.end != nc {
-        return None;
-    }
-    let copied_code = wire_archive::copy_span(&raw, content, &mut image);
-    let ni = match copied_code {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let manifest = b"manifest.bare";
-    let got_manifest = evidence_io::read_named(2, 0, &manifest, &mut raw);
-    let nm = match got_manifest {
-        Some(v) => v,
-        None => {
-            missing = true;
-            return None;
-        }
-    };
-    let manifest_pin = match world_snapshot::value_hash(&raw, 0, nm) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    if !world_matches(true, call, &world, size, root, key, code_pin, manifest_pin) {
-        return None;
-    }
-    let mut frame = [0u8; 65535];
-    let signing = b"signing.nrt";
-    let got_frame = evidence_io::read_named(2, 0, &signing, &mut frame);
-    let nf = match got_frame {
-        Some(v) => v,
-        None => {
-            missing = true;
-            return None;
-        }
-    };
-    let signer = match provenance(&raw, nm, &frame, nf) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    if signer.key != tx.authority {
-        return None;
-    }
-    let declared = match deployment_wire::transaction_selector(&raw, Span { start: 0, end: nm }) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    if !equal_range(&raw, declared, &proposal, tx.selector) {
-        return None;
-    }
-    let mut executable = match c10_run::deployed_call(
-        &image,
-        ni,
-        &frame,
-        nf,
-        &signer.key,
-        &signer.signature,
-        &tx.code,
-        &selector,
-        n,
-    ) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
+    let mut active = tx;
+    let mut target = 0usize;
+    let mut targets = contract_effects::empty_targets();
+    let mut address = first_target.call.address;
+    let mut literal = first_target.call.address_text;
+    let mut selector = first_target.call.selector;
+    let mut n = first_target.call.name_len;
+    let mut executable = first_target.template;
     let transfers = c10_run::needs_transfer(&executable);
     if transfers && ledger.fees.asset != tx.fee_asset {
         return None;
@@ -4215,7 +4269,7 @@ pub fn measure_current(
     let mut effective = if tx.gas < ceiling { tx.gas } else { ceiling };
     // Keep the admitted template unprepared. Reusing another signature's
     // plan would also reuse its input table and its preparation cost.
-    let template = executable;
+    let mut template = executable;
     let prepared = prepare_current_input(&mut executable, &image, &proposal, tx, effective);
     if !prepared {
         return None;
@@ -4280,7 +4334,7 @@ pub fn measure_current(
         }
         None => {}
     }
-    let scalar = c10_run::state_slot(&executable);
+    let mut scalar = c10_run::state_slot(&executable);
     let mut scalar_tag = 0u8;
     match scalar {
         Some(slot) => {
@@ -4291,6 +4345,7 @@ pub fn measure_current(
                 }
             };
             let bound = bind_current_slot(
+                target,
                 &mut machine.host,
                 &mut state,
                 scalar_tag,
@@ -4348,6 +4403,7 @@ pub fn measure_current(
         decreases count - index
     {
         let mut record = 0u64;
+        let mut fresh = false;
         if index != 0 {
             let selected = current_entry(&proposal, &mut entries, network);
             current = match selected {
@@ -4358,14 +4414,107 @@ pub fn measure_current(
             };
             // The authenticated Unit descriptor selects Anyone. The
             // deployer remains the granted holder even when another
-            // registered signer pays for calling this same writer.
+            // registered signer pays for calling a public writer.
             let different = current.authority != tx.authority;
-            if !same_current_target(&proposal, tx, current)
-                || (different
-                    && (!transfers
-                        || reads_balance
-                        || !c10_run::writes_state(&template)
-                        || ledger.definition == ledger.fees.asset))
+            if !same_current_target(&proposal, active, current) {
+                // A different instance must open its own scalar namespace.
+                // Its grants and ledger effects still use the same running
+                // block balances. Never reuse the preceding image's plan.
+                if !transfers
+                    || reads_balance
+                    || !state.active
+                    || scalar == None
+                    || group != None
+                    || current_map != None
+                    || equal_range(&proposal, active.address, &proposal, current.address) {
+                    return None;
+                }
+                let saved = contract_effects::save_target(
+                    &mut targets,
+                    target,
+                    address,
+                    &limits,
+                    committed,
+                );
+                if !saved {
+                    return None;
+                }
+                address = match world_snapshot::value_hash(
+                    &proposal,
+                    current.address.start,
+                    current.address.end,
+                ) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                target = match contract_effects::target_index(&targets, address) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                let opened = load_target(
+                    target,
+                    tx.authority,
+                    current,
+                    &proposal,
+                    &world,
+                    size,
+                    root,
+                    &mut missing,
+                    &mut raw,
+                    &mut image,
+                );
+                let next = match opened {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                active = current;
+                template = next.template;
+                if next.call.address != address
+                    || !c10_run::needs_transfer(&template)
+                    || c10_run::needs_balance(&template)
+                    || !c10_run::writes_state(&template)
+                    || c10_run::state_group(&template) != None
+                    || c10_run::map_reader(&image, &template) != None {
+                    return None;
+                }
+                literal = next.call.address_text;
+                selector = next.call.selector;
+                n = next.call.name_len;
+                scalar = c10_run::state_slot(&template);
+                if scalar == None {
+                    return None;
+                }
+                scalar_tag = match c10_run::state_tag(&image, &template) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                committed = false;
+                limits = contract_effects::empty();
+                let configured = contract_effects::configure(&mut limits, &parameters, params_size);
+                if !configured {
+                    return None;
+                }
+                fresh = target == contract_effects::target_count(&targets);
+                if !fresh {
+                    let restored = contract_effects::restore_target(&targets, target, &mut limits);
+                    if !restored {
+                        return None;
+                    }
+                }
+            }
+            if (different
+                && (!transfers
+                    || reads_balance
+                    || !c10_run::writes_state(&template)
+                    || ledger.definition == ledger.fees.asset))
                 || total > ceiling {
                 return None;
             }
@@ -4411,7 +4560,7 @@ pub fn measure_current(
         }
         // Each independent signature starts from the preceding retained
         // records. Its atomic items share this one rollback point.
-        let opening = limits;
+        let mut opening = limits;
         let opening_funds = provisional;
         if index != 0 {
             effect = fastpq_source::empty_transfers();
@@ -4447,7 +4596,54 @@ pub fn measure_current(
                     }
                 }
                 let mut next = c10_run::start(executable, budget, 0, &initial);
-                if state.active {
+                if fresh && first_item {
+                    let slot = match scalar {
+                        Some(v) => v,
+                        None => {
+                            return None;
+                        }
+                    };
+                    contract_effects::install_limits(&limits, &mut next.host);
+                    let bound = bind_current_slot(
+                        target,
+                        &mut next.host,
+                        &mut state,
+                        scalar_tag,
+                        &literal,
+                        &image,
+                        slot,
+                        &world,
+                        size,
+                        root,
+                        &mut raw,
+                        &mut missing,
+                    );
+                    if !bound {
+                        return None;
+                    }
+                    let seeded = contract_effects::open_current_scalar(
+                        &mut limits,
+                        &next.host,
+                        &state,
+                    );
+                    if !seeded {
+                        return None;
+                    }
+                    // A newly encountered address had no journal at
+                    // signature entry. Its rollback point includes the
+                    // authenticated opening, even for a failed first call.
+                    opening = limits;
+                    let scope = iroha_hash::hash_bytes(&literal);
+                    let opened = contract_inventory::bind_current_range(
+                        &mut next.host,
+                        scope,
+                        &image,
+                        slot,
+                        &keys,
+                        keys_size,
+                        false,
+                    );
+                } else if state.active {
                     let installed = baseline_host::set_contract_address(&mut next.host, &literal);
                     if !installed {
                         return None;
@@ -4584,6 +4780,7 @@ pub fn measure_current(
                         return None;
                     }
                     let loaded = ledger_grants(
+                        target,
                         effect.subject,
                         chain,
                         tx.authority,
@@ -4841,8 +5038,23 @@ pub fn measure_current(
             return None;
         }
     };
+    let mut target_count = 1usize;
     if state.active {
-        let closed = if group != None {
+        let closed = if contract_effects::target_count(&targets) != 0 {
+            let saved = contract_effects::save_target(
+                &mut targets,
+                target,
+                address,
+                &limits,
+                committed,
+            );
+            if !saved {
+                return None;
+            }
+            target_count = contract_effects::target_count(&targets);
+            let sealed = contract_effects::close_targets(&targets, &mut state);
+            sealed
+        } else if group != None {
             let sealed = contract_effects::close_current_group(&limits, &mut state, committed);
             sealed
         } else {
@@ -4854,6 +5066,7 @@ pub fn measure_current(
         }
     }
     Some(CurrentExecution {
+        targets: target_count,
         has_transfer: count == 1 && retained_transfer,
         transfer: effect,
         state: state,
@@ -4982,6 +5195,55 @@ fn registered_callable(
         != None
 }
 
+fn deployment_subject(
+    data: &[u8],
+    item: transfer_input::Deployment,
+    network: [u8; 32],
+    authority: [u8; 32],
+    nonce: u8,
+    cap: u64,
+    raw: &mut [u8],
+    image: &mut [u8],
+) -> Option<[u8; 58]> {
+    let bound = registered_callable(&data, item, authority, cap, &mut raw, &mut image);
+    if !bound {
+        return None;
+    }
+    let address = match deployment_wire::current_subject_address(network, authority, nonce) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let text = match payload::read_string(
+        &data,
+        item.address.start,
+        item.address.end,
+        Layout::Compact,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if text.end != item.address.end
+        || !equal_range(&data, text, &address, Span { start: 0, end: 60 }) {
+        return None;
+    }
+    let id = match authority_account::protocol_subject(&address) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut subject = [0u8; 58];
+    let encoded = account_commitment::write(&mut subject, 0, Layout::Compact, &id);
+    if encoded != Some(58) {
+        return None;
+    }
+    Some(subject)
+}
+
 pub fn measure_deployment(
     data: &[u8],
     used: usize,
@@ -5024,13 +5286,18 @@ pub fn measure_deployment(
             return None;
         }
     };
-    let item = match transfer_input::deployment(&data, batch) {
+    let item = match transfer_input::deployment_at(&data, batch, 0) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    let gas = transfer_input::current_deployment_gas();
+    let gas = match transfer_input::current_registration_gas(batch.count) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     if !transfer_effects::admits_deployment(&ledger, batch)
         || execution_limit(&parameters, params, gas) != Some(gas) {
         return None;
@@ -5042,47 +5309,47 @@ pub fn measure_deployment(
         }
     };
     let authority = batch.authority;
-    let bound = registered_callable(&data, item, authority, cap, &mut raw, &mut image);
-    if !bound {
-        return None;
-    }
-    let address = match deployment_wire::current_address(network, authority) {
+    let opened = deployment_subject(&data, item, network, authority, 0, cap, &mut raw, &mut image);
+    let subject = match opened {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    let text = match payload::read_string(
-        &data,
-        item.address.start,
-        item.address.end,
-        Layout::Compact,
-    ) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    if text.end != item.address.end
-        || !equal_range(&data, text, &address, Span { start: 0, end: 60 }) {
-        return None;
+    let mut second: Option<transfer_input::Deployment> = None;
+    let mut second_subject = [0u8; 58];
+    if batch.count != 3 {
+        let next = match transfer_input::deployment_at(&data, batch, 1) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let checked = deployment_subject(
+            &data,
+            next,
+            network,
+            authority,
+            1,
+            cap,
+            &mut raw,
+            &mut image,
+        );
+        second_subject = match checked {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        second = Some(next);
     }
-    let id = match authority_account::protocol_subject(&address) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let mut subject = [0u8; 58];
-    let encoded = account_commitment::write(&mut subject, 0, Layout::Compact, &id);
-    if encoded != Some(58) {
-        return None;
-    }
-    let staged = deployment_wire::current_registration(
+    let staged = deployment_wire::current_registrations(
         &data,
         item,
         authority,
         subject,
+        second,
+        second_subject,
         time,
         &parameters,
         params,
@@ -5098,26 +5365,53 @@ pub fn measure_deployment(
     }
     let mut measured = transfer_input::measured_invocation(source, gas, transfer_input::no_fault());
     if rows.authorized {
-        let emitted = ordinary_events::current_deployment(
-            &mut handlers.tree,
-            &data,
-            item,
-            authority,
-            subject,
-        );
+        let emitted = match second {
+            Some(next) => {
+                let pair = ordinary_events::current_pair(
+                    &mut handlers.tree,
+                    &data,
+                    item,
+                    next,
+                    authority,
+                    subject,
+                    second_subject,
+                );
+                pair
+            }
+            None => {
+                let single = ordinary_events::current_deployment(
+                    &mut handlers.tree,
+                    &data,
+                    item,
+                    authority,
+                    subject,
+                );
+                single
+            }
+        };
         let leaves = match emitted {
             Some(v) => v,
             None => {
                 return None;
             }
         };
-        handlers.count = 4;
+        handlers.count = if batch.count == 3 {
+            4u64
+        } else if batch.count == 4 {
+            7u64
+        } else {
+            8u64
+        };
         measured.completion = Completion::Deployed;
         measured.events = leaves;
     } else {
+        if batch.count != 3 {
+            return None;
+        }
         measured.completion = Completion::AliasDenied;
     }
     Some(CurrentExecution {
+        targets: 0,
         has_transfer: false,
         transfer: fastpq_source::empty_transfers(),
         state: contract_effects::no_current_state(),
@@ -5137,7 +5431,7 @@ pub fn measure_grant(
     parameters: &[u8],
     params: usize,
     ledger: &transfer_effects::Ledger,
-    rows: &mut contract_grant::Rows,
+    rows: &mut contract_grant::Sets,
     handlers: &mut transfer_effects::HandlerEvents,
 ) -> Option<CurrentExecution> {
     let envelope = match current_envelope(&data, used) {
@@ -5146,11 +5440,16 @@ pub fn measure_grant(
             return None;
         }
     };
-    let current = match transfer_input::current_transfer_grant(&data, envelope, network) {
+    let groups = match transfer_input::current_grant_groups(&data, envelope, network) {
         Some(v) => v,
         None => {
             return None;
         }
+    };
+    let current = groups.first;
+    let subjects = match transfer_input::second_grant(&groups) {
+        Some(v) => 2usize,
+        None => 1usize,
     };
     let secondary = transfer_input::secondary_burn(&current.grant);
     let additional = transfer_input::additional_transfer(&current.grant);
@@ -5158,7 +5457,8 @@ pub fn measure_grant(
         || (secondary != None && secondary != Some(ledger.fees.asset))
         || (additional != None && additional != Some(ledger.additional_definition))
         || current.batch.count == 0
-        || current.batch.count > 7 {
+        || current.batch.count != groups.count
+        || current.batch.count > 7 * subjects {
         return None;
     }
     let gas = current.batch.count as u64 * transfer_input::transfer_grant_gas();
@@ -5168,7 +5468,7 @@ pub fn measure_grant(
     }
     let staged = contract_grant::stage(
         &data,
-        current,
+        groups,
         network,
         &world,
         size,
@@ -5188,6 +5488,7 @@ pub fn measure_grant(
     );
     measured.completion = Completion::TransferGranted;
     Some(CurrentExecution {
+        targets: subjects,
         has_transfer: false,
         transfer: fastpq_source::empty_transfers(),
         state: contract_effects::no_current_state(),

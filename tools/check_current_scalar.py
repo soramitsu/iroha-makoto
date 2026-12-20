@@ -768,7 +768,7 @@ def check(peer, verifier, files, work, scenario):
           f"Refused {refuse.count} altered calls{detail}.")
 
 
-def run(description, scenario, binding_path=None, image=None, *, scenarios=None, checker=check):
+def run(description, scenario, binding_path=None, image=None, *, scenarios=None, checker=check, loader=load_rust):
     parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     if scenarios:
         parser.add_argument("--case", choices=tuple(scenarios), default=next(iter(scenarios)),
@@ -797,7 +797,7 @@ def run(description, scenario, binding_path=None, image=None, *, scenarios=None,
             if program is not None and files[f"{scenario.guest}.to"] != program:
                 raise AssertionError("signed binding differs from the deployed image")
         else:
-            files = load_rust(export(args, work, program, scenario), program, scenario)
+            files = loader(export(args, work, program, scenario), program, scenario)
         checker(peer, verifier, files, work, scenario)
         if args.regenerate:
             data = calls.pack(files, scenario.files, origin=scenario.origin)

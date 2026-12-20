@@ -167,6 +167,44 @@ pub fn read_named(index: usize, height: u64, suffix: &[u8], out: &mut [u8]) -> O
             return None;
         }
     };
+    let loaded = read_path(&path, size, &mut out);
+    loaded
+}
+
+pub fn read_target(target: usize, suffix: &[u8], out: &mut [u8]) -> Option<usize> {
+    if target == 0 {
+        let loaded = read_named(2, 0, &suffix, &mut out);
+        return loaded;
+    }
+    if target >= 16 {
+        return None;
+    }
+    let mut path = [0u8; 1024];
+    let dash = b"-";
+    let name = named_input(2, target as u64, &dash, &mut path);
+    let at = match name {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if at > path.len() || suffix.len() > path.len() - at {
+        return None;
+    }
+    let mut i = 0usize;
+    while i < suffix.len()
+        decreases suffix.len() - i
+    {
+        path[at + i] = suffix[i];
+        i += 1;
+    }
+    let loaded = read_path(&path, at + i, &mut out);
+    loaded
+}
+
+fn read_path(path: &[u8], size: usize, out: &mut [u8]) -> Option<usize>
+    uses io
+{
     let fd = os_open(&path, size, 0);
     if fd < 0 {
         return None;

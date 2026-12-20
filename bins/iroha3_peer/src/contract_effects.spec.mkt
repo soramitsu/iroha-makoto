@@ -305,3 +305,32 @@ pub fn rollback(block: &mut Journal, fault: transfer_input::CallFault) -> bool;
 /// contract. Each later opening must match the last published record.
 /// The accumulated journal always keeps the original block predecessor.
 pub fn compose(block: &mut Journal, next: &Journal) -> bool;
+
+/// Independent scalar records for distinct direct contract addresses
+/// within a block. Rust ledger-cross-targets-same opens two namespaces
+/// for identical code. Number targets by first appearance, never by code,
+/// selector, deploy nonce or signer. A signed failure restores that
+/// target's last retained value without discarding the other targets.
+pub struct Targets {
+    addresses: [u8; 512],
+    records: Journal,
+}
+pub fn empty_targets() -> Targets;
+pub fn target_count(targets: &Targets) -> usize;
+/// Return the existing slot, or the next free slot for a fresh address.
+pub fn target_index(targets: &Targets, address: [u8; 32]) -> Option<usize>;
+/// Save the scalar after the transaction's rollback decision. The
+/// original physical key and opening hash remain fixed on every revisit.
+pub fn save_target(
+    targets: &mut Targets,
+    index: usize,
+    address: [u8; 32],
+    current: &Journal,
+    committed: bool,
+) -> bool;
+/// Restore into a newly configured scalar journal. Reopening the VM
+/// must also check the physical key derived from its authenticated image.
+pub fn restore_target(targets: &Targets, index: usize, current: &mut Journal) -> bool;
+/// Publish the net changes once per physical key and concatenate the
+/// present bare Vec originals in first-encounter order.
+pub fn close_targets(targets: &Targets, state: &mut CurrentState) -> bool;

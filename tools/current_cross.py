@@ -138,7 +138,7 @@ class Outcome(NamedTuple):
     missing: bytes | None = None
 
 
-def settle(name, height, index, before, fee, payer):
+def settle(name, height, index, before, fee, payer, *, scopes=None):
     """Keep each provisional holding through the automatic fee check."""
     if height < 4:
         return 1, Outcome(before, before, ())
@@ -151,6 +151,8 @@ def settle(name, height, index, before, fee, payer):
     verdict = 1
     missing = None
     repetitions = 2 if name in BATCHES else 1
+    if scopes is None:
+        scopes = grants(name)
     for kind, asset, to, q in STEPS[name] * repetitions:
         if name == "ledger-cross-batch-gas" and len(steps) == len(PAIRED):
             # The second guest runs out of gas before releasing its queue.
@@ -158,7 +160,7 @@ def settle(name, height, index, before, fee, payer):
             break
         row = after[asset]
         balance, supply = row[0], sum(row)
-        if (kind, asset) not in grants(name):
+        if (kind, asset) not in scopes:
             verdict = DENIED[kind]
             break
         if kind == "transfer" and balance == 0:
@@ -288,6 +290,47 @@ GRANT_PINS = {
 # A signed intent has identical transfer digests across proposals even
 # when another entry changes its position and its opening balances.
 SIGNED_POSEIDON = {
+    "311b3d63056c293d9c69f2f940b2de188643f4131e462d50f8bd13953dd59bbf": (
+        "90c43e0e2535b6b9e412c61d754429622e88fa8639976c2703c181bd801bce29",
+        "fd815fca4b2b72d570ac1a18f3e7ecc5718110794709d74f156ca9282dfbf805",
+        "0fa1758317bff59b606c6ec2ac45a9f52370b5e31d59e6def9e94a00446b6a2d",
+    ),
+    "41439a606cfbe47b3e27d6cf38c4bcb20f6e685729b1ff18aba2b98bcee7c561": (
+        "9ee995c73d29415e600c89727fbe0fb3363fe9361e96752913a4c74fb5364a0d",
+        "e14437bd38acf2c562b0f6cf94aedd88034939f982c701ba1080622afeb94d0d",
+        "61eb0dc0ff96fd079160975a1b536efc56d943d6baf6033dfc585e244662e40d",
+    ),
+    "31df1dde86adaaab78b9bdd6809f66de6d1fb23a02874f22f37d40cc4f1ad8a3": (
+        "26da55346f68b45e0b6790b2f02889d9890ef6127ff663f9dec89657fff05c13",
+        "8ded1821a2cff7f69cf717930ec80c89ba4f71d699436412d6bdfcc01d0fd909",
+    ),
+    "45f9b5b332977a7aa21f1381c80799287e23377ff55b6cd3a5859dbe59bdf141": (
+        "be21df49d5b3ec6a823760f5274f3ecd95f153e38d31dde46123e78593d3dc05",
+        "e68a21f0862ada4641b89863deec550043c9de51713253a16282821ce40cbf1d",
+        "df3f952362467b114dfe2a7e25fe05ebbb722600bdee8d3ff4e4c1d80111f927",
+    ),
+    "b1a1872baa05acb1f36ac8dc6b13b5192399a81e420e1765c0c53885085ea86b": (
+        "5b92e6a2c026ad4c3f4b8cff19637dc8e0652885a9aaf397ba9e7310b1eef91b",
+        "51e7d30f1e6320f3cc2e7221d0e279a23f02605762fe465c08cf9b76dab80a2b",
+        "1a2344ec04eaee409e52737e59c385348f97d30ff7317f6942e905e540b3ab03",
+    ),
+    "8b59d244a0ea8e51fa3a5cf7c75e90fc3c9e93a73ea9bf048af7978d9609ca0f": (
+        "9d8b1806f87807c46dd812a73af44a7de3e18dd26fbf5dac65aed2d236a3ac01",
+        "fd6f4486e226557cd3f60b0b31dc472175a770dc8a8a7f6f119479fcdc45ed25",
+        "23312841781a92b00105cfc8144c71a37260eb89322be2f3e00e4fe24689b813",
+    ),
+    "2b5b62dcfe338840823a05e9cf0883a0f058f036d35b2ceae9662c7597741baf": (
+        "9f7eaa3cec1c0290d4f581c98474cb3d80ba47885067db65583e10787b56f211",
+        "f7e5862e4bb07c7f4fa0ae3d093383e53f2f8a6110a9a482b8b219d60174312f",
+    ),
+    "6c99ee22c2a7cfd9e2ad89d2c22058b3df3df14d337ab00c0e754afb6ab8a113": (
+        "571e59ef456c3c275831b6d61fec30c569d50219eb7b79d4a5b778d3b2c18a15",
+        "893c21264cfb82b5419434f86c9b559aec1a775cce1cbb3ab7855e5c3fdda711",
+    ),
+    "e684467a8b294869dcc0a19872a0ccd9a02e0ee8ccdce668815d17ed7b33b5b1": (
+        "3179e2cc44bc322b60fb083bf69de214734e13b9b6248ce37fbcc1c855db882d",
+        "0878bce731c1fc2ffda3affe7b354ffed5ba4f08500aaf7ad214463837a0c401",
+    ),
     "05582ba1900a1e79836327dcf804a80f8248a8a70bcdad39eb2a988a8f754787": (
         "7aa9ac41871f48f5b278802452a3829078aeb3b7d183251047b41a3a087b8c2d",
         "17b8feaa61770a12331203516361b4775b13ef81c82bb227636107d974a2f71b",

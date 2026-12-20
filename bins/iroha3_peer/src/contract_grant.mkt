@@ -21,6 +21,7 @@ fn address_key(address: &[u8; 60]) -> Option<[u8; 32]> {
 }
 
 fn recipient(
+    nonce: u8,
     network: [u8; 32],
     owner: [u8; 32],
     subject: &[u8; 58],
@@ -29,7 +30,7 @@ fn recipient(
     size: usize,
     root: [u8; 32],
 ) -> bool {
-    let address = match deployment_wire::current_address(network, owner) {
+    let address = match deployment_wire::current_subject_address(network, owner, nonce) {
         Some(v) => v,
         None => {
             return false;
@@ -60,19 +61,17 @@ fn recipient(
     let bindings = b"world.contract_subject_bindings";
     let instances = b"world.contract_instances";
     let permissions = b"world.account_permissions";
-    let mut guards = [0u8; 480];
-    let deployer = deployment_wire::current_deployer(&mut guards, 0, owner);
-    let account = world_snapshot::claim(&mut guards, 1, &accounts, key, value);
-    let registered = world_snapshot::present(&mut guards, 2, &bindings, position);
-    let instance = world_snapshot::present(&mut guards, 3, &instances, position);
-    let absent = world_snapshot::claim(&mut guards, 4, &permissions, key, None);
+    let mut guards = [0u8; 384];
+    let account = world_snapshot::claim(&mut guards, 0, &accounts, key, value);
+    let registered = world_snapshot::present(&mut guards, 1, &bindings, position);
+    let instance = world_snapshot::present(&mut guards, 2, &instances, position);
+    let absent = world_snapshot::claim(&mut guards, 3, &permissions, key, None);
     value != None
-        && deployer
         && account
         && registered
         && instance
         && absent
-        && world_snapshot::verify(&world, size, asset_rows::current_schema(), root, &guards, 5)
+        && world_snapshot::verify(&world, size, asset_rows::current_schema(), root, &guards, 4)
 }
 
 // EventBox::Data, SharedDataEvent, DataEvent::Account,
@@ -145,9 +144,11 @@ fn add_permission(data: &[u8], token: Span, prior: &Rows) -> Option<Rows> {
     Some(next)
 }
 
-pub fn stage(
+fn stage_one(
     data: &[u8],
     current: transfer_input::CurrentGrant,
+    count: usize,
+    nonce: u8,
     network: [u8; 32],
     world: &[u8],
     size: usize,
@@ -158,7 +159,7 @@ pub fn stage(
     handlers: &mut transfer_effects::HandlerEvents,
 ) -> bool {
     if rows.size != 0
-        || handlers.count != 0
+        || handlers.count > 7
         || root_fee_policy::current_account_context(&parameters, params)
             != Some(current.grant.chain) {
         return false;
@@ -174,10 +175,9 @@ pub fn stage(
             return false;
         }
     };
-    if !recipient(network, current.batch.authority, &subject, key, &world, size, root) {
+    if !recipient(nonce, network, current.batch.authority, &subject, key, &world, size, root) {
         return false;
     }
-    let count = current.batch.count;
     if count == 0 || count > 7 || transfer_input::grant_token_at(&current.grant, count) != None {
         return false;
     }
@@ -215,9 +215,139 @@ pub fn stage(
         i += 1;
     }
     handlers.tree = tree;
-    handlers.count = count as u64;
+    handlers.count += count as u64;
     rows = next;
     true
+}
+
+pub fn empty_sets() -> Sets {
+    Sets { first: empty(), second: empty() }
+}
+
+pub fn stage(
+    data: &[u8],
+    groups: transfer_input::GrantGroups,
+    network: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params: usize,
+    sets: &mut Sets,
+    handlers: &mut transfer_effects::HandlerEvents,
+) -> bool {
+    if handlers.count != 0
+        || sets.first.size != 0
+        || sets.second.size != 0
+        || groups.count != groups.first.batch.count
+        || groups.first_count > groups.count {
+        return false;
+    }
+    let subjects = match transfer_input::second_grant(&groups) {
+        Some(v) => 2usize,
+        None => 1usize,
+    };
+    let owner = groups.first.batch.authority;
+    if !deployment_wire::verify_current_deployer(owner, subjects, &world, size, root) {
+        return false;
+    }
+    let mut events = handlers;
+    let mut pending = empty_sets();
+    let first = stage_one(
+        &data,
+        groups.first,
+        groups.first_count,
+        0,
+        network,
+        &world,
+        size,
+        root,
+        &parameters,
+        params,
+        &mut pending.first,
+        &mut events,
+    );
+    if !first {
+        return false;
+    }
+    match transfer_input::second_grant(&groups) {
+        Some(current) => {
+            if current.batch.authority != owner || current.source != groups.first.source {
+                return false;
+            }
+            let second = stage_one(
+                &data,
+                current,
+                groups.count - groups.first_count,
+                1,
+                network,
+                &world,
+                size,
+                root,
+                &parameters,
+                params,
+                &mut pending.second,
+                &mut events,
+            );
+            if !second || pending.first.key == pending.second.key {
+                return false;
+            }
+        }
+        None => {}
+    }
+    if events.count != groups.count as u64 {
+        return false;
+    }
+    sets = pending;
+    handlers = events;
+    true
+}
+
+pub fn append_sets(
+    sets: &Sets,
+    verdict: u8,
+    at: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+) -> Option<usize> {
+    let paired = sets.second.size != 0;
+    if paired
+        && (sets.first.key == sets.second.key
+            || sets.second.size <= 8
+            || sets.second.size > sets.second.value.len()
+            || at >= before.len() / 96
+            || at >= after.len() / 96
+            || at + 1 >= before.len() / 96
+            || at + 1 >= after.len() / 96) {
+        return None;
+    }
+    let added = append(&sets.first, verdict, at, &mut before, &mut after);
+    if !paired || added == None {
+        return added;
+    }
+    let next = append(&sets.second, verdict, at + 1, &mut before, &mut after);
+    next
+}
+
+pub fn originals(sets: &Sets, out: &mut [u8]) -> Option<usize> {
+    let m = sets.second.size;
+    if m > sets.second.value.len()
+        || (m != 0 && (m <= 8 || sets.second.key == sets.first.key))
+        || m > out.len()
+        || sets.first.size > out.len() - m {
+        return None;
+    }
+    let copied = original(&sets.first, &mut out);
+    if m == 0 || copied == None {
+        return copied;
+    }
+    let next = world_snapshot::append_span(
+        &mut out,
+        sets.first.size,
+        &sets.second.value,
+        Span { start: 0, end: m },
+    );
+    next
 }
 
 pub fn append(
@@ -369,4 +499,31 @@ fn rust_mixed_h3_orders_permission_events_separately_from_the_world_set() {
         && rows.size == 620
         && hash
             == Some(b"\x47\x0b\x68\x1e\x06\x66\x6b\x3e\x64\x7a\x77\x0d\xfb\xb1\x20\xe7\x29\x95\x8c\xe9\x47\x94\x87\xe9\x2e\x7b\x84\x8b\x1f\x54\xc4\xcd");
+}
+
+#[test]
+fn paired_grants_preserve_distinct_subjects_and_publish_both_sets_atomically() {
+    let mut sets = empty_sets();
+    sets.first.key = [1u8; 32];
+    sets.first.size = 9;
+    sets.first.value[8] = 38;
+    sets.second.key = [3u8; 32];
+    sets.second.size = 10;
+    sets.second.value[9] = 72;
+    let mut before = [11u8; 192];
+    let mut after = [12u8; 192];
+    let mut too_small = [15u8; 18];
+    let mut out = [42u8; 20];
+    let short = originals(&sets, &mut too_small);
+    let size = originals(&sets, &mut out);
+    assert short == None && too_small[0] == 15;
+    assert size == Some(19usize) && out[8] == 38 && out[18] == 72 && out[19] == 42;
+    let short_rows = append_sets(&sets, 1, 1, &mut before, &mut after);
+    let failed = append_sets(&sets, 142, 0, &mut before, &mut after);
+    assert short_rows == None && failed == None && before[0] == 11 && after[96] == 12;
+    let both = append_sets(&sets, 1, 0, &mut before, &mut after);
+    assert both == Some(2usize) && before[32] != before[128];
+    sets.second.key = sets.first.key;
+    let duplicate = append_sets(&sets, 1, 0, &mut before, &mut after);
+    assert duplicate == None;
 }

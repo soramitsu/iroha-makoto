@@ -1668,3 +1668,154 @@ fn stateless_argument_block_checks_each_paid_result_without_state_rows() {
     let bad = append_current_block(&state, &paid, &wrong, 2, 0, &mut before, &mut after);
     assert added && zero == Some(0usize) && bad == None;
 }
+
+pub fn empty_targets() -> Targets {
+    Targets { addresses: [0u8; 512], records: empty() }
+}
+
+pub fn target_count(targets: &Targets) -> usize {
+    targets.records.slot_count
+}
+
+pub fn target_index(targets: &Targets, address: [u8; 32]) -> Option<usize> {
+    let n = target_count(&targets);
+    let mut i = 0usize;
+    while i < n && i < 16
+        decreases 16 - i
+    {
+        let mut j = 0usize;
+        while j < 32 && targets.addresses[32 * i + j] == address[j]
+            decreases 32 - j
+        {
+            j += 1;
+        }
+        if j == 32 {
+            return Some(i);
+        }
+        i += 1;
+    }
+    if n < 16 { Some(n) } else { None }
+}
+
+pub fn save_target(
+    targets: &mut Targets,
+    index: usize,
+    address: [u8; 32],
+    current: &Journal,
+    committed: bool,
+) -> bool {
+    let n = target_count(&targets);
+    if !current.active
+        || current.slot_count != 0
+        || index > n
+        || index >= 16
+        || target_index(&targets, address) != Some(index)
+        || current.size > current.value.len()
+        || current.present != (current.size != 0) {
+        return false;
+    }
+    let mut slot = read_slot(&targets.records, index);
+    if index == n {
+        let mut i = 0usize;
+        while i < n
+            decreases n - i
+        {
+            let other = read_slot(&targets.records, i);
+            if other.key == current.key {
+                return false;
+            }
+            i += 1;
+        }
+        let mut j = 0usize;
+        while j < 32
+            decreases 32 - j
+        {
+            targets.addresses[32 * index + j] = address[j];
+            j += 1;
+        }
+        targets.records.slot_count = n + 1;
+        slot.key = current.key;
+        slot.prior = current.prior;
+    } else if slot.key != current.key || slot.prior != current.prior {
+        return false;
+    }
+    slot.size = current.size;
+    slot.value = current.value;
+    slot.touched = slot.touched || committed;
+    write_slot(&mut targets.records, index, slot);
+    true
+}
+
+pub fn restore_target(targets: &Targets, index: usize, current: &mut Journal) -> bool {
+    if index >= 16 || index >= target_count(&targets) || current.active || current.slot_count != 0 {
+        return false;
+    }
+    let slot = read_slot(&targets.records, index);
+    bind(&mut current, slot.prior);
+    current.key = slot.key;
+    current.present = slot.size != 0;
+    current.size = slot.size;
+    current.value = slot.value;
+    true
+}
+
+pub fn close_targets(targets: &Targets, state: &mut CurrentState) -> bool {
+    let n = target_count(&targets);
+    if n < 2 || n > 16 {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < n
+        decreases n - i
+    {
+        let slot = read_slot(&targets.records, i);
+        if !slot.touched {
+            let prior = if slot.size == 0 {
+                Some([0u8; 32])
+            } else {
+                world_snapshot::value_hash(&slot.value, 0, slot.size)
+            };
+            if prior != Some(slot.prior) {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    state = no_current_state();
+    state.active = true;
+    let closed = close_current_group(&targets.records, &mut state, true);
+    closed
+}
+
+#[test]
+fn switching_scalar_targets_restores_the_right_address_and_rejects_crossed_keys() {
+    let mut targets = empty_targets();
+    let mut a = empty();
+    bind(&mut a, [0u8; 32]);
+    a.key = [11u8; 32];
+    a.present = true;
+    a.size = 9;
+    a.value[0] = 1;
+    a.value[8] = 7;
+    let first = save_target(&mut targets, 0, [1u8; 32], &a, true);
+    let stale = save_target(&mut targets, 1, [2u8; 32], &a, true);
+    let mut b = empty();
+    bind(&mut b, [0u8; 32]);
+    b.key = [12u8; 32];
+    let second = save_target(&mut targets, 1, [2u8; 32], &b, false);
+    let crossed = save_target(&mut targets, 0, [1u8; 32], &b, true);
+    let found = target_index(&targets, [1u8; 32]);
+    let mut again = empty();
+    let restored = restore_target(&targets, 0, &mut again);
+    let mut state = no_current_state();
+    let closed = close_targets(&targets, &mut state);
+    assert first && !stale && second && !crossed && found == Some(0usize);
+    assert restored && again.present && again.value[8] == 7 && again.key == a.key;
+    assert closed && state.size == 9 && state.changes == 1 && state.value[8] == 7;
+    b.present = true;
+    b.size = 9;
+    b.value = a.value;
+    let altered = save_target(&mut targets, 1, [2u8; 32], &b, false);
+    let invalid = close_targets(&targets, &mut state);
+    assert altered && !invalid;
+}

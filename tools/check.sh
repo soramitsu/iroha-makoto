@@ -99,6 +99,11 @@ for mode in ledger-transfer ledger-transfer-ds ledger-transfer-denied ledger-tra
         ledger-cross-payers-denied ledger-cross-payers-missing; do
     python3 -B tools/check_current_ledger.py --case "$mode" --recorded --peer "$peer"
 done
+for mode in ledger-cross-targets ledger-cross-targets-same ledger-cross-targets-reverse \
+        ledger-cross-targets-gas ledger-cross-targets-denied ledger-cross-targets-return \
+        ledger-cross-targets-reopen; do
+    python3 -B tools/check_current_targets.py --case "$mode" --recorded --peer "$peer"
+done
 python3 -B tools/check_current_mixed.py --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
 python3 -B tools/check_current_mixed.py --case block-mixed --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
 python3 -B tools/check_current_pair.py --recorded --peer "$peer" --bindings "$bindings/multi-bool-a1fce15b31.bin.gz"

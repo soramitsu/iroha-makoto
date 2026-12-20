@@ -1,5 +1,5 @@
 /// One to seven distinct CanTransferAsset, CanMintAssetToAccount and
-/// CanBurnAsset grants to the signer's first Universal contract subject.
+/// CanBurnAsset grants per Universal contract subject.
 /// Rust 7365a1a9c3 and 8bdcfffc2c cover singletons. In ledger-mixed and
 /// ledger-other, H3 grants mint, burn, transfer in that order. The World
 /// stores one canonical set in permission name and Json order. PermissionAdded
@@ -19,27 +19,47 @@ pub struct Rows {
 /// Until successful staging there is no original to publish.
 pub fn empty() -> Rows;
 
-/// The caller authenticates the signed grant with current_transfer_grant,
-/// including the exact I105 payer and selected Global holding. In
-/// ledger-dual the signed burn token selects the separate fee holding.
-/// Keep its original scope when sorting grants into the World. A mint
-/// grant must also pass the definition owner check during settlement. Require
-/// the authenticated chain, current deployer and controller, the derived
-/// contract account and registration, and proven absence of a prior set.
-/// Build the first set and append each PermissionAdded leaf before the
-/// fee and time events. Failure leaves both output buffers untouched.
+/// H3 of Iroha 84ac1c57eb ledger-cross-targets grants two distinct
+/// protocol subjects in deployment order. Store each permission set
+/// separately. An empty second set denotes a transaction to one subject.
+#[derive(Copy)]
+pub struct Sets {
+    first: Rows,
+    second: Rows,
+}
+pub fn empty_sets() -> Sets;
+
+/// Require deployment nonces zero, then one when present, with
+/// matching subject records, registered instances, controller and
+/// authenticated absence of any prior permission sets. The signed
+/// transfer_input groups bind the chain, payer and Global assets. The
+/// fee path verifies mint authority. Append PermissionAdded events in
+/// signed order. A refusal leaves both sets and all events untouched.
 pub fn stage(
     data: &[u8],
-    current: transfer_input::CurrentGrant,
+    groups: transfer_input::GrantGroups,
     network: [u8; 32],
     world: &[u8],
     size: usize,
     root: [u8; 32],
     parameters: &[u8],
     params: usize,
-    rows: &mut Rows,
+    sets: &mut Sets,
     handlers: &mut transfer_effects::HandlerEvents,
 ) -> bool;
+
+/// Add one World claim per distinct subject after successful settlement.
+pub fn append_sets(
+    sets: &Sets,
+    verdict: u8,
+    at: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+) -> Option<usize>;
+
+/// Concatenate the self-delimiting originals in grant order. H4 may
+/// consume them in either order as selected by its signed addresses.
+pub fn originals(sets: &Sets, out: &mut [u8]) -> Option<usize>;
 
 /// Append the single absent-to-present change after successful settlement.
 /// Return the next free slot. A missing grant or different verdict cannot

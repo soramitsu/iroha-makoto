@@ -183,12 +183,12 @@ fn address(network: [u8; 32], key: [u8; 32]) -> Option<[u8; 60]> {
         owner[4 + i] = key[i];
         i += 1;
     }
-    first_address(network, &owner)
+    universal_address(network, &owner, 0)
 }
 
-// ContractAddress::derive uses BE u64 Universal and nonce zero, followed
-// by BE u32 length and the canonical account address, without a Norito frame.
-fn first_address(network: [u8; 32], owner: &[u8]) -> Option<[u8; 60]> {
+// BE u64 Universal and deploy nonce, then the BE u32 length and the
+// canonical account address. This profile needs only nonces zero and one.
+fn universal_address(network: [u8; 32], owner: &[u8], nonce: u8) -> Option<[u8; 60]> {
     if owner.len() != 36 && owner.len() != 50 {
         return None;
     }
@@ -208,6 +208,7 @@ fn first_address(network: [u8; 32], owner: &[u8]) -> Option<[u8; 60]> {
         preimage[25 + i] = network[i];
         i += 1;
     }
+    preimage[72] = nonce;
     preimage[76] = owner.len() as u8;
     i = 0;
     while i < owner.len()
@@ -500,21 +501,34 @@ fn binding(owner: &[u8; 79], subject: &[u8; 79], hash: &[u8; 32], out: &mut [u8]
     let n = finish(&w, &mut out);
     n
 }
-fn nonce(w: &mut Writer, out: &mut [u8]) {
+fn nonce(w: &mut Writer, out: &mut [u8], value: u8) {
     let key = b"contract_deploy_nonce";
     let k = encoder::begin_field(&mut w, &mut out);
     encoder::write_string(&mut w, &mut out, &key);
     encoder::finish_field(&mut w, &mut out, k);
-    // Bare Json is a single compact string field containing the integer 1.
-    let json = b"\x02\x011";
-    encoder::write_field(&mut w, &mut out, &json);
+    // CommitContractDeployment stores Json::new(next_nonce). A bare Json
+    // contains a single compact string field with the decimal digits.
+    let json = encoder::begin_field(&mut w, &mut out);
+    let text = encoder::begin_field(&mut w, &mut out);
+    if value < 10 {
+        let digit = [48u8 + value];
+        encoder::write_string(&mut w, &mut out, &digit);
+    } else {
+        let digits = [48u8 + value / 10, 48u8 + value % 10];
+        encoder::write_string(&mut w, &mut out, &digits);
+    }
+    encoder::finish_field(&mut w, &mut out, text);
+    encoder::finish_field(&mut w, &mut out, json);
 }
-fn updated_owner(out: &mut [u8]) -> Option<usize> {
+fn updated_owner(out: &mut [u8], value: u8) -> Option<usize> {
+    if value == 0 || value > 16 {
+        return None;
+    }
     let mut w = encoder::start(Layout::Compact, 8);
     let metadata = encoder::begin_field(&mut w, &mut out);
     encoder::write_count(&mut w, &mut out, 1);
     let pair = encoder::begin_field(&mut w, &mut out);
-    nonce(&mut w, &mut out);
+    nonce(&mut w, &mut out, value);
     encoder::finish_field(&mut w, &mut out, pair);
     encoder::finish_field(&mut w, &mut out, metadata);
     integer(&mut w, &mut out, 1, 0);
@@ -610,7 +624,7 @@ fn leaf(
         }
         Event::Nonce => {
             encoder::write_field(&mut w, &mut wire, &owner);
-            nonce(&mut w, &mut wire);
+            nonce(&mut w, &mut wire, 1);
         }
     }
     encoder::finish_field(&mut w, &mut wire, inner);
@@ -879,7 +893,7 @@ pub fn stage(
         }
     };
     let mut updated = [0u8; 128];
-    let m_input = updated_owner(&mut updated);
+    let m_input = updated_owner(&mut updated, 1);
     let m = match m_input {
         Some(v) => v,
         None => {
@@ -1027,6 +1041,10 @@ pub fn stage(
         account: created,
         activation: activated,
         nonce: incremented,
+        second_code: [0u8; 32],
+        second_account: [0u8; 32],
+        second_activation: [0u8; 32],
+        second_nonce: [0u8; 32],
     };
     let receipt = transfer_input::MeasuredCall {
         additional: transfer_input::empty_payments(),
@@ -1133,21 +1151,109 @@ pub fn current_deployer(claims: &mut [u8], at: usize, key: [u8; 32]) -> bool {
             return false;
         }
     };
-    let mut data = [0u8; 128];
-    let wrote = updated_owner(&mut data);
-    let n = match wrote {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let hash = world_snapshot::value_hash(&data, 40, n);
+    let ok = deployer_claim(&mut claims, at, account, 1);
+    ok
+}
+
+fn deployer_claim(claims: &mut [u8], at: usize, account: [u8; 32], count: u8) -> bool {
+    let hash = deployer_value(count);
     if hash == None {
         return false;
     }
     let table = b"world.accounts";
     let ok = world_snapshot::claim(&mut claims, at, &table, account, hash);
     ok
+}
+
+fn deployer_value(value: u8) -> Option<[u8; 32]> {
+    let mut data = [0u8; 128];
+    let wrote = updated_owner(&mut data, value);
+    match wrote {
+        Some(n) => world_snapshot::value_hash(&data, 40, n),
+        None => None,
+    }
+}
+
+fn matches_deployer(hash: [u8; 32], targets: usize) -> bool {
+    if hash == [0u8; 32] || targets == 0 || targets > 16 {
+        return false;
+    }
+    // A block may call only a subset of this owner's deployments.
+    let mut value = targets;
+    while value <= 16
+        decreases 17 - value
+    {
+        if deployer_value(value as u8) == Some(hash) {
+            return true;
+        }
+        value += 1;
+    }
+    false
+}
+
+pub fn verify_current_deployer(
+    key: [u8; 32],
+    targets: usize,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+) -> bool {
+    let account = match owner_hash(key) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let table = b"world.accounts";
+    let mut query = [0u8; 96];
+    let selected = world_snapshot::present(&mut query, 0, &table, account);
+    if !selected {
+        return false;
+    }
+    let mut hash = [0u8; 32];
+    let opened = world_snapshot::read_table_values(
+        &world,
+        size,
+        asset_rows::current_schema(),
+        root,
+        &query,
+        1,
+        &mut hash,
+    );
+    opened && matches_deployer(hash, targets)
+}
+
+#[test]
+fn direct_deployer_accounts_match_the_rust_openings() {
+    // H4 opening world.accounts commitments for ledger-cross-payers
+    // and ledger-cross-targets. Both use the same deployer key.
+    let one = b"\x8f\xb6\x17\x5f\xc9\xb9\x3b\xe5\x76\xab\x98\xca\x4a\x75\x92\x2e\x92\xc3\x13\xa9\x8f\x07\x2f\x76\xd4\x3f\x1a\x28\x00\x80\xab\x7d";
+    let two = b"\xf7\x71\xb5\x40\x50\x82\x46\x56\x23\x10\x84\x75\xfd\x51\x70\x7f\xda\xc0\x77\xa2\x81\xd0\x1a\x29\x8a\x3b\xad\xec\x79\x81\x37\x15";
+    let original = deployer_value(1);
+    let both = matches_deployer(two, 2);
+    let subset = matches_deployer(two, 1);
+    assert original == Some(one) && both && subset;
+}
+
+#[test]
+fn a_second_target_requires_a_second_deployment() {
+    let one = b"\x8f\xb6\x17\x5f\xc9\xb9\x3b\xe5\x76\xab\x98\xca\x4a\x75\x92\x2e\x92\xc3\x13\xa9\x8f\x07\x2f\x76\xd4\x3f\x1a\x28\x00\x80\xab\x7d";
+    let stale = matches_deployer(one, 2);
+    let absent = matches_deployer([0u8; 32], 2);
+    let empty = matches_deployer(one, 0);
+    assert !stale && !absent && !empty;
+}
+
+#[test]
+fn deployment_count_uses_decimal_json_and_bounds_the_local_search() {
+    // The final supported counter has a two-byte decimal string.
+    let last = b"\xbb\x3e\xec\xae\xaf\x83\x11\x7b\xbf\x44\x31\xe3\xc6\x8c\xbc\x2f\x00\x98\xe0\xc0\xfb\x2b\x48\x9a\x44\x95\x2a\x5e\x5c\xfc\xd5\x73";
+    let matched = matches_deployer(last, 16);
+    let excess = matches_deployer(last, 17);
+    let mut wire = [0u8; 128];
+    let zero = updated_owner(&mut wire, 0);
+    let large = updated_owner(&mut wire, 17);
+    assert matched && !excess && zero == None && large == None;
 }
 
 fn owner_hash(key: [u8; 32]) -> Option<[u8; 32]> {
@@ -1250,8 +1356,15 @@ fn exact_grant(data: &[u8], alias: Span, permissions: &[u8], size: usize) -> Opt
 }
 
 pub fn current_address(network: [u8; 32], key: [u8; 32]) -> Option<[u8; 60]> {
+    current_subject_address(network, key, 0)
+}
+
+pub fn current_subject_address(network: [u8; 32], key: [u8; 32], nonce: u8) -> Option<[u8; 60]> {
+    if nonce > 1 {
+        return None;
+    }
     match account_commitment::single_id(0, &key, 0, 32) {
-        Some(v) => first_address(network, &v),
+        Some(v) => universal_address(network, &v, nonce),
         None => None,
     }
 }
@@ -1271,6 +1384,186 @@ pub fn current_registration(
     root: [u8; 32],
     rows: &mut CurrentRows,
 ) -> bool {
+    let ok = current_registrations(
+        &data,
+        item,
+        key,
+        subject,
+        None,
+        [0u8; 58],
+        time,
+        &parameters,
+        params,
+        &permissions,
+        granted,
+        &world,
+        used,
+        root,
+        &mut rows,
+    );
+    ok
+}
+
+// Only the four-instruction form reuses the first signed registration.
+// Each commit still binds its own address, alias and protocol account.
+fn same_part(data: &[u8], a: Span, b: Span) -> bool {
+    if a.end > data.len()
+        || b.end > data.len()
+        || a.start >= a.end
+        || b.start >= b.end
+        || a.end - a.start != b.end - b.start {
+        return false;
+    }
+    if a.start == b.start {
+        return true;
+    }
+    let n = a.end - a.start;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        if data[a.start + i] != data[b.start + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// The owner and its fee controller are shared by the entire transaction.
+// This helper stages just the four instance rows and optional registry pair.
+fn instance_rows(
+    data: &[u8],
+    item: Deployment,
+    key: [u8; 32],
+    subject: [u8; 58],
+    time: u64,
+    register: bool,
+    at: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+) -> Option<usize> {
+    let address_key = match world_snapshot::value_hash(
+        &data,
+        item.address.start,
+        item.address.end,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let artifact = match world_snapshot::value_hash(&data, item.artifact.start, item.artifact.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let account = match world_snapshot::value_hash(&subject, 0, 58) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut hash = [0u8; 32];
+    let copied = wire_archive::copy_span(&data, item.hash, &mut hash);
+    if copied != Some(32) {
+        return None;
+    }
+    let active = match ordinary_events::current_binding(key, subject, hash) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let accounts = b"world.accounts";
+    let subjects = b"world.contract_subject_bindings";
+    let instances = b"world.contract_instances";
+    let aliases = b"world.contract_alias_bindings";
+    let empty = account_details::initial();
+    let p1 = insert(
+        &mut before,
+        &mut after,
+        at,
+        &accounts,
+        account,
+        world_snapshot::value_hash(&empty, 0, empty.len()),
+    );
+    if !p1 {
+        return None;
+    }
+    let mut next = at + 1;
+    if register {
+        let code = b"world.contract_code";
+        let manifests = b"world.contract_manifests";
+        let p2 = insert(
+            &mut before,
+            &mut after,
+            next,
+            &code,
+            artifact,
+            world_snapshot::value_hash(&data, item.code.start, item.code.end),
+        );
+        let p3 = insert(
+            &mut before,
+            &mut after,
+            next + 1,
+            &manifests,
+            artifact,
+            world_snapshot::value_hash(&data, item.manifest.start, item.manifest.end),
+        );
+        if !p2 || !p3 {
+            return None;
+        }
+        next += 2;
+    }
+    let p4 = insert(
+        &mut before,
+        &mut after,
+        next,
+        &subjects,
+        address_key,
+        world_snapshot::value_hash(&active, 0, active.len()),
+    );
+    let p5 = insert(
+        &mut before,
+        &mut after,
+        next + 1,
+        &instances,
+        address_key,
+        world_snapshot::value_hash(&data, item.hash.start, item.hash.end),
+    );
+    let p6 = insert(
+        &mut before,
+        &mut after,
+        next + 2,
+        &aliases,
+        address_key,
+        alias_value(&data, item.alias, time),
+    );
+    if !p4 || !p5 || !p6 {
+        return None;
+    }
+    Some(next + 3)
+}
+
+pub fn current_registrations(
+    data: &[u8],
+    item: Deployment,
+    key: [u8; 32],
+    subject: [u8; 58],
+    second: Option<Deployment>,
+    second_subject: [u8; 58],
+    time: u64,
+    parameters: &[u8],
+    params: usize,
+    permissions: &[u8],
+    granted: usize,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    rows: &mut CurrentRows,
+) -> bool {
     if !unrestricted(&parameters, params) {
         return false;
     }
@@ -1280,47 +1573,35 @@ pub fn current_registration(
             return false;
         }
     };
+    let mut shared = false;
+    let deployments = match second {
+        Some(other) => {
+            if !authorized
+                || subject == second_subject
+                || same_part(&data, item.address, other.address)
+                || same_part(&data, item.alias, other.alias)
+                || exact_grant(&data, other.alias, &permissions, granted) != Some(true) {
+                return false;
+            }
+            shared = same_part(&data, item.artifact, other.artifact);
+            if shared != same_part(&data, item.hash, other.hash) {
+                return false;
+            }
+            if shared
+                && (!same_part(&data, item.code, other.code)
+                    || !same_part(&data, item.manifest, other.manifest)) {
+                return false;
+            }
+            2u8
+        }
+        None => 1u8,
+    };
     let owner = match owner_hash(key) {
         Some(v) => v,
         None => {
             return false;
         }
     };
-    let address_key = match world_snapshot::value_hash(
-        &data,
-        item.address.start,
-        item.address.end,
-    ) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let artifact = match world_snapshot::value_hash(&data, item.artifact.start, item.artifact.end) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let account = match world_snapshot::value_hash(&subject, 0, 58) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let mut hash = [0u8; 32];
-    let copied = wire_archive::copy_span(&data, item.hash, &mut hash);
-    if copied != Some(32) {
-        return false;
-    }
-    let active = match ordinary_events::current_binding(key, subject, hash) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let controllers = b"world.account_controllers";
-    let accounts = b"world.accounts";
     let code = b"world.contract_code";
     let manifests = b"world.contract_manifests";
     let subjects = b"world.contract_subject_bindings";
@@ -1355,74 +1636,49 @@ pub fn current_registration(
         || !world_snapshot::verify(&world, used, schema, root, &guards, checks) {
         return false;
     }
-    let mut before = [0u8; 768];
-    let mut after = [0u8; 768];
-    let empty = account_details::initial();
+    let mut before = [0u8; 1344];
+    let mut after = [0u8; 1344];
     let prior = asset_rows::current_default_account(&mut before, 0, key);
-    let next = current_deployer(&mut after, 0, key);
-    let p1 = insert(
-        &mut before,
-        &mut after,
-        1,
-        &accounts,
-        account,
-        world_snapshot::value_hash(&empty, 0, empty.len()),
-    );
-    let p2 = insert(
-        &mut before,
-        &mut after,
-        2,
-        &code,
-        artifact,
-        world_snapshot::value_hash(&data, item.code.start, item.code.end),
-    );
-    let p3 = insert(
-        &mut before,
-        &mut after,
-        3,
-        &manifests,
-        artifact,
-        world_snapshot::value_hash(&data, item.manifest.start, item.manifest.end),
-    );
-    let p4 = insert(
-        &mut before,
-        &mut after,
-        4,
-        &subjects,
-        address_key,
-        world_snapshot::value_hash(&active, 0, active.len()),
-    );
-    let p5 = insert(
-        &mut before,
-        &mut after,
-        5,
-        &instances,
-        address_key,
-        world_snapshot::value_hash(&data, item.hash.start, item.hash.end),
-    );
-    let p6 = insert(
-        &mut before,
-        &mut after,
-        6,
-        &aliases,
-        address_key,
-        alias_value(&data, item.alias, time),
-    );
-    let p7 = insert(&mut before, &mut after, 7, &controllers, owner, single_controller(key));
-    let ok = prior
-        && next
-        && p1
-        && p2
-        && p3
-        && p4
-        && p5
-        && p6
-        && p7
-        && world_snapshot::verify(&world, used, schema, root, &before, 8);
-    if ok {
-        rows = CurrentRows { before: before, after: after, authorized: authorized };
+    let next = deployer_claim(&mut after, 0, owner, deployments);
+    if !prior || !next {
+        return false;
     }
-    ok
+    let first = instance_rows(&data, item, key, subject, time, true, 1, &mut before, &mut after);
+    let mut at = match first {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    match second {
+        Some(other) => {
+            let extra = instance_rows(
+                &data,
+                other,
+                key,
+                second_subject,
+                time,
+                !shared,
+                at,
+                &mut before,
+                &mut after,
+            );
+            at = match extra {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+        }
+        None => {}
+    }
+    let controllers = b"world.account_controllers";
+    let recorded = insert(&mut before, &mut after, at, &controllers, owner, single_controller(key));
+    if !recorded || !world_snapshot::verify(&world, used, schema, root, &before, at + 1) {
+        return false;
+    }
+    rows = CurrentRows { authorized: authorized, count: at + 1, before: before, after: after };
+    true
 }
 
 pub fn append_current(
@@ -1433,15 +1689,20 @@ pub fn append_current(
     after: &mut [u8],
 ) -> Option<usize> {
     // The controller is charged and committed outside the reversible
-    // instruction overlay. It is the eighth and last staged change.
+    // instruction overlay. It is always the last staged change.
+    if rows.count != 8 && rows.count != 12 && rows.count != 14 {
+        return None;
+    }
     let first = if rows.authorized && verdict == decision_code::APPLIED {
         0usize
-    } else if !rows.authorized && verdict == decision_code::DEPLOYMENT_ALIAS_DENIED {
-        7usize
+    } else if !rows.authorized
+        && rows.count == 8
+        && verdict == decision_code::DEPLOYMENT_ALIAS_DENIED {
+        rows.count - 1
     } else {
         return None;
     };
-    let count = 8 - first;
+    let count = rows.count - first;
     if before.len() / 96 < count
         || after.len() / 96 < count
         || at > before.len() / 96 - count
@@ -1460,12 +1721,13 @@ pub fn append_current(
 }
 
 pub fn empty_rows() -> CurrentRows {
-    CurrentRows { before: [0u8; 768], after: [0u8; 768], authorized: false }
+    CurrentRows { authorized: false, count: 0, before: [0u8; 1344], after: [0u8; 1344] }
 }
 
 #[test]
 fn deployment_denial_retains_only_the_controller_after_fee_rows() {
     let mut rows = empty_rows();
+    rows.count = 8;
     rows.before[0] = 8;
     rows.after[0] = 9;
     rows.before[672] = 11;
@@ -1486,4 +1748,44 @@ fn deployment_denial_retains_only_the_controller_after_fee_rows() {
     let all_rows = append_current(&rows, applied, 2, &mut before, &mut after);
     assert all_rows == Some(10usize) && before[192] == 8 && after[192] == 9;
     assert before[864] == 11 && after[864] == 12;
+}
+
+#[test]
+fn both_aliases_commit_the_same_rust_block_time() {
+    // H2 world.contract_alias_bindings from ledger-cross-targets and -same.
+    let aliases = b"\x16state_probe::universal\x18state_probe_b::universal";
+    let first = Span { start: 0, end: 23 };
+    let next = Span { start: 23, end: 48 };
+    let a = b"\xd8\x31\x0a\x9f\x1d\x26\x72\xbe\x26\x50\x04\xca\xcc\xd7\x75\x1c\x07\x91\xb9\x73\x65\x6f\xe0\xa0\xac\xfe\xd7\x8b\x38\xda\x2f\x43";
+    let b = b"\x6b\xee\xcc\xb1\x06\x6c\x4b\xef\x14\x40\x2e\x2c\xf3\x0c\xfc\x61\x46\xad\x09\x2a\x2a\x3b\xff\x6c\x59\x60\x70\xde\xf6\x33\xdb\xf1";
+    let one = alias_value(&aliases, first, 1006);
+    let two = alias_value(&aliases, next, 1006);
+    let wrong = alias_value(&aliases, next, 1007);
+    assert one == Some(a) && two == Some(b) && wrong != Some(b);
+}
+
+#[test]
+fn two_deployments_share_the_deployer_and_optionally_the_registration() {
+    let mut rows = empty_rows();
+    let mut before = [21u8; 1536];
+    let mut after = [22u8; 1536];
+    let applied = decision_code::APPLIED;
+    let denied = decision_code::DEPLOYMENT_ALIAS_DENIED;
+    let absent = append_current(&rows, denied, 2, &mut before, &mut after);
+    rows.count = 12;
+    let incomplete = append_current(&rows, denied, 2, &mut before, &mut after);
+    assert absent == None && incomplete == None && before[192] == 21 && after[192] == 22;
+    rows.authorized = true;
+    rows.before[1151] = 1;
+    rows.after[1151] = 2;
+    let shared = append_current(&rows, applied, 2, &mut before, &mut after);
+    assert shared == Some(14usize) && before[1343] == 1 && after[1343] == 2;
+    assert before[191] == 21 && after[1344] == 22;
+    rows.count = 14;
+    rows.before[1343] = 3;
+    rows.after[1343] = 4;
+    let short = append_current(&rows, applied, 3, &mut before, &mut after);
+    assert short == None && before[1535] == 21 && after[1535] == 22;
+    let separate = append_current(&rows, applied, 2, &mut before, &mut after);
+    assert separate == Some(16usize) && before[1535] == 3 && after[1535] == 4;
 }

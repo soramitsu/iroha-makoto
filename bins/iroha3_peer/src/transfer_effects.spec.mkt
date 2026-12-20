@@ -308,12 +308,13 @@ pub fn current_fee_reader(
         None => true,
     };
 
-/// Direct admission quote for the three registration instructions and one
-/// previously absent single-key controller record. Verify its absence separately.
+/// Direct admission quote for three, four or six signed instructions
+/// and one previously absent single-key controller record. Verify the
+/// number of registrations and the controller absence separately.
 pub fn admits_deployment(ledger: &Ledger, batch: transfer_input::Batch) -> bool;
 
-/// The native transaction charges for each of one to seven signed grants
-/// and their full gas quote before publishing permissions or fee changes.
+/// Quote all instructions in the two-subject case under the original
+/// fee cap. Up to seven checked direct grants per subject cost 96 each.
 pub fn admits_grant(ledger: &Ledger, batch: transfer_input::Batch) -> bool;
 
 /// Direct rights proven for the same subject, holder and definition.

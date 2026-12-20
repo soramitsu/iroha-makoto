@@ -992,7 +992,7 @@ fn execute(
             return 19;
         }
         let mut registration = deployment_wire::empty_rows();
-        let mut grant = contract_grant::empty();
+        let mut grant = contract_grant::empty_sets();
         let mut handlers = transfer_effects::no_events();
         let mut prior_time = 0u64;
         let mut gas_rows = [0u64; 128];
@@ -1169,7 +1169,7 @@ fn execute(
             None => false,
         };
         if granting {
-            let appended = contract_grant::append(
+            let appended = contract_grant::append_sets(
                 &grant,
                 verdict[0],
                 changed,
@@ -1697,8 +1697,8 @@ fn execute(
             };
             let published = if granting {
                 let original = b"subject-permissions.bare";
-                let mut value = [0u8; 2048];
-                let written = contract_grant::original(&grant, &mut value);
+                let mut value = [0u8; 4096];
+                let written = contract_grant::originals(&grant, &mut value);
                 let n = match written {
                     Some(v) => v,
                     None => {

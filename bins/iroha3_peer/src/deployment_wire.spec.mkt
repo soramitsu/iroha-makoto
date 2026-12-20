@@ -73,17 +73,39 @@ pub fn publish(
 /// deployment. The sole metadata key records deployment nonce one.
 pub fn current_deployer(claims: &mut [u8], at: usize, key: [u8; 32]) -> bool;
 
-/// First direct deployment on the current account profile. The World changes
-/// are the deployer's nonce, its first controller record, a protocol account,
-/// code, manifest, lifecycle binding, instance and alias.
+/// Calls bind a registered Ed25519 deployer to the predecessor World.
+/// CommitContractDeployment advances the reserved contract_deploy_nonce
+/// once per successful deployment (Iroha specs/torii_contracts_api.md).
+/// The nonce must cover all distinct direct contract addresses used by
+/// this block. Accept only exact account details with this single metadata
+/// key and nonce in targets..=16. Other metadata requires a separate proof.
+/// See Rust ledger-cross-targets and ledger-cross-targets-reverse at H4.
+pub fn verify_current_deployer(
+    key: [u8; 32],
+    targets: usize,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+) -> bool;
+
+/// First direct deployments in a single transaction. Each address gets a
+/// protocol account, lifecycle binding, instance and alias. Each distinct
+/// artifact adds one code and manifest pair. Both the final deployer nonce
+/// and the first controller record are committed once for this signer.
 pub struct CurrentRows {
     pub authorized: bool,
-    before: [u8; 768],
-    after: [u8; 768],
+    count: usize,
+    before: [u8; 1344],
+    after: [u8; 1344],
 }
 pub fn empty_rows() -> CurrentRows;
 /// Rust ContractAddress::derive uses the fifty canonical account ID bytes.
 pub fn current_address(network: [u8; 32], key: [u8; 32]) -> Option<[u8; 60]>;
+/// ContractAddress::derive in Iroha smart_contract.rs encodes Universal,
+/// then the unsigned deployment nonce as eight big-endian bytes. Only
+/// the first two direct addresses are admitted for the native grant
+/// batch. Rust ledger-cross-targets H3 uses both in deployment order.
+pub fn current_subject_address(network: [u8; 32], key: [u8; 32], nonce: u8) -> Option<[u8; 60]>;
 /// Verify that execution incurs no new authority controller record charge.
 pub fn recorded(key: [u8; 32], world: &[u8], size: usize, root: [u8; 32]) -> bool;
 /// The caller checks the signed transaction, address, protocol subject, image
@@ -105,7 +127,32 @@ pub fn current_registration(
     root: [u8; 32],
     rows: &mut CurrentRows,
 ) -> bool;
-/// After fee settlement append all eight changes for a successful deployment.
+/// Rust ledger-cross-targets H2 registers two artifacts and commits two
+/// addresses. Its -same variant reuses one signed code and manifest pair.
+/// The caller authenticates the signed originals, subjects and addresses
+/// using current_subject_address with nonces zero and one in commit order.
+/// Require both distinct alias grants in the same World permission set and
+/// bind both aliases to the exact block time. A pair requires both grants.
+/// With no second commit this is the single-deployment rule above.
+pub fn current_registrations(
+    data: &[u8],
+    item: Deployment,
+    key: [u8; 32],
+    subject: [u8; 58],
+    second: Option<Deployment>,
+    second_subject: [u8; 58],
+    time: u64,
+    parameters: &[u8],
+    params: usize,
+    permissions: &[u8],
+    granted: usize,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    rows: &mut CurrentRows,
+) -> bool;
+/// Append 8 changes for one deployment and 12 or 14 for two, depending
+/// on whether the second commit reuses the first artifact.
 /// A signed alias denial retains just the controller outside the transaction
 /// overlay. Refuse any other verdict. Return the first unused row.
 pub fn append_current(

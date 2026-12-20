@@ -9,7 +9,7 @@ pub fn empty() -> Block {
         settled: 0,
         used: 0,
         sources: [0u8; 4096],
-        subject: [0u8; 58],
+        subjects: [0u8; 7424],
         additional: [0u8; 16],
         starts: [0usize; 128],
         sizes: [0usize; 128],
@@ -94,13 +94,16 @@ pub fn append(
             return true;
         }
     };
-    if !fastpq_source::routed(&effect)
-        || effect.count > 32
-        || block.used > 128 - effect.count
-        || (block.used != 0 && effect.subject != block.subject) {
+    if !fastpq_source::routed(&effect) || effect.count > 32 || block.used > 128 - effect.count {
         return false;
     }
-    block.subject = effect.subject;
+    let mut k = 0usize;
+    while k < 58
+        decreases 58 - k
+    {
+        block.subjects[58 * index + k] = effect.subject[k];
+        k += 1;
+    }
     if effect.additional_asset != [0u8; 16] {
         if block.additional != [0u8; 16] && effect.additional_asset != block.additional {
             return false;
@@ -179,7 +182,13 @@ pub fn movement(block: &Block, index: usize, source: [u8; 32]) -> Option<Contrac
         j += 1;
     }
     let mut effect = fastpq_source::empty_transfers();
-    effect.subject = block.subject;
+    let mut k = 0usize;
+    while k < 58
+        decreases 58 - k
+    {
+        effect.subject[k] = block.subjects[index * 58 + k];
+        k += 1;
+    }
     effect.primary_supply_before = get(&block, index * 10);
     effect.primary_supply_after = get(&block, index * 10 + 1);
     effect.additional_supply_before = get(&block, index * 10 + 2);
@@ -360,4 +369,26 @@ pub fn append_controllers(
         i += 1;
     }
     Some(start + i)
+}
+
+#[test]
+fn signed_sources_keep_distinct_contract_authorities_across_a_rejection() {
+    let mut block = empty();
+    let holder = [7u8; 32];
+    let mut first = fastpq_source::empty_transfers();
+    let open = quantity::from_u64(9);
+    let q = quantity::from_u64(1);
+    let route = fastpq_source::push_route(&mut first, q, holder, false, open, open);
+    first.subject = [4u8; 58];
+    let mut other = first;
+    other.subject = [5u8; 58];
+    let a = append(&mut block, 0, [1u8; 32], holder, Some(first));
+    let b = append(&mut block, 1, [2u8; 32], holder, None);
+    let c = append(&mut block, 2, [3u8; 32], holder, Some(other));
+    let left = movement(&block, 0, [1u8; 32]);
+    let empty_row = movement(&block, 1, [2u8; 32]);
+    let right = movement(&block, 2, [3u8; 32]);
+    let none = fastpq_source::empty_transfers();
+    assert route && a && b && c && left == Some(first) && right == Some(other);
+    assert empty_row == Some(none);
 }

@@ -28,6 +28,7 @@ fn no_metadata(current: bool, claims: &mut [u8], at: usize, id: [u8; 16], key: [
 
 fn ordinary_accounts(
     deployer: Option<[u8; 32]>,
+    targets: usize,
     current: bool,
     ledger: &Ledger,
     world: &[u8],
@@ -55,6 +56,7 @@ fn ordinary_accounts(
         return false;
     }
     let mut count: usize = 7;
+    let mut proved_owner = false;
     let mut i: usize = 0;
     while i < ledger.accounts
         decreases ledger.accounts - i
@@ -62,21 +64,30 @@ fn ordinary_accounts(
         let key = transfer_effects::key_at(&ledger, i);
         // A zero-balance deletion also removes the asset's metadata in Rust.
         // Prove absence before execution, including for rows deleted then recreated in a batch.
-        let ordinary = if current && deployer == Some(key) {
-            let ok = deployment_wire::current_deployer(&mut claims, count, key);
-            ok
-        } else if current {
-            let ok = asset_rows::current_default_account(&mut claims, count, key);
-            ok
+        if current && deployer == Some(key) {
+            let ok = deployment_wire::verify_current_deployer(key, targets, &world, used, root);
+            if proved_owner || !ok {
+                return false;
+            }
+            proved_owner = true;
         } else {
-            let ok = account_authority::row(&ledger.originals, key, &mut claims, count);
-            ok
-        };
-        let selected = no_metadata(current, &mut claims, count + 1, ledger.definition, key);
-        if !ordinary || !selected {
+            let ordinary = if current {
+                let ok = asset_rows::current_default_account(&mut claims, count, key);
+                ok
+            } else {
+                let ok = account_authority::row(&ledger.originals, key, &mut claims, count);
+                ok
+            };
+            if !ordinary {
+                return false;
+            }
+            count += 1;
+        }
+        let selected = no_metadata(current, &mut claims, count, ledger.definition, key);
+        if !selected {
             return false;
         }
-        count += 2;
+        count += 1;
         if ledger.additional_definition != [0u8; 16] {
             let checked = no_metadata(
                 current,
@@ -99,7 +110,8 @@ fn ordinary_accounts(
         i += 1;
     }
     let schema = if current { asset_rows::current_schema() } else { asset_rows::baseline_schema() };
-    world_snapshot::verify(&world, used, schema, root, &claims, count)
+    (deployer == None || proved_owner)
+        && world_snapshot::verify(&world, used, schema, root, &claims, count)
         && (ledger.additional_definition == [0u8; 16]
             || world_snapshot::verify(&world, used, schema, root, &additional, ledger.accounts))
 }
@@ -126,7 +138,7 @@ pub fn authenticate(
     let bound = transfer_effects::bind_parameters(&mut state, &parameters, params_size);
     if !bound
         || !transfer_effects::balances_proven(&state, &world, used, root)
-        || !ordinary_accounts(None, false, &state, &world, used, root)
+        || !ordinary_accounts(None, 0, false, &state, &world, used, root)
         || !supply_custody::verify(
             &world,
             used,
@@ -191,7 +203,7 @@ pub fn authenticate(
                 }
             };
             if !transfer_effects::balances_proven(&selected, &world, used, root)
-                || !ordinary_accounts(None, false, &selected, &world, used, root)
+                || !ordinary_accounts(None, 0, false, &selected, &world, used, root)
                 || !fastpq_source::verify_incarnations(
                     &world,
                     used,
@@ -485,7 +497,11 @@ pub fn derive_current(
         Some(v) => Some(v.measured),
         None => None,
     };
-    if !ordinary_accounts(deployer, true, &parent, &world, world_size, root) {
+    let targets = match execution {
+        Some(v) => v.targets,
+        None => 0usize,
+    };
+    if !ordinary_accounts(deployer, targets, true, &parent, &world, world_size, root) {
         return None;
     }
     let mut next: Ledger = parent;

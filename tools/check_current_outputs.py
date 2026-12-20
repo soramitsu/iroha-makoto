@@ -180,7 +180,7 @@ def receipt(manifest, fee_asset, signed, intent, gas, index=0):
     if body[3][:4] == u32(0):
         instructions, = fields(body[3], 4, len(body[3]), 1)
         count = int.from_bytes(instructions[:8], "little")
-        if not 1 <= count <= 7 or (height == 2 and count != 3):
+        if not 1 <= count <= 14 or (height == 2 and count not in (3, 4, 6)):
             raise AssertionError("unexpected instruction count")
         items = fields(instructions, 8, len(instructions), count)
         if height != 2 and (gas != 96 * count or any(
@@ -312,7 +312,19 @@ def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None, fault_ki
         verdict = manifest["decisions"][i]
         if verdict in (180, 182, 183) and sites[i] is None:
             raise AssertionError(f"transaction {i}: missing expected fault site")
-        output = execution_row(verdict, fee, files, index=i, fault_pc=sites[i], missing_holding=missing[i],
+        # The trap site belongs to the signed target, even when a different
+        # deployment opened this block or the caller is returning to it.
+        active = files
+        if "1-artifact.bare" in files:
+            executable = fields(signed[1], 0, len(signed[1]), 9)[3]
+            call, = fields(executable, 4, len(executable), 1)
+            code = fields(call, 0, len(call), 4)[1]
+            if fields(files["artifact.bare"], 0, len(files["artifact.bare"]), 2)[1] != code:
+                active = {**files, "artifact.bare": files["1-artifact.bare"]}
+                artifact = active["artifact.bare"]
+                if fields(artifact, 0, len(artifact), 2)[1] != code:
+                    raise AssertionError(f"transaction {i}: unregistered target code")
+        output = execution_row(verdict, fee, active, index=i, fault_pc=sites[i], missing_holding=missing[i],
                                numeric_tag=numeric_tag if verdict == 183 else None,
                                fault_kind=fault_kind if verdict == 183 else None)
         if (entry != evidence[f"input-{i}.bare"] or fee != evidence[f"receipt-{i}.bare"]
@@ -367,10 +379,16 @@ def check(peer, work, label, manifest, files, evidence, execution, *, extra_inpu
           result_lines=(), option_args=()):
     height = manifest["height"]
     deploy = height == 2
-    names = deployment.INPUTS if deploy else (*calls.PROPOSAL, *calls.DEPLOYMENT)
+    names = deployment.INPUTS if deploy else calls.PROPOSAL
+    if not deploy and "closing-subject-permissions.bare" not in files:
+        names += calls.DEPLOYMENT
     names += additional_inputs(label, height, files)
     if not deploy:
         names += tuple(name for name in ("state.bare", "subject-permissions.bare") if name in files)
+        if "1-artifact.bare" in files:
+            names += tuple("1-" + name for name in (*calls.DEPLOYMENT, "subject-permissions.bare"))
+            if "1-state.bare" in files:
+                names += ("1-state.bare",)
     mode = deployment.MODE if deploy else calls.MODE
     inputs, store = work / label / "inputs", work / label / "published"
     inputs.mkdir(parents=True)
