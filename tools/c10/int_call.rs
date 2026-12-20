@@ -20,6 +20,7 @@ use std::{
     sync::Arc,
 };
 
+#[path = "state.rs"]
 mod state;
 
 // Supply the bound public argument plan and let Rust's actual default host
@@ -40,14 +41,14 @@ impl IVMHost for Input {
     }
 }
 
-fn fixed<const N: usize>(input: &mut &[u8]) -> [u8; N] {
+pub(crate) fn fixed<const N: usize>(input: &mut &[u8]) -> [u8; N] {
     let mut b = [0; N];
     input
         .read_exact(&mut b)
         .expect("truncated signed Int fixture");
     b
 }
-fn field<'a>(input: &mut &'a [u8]) -> &'a [u8] {
+pub(crate) fn field<'a>(input: &mut &'a [u8]) -> &'a [u8] {
     let size = u32::from_le_bytes(fixed(input)) as usize;
     let (value, rest) = input.split_at(size);
     *input = rest;
@@ -56,7 +57,7 @@ fn field<'a>(input: &mut &'a [u8]) -> &'a [u8] {
 
 // Re-seal enclosing layers when testing inner canonicality. In particular,
 // malformed mantissas carry a valid CRC, envelope digest and record CRC.
-fn atom(value: &BigInt, variant: u8) -> Vec<u8> {
+pub(crate) fn atom(value: &BigInt, variant: u8) -> Vec<u8> {
     let mut tlv = encode_int(value).expect("signed V1 integer");
     match variant {
         8 => tlv[1] ^= 1,
@@ -139,6 +140,21 @@ fn execute(input: &mut &[u8], out: &mut impl Write) -> io::Result<()> {
     let gas = u64::from_le_bytes(fixed(input));
     let [variant] = fixed(input);
     let integer = BigInt::from_twos_bytes(field(input)).unwrap();
+    invoke(input, out, gas, &["int"], "int", |schema| {
+        record(schema, &integer, variant)
+    })
+}
+
+// Both signed integer runners bind each declared parameter type and the
+// requested result type to the verified descriptor before producing a record.
+pub(crate) fn invoke(
+    input: &mut &[u8],
+    out: &mut impl Write,
+    gas: u64,
+    params: &[&str],
+    result: &str,
+    make_record: impl FnOnce(&EntrypointArgumentSchemaV1) -> Vec<u8>,
+) -> io::Result<()> {
     let image = field(input);
     let payload = field(input);
     let signer = fixed::<32>(input);
@@ -172,19 +188,24 @@ fn execute(input: &mut &[u8], out: &mut impl Write) -> io::Result<()> {
         || Signature::from_bytes(&signature)
             .verify(&key, payload)
             .is_err()
-        || descriptor.return_type.as_deref() != Some("int")
+        || descriptor.return_type.as_deref() != Some(result)
     {
         return writeln!(out, "- 1");
     }
     let Some(schema) = descriptor.argument_schema.as_ref() else {
         return writeln!(out, "- 1");
     };
-    if descriptor.params.len() != 1 || descriptor.params[0].type_name != "int" {
+    if descriptor
+        .params
+        .iter()
+        .map(|p| p.type_name.as_str())
+        .ne(params.iter().copied())
+    {
         return writeln!(out, "- 1");
     }
     // Include the actual signed-schema argument bytes in every transcript line.
     let plan = {
-        let bytes = record(schema, &integer, variant);
+        let bytes = make_record(schema);
         for b in &bytes {
             write!(out, "{b:02x}")?;
         }
@@ -211,6 +232,12 @@ fn execute(input: &mut &[u8], out: &mut impl Write) -> io::Result<()> {
     if status == 0 {
         let value = value.unwrap();
         assert_eq!(count.unwrap(), 1);
+        if result == "bool" {
+            assert!(value <= 1);
+            // The mixed transcript keeps the same columns as the Int
+            // transcript. A scalar Bool has no returned pointer payload.
+            return writeln!(out, " 1 {value} 0 0 0 0 0 0 0 0");
+        }
         let tlv = vm
             .validate_tlv(value)
             .expect("completed public Int pointer");

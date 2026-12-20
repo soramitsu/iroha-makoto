@@ -19,7 +19,7 @@
 +    }
      use iroha_data_model::smart_contract::{entrypoint::*, manifest::*};
      let mut descriptor = ivm::EmbeddedContractInterfaceV1 {
-@@ -210,4 +223,345 @@
+@@ -210,4 +223,372 @@
      Ok(code)
  }
 +#[derive(Clone, Copy, PartialEq, Eq)]
@@ -72,11 +72,20 @@
 +    let schema_hash = entrypoint_argument_schema_hash_v1(&schema_bytes);
 +    let pair = kind == Scalar::Boolean && schema.fields.len() == 2;
 +    let conjunction = kind == Scalar::Boolean && schema.fields.len() == 16;
-+    if pair || conjunction {
++    let mixed = kind == Scalar::Integer && schema.fields.len() == 3;
++    if pair || conjunction || mixed {
 +        fs::write(output.join("schema.nrt"), &schema_bytes)?;
 +    }
 +    let call = |name: &str, value: bool| -> Result<Executable> {
++        let pointer = |bytes: &[u8]| {
++            let integer = iroha_primitives::bigint::BigInt::from_twos_bytes(bytes)
++                .expect("canonical signed integer");
++            EntrypointValueAtomV1::Pointer(
++                ivm_abi::numeric_tlv::encode_int(&integer).expect("signed Int TLV"),
++            )
++        };
 +        let atom = match kind {
++            Scalar::Integer if mixed => EntrypointValueAtomV1::Bool(value),
 +            Scalar::Boolean => EntrypointValueAtomV1::Bool(value),
 +            Scalar::Integer | Scalar::Addition => {
 +                // H3 passes one. H4 passes minus one to the identity or
@@ -90,16 +99,18 @@
 +                } else {
 +                    &[0xff]
 +                };
-+                let integer = iroha_primitives::bigint::BigInt::from_twos_bytes(bytes)
-+                    .expect("canonical signed integer");
-+                EntrypointValueAtomV1::Pointer(
-+                    ivm_abi::numeric_tlv::encode_int(&integer).expect("signed Int TLV"),
-+                )
++                pointer(bytes)
 +            }
 +        };
 +        let mut record = EntrypointArgumentRecordV1 {
 +            schema_hash,
-+            atoms: if conjunction {
++            atoms: if mixed {
++                // The flag selects -2 at H3 and 2^128 at H4. The two
++                // aligned INPUT allocations and return charges differ.
++                let mut wide = [0u8; 17];
++                wide[16] = 1;
++                vec![atom, pointer(&[0xfe]), pointer(&wide)]
++            } else if conjunction {
 +                // Both calls evaluate all clauses. Only the selected fields
 +                // are true at H3, while H4 passes all 16 arguments as true.
 +                (0..16)
@@ -115,6 +126,10 @@
 +        match name {
 +            "wrong-schema" => record.schema_hash[0] ^= 1,
 +            "wrong-atom" => record.atoms[0] = EntrypointValueAtomV1::Tag(value),
++            "first-pointer" => record.atoms[0] = record.atoms[1].clone(),
++            "second-bool" => record.atoms[1] = EntrypointValueAtomV1::Bool(value),
++            "third-bool" => record.atoms[2] = EntrypointValueAtomV1::Bool(value),
++            "no-third" => record.atoms.truncate(2),
 +            "wrong-middle" => record.atoms[8] = EntrypointValueAtomV1::Tag(true),
 +            "wrong-last" => record.atoms[15] = EntrypointValueAtomV1::Tag(true),
 +            "no-last" => record.atoms.truncate(15),
@@ -153,11 +168,13 @@
 +        Scalar::Boolean if conjunction => 32 + schema_bytes.len() as u64 + 2 * 194 + 8 * 16,
 +        Scalar::Boolean if pair => 32 + schema_bytes.len() as u64 + 2 * 96 + 16,
 +        Scalar::Boolean => 294,
++        // Three words and seven bytes of alignment slack per pointer.
++        Scalar::Integer if mixed => 32 + schema_bytes.len() as u64 + 2 * 302 + 8 * 3 + 7 * 2,
 +        Scalar::Integer | Scalar::Addition => 484,
 +    };
 +    // The signed controls need headroom to decode an extra atom. The
 +    // seventeenth Bool raises preparation from 1052 to 1066.
-+    let full = if kind == Scalar::Addition {
++    let full = if kind == Scalar::Addition || mixed {
 +        2000
 +    } else if conjunction {
 +        1100
@@ -175,6 +192,15 @@
 +            ("wrong-second", 1000),
 +            ("no-second", 1000),
 +            ("extra-atom", 1000),
++        ]);
++    }
++    if mixed {
++        controls.extend([
++            ("first-pointer", full),
++            ("second-bool", full),
++            ("third-bool", full),
++            ("no-third", full),
++            ("extra-atom", full),
 +        ]);
 +    }
 +    if conjunction {
@@ -237,6 +263,7 @@
 +    let calls = match kind {
 +        Scalar::Boolean if conjunction => [("selected", full, 1), ("all", minimum, 180)],
 +        Scalar::Boolean => [("true", 1000, 1), ("false", minimum, 1)],
++        Scalar::Integer if mixed => [("left", full, 1), ("right", full, 1)],
 +        Scalar::Integer => [("one", 1000, 1), ("minus", 632, 180)],
 +        Scalar::Addition => [("one", full, 1), ("maximum", full, 183)],
 +    };
@@ -365,7 +392,7 @@
 +}
  pub(super) fn cases(
      chain: &mut CertifiedTestChain,
-@@ -347,4 +701,7 @@
+@@ -347,4 +728,7 @@
          }
      }
 +    if let Some((kind, _)) = scalar_image() {
@@ -373,7 +400,7 @@
 +    }
      let call = Executable::ContractCall(ContractInvocation {
          contract_address: address.clone(),
-@@ -358,4 +715,7 @@
+@@ -358,4 +742,7 @@
      if writes::selected() {
          return writes::execute(chain, keys, id, output, call, &address);
 +    }
@@ -381,20 +408,20 @@
 +        unit_controls(chain, &keys[0], id, &call, &output.join("fresh-height-3"))?;
      }
      capture_executables(
-@@ -375,4 +735,5 @@
+@@ -375,4 +762,5 @@
          100_000,
      )?;
 +    let short = if unit_image().is_some() { 35 } else { 100 };
      capture_executables(
          chain,
-@@ -380,5 +741,5 @@
+@@ -380,5 +768,5 @@
          id,
          id,
 -        [(&keys[0], call, NonZeroU64::new(100))].into_iter(),
 +        [(&keys[0], call, NonZeroU64::new(short))].into_iter(),
          &[180],
          &output.join("fresh-height-4"),
-@@ -390,4 +751,6 @@
+@@ -390,4 +778,6 @@
  pub(super) fn fault_code() -> u8 {
 -    if writes::output_refused() {
 +    if matches!(scalar_image(), Some((Scalar::Addition, _))) {
@@ -402,7 +429,7 @@
 +    } else if writes::output_refused() {
          190
      } else if writes::reserved() {
-@@ -405,5 +768,9 @@
+@@ -405,5 +795,9 @@
      // The original direct-path guest reaches the later STATE_LEN instead.
      let pointer = pointer();
 -    let kind = if writes::output_refused() {
@@ -413,7 +440,7 @@
 +    } else if writes::output_refused() {
          IvmFaultKindV1::HostOutputBytesExceeded
      } else if writes::reserved() {
-@@ -412,5 +779,11 @@
+@@ -412,5 +806,11 @@
          IvmFaultKindV1::OutOfGas
      };
 -    let pc_offset = if writes::reserved() {

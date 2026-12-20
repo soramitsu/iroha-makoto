@@ -6,7 +6,7 @@ An independent implementation of the Hyperledger Iroha 3 node, written in [Makot
 
 The current Rust comparison is pinned to [`a1fce15b31`](fixtures/rust-reference.json). The Makoto peer can derive an observer checkpoint from signed genesis, verify the current account commitments, authority witnesses and BLS commit certificates, and restart from a later checkpoint. For one signed Global asset batch the peer authenticates the opening World and computes the closing snapshot, instruction outcome and handler event root.
 
-The peer also runs public C10 images and deploys signed Unit, Boolean and 512-bit Int contracts from genesis. Calls can take up to sixteen Boolean arguments or one Int. The three-height replays reproduce the complete World and event root for success, paid gas exhaustion and arithmetic overflow. A separate deployment replay verifies rollback when the owner lacks the alias grant. For these nineteen blocks, the peer also derives the original fee receipts, transaction outputs, both transaction roots, the complete pre-certificate executed block, the state witness and the consensus result. In certified mode it checks these local results against the committee’s signed block before publishing each World. The shadow follower checks the current Kura history. The [regeneration guide](docs/CONFORMANCE.md) covers the Rust reference build and the offline tests.
+The peer also runs public C10 images and deploys signed Unit, Boolean and 512-bit Int contracts from genesis. Calls can take up to sixteen parameters in any combination of Boolean and Int. The three-height replays reproduce the complete World and event root for success, paid gas exhaustion and arithmetic overflow. A separate deployment replay verifies rollback when the owner lacks the alias grant. For these twenty-two blocks, the peer also derives the original fee receipts, transaction outputs, both transaction roots, the complete pre-certificate executed block, the state witness and the consensus result. In certified mode it checks these local results against the committee’s signed block before publishing each World. The shadow follower checks the current Kura history. The [regeneration guide](docs/CONFORMANCE.md) covers the Rust reference build and the offline tests.
 
 Earlier network trials demonstrated nonvoting observation, five consecutive ordinary rounds with four installed seats, fallback leadership and a restart with a Rust observer. Those trials used the historical wire and runtime profiles. Requalifying the validator on the current profile requires the remaining ledger host calls, general transaction execution and continuous consensus. Torii service is also outstanding.
 
@@ -59,11 +59,11 @@ Run the complete check before committing. It stages the selected commits under `
 ```sh
 tools/check.sh --revision blake2=557f16a --revision blst=0122778 --revision curve25519_dalek=7b12d7a \
     --revision iroha_core=d629941 --revision iroha_crypto=77c213a \
-    --revision iroha_data_model=8b54565 --revision iroha_executor_data_model=871b738 \
+    --revision iroha_data_model=163e266 --revision iroha_executor_data_model=871b738 \
     --revision iroha_genesis=cc89852 --revision iroha_model_base=d809d44 \
     --revision iroha_p2p=42a8b8b --revision iroha_primitives=a72b58a \
-    --revision iroha_sumeragi=4b26968 --revision ivm=9e62e82 \
-    --revision ivm_abi=d5c5d9c --revision ivm_artifact_admission=85fb791
+    --revision iroha_sumeragi=4b26968 --revision ivm=0f3fe92 \
+    --revision ivm_abi=d5c5d9c --revision ivm_artifact_admission=160e422
 ```
 
 The checked peer executable is `target/check/bins/iroha3_peer/target/debug/iroha3_peer`. For a build using your working directories, see the [peer build instructions](bins/iroha3_peer/README.md#build).

@@ -12,6 +12,7 @@ python3 -B tools/c10/bool_call.py --peer "$peer"
 python3 -B tools/c10/multi_bool.py --peer "$peer"
 python3 -B tools/c10/int_call.py --peer "$peer"
 python3 -B tools/c10/int_math.py --peer "$peer"
+python3 -B tools/c10/mixed.py --peer "$peer"
 ```
 
 Standalone execution, value and host fixtures store the complete request bytes in hex. Signed call fixtures bind the request by SHA-256. Boolean and Int rows also store the original argument record. The comparisons check admission, terminal status, PC, remaining gas, completed cycles and every architectural register. Contract calls additionally check the completed result count and word. The [peer guide](../../bins/iroha3_peer/README.md#execute-a-c10-program) documents the input and output formats.
@@ -53,7 +54,7 @@ python3 -B tools/c10/bool_call.py "$@" --ivm-abi-rlib "$deps"/libivm_abi-*.rlib 
 python3 -B tools/c10/multi_bool.py "$@" --ivm-abi-rlib "$deps"/libivm_abi-*.rlib --write-fixture
 ```
 
-Omit `--write-fixture` to compare a Rust build against the recorded rows. After regeneration, replay all eight suites with the peer. Review changes to the signed bindings in the admission repository separately from the execution observations here.
+Omit `--write-fixture` to compare a Rust build against the recorded rows. After regeneration, replay all nine suites with the peer. Review changes to the signed bindings in the admission repository separately from the execution observations here.
 
 ### Multiple signed Boolean arguments
 
@@ -104,13 +105,31 @@ python3 -B tools/c10/int_math.py "$@" --ivm-abi-rlib "$deps"/libivm_abi-*.rlib \
     --iroha-primitives-rlib "$deps"/libiroha_primitives-*.rlib --write-fixture --peer "$peer"
 ```
 
+### Signed Boolean and Int parameters
+
+The [mixed runner](mixed.py) checks the result of each branch, both
+possible argument orders, the six signed comparison operations and
+arithmetic on different operands. It includes sixteen integers and
+alternating types. The pointer for a returned argument must be the
+address of that particular occurrence in INPUT. Equal integers occupy
+distinct aligned allocations. Cases around the gas thresholds distinguish
+the initial reservation, the materialization cost and the validation of
+each argument at entry.
+
+Use the same bindings and Rust libraries as above.
+
+```sh
+python3 -B tools/c10/mixed.py "$@" --ivm-abi-rlib "$deps"/libivm_abi-*.rlib \
+    --iroha-primitives-rlib "$deps"/libiroha_primitives-*.rlib --write-fixture --peer "$peer"
+```
+
 ## Repeat the VM source comparison
 
 The execution transcripts are pinned to `a1fce15b31`. The separate comparison at
 `521bc2adef` used that later VM source with the pinned dependencies. It also
 checked the four Rust cases in `crates/ivm/tests/json_admission.rs`. The ABI
 source directory was identical across these two revisions. Use a fresh directory
-for each build. Run the eight execution commands above without `--write-fixture`
+for each build. Run the nine execution commands above without `--write-fixture`
 to compare the later VM with the original transcripts.
 
 ```sh

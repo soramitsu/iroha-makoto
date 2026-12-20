@@ -3836,7 +3836,7 @@ pub fn measure_current(
         return None;
     }
     if has_record {
-        let mut record = [0u8; 246];
+        let mut record = [0u8; transfer_input::MAX_SCALAR_RECORD];
         let copied_record = wire_archive::copy_span(&proposal, tx.arguments, &mut record);
         let length = match copied_record {
             Some(v) => v,

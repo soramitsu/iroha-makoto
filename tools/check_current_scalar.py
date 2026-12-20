@@ -82,10 +82,17 @@ class Scenario:
 
 
 def schema(names, leaf):
-    """Construct the nominal scalar schema in declaration order."""
+    """Give every named parameter the same scalar type."""
+    return schema_fields((name, leaf) for name in names)
+
+
+def schema_fields(parameters):
+    """Construct a nominal schema from (name, scalar type) pairs in declaration order."""
     header = bytes.fromhex("4e5254300000c87966a4103ad5d1ce81ead2de65b1ed00")
-    node = u32(5) + compact(u32(leaf))
-    fields = [compact(compact(name), compact(u64(1) + compact(node))) for name in names]
+    fields = []
+    for name, leaf in parameters:
+        node = u32(5) + compact(u32(leaf))
+        fields.append(compact(compact(name), compact(u64(1) + compact(node))))
     return reframe(header, compact(u64(len(fields)) + compact(*fields)), flags=2)
 
 

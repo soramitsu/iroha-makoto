@@ -46,7 +46,8 @@ def mantissa(value):
     return value.to_bytes((bits + 8) // 8, "little", signed=True) if value else b""
 
 
-def bindings(path):
+def bindings(path, *, mixed=False):
+    accept, refuse = (b"\x0b", b"\x0c") if mixed else (b"\x07", b"\x08")
     data = path.read_bytes()
     if path.suffix == ".gz":
         data = gzip.decompress(data)
@@ -62,18 +63,21 @@ def bindings(path):
         return take(unpack("<I", take(4))[0])
 
     while (tag := take(1)) != b"\0":
-        if tag not in (b"\x07", b"\x08"):
+        if tag not in (accept, refuse):
             raise SystemExit(f"unknown Int admission tag {tag!r}")
         start = source.tell()
         image, manifest = field(), field()
         signer, signature, registered = take(32), take(64), take(32)
         entry = field().decode()
         raw = data[start:source.tell()]
-        if tag == b"\x07":
+        if tag == accept:
             _, _, _, count, kind = unpack("<IIIIB", take(17))
-            if count != 1 or kind != 2:
+            if mixed:
+                if not 2 <= count <= 16 or kind not in (1, 2):
+                    raise SystemExit("unsupported mixed signature")
+            elif count != 1 or kind != 2:
                 raise SystemExit("unsupported public Int signature")
-        yield Binding(tag == b"\x07", image, manifest, signer, signature, registered, entry, raw)
+        yield Binding(tag == accept, image, manifest, signer, signature, registered, entry, raw)
     if source.read(1):
         raise SystemExit("trailing data in signed Int cases")
 
@@ -153,10 +157,10 @@ def programs(path):
     return cases
 
 
-def rust_results(libraries, frames):
+def rust_results(libraries, frames, adapter="int_call"):
     with tempfile.TemporaryDirectory() as tmp:
-        oracle = Path(tmp) / "int_call"
-        build = ["rustc", "--edition=2024", "-C", "strip=debuginfo", HERE / "int_call.rs", "-o", oracle]
+        oracle = Path(tmp) / adapter
+        build = ["rustc", "--edition=2024", "-C", "strip=debuginfo", HERE / f"{adapter}.rs", "-o", oracle]
         for name, library in zip(CRATES, libraries):
             path = library.resolve(strict=True)
             build.extend(["-L", f"dependency={path.parent}", "--extern", f"{name}={path}"])
@@ -265,9 +269,10 @@ def replay(peer, cases, records, expected, controls):
             invoke(f"invalid argument {index}", changed, 64)
 
 
-def run_suite(description, *, title, binding_path, fixture, build_cases, controls):
+def run_suite(description, *, title, binding_path, fixture, build_cases, controls,
+              adapter="int_call", check_cases=check_reference, replay_cases=replay, checks=19):
     parser = argparse.ArgumentParser(description=description)
-    parser.add_argument("--peer", type=Path, help="path to iroha3_peer (run-c10-int)")
+    parser.add_argument("--peer", type=Path, help="path to iroha3_peer")
     parser.add_argument("--bindings", type=Path, default=binding_path)
     parser.add_argument("--write-fixture", action="store_true")
     for name in CRATES:
@@ -281,17 +286,17 @@ def run_suite(description, *, title, binding_path, fixture, build_cases, control
     cases = build_cases(args.bindings)
     frames = {name: case.frame() for name, case in cases.items()}
     if args.write_fixture:
-        records, expected = rust_results(libraries, frames)
+        records, expected = rust_results(libraries, frames, adapter)
     else:
         records, expected = recorded(frames, fixture)
         if all(libraries):
-            generated, rust = rust_results(libraries, frames)
+            generated, rust = rust_results(libraries, frames, adapter)
             if generated != records:
                 raise SystemExit("Rust generated different public argument records")
-            compare("Rust Int", expected, rust, COLUMNS)
-    check_reference(cases, records, expected)
+            compare(f"Rust {title}", expected, rust, COLUMNS)
+    check_cases(cases, records, expected)
     if args.peer:
-        replay(args.peer.resolve(strict=True), cases, records, expected, controls)
+        replay_cases(args.peer.resolve(strict=True), cases, records, expected, controls)
     if args.write_fixture:
         inputs = {name: sha256(frame).digest() + records[name] for name, frame in frames.items()}
         record(fixture, inputs, expected)
@@ -300,7 +305,7 @@ def run_suite(description, *, title, binding_path, fixture, build_cases, control
     totals = Counter(row[0] for row in expected.values())
     print(f"C10 {title} {REVISION[:10]} {len(cases)} cases, {totals[0]} completed, "
           f"{totals[1]} refused, {len(cases) - totals[0] - totals[1]} trapped"
-          + (", 19 peer input checks" if args.peer else " (Rust IVM)"))
+          + (f", {checks} peer input checks" if args.peer else " (Rust IVM)"))
 
 
 if __name__ == "__main__":
