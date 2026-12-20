@@ -255,13 +255,26 @@ pub fn apply_current_world(
 /// Rust executor.rs fee_bound_for_admission_payload and authority_fee_asset_id.
 pub fn admits_call(ledger: &Ledger, tx: transfer_input::CurrentCall) -> bool;
 
+/// Project the opening for the next signature of one fee-only caller.
+/// paid_batch bills zero instructions. The signed payload bytes and actual
+/// gas include all atomic items. Rust charges even a paid rejection once.
+/// This local projection neither issues a receipt nor mutates the ledger.
+/// A zero result removes the Global holding. On error leave it unchanged.
+pub fn advance_call_balance(
+    schedule: fee_receipt::Schedule,
+    bytes: u64,
+    gas: u64,
+    opening: &mut Option<Quantity>,
+) -> bool;
+
 /// Verify the direct caller's own Global fee holding before a deployed
 /// GET_ACCOUNT_BALANCE. Return its index, including when the holding has
 /// proven absence. Read it with fee_balance on the same immutable ledger.
 /// Rust executor.rs authorizes a registered account to read itself under
 /// Initial. FindAssetById in isi/asset.rs can project retail assessments,
 /// so the caller must already have excluded enrollment via verify_current.
-/// Earlier independent transactions would require a post-settlement opening.
+/// Authenticate only once per block. For successive signatures of this
+/// same payer, advance the proven holding with advance_call_balance.
 pub fn current_fee_reader(
     ledger: &Ledger,
     authority: [u8; 32],
@@ -271,7 +284,10 @@ pub fn current_fee_reader(
     root: [u8; 32],
 ) -> Option<usize>
     ensures match result {
-        Some(v) => transactions == 1 && v < ledger.accounts && ledger.accounts <= 128,
+        Some(v) => transactions > 0
+            && transactions <= 128
+            && v < ledger.accounts
+            && ledger.accounts <= 128,
         None => true,
     };
 

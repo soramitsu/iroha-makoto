@@ -174,11 +174,18 @@ pub struct CurrentExecution {
 /// The argument record is mandatory exactly for a parameterized entry.
 /// Bind its type, schema and gas allowance
 /// before the guest runs. An invalid record is an admission failure.
-/// Replay up to 128 independently signed invocations of the same grouped
-/// writer by one owner. Other profiles use a single transaction. Check
+/// Replay up to 128 independently signed invocations of one argument-free
+/// scalar or grouped writer by one owner. Reopen scalar records from the
+/// preceding successful item and refresh the exact prefix row. Rust CoreHost
+/// applies each completed overlay to the transaction World before the next
+/// host opens. A failed Batch restores the opening of its signed transaction.
+/// For independent calls with a typed record and no State services,
+/// recheck the original argument frame and optional review on every
+/// signature, including after a paid failure. Each call receives its
+/// own table, gas and protected result. See Rust block-argument. Check
 /// every signature, selector, address, code hash and independent fee cap.
 /// A batch of repeated, argument-free
-/// calls to a grouped writer uses the same authenticated program. Each
+/// calls to one writer uses the same authenticated program. Each
 /// invocation starts with the preceding records, fresh scratch and fresh
 /// output limits, drawing from the remaining transaction gas. A paid
 /// fault stops the batch and restores the original transaction opening.
@@ -205,7 +212,9 @@ pub struct CurrentExecution {
 /// through FindAssetById. The caller first proves that no retail records
 /// can affect this account. The opening is visible through all items of
 /// one atomic transaction, before the actual metered fee is burned.
-/// Refuse a block requiring an intermediate balance after an earlier fee.
+/// Repeated invocations signed separately by that payer observe every
+/// earlier fee, including the metered fee of a rejected transaction.
+/// See Iroha 267f6ee74d31, balance-block and balance-batch.
 /// The opening must cover the full signed gas limit. Set missing on input I/O failure.
 /// Clamp execution gas to the positive ivm_gas_limit_per_block or the Rust
 /// default 4,000,000 when absent, zero or another JSON type. Invalid

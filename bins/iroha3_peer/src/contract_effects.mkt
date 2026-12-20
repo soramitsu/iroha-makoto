@@ -137,7 +137,7 @@ pub fn empty() -> Journal {
         key: [0u8; 32],
         prior: [0u8; 32],
         present: false,
-        value: [0u8; 1032],
+        value: [0u8; 2056],
         size: 0,
         rows: [0u8; 65535],
         used: 0,
@@ -725,13 +725,106 @@ pub fn open_current_group(
     bound
 }
 
+pub fn open_current_scalar(journal: &mut Journal, host: &State, state: &CurrentState) -> bool {
+    if !state.active || state.group || journal.active || journal.slot_count != 0 {
+        return false;
+    }
+    bind(&mut journal, state.prior);
+    journal.key = state.key;
+    let copied = capture(&mut journal, &host);
+    if !copied {
+        return false;
+    }
+    if journal.present {
+        world_snapshot::value_hash(&journal.value, 0, journal.size) == Some(state.prior)
+    } else {
+        state.prior == [0u8; 32]
+    }
+}
+
+pub fn reopen_current_scalar(
+    journal: &Journal,
+    host: &mut State,
+    scope: [u8; 32],
+    image: &[u8],
+    slot: Span,
+    tag: u8,
+) -> bool {
+    if !journal.active
+        || journal.slot_count != 0
+        || contract_state_rows::key(scope, &image, slot.start, slot.end) != Some(journal.key) {
+        return false;
+    }
+    install_limits(&journal, &mut host);
+    let size = journal.size;
+    if (journal.present && (size <= 8 || size > journal.value.len()))
+        || (!journal.present && size != 0) {
+        return false;
+    }
+    let length = if journal.present { Some(size - 8) } else { None };
+    let bound = baseline_host::bind_scalar(
+        &mut host,
+        scope,
+        &image,
+        slot.start,
+        slot.end,
+        journal.present,
+        length,
+    );
+    if !bound {
+        return false;
+    }
+    let at = if journal.present { 8usize } else { 0usize };
+    let restored = baseline_host::bind_current_record(&mut host, tag, &journal.value, at, size);
+    restored
+}
+
+pub fn close_current_scalar(journal: &Journal, state: &mut CurrentState) -> bool {
+    if !state.active
+        || state.group
+        || !journal.active
+        || journal.slot_count != 0
+        || journal.key != state.key
+        || journal.prior != state.prior
+        || journal.present != (journal.size > 0) {
+        return false;
+    }
+    let copied = world_snapshot::append_span(
+        &mut state.value,
+        0,
+        &journal.value,
+        Span { start: 0, end: journal.size },
+    );
+    if copied != Some(journal.size) {
+        return false;
+    }
+    state.size = journal.size;
+    true
+}
+
 pub fn retain_current_item(
     journal: &mut Journal,
     completed: &State,
     fault: transfer_input::CallFault,
 ) -> bool {
     let n = journal.slot_count;
-    if n < 2 || n > state_slots::SLOTS || transfer_input::invocation_verdict(fault) == None {
+    if transfer_input::invocation_verdict(fault) == None {
+        return false;
+    }
+    if n == 0 {
+        if !journal.active || baseline_host::opening_refused(&completed) {
+            return false;
+        }
+        if fault.kind != Trap::Clear {
+            // The owner has restored the signature's checkpoint. The
+            // failed host rolled back only its own item and may still
+            // contain preceding provisional writes from this same Batch.
+            return !baseline_host::scalar_changed(&completed);
+        }
+        let retained = capture(&mut journal, &completed);
+        return retained;
+    }
+    if n < 2 || n > state_slots::SLOTS {
         return false;
     }
     journal.fault = fault;
@@ -904,8 +997,9 @@ pub fn capture(journal: &mut Journal, host: &State) -> bool {
         return false;
     }
     journal.present = baseline_host::scalar_present(&host);
+    journal.size = 0;
     if journal.present {
-        let mut value = [0u8; 1024];
+        let mut value = [0u8; 2048];
         let wrote = baseline_host::write_record(&host, &mut value);
         let n = match wrote {
             Some(v) => v,
@@ -913,7 +1007,7 @@ pub fn capture(journal: &mut Journal, host: &State) -> bool {
                 return false;
             }
         };
-        let copied = pack(&value, n, &mut journal.value);
+        let copied = pack_value(&value, n, &mut journal.value);
         journal.size = match copied {
             Some(v) => v,
             None => {
@@ -1004,10 +1098,7 @@ pub fn append_current_block(
     if count == 0 || count > verdicts.len() || count != transfer_input::payment_count(&measured) {
         return None;
     }
-    if count > 1 && (!state.active || !state.group) {
-        return None;
-    }
-    if state.active
+    if (state.active || count > 1)
         && (measured.completion != Completion::Invocation
             || !transfer_input::payments_match(&measured, &verdicts, count)) {
         return None;
@@ -1060,7 +1151,7 @@ pub fn append_current(
     let size = state.size;
     if size != 0
         && (size < 8
-            || size > 1032
+            || size > state_record::GROUP_BYTES + 8
             || byteorder::read_uint(&state.value, 0, size, 8, Endian::Little)
                 != Some((size - 8) as u64)) {
         return None;
@@ -1471,4 +1562,110 @@ fn current_writer_hashes_the_bare_record_and_rejects_an_unrolled_fault() {
     state.size = 95;
     let short = append_current(&state, 1, 0, &mut before, &mut after);
     assert rolled == Some(0) && deletion == None && removed == Some(1) && short == None;
+}
+
+#[test]
+fn failed_second_item_keeps_the_prior_signature_and_discards_its_own_deletion() {
+    let address = b"irohac1qyqqqqqqqqqqqq8vsudw4hrllzf4vxt8vrcuay8nr4rjr5gmwldaz";
+    let scope = iroha_hash::hash_bytes(&address);
+    let name = b"balance";
+    let slot = Span { start: 0, end: 7 };
+    let mut state = no_current_state();
+    state.active = true;
+    state.key = match contract_state_rows::key(scope, &name, 0, 7) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let mut host = baseline_host::start(1024);
+    let bound = baseline_host::set_contract_address(&mut host, &address);
+    let absent = baseline_host::bind_scalar(&mut host, scope, &name, 0, 7, false, None);
+    let missing = baseline_host::bind_record(&mut host, 3, &name, 0, 0);
+    let mut journal = empty();
+    let opened = open_current_scalar(&mut journal, &host, &state);
+    assert bound && absent && missing && opened && journal.size == 0;
+    let yes = b"\x4e\x52\x54\x30\x00\x00\x18\x74\xb9\xc5\xa5\x2d\xe4\x3e\x37\xb4\x43\x35\xa3\xc9\x7d\x3b\x00\x30\x00\x00\x00\x00\x00\x00\x00\xe7\xe7\xa4\xc7\xff\xa3\x81\x9b\x00\x28\x00\x00\x00\x00\x00\x00\x00\x4b\x52\x56\x31\xd3\xc3\x6c\x45\x31\xf0\xc4\x94\x90\xaf\x39\xa6\x81\x41\x75\x18\xfe\xaf\x1d\xfa\xb1\x86\xc2\xf4\x47\x55\x8a\xf8\xee\x94\xc5\x15\x01\x00\x01\x01";
+    let present = baseline_host::bind_scalar(&mut host, scope, &name, 0, 7, true, Some(88));
+    let record = baseline_host::bind_record(&mut host, 3, &yes, 0, yes.len());
+    let clear = transfer_input::no_fault();
+    let inserted = retain_current_item(&mut journal, &host, clear);
+    assert present && record && inserted && journal.present && journal.size == 96;
+    let checkpoint = journal;
+    let removed = baseline_host::bind_scalar(&mut host, scope, &name, 0, 7, false, None);
+    let gone = baseline_host::bind_record(&mut host, 3, &name, 0, 0);
+    let deleted = retain_current_item(&mut journal, &host, clear);
+    let empty_slot = reopen_current_scalar(&journal, &mut host, scope, &name, slot, 3);
+    assert removed && gone && deleted && empty_slot && !journal.present && journal.size == 0;
+    let mut fault = clear;
+    fault.kind = Trap::OutOfGas;
+    fault.position = FaultPosition::Execute;
+    fault.pc = 44;
+    fault.code = [3u8; 32];
+    journal = checkpoint;
+    let rolled = retain_current_item(&mut journal, &host, fault);
+    let restored = reopen_current_scalar(&journal, &mut host, scope, &name, slot, 3);
+    let mut bytes = [0u8; 88];
+    let copied = baseline_host::write_record(&host, &mut bytes);
+    let closed = close_current_scalar(&journal, &mut state);
+    assert rolled && restored && copied == Some(88usize) && bytes == yes;
+    assert closed && state.size == 96;
+    let mut paid = transfer_input::measured_invocation([1u8; 32], 499, clear);
+    let last = transfer_input::measured_invocation([2u8; 32], 252, fault);
+    let ok = transfer_input::append_payment(&mut paid, &last);
+    let mut before = [0u8; 96];
+    let mut after = [0u8; 96];
+    let decisions = [1u8, 180];
+    let end = append_current_block(&state, &paid, &decisions, 2, 0, &mut before, &mut after);
+    assert ok && end == Some(1usize);
+}
+
+#[test]
+fn current_single_key_keeps_the_full_frame_and_the_historical_limit() {
+    let mut record = [0u8; 2049];
+    record[2047] = 42;
+    let mut journal = empty();
+    let historical = pack(&record, 1025, &mut journal.value);
+    let large = pack_value(&record, 2048, &mut journal.value);
+    let short = pack_value(&record, 2049, &mut journal.value);
+    assert historical == None && large == Some(2056usize) && short == None;
+    assert journal.value[0] == 0 && journal.value[1] == 8 && journal.value[2055] == 42;
+    let mut state = no_current_state();
+    state.active = true;
+    journal.active = true;
+    // The physical key from large-write at height three. A zero key
+    // denotes a cell and cannot identify a contract State map entry.
+    state.key = b"\x13\x49\x26\x72\x01\xdf\x89\xfa\x69\x0d\x55\xe1\x2e\x7f\x97\xf5\x25\xb0\x3c\x8d\x34\xe7\xda\x58\x4a\x69\x63\x1e\x8c\x67\xe8\xc3";
+    journal.key = state.key;
+    journal.present = true;
+    journal.size = 2056;
+    let closed = close_current_scalar(&journal, &mut state);
+    assert closed && state.size == 2056 && state.value[2055] == 42;
+    let mut before = [0u8; 96];
+    let mut after = [0u8; 96];
+    let good = append_current(&state, 1, 0, &mut before, &mut after);
+    state.size = 2057;
+    state.value[0] = 1;
+    let oversized = append_current(&state, 1, 0, &mut before, &mut after);
+    assert good == Some(1usize) && oversized == None;
+}
+
+#[test]
+fn stateless_argument_block_checks_each_paid_result_without_state_rows() {
+    let state = no_current_state();
+    let mut before = [0u8; 96];
+    let mut after = [0u8; 96];
+    let mut paid = transfer_input::measured_invocation([1u8; 32], 100, transfer_input::no_fault());
+    let mut fault = transfer_input::no_fault();
+    fault.kind = Trap::OutOfGas;
+    fault.position = FaultPosition::Execute;
+    fault.pc = 20;
+    let second = transfer_input::measured_invocation([2u8; 32], 10, fault);
+    let added = transfer_input::append_payment(&mut paid, &second);
+    let correct = [1u8, 180u8];
+    let wrong = [1u8, 1u8];
+    let zero = append_current_block(&state, &paid, &correct, 2, 0, &mut before, &mut after);
+    let bad = append_current_block(&state, &paid, &wrong, 2, 0, &mut before, &mut after);
+    assert added && zero == Some(0usize) && bad == None;
 }

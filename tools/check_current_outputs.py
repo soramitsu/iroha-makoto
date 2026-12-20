@@ -187,14 +187,26 @@ def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None, fault_ki
     opening = json.loads(files["opening.json"])
     tip = core_hash(evidence["core-header.nrt"], raw, opening, height)
     count = len(manifest["decisions"])
+    if isinstance(fault_pc, tuple):
+        if len(fault_pc) != count:
+            raise AssertionError("fault sites do not cover the signed transactions")
+        sites = fault_pc
+    else:
+        sites = (fault_pc,) * count
     if block[2] != b"\0" or header[0] != u64(height) or len(manifest["fees"]) != count:
         raise AssertionError("unexpected height, result or fee count")
     intents, rows = [], []
     for i, (entry, signed) in enumerate(calls.signed_transactions(proposal, count)):
         intent = calls.iroha_hash(u32(0) + compact(signed[1]))
         fee = receipt(manifest, opening, signed, intent, int(files[f"gas-{i}.txt"]), i)
-        output = execution_row(manifest["decisions"][i], fee, files,
-                               index=i, fault_pc=fault_pc, numeric_tag=numeric_tag, fault_kind=fault_kind)
+        # Only a typed rejection carries these details. Adjacent signed
+        # transactions can succeed while this one rolls its writes back.
+        verdict = manifest["decisions"][i]
+        if verdict in (180, 182, 183) and sites[i] is None:
+            raise AssertionError(f"transaction {i}: missing expected fault site")
+        output = execution_row(verdict, fee, files, index=i, fault_pc=sites[i],
+                               numeric_tag=numeric_tag if verdict == 183 else None,
+                               fault_kind=fault_kind if verdict == 183 else None)
         if (entry != evidence[f"input-{i}.bare"] or fee != evidence[f"receipt-{i}.bare"]
                 or output != evidence[f"output-{i}.bare"] or files.get(f"output-{i}.bare", output) != output):
             raise AssertionError(f"transaction {i}: signed input, receipt or execution row differs from Rust")

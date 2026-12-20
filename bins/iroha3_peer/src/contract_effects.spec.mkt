@@ -27,6 +27,8 @@ pub fn no_current_state() -> CurrentState;
 /// Append the net block effect only after matching every settlement to its
 /// measured fault in order. Independent signatures retain earlier successful
 /// writes across a later rollback. The signed atomic Batch is one payment.
+/// Stateless signed calls must also match each measured outcome in order,
+/// even though their only World changes come from settlement and scheduling.
 pub fn append_current_block(
     state: &CurrentState,
     measured: &transfer_input::MeasuredCall,
@@ -90,7 +92,10 @@ pub struct Journal {
     key: [u8; 32],
     prior: [u8; 32],
     present: bool,
-    value: [u8; 1032],
+    // Current KRV1 records carry up to 2,048 bytes preceded by
+    // the World original's eight-byte length. Historical pack remains
+    // bounded at 1,024 bytes of record data.
+    value: [u8; 2056],
     size: usize,
     pub rows: [u8; 65535],
     pub used: usize,
@@ -215,6 +220,25 @@ pub fn open_current_group(
     missing: &mut bool,
 ) -> bool
     uses io;
+
+/// Seed a single-slot transaction journal with the authenticated block
+/// original. Retain the prior value hash unchanged across invocations.
+pub fn open_current_scalar(journal: &mut Journal, host: &State, state: &CurrentState) -> bool;
+
+/// Bind the latest retained record or absence under its original signed
+/// key and tag, on a fresh host with its own output limits.
+pub fn reopen_current_scalar(
+    journal: &Journal,
+    host: &mut State,
+    scope: [u8; 32],
+    image: &[u8],
+    slot: Span,
+    tag: u8,
+) -> bool;
+
+/// Seal the retained slot for net World projection and output. A failed
+/// final transaction cannot override the preceding transaction's record.
+pub fn close_current_scalar(journal: &Journal, state: &mut CurrentState) -> bool;
 
 /// Retain a completed invocation's writes. On a paid fault the owner must
 /// first restore the opening for the whole signed transaction. Require

@@ -22,17 +22,23 @@ from tamper_replay import Block, byte_vector, compact, fields, reframe, vector
 
 @dataclass(frozen=True)
 class Call:
-    name: str
-    value: int
+    name: str | tuple[str, ...]
+    value: int | tuple[int, ...]
     # Tuples describe separate signed transactions invoking the same entry
     # point at one height. Closing values always describe the whole block.
     limit: int | tuple[int, ...]
     gas: int | tuple[int, ...]
     decision: int | tuple[int, ...]
     closing_balance: bool | None = None
-    fault_pc: int | None = None
+    # Use a tuple when two sources fail at distinct sites. None in a
+    # tuple marks a transaction without a fault.
+    fault_pc: int | tuple[int | None, ...] | None = None
     closing_literal: int | None = None
     closing_group: bool = False
+
+    @property
+    def records(self):
+        return tuple(f"{name}.record" for name in calls.per_transaction(self.name))
 
     @property
     def publishes_record(self):
@@ -68,6 +74,9 @@ class Scenario:
     single_call: "Scenario | None" = None
     exporter_revision: str | None = None
     check_context: Callable | None = None
+    # Reviewed records are carried in the signed executable. Metadata binds
+    # the same value to a specific deployed address and code hash.
+    review: Callable[[bytes, bytes, int], bytes] | None = None
 
     @property
     def deletes_group(self):
@@ -150,6 +159,14 @@ class Scenario:
         origin = {**calls.ORIGIN, "binding": self.guest, "binding_index": self.binding_index,
                   "chain": certified.CHAIN, "issuer": certified.ISSUER, "image": self.environment}
         origin["binding_revision"] = origin.pop("unit_revision")
+        if self.exporter_revision is not None:
+            # A deployed binding can also be driven by a native typed mode
+            # of the Rust example, independently of the admission corpus.
+            origin["example"] = " ".join(("makoto_certified_world_execution", *self.oracle_args))
+            origin["example_revision"] = self.exporter_revision
+            del origin["driver_patch"]
+            if self.single_call is not None:
+                origin["binding"] = self.single_call.guest
         return origin
 
     @property
@@ -162,7 +179,8 @@ class Scenario:
             *(f"fresh-height-{h}/{name}" for h in self.expected
               for name in (*calls.PROPOSAL, *calls.REFERENCE) if name != "opening.nrt"),
             *(f"fresh-height-{h}/gas-{i}.txt" for h in self.expected for i in range(1, self.count(h))),
-            *(f"{call.name}.record" for call in self.invocations if self.record is not None and self.typed_args != ("argument",)),
+            *(name for call in self.invocations if self.record is not None and self.review is None
+              for name in call.records),
             *(("state.bare",) if self.state_probe == "present" or self.seeded_writer or self.deletes_group or self.group_seed else ()),
             *(("schema.nrt",) if self.schema is not None else ()),
             *(f"fresh-height-3/{name}.{ext}" for name in self.denied for ext in ("nrt", "txt", "hash")),
@@ -269,41 +287,32 @@ def load_rust(root, program, scenario):
     return files
 
 
-def approval_metadata(files, scenario, call):
-    target, digest, _, _ = deployment.deployment_inputs(files, files["signing.nrt"], guest=scenario.guest)
-    address, = fields(target, 0, len(target), 1)
-    rows = {
-        "contract_address": address.decode("ascii"),
-        "contract_code_hash": digest.hex(),
-        "contract_entrypoint": "run",
-        "contract_payload": {"approved": bool(call.value)},
-    }
-    return u64(len(rows)) + compact(*(
-        compact(compact(name.encode()), compact(compact(json.dumps(value, separators=(",", ":")).encode())))
-        for name, value in rows.items()
-    ))
-
-
 def arguments(files, cases, scenario):
     if scenario.schema is not None and files["schema.nrt"] != scenario.schema:
         raise AssertionError("Rust schema differs from the declared parameters")
+    if scenario.record is not None:
+        target, code, _, _ = deployment.deployment_inputs(files, files["signing.nrt"], guest=scenario.guest)
     args = {}
     for height, call in enumerate(scenario.invocations, 3):
         _, proposal, _ = calls.block_parts(cases[height][1]["block.nrt"])
         bodies = calls.transaction_bodies(proposal, scenario.count(height))
-        reviewed = scenario.typed_args == ("argument",)
-        metadata = approval_metadata(files, scenario, call) if reviewed else bytes(8)
-        for i, (body, limit) in enumerate(zip(bodies, calls.per_transaction(call.limit), strict=True)):
+        values = calls.per_transaction(call.value) if scenario.record else (None,) * len(bodies)
+        records = []
+        for i, (body, limit, value) in enumerate(zip(bodies, calls.per_transaction(call.limit), values, strict=True)):
+            metadata = scenario.review(target, code, value) if scenario.review else bytes(8)
             if body[7:] != [metadata, b"\0"] or not body[6].endswith(b"\1\x08" + u64(limit)):
                 raise AssertionError(f"wrong signed {scenario.guest} metadata or gas limit at {height}/{i}")
-        if scenario.record is None:
-            args[height] = b"\0"
-        else:
-            canonical = scenario.record(call.value, None)
-            wire = canonical if reviewed else files[f"{call.name}.record"]
-            if wire != canonical:
-                raise AssertionError(f"wrong signed {scenario.guest} record at height {height}")
-            args[height] = b"\1" + compact(vector(wire))
+            if scenario.record is None:
+                records.append(b"\0")
+                continue
+            canonical = scenario.record(value, None)
+            argument = b"\1" + compact(vector(canonical))
+            if scenario.review is None and (len(call.records) != len(bodies) or files[call.records[i]] != canonical):
+                raise AssertionError(f"wrong Rust {scenario.guest} record at {height}/{i}")
+            if body[3] != deployment.signed_call(target, code, argument, scenario.batch_size):
+                raise AssertionError(f"wrong signed {scenario.guest} executable at {height}/{i}")
+            records.append(argument)
+        args[height] = records[0] if len(records) == 1 else tuple(records)
     return args
 
 
@@ -579,7 +588,7 @@ def damaged_batch(wire, count):
         yield label, wire[:1] + reframe(wire[1:], compact(block[0], altered, *block[2:]))
 
 
-def check_block_evidence(row, evidence, pc):
+def check_block_evidence(row, evidence, pc, tag, fault_kind):
     """Ensure a valid neighbouring observation cannot stand in for a paid rejection."""
     label, manifest, inputs, raw, _ = row
 
@@ -590,17 +599,18 @@ def check_block_evidence(row, evidence, pc):
             return
         raise AssertionError(f"{label} accepted {kind}")
 
-    require_difference("wrong middle fault PC", outputs.verify, manifest, inputs, raw, fault_pc=pc ^ 4)
     decisions = [1] * len(manifest["decisions"])
-    require_difference("missing middle rejection", outputs.verify, {**manifest, "decisions": decisions},
-                       inputs, raw, fault_pc=pc)
+    if decisions != manifest["decisions"]:
+        require_difference("missing paid rejection", outputs.verify, {**manifest, "decisions": decisions},
+                           inputs, raw, fault_pc=pc)
     count = len(decisions)
     for i in range(count):
         j = (i + 1) % count
         for kind in ("input", "receipt", "output"):
             key = f"{kind}-{i}.bare"
             changed = {**raw, key: raw[f"{kind}-{j}.bare"]}
-            require_difference(key, outputs.verify, manifest, inputs, changed, fault_pc=pc)
+            require_difference(key, outputs.verify, manifest, inputs, changed,
+                               fault_pc=pc, numeric_tag=tag, fault_kind=fault_kind)
         for name, other in zip(result.fast_files(i), result.fast_files(j), strict=True):
             changed = {**evidence, f"{label}/{name}": evidence[f"{label}/{other}"]}
             require_difference(name, result.controls, row, changed)
@@ -624,20 +634,28 @@ def validate(files, scenario):
         label = f"{scenario.guest}/{h}"
         manifest, inputs = cases[h]
         raw = {name: files[f"{label}/{name}"] for name in outputs.output_files(scenario.count(h))}
-        tag = scenario.numeric_tag if manifest["decisions"] == [183] else None
-        kind = scenario.fault_kind if manifest["decisions"] == [183] else None
+        decisions = manifest["decisions"]
+        tag = scenario.numeric_tag if 183 in decisions else None
+        kind = scenario.fault_kind if 183 in decisions else None
         site = scenario.invocations[h - 3].fault_pc if h > 2 else None
         pc = scenario.fault_pc if site is None else site
         tip, execution = outputs.verify(manifest, inputs, raw, fault_pc=pc,
                                         numeric_tag=tag, fault_kind=kind)
-        if manifest["decisions"][0] in (180, 182, 183):
+        if any(d in (180, 182, 183) for d in decisions):
             # Independently reconstruct a different rejection with the same
             # input, charge and signature. A control-flow diagnostic has no PC.
             changes = []
             if kind != "control-flow":
-                changes.append((manifest, pc ^ 4, tag, kind))
-            if manifest["decisions"] != [180]:
-                changes.append(({**manifest, "decisions": [180]}, pc, None, None))
+                # Change one source at a time. A later trap must not
+                # hide an earlier source's fault in the same block.
+                sites = pc if isinstance(pc, tuple) else (pc,) * len(decisions)
+                for i, decision in enumerate(decisions):
+                    if decision in (180, 182, 183):
+                        altered = sites[:i] + (sites[i] ^ 4,) + sites[i + 1:]
+                        changes.append((manifest, altered, tag, kind))
+            untyped = [180 if d in (182, 183) else d for d in decisions]
+            if untyped != decisions:
+                changes.append(({**manifest, "decisions": untyped}, pc, None, None))
             if tag is not None:
                 changes.extend(((manifest, pc, None, None), (manifest, pc, 2 if tag == 1 else 1, None)))
             if kind is not None:
@@ -659,7 +677,7 @@ def validate(files, scenario):
         row = label, manifest, inputs, raw, execution
         result.controls(row, evidence)
         if scenario.count(h) > 1:
-            check_block_evidence(row, evidence, pc)
+            check_block_evidence(row, evidence, pc, tag, kind)
         rows.append(row)
     return cases, rows, evidence
 

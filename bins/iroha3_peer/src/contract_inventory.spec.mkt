@@ -27,6 +27,19 @@ pub fn registration(
 ) -> bool
     uses io;
 
+/// A fresh invocation reads the complete authenticated prefix with only
+/// the exact slot updated from its preceding retained result. A committed
+/// deletion no longer contributes an examined position. An in-flight DEL
+/// still charges for the position within the deleting invocation.
+pub fn reopen_current_range(
+    host: &mut baseline_host::State,
+    scope: [u8; 32],
+    image: &[u8],
+    slot: payload::Span,
+    keys: &[u8],
+    used: usize,
+) -> bool;
+
 /// Bind the complete physical prefix of a deployed scalar or Boolean-key
 /// map from the ordered
 /// vector authenticated by supply_custody::verify_current. Keep same-prefix

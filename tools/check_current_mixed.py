@@ -3,7 +3,9 @@
 
 Run 'python3 -B tools/check_current_mixed.py --recorded --peer PEER'.
 Replace --recorded by --fixtures DIR or --oracle EXAMPLE for fresh evidence.
-Build the example as in check_current_contract.py with tools/current_contract.patch.
+For the default history build as in check_current_contract.py with
+tools/current_contract.patch. For --case block-mixed use the unpatched
+dev-tools example at cf3c10d80e6f with --contract-typed int block-mixed.
 The second binding in the mixed admission corpus supplies C10_INT_IMAGE.
 Use --bindings PATH to override that corpus or --rust-verifier PATH for an
 independent certificate check. Add --regenerate to save a successful replay.
@@ -13,20 +15,28 @@ The 84-byte and 100-byte Int envelopes each need an aligned allocation.
 Nine signed siblings fail without a receipt. The first capture reused the
 Boolean opening permissions after checking signed genesis. We verified
 each applied root against the following Rust header.
+
+Run the default case first to supply its signed deployment as a control.
+In block-mixed three separate signatures share one height. The first
+selects -2. The second selects 2^128 but its budget is one short of the
+Int pointer charge at PC 56. The third swaps the integers, takes the true
+branch again and returns the wider argument for 1080 gas.
 """
 
 import hashlib
 import sys
+from dataclasses import replace
 from itertools import islice
 from pathlib import Path
 
 import check_current_contract as calls
+import check_current_deployment as deployment
 import check_current_scalar as scalar
-from check_current_outputs import u32
-from tamper_replay import compact, vector
+from check_current_outputs import u32, u64
+from tamper_replay import compact, fields, reframe, vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "c10"))
-from mixed import BINDINGS, bindings
+from mixed import BINDINGS, argument_bytes, bindings, threshold
 from values import number
 
 
@@ -59,9 +69,13 @@ def image(path):
     return binding.image
 
 
-def record(flag, variant=None):
+LEFT, RIGHT = -2, 1 << 128
+BLOCK_VALUES = ((True, LEFT, RIGHT), (False, LEFT, RIGHT), (True, RIGHT, LEFT))
+
+
+def record(flag, variant=None, left=LEFT, right=RIGHT):
     boolean = u32(1) + compact(bytes([flag]))
-    left, right = (u32(2) + compact(vector(number(17, value))) for value in (-2, 1 << 128))
+    left, right = (u32(2) + compact(vector(number(17, value))) for value in (left, right))
     atoms = [boolean, left, right]
     if variant == "wrong-atom":
         atoms[0] = u32(0) + compact(bytes([flag]))
@@ -85,5 +99,71 @@ SCENARIO = scalar.Scenario(
 )
 
 
+def block_record(index, variant=None):
+    flag, left, right = BLOCK_VALUES[index]
+    return record(flag, variant, left, right)
+
+
+def check_block(files, cases, scenario, refuse):
+    target, code, _, _ = deployment.deployment_inputs(files, files["signing.nrt"], guest=scenario.guest)
+    manifest, inputs = cases[3]
+    wire = inputs["block.nrt"]
+    block, proposal, _ = calls.block_parts(wire)
+    signed = calls.signed_transactions(proposal, len(BLOCK_VALUES))
+    bodies = [fields(tx[1], 0, len(tx[1]), 9) for _, tx in signed]
+
+    def alter(label, field, replacements):
+        # Preserve the original signatures, other signed fields and order.
+        rows = [entry for entry, _ in signed]
+        for i, value in replacements.items():
+            body = bodies[i]
+            entry, tx = signed[i]
+            changed = compact(*body[:field], value, *body[field + 1:])
+            rows[i] = entry[:4] + compact(compact(tx[0], changed, *tx[2:]))
+        updated = compact(proposal[0], u64(len(rows)) + compact(*rows), *proposal[2:])
+        candidate = wire[:1] + reframe(wire[1:], compact(block[0], updated, *block[2:]))
+        refuse(label, source_height=3, changes={"block.nrt": candidate})
+
+    def executable(raw):
+        return deployment.signed_call(target, code, b"\1" + compact(vector(raw)))
+
+    for i, values in enumerate(BLOCK_VALUES):
+        flag, left, right = values
+        selected = left if flag else right
+        limit = int.from_bytes(bodies[i][6][-8:], "little")
+        # Both input allocations have the same combined aligned size after
+        # the swap. Deduct the original result charge from each fully paid
+        # branch, then price the actual selected Int at 16 plus TLV length.
+        branch = SCENARIO.invocations[0 if flag else 1]
+        spent = branch.gas - (16 + len(number(17, LEFT if flag else RIGHT)))
+        cost = spent + 16 + len(number(17, selected))
+        if (files[f"{i}.record"][73:] != argument_bytes(values)
+                or limit < max(spent, threshold(values, len(SCHEMA)))
+                or manifest["decisions"][i] != (1 if limit >= cost else 180)
+                or int(inputs[f"gas-{i}.txt"]) != (cost if limit >= cost else spent)):
+            raise AssertionError(f"wrong mixed argument or branch charge at 3/{i}")
+        alter(f"opposite branch {i}", 3, {i: executable(record(not flag, None, left, right))})
+        alter(f"wrong schema {i}", 3, {i: executable(block_record(i, "wrong-schema"))})
+        alter(f"wrong Bool tag {i}", 3, {i: executable(block_record(i, "wrong-atom"))})
+        other = cost if limit < cost else cost - 1
+        alter(f"return budget {i}", 6, {i: bodies[i][6][:-8] + u64(other)})
+        alter(f"below admission {i}", 6, {i: bodies[i][6][:-8] + u64(scenario.minimum - 1)})
+    # Interchange the true branches together to keep their intents distinct.
+    alter("swap true operands", 3, {0: bodies[2][3], 2: bodies[0][3]})
+    alter("swap false operands", 3, {1: executable(record(False, None, RIGHT, LEFT))})
+
+
+SCENARIOS = {
+    "mixed": SCENARIO,
+    "block-mixed": replace(
+        SCENARIO, guest="mixed-block", bundle=BUNDLE.with_name("mixed-block.zip"),
+        invocations=(scalar.Call(("0", "1", "2"), (0, 1, 2), (2000, 1081, 2000),
+                                 (1064, 966, 1080), (1, 180, 1), fault_pc=56),),
+        typed_args=("block-mixed",), state_type="int", exporter_revision="cf3c10d80e6fad4f7587ca661c0a2c49c7eedb6a",
+        denied={}, record=block_record, single_call=SCENARIO, check_context=check_block,
+    ),
+}
+
+
 if __name__ == "__main__":
-    scalar.run(__doc__, SCENARIO, BINDINGS, image)
+    scalar.run(__doc__, SCENARIO, BINDINGS, image, scenarios=SCENARIOS)

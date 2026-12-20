@@ -67,7 +67,9 @@ python3 -B tools/check_current_bool.py --recorded --peer "$peer" --bindings "$bi
 python3 -B tools/check_current_integer.py --recorded --peer "$peer" --bindings "$bindings/int-a1fce15b31.bin.gz"
 python3 -B tools/check_current_addition.py --recorded --peer "$peer" --bindings "$bindings/int-math-a1fce15b31.bin.gz"
 python3 -B tools/check_current_review.py --recorded --peer "$peer"
+python3 -B tools/check_current_review.py --case block-argument --recorded --peer "$peer"
 python3 -B tools/check_current_mixed.py --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
+python3 -B tools/check_current_mixed.py --case block-mixed --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
 python3 -B tools/check_current_pair.py --recorded --peer "$peer" --bindings "$bindings/multi-bool-a1fce15b31.bin.gz"
 python3 -B tools/check_current_conjunction.py --recorded --peer "$peer" --bindings "$bindings/multi-bool-a1fce15b31.bin.gz"
 python3 -B tools/check_current_state_reads.py --recorded --peer "$peer"
@@ -108,13 +110,15 @@ done
 for mode in count empty full-page scan exact scan-gas zero-limit bad-limit bad-cursor wrong-scope; do
     python3 -B tools/check_current_state_range.py --recorded --case "$mode" --peer "$peer"
 done
-for mode in multi-large-open multi-large-set; do
+for mode in multi-large-open multi-large-set large-write; do
     python3 -B tools/check_current_state_large.py --recorded --case "$mode" --peer "$peer"
 done
 for mode in block-calls block-rollback; do
     python3 -B tools/check_current_state_block.py --recorded --case "$mode" --peer "$peer"
 done
-for mode in block-clock block-identity block-identity-wrong balance-read balance-gas balance-meter; do
+for mode in block-clock block-identity block-identity-wrong balance-read \
+            balance-gas balance-meter balance-block balance-batch \
+            balance-keys balance-batch-gas balance-after-gas balance-faults; do
     python3 -B tools/check_current_context.py --recorded --case "$mode" --peer "$peer"
 done
 python3 -B tools/check_current_denied.py --recorded --peer "$peer" --bindings "$bindings/unit-a1fce15b31.bin.gz"

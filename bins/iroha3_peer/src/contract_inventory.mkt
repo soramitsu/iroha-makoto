@@ -273,6 +273,32 @@ pub fn bind_current_range(
     used: usize,
     map: bool,
 ) -> bool {
+    let ok = current_range(&mut host, scope, &image, slot, &keys, used, map, false);
+    ok
+}
+
+pub fn reopen_current_range(
+    host: &mut baseline_host::State,
+    scope: [u8; 32],
+    image: &[u8],
+    slot: Span,
+    keys: &[u8],
+    used: usize,
+) -> bool {
+    let ok = current_range(&mut host, scope, &image, slot, &keys, used, false, true);
+    ok
+}
+
+fn current_range(
+    host: &mut baseline_host::State,
+    scope: [u8; 32],
+    image: &[u8],
+    slot: Span,
+    keys: &[u8],
+    used: usize,
+    map: bool,
+    reopen: bool,
+) -> bool {
     if slot.start >= slot.end || slot.end > image.len() || used > keys.len() {
         return false;
     }
@@ -301,6 +327,18 @@ pub fn bind_current_range(
     }
     let mut rows = [0u8; 65535];
     let mut at = 0usize;
+    // Rust CoreHost applies a completed invocation's overlay to the
+    // transaction World before opening the next invocation. The exact
+    // name sorts before every lexical neighbour. Emit it at most once.
+    if reopen && baseline_host::scalar_present(&host) {
+        let exact = append_live(&mut rows, at, &image, slot);
+        at = match exact {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+    }
     let mut r = compact_record::reader(&keys, Span { start: 0, end: used });
     let mut left = compact_record::count(&keys, &mut r);
     while left > 0
@@ -320,6 +358,7 @@ pub fn bind_current_range(
             return false;
         }
         if full.end - full.start >= 68 + width
+            && (!reopen || full.end - full.start > 68 + width)
             && round_block::same_bytes(
                 &path,
                 prefix,
@@ -345,4 +384,34 @@ pub fn bind_current_range(
     } else {
         baseline_host::bind_scalar_prefix(&mut host, scope, &label, width, &rows, at)
     }
+}
+
+#[test]
+fn scalar_prefix_replaces_only_the_exact_position() {
+    let address = b"irohac1qyqqqqqqqqqqqq8vsudw4hrllzf4vxt8vrcuay8nr4rjr5gmwldaz";
+    let scope = iroha_hash::hash_bytes(&address);
+    let name = b"balance";
+    let span = Span { start: 0, end: 7 };
+    let mut host = baseline_host::start(1024);
+    let bound = baseline_host::set_contract_address(&mut host, &address);
+    let empty = [0u8; 8];
+    let original = b"\x01\x00\x00\x00\x00\x00\x00\x00\x4c\x4bsc/674a8f15dccc2abffd8946ee9e079f4596280488ba53aa9ed9dd1dfc59503c15/balance";
+    let neighbors = b"\x02\x00\x00\x00\x00\x00\x00\x00\x4d\x4csc/674a8f15dccc2abffd8946ee9e079f4596280488ba53aa9ed9dd1dfc59503c15/balances\x4d\x4csc/674a8f15dccc2abffd8946ee9e079f4596280488ba53aa9ed9dd1dfc59503c15/balances";
+    let added = baseline_host::bind_scalar(&mut host, scope, &name, 0, 7, true, Some(88));
+    let stale = bind_current_range(&mut host, scope, &name, span, &empty, 8, false);
+    let fresh = reopen_current_range(&mut host, scope, &name, span, &empty, 8);
+    let same = reopen_current_range(&mut host, scope, &name, span, &original, original.len());
+    let duplicate = reopen_current_range(
+        &mut host,
+        scope,
+        &name,
+        span,
+        &neighbors,
+        neighbors.len(),
+    );
+    let deleted = baseline_host::bind_scalar(&mut host, scope, &name, 0, 7, false, None);
+    let past = bind_current_range(&mut host, scope, &name, span, &original, original.len(), false);
+    let absent = reopen_current_range(&mut host, scope, &name, span, &original, original.len());
+    assert bound && added && !stale && fresh && same && !duplicate;
+    assert deleted && !past && absent;
 }

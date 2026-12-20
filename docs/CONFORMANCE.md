@@ -145,7 +145,7 @@ done
 for mode in block-calls block-rollback; do
     python3 -B tools/check_current_state_block.py --recorded --case "$mode" --peer "$peer" || exit 1
 done
-for mode in multi-large-open multi-large-set; do
+for mode in multi-large-open multi-large-set large-write; do
     python3 -B tools/check_current_state_large.py --recorded --case "$mode" --peer "$peer" || exit 1
 done
 ```
@@ -176,13 +176,39 @@ done
 
 The first read compares the holding against 999,276 after a deployment fee of 724. Its call spends 2,432 gas and pays 2,434. The repeat sees 996,842 and returns an invalid Unit word after 2,520 gas. The five meter probes use signed caps of 1,625, 1,626, 1,875, 1,876 and 2,295. The query starts after 626 gas. An allowance below 1,000 leaves that remainder unspent. Once the minimum reservation succeeds, these short budgets exhaust the allowance. All six out-of-gas calls, including the 700 cap, restore the absent state.
 
+To compare [balances across calls](../tools/check_current_context.py), use the same command with these cases. The first two were captured with Iroha `267f6ee74d31`, the next three with `6c6a61123d` and the last with `41a907f89f`. Use the latter to regenerate all six with `--oracle "$EXAMPLE" --regenerate`. Keep `balance-read` available as the competing certified proposal.
+
+```sh
+for mode in balance-block balance-batch balance-keys balance-batch-gas balance-after-gas balance-faults; do
+    python3 -B tools/check_current_context.py --recorded --case "$mode" --peer "$peer" || exit 1
+done
+```
+
+The named `asset:balance` ledger hint and the State write hint cover independent access classes. The signer must still be authorized to read that holding. The batch spends 4,952 gas under one signature. A 3,200 cap instead stops its second item at the balance query after 3,146 gas, and the first SET disappears. Under separate signatures the first call pays its own fee, including when it fails. The final history inserts a value, runs out of gas at PC 72 and then fails the stale comparison at PC 100. Iroha previously overwrote the first fault diagnostic with the second. Its exporter now writes `fault-1.bare` and `fault-2.bare` at the corresponding network input positions. The checker reconstructs both positions independently from their signed outputs.
+
 The [range cases](../tools/check_current_state_range.py) use Rust `f97cf37652` with `--contract-typed bool`. For a fresh export select each case in the loop above and replace `--recorded` with `--regenerate --oracle "$EXAMPLE"`. The populated genesis contains both canonical Boolean keys plus a lexical neighbour. The checker removes each position separately from the inventory. The five short-budget calls followed by the separate exact-boundary case check the reservation and actual charge independently.
+
+The [single-key boundary](../tools/check_current_state_large.py) uses `--contract-typed bytes large-write` at Iroha `7c60ceff30`. A 1,918-byte Blob fills the 2,048-byte KRV1. The second call fails under a ten-gas cap, preserving the insertion. The third replaces it with the two bytes `00 ff`. The comparison rebuilds both records and checks the submitted World originals, including substitutions of 1,917, 1,918 and 1,919 bytes. The signed deployment also appears in the Rust admission stream.
+
+The context, balance and full-size scalar histories used the cached Rust core and a single-process test chain. The local driver compared each closing root with the signed successor header, including an empty successor after the final call. The cache lacks the dev-tools publication scan, so these histories do not establish an independent snapshot scan for the current Rust workspace. The pinned VM and the VM built with the `521bc2adef` sources produced identical admission streams.
 
 The [large records](../tools/check_current_state_large.py) use `--contract-typed bytes multi-large-open` and `multi-large-set` at Iroha `20cf7f37cf`. The previous exporter asserted that only the first empty slot used the large literal. Both slots take that literal. The corrected driver reproduced 154 files including all signed bytes from the interrupted run. It completed both applied-root fields and emitted the missing original. The read-only case reproduced all 223 files, including the two different initial records. As with the earlier typed runs, this comparison used the cached core and verified signed successors.
 
 The [Unit input comparison](../tools/check_current_review.py) uses `--contract-typed bool argument` at Iroha `f97cf37652`. Regenerate with `--oracle "$EXAMPLE" --regenerate`. The first capture used the same single-process driver and cached core described above with the transaction builder from that revision. It signs contract address, code hash, entrypoint and payload. The checker derives both the metadata and the canonical entrypoint record from the expected Boolean. Omitting the metadata changes the signed proposal and fails this comparison.
 
+Iroha `edd45fa2f0` adds `--contract-typed bool block-argument`. Run the original reviewed Boolean history first. The comparison uses that certificate as a different proposal on the same parent. The new block signs three distinct intents. They approve, decline and approve the call. Each review must name the deployed address, code hash and entrypoint and reproduce the corresponding argument record. The exporter reproduced the 80 files of the original history byte for byte.
+
+```sh
+python3 -B tools/check_current_review.py --case block-argument --recorded --peer "$peer"
+```
+
 The [mixed comparison](../tools/check_current_mixed.py) executes a Boolean choice between two signed integers. The 84-byte and 100-byte envelopes occupy separate aligned allocations. The first branch returns −2 for 1,064 gas and the other returns 2¹²⁸ for 1,082 gas. The record needs at least 798 gas to prepare. The nine signed refusals include a wrong kind in each position and a cap of 797. Run `python3 -B tools/check_current_mixed.py --recorded --peer "$peer"` or replace `--recorded` with `--regenerate --oracle "$driver"`. A second run reproduced all 111 Rust files.
+
+The [mixed block](../fixtures/current-world/mixed-block.zip) uses the same image in three transactions. The first chooses −2, the second runs out of gas on the wide result and the third chooses 2¹²⁸ after exchanging the two integer arguments. The signed limits are 2,000, 1,081 and 2,000. Rust charges 1,064, 966 and 1,080. The middle fault is at byte 56. To regenerate, use the unpatched example at Iroha `cf3c10d80e` and replace `--recorded` below with `--regenerate --oracle "$driver"`. The checker extracts `C10_INT_IMAGE` from the second signed mixed binding and invokes `--contract-typed int block-mixed`.
+
+```sh
+python3 -B tools/check_current_mixed.py --case block-mixed --recorded --peer "$peer"
+```
 
 The [16-argument comparison](../tools/check_current_conjunction.py) executes a conjunction of the first, ninth and last Boolean values. The 194-byte signed record overlaps the size range of single-Int records. At a gas cap of 1,052 Rust finishes preparation but cannot pay the last result validation charge. The trap at byte 72 leaves five gas unused. A limit of 1,051 refuses preparation and creates no fee receipt.
 

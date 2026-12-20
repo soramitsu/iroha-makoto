@@ -161,6 +161,16 @@ def from_publication(directory, inputs, previous):
     return inputs
 
 
+def signed_call(target, code, argument, batch_size=None):
+    executable = (1).to_bytes(4, "little") + compact(compact(target, code, compact(b"run"), argument))
+    if batch_size is None:
+        return executable
+    # A batch is one signature with identical ContractCall items, including
+    # any skipped after a previous fault.
+    items = batch_size.to_bytes(8, "little") + compact(*([executable] * batch_size))
+    return (4).to_bytes(4, "little") + compact(items)
+
+
 def follow(peer, work, files, cases, expected, arguments, *, guest="unit", batch_size=None):
     """Chain the published Worlds, checking application header ancestry before each call."""
     target, code, owner, derived = deployment_inputs(files, cases[3][1]["signing.nrt"], guest=guest)
@@ -173,12 +183,6 @@ def follow(peer, work, files, cases, expected, arguments, *, guest="unit", batch
         _, proposal, header = block_parts(originals["block.nrt"])
         parent_hash = application_hash(prior_header)
         bodies = calls.transaction_bodies(proposal, len(manifest["decisions"]))
-        expected_call = (1).to_bytes(4, "little") + compact(compact(target, code, compact(b"run"), arguments[height]))
-        if batch_size is not None:
-            # The signed batch contains identical ContractCall items. Verify
-            # every item, including those skipped after a previous fault.
-            items = batch_size.to_bytes(8, "little") + compact(*([expected_call] * batch_size))
-            expected_call = (4).to_bytes(4, "little") + compact(items)
         if (carried != published_proposal or manifest["network_id"] != prior["network_id"]
                 or manifest["parent_iroha_hash"] != parent_hash.hex()
                 or header[1] != b"\x01" + compact(parent_hash)
@@ -186,8 +190,10 @@ def follow(peer, work, files, cases, expected, arguments, *, guest="unit", batch
                 or json.loads(originals["opening.json"])["parent_result"] != prior["result"]
                 or manifest["opening_root"] != prior["closing_root"]):
             raise AssertionError(f"height {height} does not extend the exact previous proposal")
-        if (any(body[1] != owner or body[3] != expected_call for body in bodies)
-                or any(originals[name] != content for name, content in derived.items())):
+        for i, (body, argument) in enumerate(zip(bodies, calls.per_transaction(arguments[height]), strict=True)):
+            if body[1] != owner or body[3] != signed_call(target, code, argument, batch_size):
+                raise AssertionError(f"height {height}, transaction {i} does not invoke the signed deployment")
+        if any(originals[name] != content for name, content in derived.items()):
             raise AssertionError(f"height {height} does not invoke the signed deployment")
         directory = work / f"published-{height - 1}"
         originals = from_publication(directory, originals, previous)
