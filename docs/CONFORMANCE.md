@@ -65,7 +65,7 @@ The [consensus result comparison](../tools/check_current_result.py) additionally
 
 The [certified comparison](../tools/check_current_certified.py) derives a checkpoint from each independently pinned signed genesis and advances the checkpoint through these original Rust histories. The local execution must agree with the full preimage of the certified result. The comparison also substitutes a different valid block for the same height. Supply `--rust-verifier "$verifier"` to check each valid and damaged history against [the Rust receipt verifier](../tools/first_release_receipts.rs) as well. The signed examples run in a single process. They exercise stored certificates without testing live validator participation.
 
-The [C10 execution suites](../tools/c10/README.md) compare whole-program admission, terminal state, gas, cycles and registers, including protected Unit and Boolean result words. Their Rust adapters also check every public standalone syscall number against the pinned profile. The signed fixtures require the specified admission-library revision.
+The [C10 execution suites](../tools/c10/README.md) compare whole-program admission, terminal state, gas, cycles and registers, including protected Unit and Boolean result words and every limb of a 512-bit Int result. Their Rust adapters also check every public standalone syscall number against the pinned profile. The signed fixtures require the specified admission-library revision.
 
 The final check feeds the shadow each durable marker from Rust’s Kura writer with the later bytes already in the store. The follower must report just the published tip. It separately checks three damaged transactions and use of the wrong profile.
 

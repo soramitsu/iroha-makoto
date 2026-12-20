@@ -76,6 +76,7 @@ python3 -B tools/c10/compare.py --values --peer "$peer"
 python3 -B tools/c10/compare.py --host --peer "$peer"
 python3 -B tools/c10/unit.py --peer "$peer" --bindings "$bindings/unit-a1fce15b31.bin.gz"
 python3 -B tools/c10/bool_call.py --peer "$peer" --bindings "$bindings/bool-a1fce15b31.bin.gz"
+python3 -B tools/c10/int_call.py --peer "$peer" --bindings "$bindings/int-a1fce15b31.bin.gz"
 
 step "check Kura shadow"
 python3 -B tools/check_native_shadow.py --shadow "$stage/bins/iroha3_shadow/target/debug/iroha3_shadow"

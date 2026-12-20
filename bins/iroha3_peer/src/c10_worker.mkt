@@ -45,7 +45,7 @@ pub fn execute(profile: u64, gas: u64, cap: u64, initial: &[u64; 32], image: &[u
             return;
         }
     };
-    observe(executable, gas, cap, &initial, &image, false);
+    observe(executable, gas, cap, &initial, &image, false, false);
 }
 
 fn observe(
@@ -55,6 +55,7 @@ fn observe(
     initial: &[u64; 32],
     image: &[u8],
     protected: bool,
+    integer: bool,
 )
     uses io
 {
@@ -88,7 +89,27 @@ fn observe(
         print_uint(machine.registers[i]);
         i += 1;
     }
-    if protected {
+    if integer {
+        let mut limbs = [0u64; 8];
+        match c10_run::returned_int(&machine) {
+            Some(value) => {
+                print_str(" 1 ");
+                print_uint(value.pointer);
+                limbs = value.limbs;
+            }
+            None => {
+                print_str(" 0 0");
+            }
+        }
+        i = 0;
+        while i < 8
+            decreases 8 - i
+        {
+            print_str(" ");
+            print_uint(limbs[i]);
+            i += 1;
+        }
+    } else if protected {
         let returned = c10_run::returned_bool(&machine);
         if returned == Some(true) {
             print_str(" 1 1");
@@ -101,7 +122,7 @@ fn observe(
     println();
 }
 
-pub fn contract(boolean: bool, image: &mut [u8], manifest: &mut [u8], record: &mut [u8]) -> u8 {
+pub fn contract(entry: Entry, image: &mut [u8], manifest: &mut [u8], record: &mut [u8]) -> u8 {
     let mut extra = [0u8; 1];
     let mut selector = [0u8; 256];
     let mut amount = [0u8; 20];
@@ -131,17 +152,32 @@ pub fn contract(boolean: bool, image: &mut [u8], manifest: &mut [u8], record: &m
             return 64;
         }
     };
-    let program = if boolean { b"bool.to" } else { b"unit.to" };
-    let payload_name = if boolean { b"bool.manifest" } else { b"unit.manifest" };
-    let detached = if boolean { b"bool.signature" } else { b"unit.signature" };
-    let loaded = evidence_io::read_named(2, 0, &program, &mut image);
+    let boolean = entry == Entry::Boolean;
+    let integer = entry == Entry::Integer;
+    let loaded = if integer {
+        let filename = b"int.to";
+        let read = evidence_io::read_named(2, 0, &filename, &mut image);
+        read
+    } else {
+        let filename = if boolean { b"bool.to" } else { b"unit.to" };
+        let read = evidence_io::read_named(2, 0, &filename, &mut image);
+        read
+    };
     let used = match loaded {
         Some(v) => v,
         None => {
             return 12;
         }
     };
-    let payload_bytes = evidence_io::read_named(2, 0, &payload_name, &mut manifest);
+    let payload_bytes = if integer {
+        let filename = b"int.manifest";
+        let read = evidence_io::read_named(2, 0, &filename, &mut manifest);
+        read
+    } else {
+        let filename = if boolean { b"bool.manifest" } else { b"unit.manifest" };
+        let read = evidence_io::read_named(2, 0, &filename, &mut manifest);
+        read
+    };
     let signed_bytes = match payload_bytes {
         Some(v) => v,
         None => {
@@ -149,7 +185,15 @@ pub fn contract(boolean: bool, image: &mut [u8], manifest: &mut [u8], record: &m
         }
     };
     let mut bytes = [0u8; 65];
-    let got = evidence_io::read_named(2, 0, &detached, &mut bytes);
+    let got = if integer {
+        let filename = b"int.signature";
+        let read = evidence_io::read_named(2, 0, &filename, &mut bytes);
+        read
+    } else {
+        let filename = if boolean { b"bool.signature" } else { b"unit.signature" };
+        let read = evidence_io::read_named(2, 0, &filename, &mut bytes);
+        read
+    };
     if got == None {
         return 12;
     }
@@ -164,7 +208,19 @@ pub fn contract(boolean: bool, image: &mut [u8], manifest: &mut [u8], record: &m
         signature[i] = bytes[i];
         i += 1;
     }
-    let loaded_contract = if boolean {
+    let loaded_contract = if integer {
+        c10_run::integer(
+            &image,
+            used,
+            &manifest,
+            signed_bytes,
+            &signer,
+            &signature,
+            &registered,
+            &selector,
+            n as usize,
+        )
+    } else if boolean {
         c10_run::boolean(
             &image,
             used,
@@ -195,10 +251,17 @@ pub fn contract(boolean: bool, image: &mut [u8], manifest: &mut [u8], record: &m
             return 19;
         }
     };
-    if boolean {
-        let filename = b"bool.record";
+    if boolean || integer {
         let mut path = [0u8; 1024];
-        let found = evidence_io::named_input(2, 0, &filename, &mut path);
+        let found = if integer {
+            let filename = b"int.record";
+            let read = evidence_io::named_input(2, 0, &filename, &mut path);
+            read
+        } else {
+            let filename = b"bool.record";
+            let read = evidence_io::named_input(2, 0, &filename, &mut path);
+            read
+        };
         let length = match found {
             Some(v) => v,
             None => {
@@ -231,6 +294,6 @@ pub fn contract(boolean: bool, image: &mut [u8], manifest: &mut [u8], record: &m
         }
     }
     let initial = [0u64; 32];
-    observe(executable, gas, 0, &initial, &image, true);
+    observe(executable, gas, 0, &initial, &image, true, integer);
     0
 }
