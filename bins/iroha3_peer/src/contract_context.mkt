@@ -1,3 +1,4 @@
+use c10_run::StateTrap;
 use transfer_input::Completion;
 use contract_effects::Refusal;
 use baseline_host::Failure;
@@ -4007,16 +4008,27 @@ pub fn measure_current(
                         fault.pc = pc;
                     }
                     None => {
-                        fault.pc = match c10_run::state_fault_at(&machine) {
+                        let failure = match c10_run::state_failure(&machine) {
                             Some(v) => v,
                             None => {
                                 return None;
                             }
                         };
-                        fault.kind = match host_trap(machine.host.fault) {
-                            Some(v) => v,
-                            None => {
-                                return None;
+                        fault.pc = failure.pc;
+                        fault.kind = match failure.kind {
+                            StateTrap::Host => match host_trap(machine.host.fault) {
+                                Some(v) => v,
+                                None => {
+                                    return None;
+                                }
+                            },
+                            StateTrap::CycleLimit => Trap::CycleLimit,
+                            StateTrap::Assertion => Trap::Assertion,
+                            StateTrap::Decode => Trap::DecodeError,
+                            StateTrap::ControlFlow => Trap::ControlFlow,
+                            StateTrap::Divide => {
+                                fault.detail = 3;
+                                Trap::Numeric
                             }
                         };
                     }

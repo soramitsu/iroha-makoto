@@ -118,17 +118,22 @@ def receipt(manifest, opening, signed, intent, gas):
                    u32(0) + compact(body[1]), asset, b"\0", b"\0", amount(fee), u32(0), schedule)
 
 
-def execution_row(verdict, fee, files, *, fault_pc=36, numeric_tag=None, output_exhausted=False):
-    if output_exhausted and (verdict != 183 or numeric_tag is not None):
-        raise AssertionError("inconsistent HostOutputBytesExceeded classification")
+def execution_row(verdict, fee, files, *, fault_pc=36, numeric_tag=None, fault_kind=None):
+    if fault_kind is not None and (verdict != 183 or numeric_tag is not None):
+        raise AssertionError("inconsistent contract trap classification")
     if verdict == 1:
         decision = b"\0" + compact(u64(0))
+    elif fault_kind == "control-flow":
+        # Baseline ValidationFail has no C10 ControlFlowViolation tag.
+        # Its admission projection carries only the original diagnostic.
+        admission = u32(10) + compact(compact(b"protected control-flow violation"))
+        decision = b"\1" + compact(u32(2) + compact(u32(1) + compact(admission)))
     elif verdict in (180, 182, 183):
         # The local outcome alone cannot identify a typed IVM failure.
         # The Rust diagnostic and the original output must agree on both
         # the fault kind (including any numeric tag) and executable offset.
-        if output_exhausted:
-            reason = u32(26)  # HostOutputBytesExceeded
+        if fault_kind is not None:
+            reason = u32({"decode": 5, "assertion": 12, "cycle": 13, "output-bytes": 26}[fault_kind])
         elif verdict == 183:
             if numeric_tag is None or not 1 <= numeric_tag <= 13:
                 raise AssertionError("missing or invalid NumericFaultV1 discriminant")
@@ -152,7 +157,7 @@ def execution_row(verdict, fee, files, *, fault_pc=36, numeric_tag=None, output_
     return u32(0) + compact(compact(u32(0), result, u64(0)))
 
 
-def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None, output_exhausted=False):
+def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None, fault_kind=None):
     """Reconstruct the receipt, row, two one-leaf roots and complete executed block."""
     raw = files["block.nrt"]
     block, proposal, header = calls.block_parts(raw)
@@ -165,7 +170,7 @@ def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None, output_e
     intent = calls.iroha_hash(u32(0) + compact(signed[1]))
     fee = receipt(manifest, opening, signed, intent, int(files["gas-0.txt"]))
     output = execution_row(manifest["decisions"][0], fee, files,
-                           fault_pc=fault_pc, numeric_tag=numeric_tag, output_exhausted=output_exhausted)
+                           fault_pc=fault_pc, numeric_tag=numeric_tag, fault_kind=fault_kind)
     if (proposal[1][:8] != u64(1) or entry[:4] != u32(0) or block[2] != b"\0"
             or header[0] != u64(height) or entry != evidence["input-0.bare"]
             or fee != evidence["receipt-0.bare"] or output != evidence["output-0.bare"]

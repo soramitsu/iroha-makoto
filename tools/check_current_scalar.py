@@ -48,6 +48,7 @@ class Scenario:
     schema: bytes | None = None
     binding_index: int = 0
     numeric_tag: int | None = None
+    fault_kind: str | None = None
     # A StateProbe reads or writes the contract-scoped balance key.
     # A populated opening requires its authenticated value in state.bare.
     state_probe: str | None = None
@@ -89,6 +90,8 @@ class Scenario:
                       "chain": certified.CHAIN, "issuer": certified.ISSUER}
             if self.typed_args:
                 origin["example_revision"] = "e89023becea760c13673c01597c671f0e653133e"
+            if self.typed_args == ("no-result",):
+                origin["example_revision"] = "07ff34887b687532ae64c630db077c4823a82166"
             if self.state_probe == "present":
                 origin["driver_patch"] = "tools/current_state_seed.patch"
             if self.state_probe == "output-short":
@@ -273,6 +276,8 @@ def state_path(files, scenario, name):
 def state_inputs(files, cases, scenario):
     limits = {"output-short": 226, "output-exact": 227, "output-above": 228}
     key = b"pkdeploy_verified_lane_relay_shadow" if scenario.state_probe == "reserved" else b"balance"
+    if scenario.typed_args == ("native",):
+        key = b"multisig"
     location = "world.smart_contract_state", value_hash(state_path(files, scenario, key)).hex()
     value = files.get("state.bare")
     if (scenario.state_probe == "present" or scenario.seeded_writer) and value != balance_record(True):
@@ -371,41 +376,31 @@ def validate(files, scenario):
         manifest, inputs = cases[h]
         raw = {name: files[f"{label}/{name}"] for name in outputs.EVIDENCE}
         tag = scenario.numeric_tag if manifest["decisions"] == [183] else None
-        exhausted = scenario.state_probe == "output-short" and h == 3
+        kind = scenario.fault_kind if manifest["decisions"] == [183] else None
         site = scenario.invocations[h - 3].fault_pc if h > 2 else None
         pc = scenario.fault_pc if site is None else site
         tip, execution = outputs.verify(manifest, inputs, raw, fault_pc=pc,
-                                        numeric_tag=tag, output_exhausted=exhausted)
-        if site is not None and manifest["decisions"] == [180]:
-            try:
-                outputs.verify(manifest, inputs, raw, fault_pc=site ^ 4)
-            except AssertionError:
-                pass
-            else:
-                raise AssertionError(f"{label} accepted the wrong gas trap site")
-        if manifest["decisions"] == [182] or exhausted:
-            # A paid policy fault must bind both its cause and exact syscall.
-            changes = [({**manifest, "decisions": [180]}, pc, None, False),
-                       (manifest, pc ^ 4, None, exhausted)]
-            if exhausted:
-                # Numeric overflow has the same local 183 verdict.
-                changes.append((manifest, pc, 1, False))
-            for candidate, offset, numeric, capacity in changes:
+                                        numeric_tag=tag, fault_kind=kind)
+        if manifest["decisions"][0] in (180, 182, 183):
+            # Independently reconstruct a different rejection with the same
+            # input, charge and signature. A control-flow diagnostic has no PC.
+            changes = []
+            if kind != "control-flow":
+                changes.append((manifest, pc ^ 4, tag, kind))
+            if manifest["decisions"] != [180]:
+                changes.append(({**manifest, "decisions": [180]}, pc, None, None))
+            if tag is not None:
+                changes.extend(((manifest, pc, None, None), (manifest, pc, 2 if tag == 1 else 1, None)))
+            if kind is not None:
+                other = "decode" if kind == "assertion" else "assertion"
+                changes.extend(((manifest, pc, None, other), (manifest, pc, 1, None)))
+            for candidate, offset, numeric, reason in changes:
                 try:
                     outputs.verify(candidate, inputs, raw, fault_pc=offset,
-                                   numeric_tag=numeric, output_exhausted=capacity)
+                                   numeric_tag=numeric, fault_kind=reason)
                 except AssertionError:
                     continue
-                raise AssertionError(f"{label} accepted an altered policy fault")
-        if tag is not None:
-            # Keep the signed output fixed. Both the exact numeric cause
-            # and the failing instruction must be necessary to reproduce it.
-            for offset, cause in ((pc, None), (pc, 2 if tag == 1 else 1), (pc ^ 4, tag)):
-                try:
-                    outputs.verify(manifest, inputs, raw, fault_pc=offset, numeric_tag=cause)
-                except AssertionError:
-                    continue
-                raise AssertionError(f"{label} accepted numeric tag {cause} at offset {offset}")
+                raise AssertionError(f"{label} accepted an altered rejection")
         opening = json.loads(inputs["opening.json"])
         if previous and previous != (opening["parent_hash"], opening["parent_result"]):
             raise AssertionError(f"wrong certified predecessor at height {h}")

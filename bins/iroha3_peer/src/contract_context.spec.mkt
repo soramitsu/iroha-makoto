@@ -155,6 +155,11 @@ pub struct CurrentExecution {
 /// reservation consumes only the instruction charge. The Int profile permits
 /// checked arithmetic and guest input publication. Preserve the nested
 /// NumericFaultV1 tag and the failing SCALL offset on a paid trap.
+/// A zero divisor in a wide instruction uses Numeric(DivisionByZero).
+/// ABORT reports the successor instruction. Bad Unit words fail decoding
+/// at RET. Unwritten results take the baseline control-flow projection.
+/// A trace bound stops before the next instruction. Roll back all staged
+/// State rows on each paid failure, retaining the fee and schedule changes.
 /// The argument record is mandatory exactly for a parameterized entry.
 /// Bind its type, schema and gas allowance
 /// before the guest runs. An invalid record is an admission failure.

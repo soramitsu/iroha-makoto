@@ -79,7 +79,7 @@ SCENARIOS = {
     "reserved": scenario(
         "reserved", image_hash="ae4510281548914aeb0d335898496d3795dd87be7a1b8f5f84503d1b6d6a9565",
         invocations=(scalar.Call("denied", 0, 2000, 206, 182),), fault_pc=16),
-    "output-short": scenario("output-short", invocations=(scalar.Call("exceeded", 0, 2000, 314, 183),)),
+    "output-short": scenario("output-short", fault_kind="output-bytes", invocations=(scalar.Call("exceeded", 0, 2000, 314, 183),)),
     "output-exact": scenario("output-exact"),
     "output-above": scenario("output-above"),
 }
