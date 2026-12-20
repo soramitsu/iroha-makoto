@@ -59,16 +59,33 @@ STEPS = {
     "ledger-cross-overdraw": (*FUNDED, ("transfer", 1, 1, 281), ("burn", 1, 0, 9)),
     "ledger-cross-short": (*FUNDED, ("transfer", 1, 1, 267), ("burn", 1, 0, 14)),
 }
+# Both signed items invoke the same guest. Its literals are present
+# once, while its authorized movements are executed for each item.
+PAIRED = (
+    ("mint", 0, 0, 30), ("transfer", 0, 1, 17), ("mint", 1, 0, 43),
+    ("transfer", 1, 2, 19), ("burn", 0, 0, 9), ("burn", 1, 0, 7),
+)
+BATCHES = {
+    "ledger-cross-batch": PAIRED,
+    "ledger-cross-batch-funded": STEPS["ledger-cross-funded"],
+    "ledger-cross-batch-denied": PAIRED,
+    "ledger-cross-batch-fee": (*PAIRED[:2], ("burn", 2, 0, 3), *PAIRED[2:]),
+    "ledger-cross-batch-missing": (("transfer", 0, 2, 30), ("transfer", 1, 1, 250)),
+    "ledger-cross-batch-gas": PAIRED,
+}
+STEPS.update(BATCHES)
 DENIED = {"mint": 137, "burn": 138, "transfer": 142}
 ASSETS = PRIMARY, ADDITIONAL
 
 
 def grants(name):
+    if name == "ledger-cross-batch-denied":
+        name = "ledger-cross-burn-denied"
     business = tuple((kind, asset) for asset in (0, 1) for kind in DENIED
                      if not asset or name not in ("ledger-cross-primary", f"ledger-cross-{kind}-denied"))
     if name == "ledger-cross-fee-primary":
         return (("burn", 2), *business[:3])
-    if name in ("ledger-cross-fee", "ledger-cross-fee-short"):
+    if name in ("ledger-cross-fee", "ledger-cross-fee-short", "ledger-cross-batch-fee"):
         return (*business, ("burn", 2))
     return business
 
@@ -101,7 +118,12 @@ def replay(name, manifest, business, fees):
     steps = []
     verdict = 1
     missing = None
-    for kind, asset, to, q in STEPS[name]:
+    repetitions = 2 if name in BATCHES else 1
+    for kind, asset, to, q in STEPS[name] * repetitions:
+        if name == "ledger-cross-batch-gas" and len(steps) == len(PAIRED):
+            # The second guest runs out of gas before releasing its queue.
+            verdict = 180
+            break
         row = after[asset]
         balance, supply = row[0], sum(row)
         if (kind, asset) not in grants(name):
@@ -208,6 +230,30 @@ GRANT_PINS = {
 
 # Only the transcript Poseidon observations come from the Rust witness.
 POSEIDON = {
+    "ledger-cross-batch-fee/5": (
+        "05834765b5924d4811eedce98f9df8dbae6a4b176de696d5f05f5338ca4ab923",
+        "7070516c60e6068f3f3c632573c6aed4f1a578ec3c2847a3ee330296f010b309",
+        "05834765b5924d4811eedce98f9df8dbae6a4b176de696d5f05f5338ca4ab923",
+        "7070516c60e6068f3f3c632573c6aed4f1a578ec3c2847a3ee330296f010b309",
+    ),
+    "ledger-cross-batch-fee/4": (
+        "7cc08d8e412d5749eb56951f763f8642f137d1602f839a219cf16b6a91555619",
+        "adea42f5c1085319bb47bb4ef63510f4f0c62ec2fac542fac428f82ba57f2f19",
+        "7cc08d8e412d5749eb56951f763f8642f137d1602f839a219cf16b6a91555619",
+        "adea42f5c1085319bb47bb4ef63510f4f0c62ec2fac542fac428f82ba57f2f19",
+    ),
+    "ledger-cross-batch/5": (
+        "1ee609a5ee5c27c6827a9287c012cb95a4fb0c319de2bb8500e501557ddcb413",
+        "b03aaaac5d692efc1c00389b40c45385a6074d0ed526d78ffbf8e123c0418623",
+        "1ee609a5ee5c27c6827a9287c012cb95a4fb0c319de2bb8500e501557ddcb413",
+        "b03aaaac5d692efc1c00389b40c45385a6074d0ed526d78ffbf8e123c0418623",
+    ),
+    "ledger-cross-batch/4": (
+        "1316e7cc76b73edcb0b3f5cd9003f7a27e13f4ea1007e004af1e86f575fa771d",
+        "406640d4c892f07b57a3a7cc3847427129e55c8f18dd1babf892e9dabefb5615",
+        "1316e7cc76b73edcb0b3f5cd9003f7a27e13f4ea1007e004af1e86f575fa771d",
+        "406640d4c892f07b57a3a7cc3847427129e55c8f18dd1babf892e9dabefb5615",
+    ),
     "ledger-cross-fee-primary/5": (
         "a3ac63e0331c7002d9abdecb0490573842d32b53d870d2321b7ea5f2950f0429",
         "c05d08c5ecebd1ec98063691b8b6880ca75c0e42f85f3420a605c9fe9f1ac80b",

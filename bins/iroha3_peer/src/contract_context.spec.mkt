@@ -160,7 +160,12 @@ pub struct CurrentExecution {
 /// A paid denial, overdraw or final fee shortfall discards every provisional
 /// movement and State write. Republish the prior State original unchanged.
 /// Rust ade996001d, ledger-mixed, ledger-other and their rejection cases.
-/// Multiple movement-bearing calls in one proposal still defer.
+/// Rust ledger-cross-batch shares one journal of at most 32 movements
+/// across calls in the same signed Batch. Each successful item sees the
+/// earlier items' State and custody. Stop at the first refusal or trap
+/// and discard the entire journal, including earlier items. The failing
+/// instruction index is local to its call. Separately signed transactions
+/// with movements in the same proposal still defer.
 pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractTransfer>;
 
 /// Require a public Kotoage. If the signed review is present it must

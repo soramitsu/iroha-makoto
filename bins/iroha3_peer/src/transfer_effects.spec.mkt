@@ -368,6 +368,17 @@ pub fn bind_additional(
 
 pub fn additional_balance(ledger: &Ledger, index: usize) -> Option<Quantity>;
 
+/// Provisional custody for a single signed transaction. The journal
+/// retains both business supplies and the exact opening of each leg.
+pub struct RouteBalances {
+    primary: Holdings,
+    other: Holdings,
+    fees: Holdings,
+    fee_supply: Quantity,
+}
+
+pub fn open_routes(ledger: &Ledger) -> RouteBalances;
+
 /// Rust ledger-cross, ledger-routes and ledger-recipients. Apply mint,
 /// burn and transfer instructions in guest order, maintaining separate
 /// payer, recipient and issued quantities for both definitions. Grants
@@ -383,10 +394,20 @@ pub fn additional_balance(ledger: &Ledger, index: usize) -> Option<Quantity>;
 /// Overdrawing a present row is Math::NotEnoughQuantity (0).
 pub fn routed_settlement(
     ledger: &Ledger,
+    provisional: &mut RouteBalances,
     owner: [u8; 32],
-    bytes: u64,
-    gas: u64,
     machine: &c10_run::Machine,
     rights: GrantSet,
     effect: &mut fastpq_source::ContractTransfer,
+) -> Option<transfer_input::Completion>;
+
+/// In ledger-cross-batch-fee, both items spend from the same fee holding.
+/// Check the automatic fee once, after the last successful call, using
+/// the complete payload and total gas consumed under this signature.
+pub fn routed_fee(
+    ledger: &Ledger,
+    provisional: &RouteBalances,
+    owner: [u8; 32],
+    bytes: u64,
+    gas: u64,
 ) -> Option<transfer_input::Completion>;

@@ -4179,10 +4179,10 @@ pub fn measure_current(
         }
     };
     let transfers = c10_run::needs_transfer(&executable);
-    if transfers
-        && (count != 1 || tx.batched || tx.repetitions != 1 || ledger.fees.asset != tx.fee_asset) {
+    if transfers && (count != 1 || ledger.fees.asset != tx.fee_asset) {
         return None;
     }
+    let mut provisional = transfer_effects::open_routes(&ledger);
     let mut effect = fastpq_source::empty_transfers();
     let mut retained_transfer = false;
     let mut settlement = Completion::Invocation;
@@ -4562,9 +4562,10 @@ pub fn measure_current(
                     if machine.gas > effective {
                         return None;
                     }
-                    // Use per-leg evidence whenever an instruction selects
-                    // the second business definition or recipients vary.
-                    let mut routed = false;
+                    // Every Batch item appends to one journal, even when
+                    // the first item touches just a single account.
+                    let offset = effect.count;
+                    let mut routed = current.batched;
                     let mut transfers_seen = false;
                     let mut item = 0usize;
                     while item < sent
@@ -4578,9 +4579,8 @@ pub fn measure_current(
                     if routed || (transfers_seen && c10_run::movement_recipient(&machine) == None) {
                         let checked = transfer_effects::routed_settlement(
                             &ledger,
+                            &mut provisional,
                             current.authority,
-                            current.payload_bytes,
-                            effective - machine.gas,
                             &machine,
                             rights,
                             &mut effect,
@@ -4673,8 +4673,12 @@ pub fn measure_current(
                     if settlement == Completion::TransferMissing {
                         // The routed journal contains only the successful prefix.
                         // The next instruction identifies the absent physical row.
-                        missing_definition = if effect.count < sent
-                            && c10_run::movement_additional(&machine, effect.count) {
+                        if effect.count < offset {
+                            return None;
+                        }
+                        let local = effect.count - offset;
+                        missing_definition = if local < sent
+                            && c10_run::movement_additional(&machine, local) {
                             ledger.additional_definition
                         } else {
                             ledger.definition
@@ -4682,9 +4686,27 @@ pub fn measure_current(
                     }
                     retained_transfer = settlement == Completion::Invocation;
                 }
+                if pending == 1 && retained_transfer && fastpq_source::routed(&effect) {
+                    if machine.gas > effective {
+                        return None;
+                    }
+                    settlement = match transfer_effects::routed_fee(
+                        &ledger,
+                        &provisional,
+                        current.authority,
+                        current.payload_bytes,
+                        effective - machine.gas,
+                    ) {
+                        Some(v) => v,
+                        None => {
+                            return None;
+                        }
+                    };
+                }
             }
             pending -= 1;
             if fault.kind != Trap::Clear || settlement != Completion::Invocation {
+                retained_transfer = false;
                 // Keep the authenticated opening active. A paid ledger
                 // rejection must republish its exact previous original,
                 // even if the guest had completed a provisional SET.

@@ -4841,11 +4841,19 @@ fn route_target(ledger: &Ledger, machine: &c10_run::Machine, index: usize) -> Op
     )
 }
 
+pub fn open_routes(ledger: &Ledger) -> RouteBalances {
+    RouteBalances {
+        primary: ledger.holdings,
+        other: ledger.additional_holdings,
+        fees: ledger.fee_holdings,
+        fee_supply: ledger.fee_supply,
+    }
+}
+
 pub fn routed_settlement(
     ledger: &Ledger,
+    provisional: &mut RouteBalances,
     owner: [u8; 32],
-    bytes: u64,
-    gas: u64,
     machine: &c10_run::Machine,
     rights: GrantSet,
     effect: &mut fastpq_source::ContractTransfer,
@@ -4853,7 +4861,8 @@ pub fn routed_settlement(
     let count = c10_run::movement_count(&machine);
     if count == 0
         || count > 32
-        || effect.count != 0
+        || effect.count > 32 - count
+        || (effect.count != 0 && !fastpq_source::routed(&effect))
         || ledger.accounts == 0
         || ledger.accounts > 128
         || !ledger.terms.unscoped
@@ -4866,14 +4875,12 @@ pub fn routed_settlement(
             return None;
         }
     };
-    let mut primary = ledger.holdings;
-    let mut other = ledger.additional_holdings;
-    let mut fee_holdings = ledger.fee_holdings;
-    let mut fee_supply = ledger.fee_supply;
-    effect.primary_supply_before = ledger.selected_supply;
-    effect.primary_supply_after = ledger.selected_supply;
-    effect.additional_supply_before = ledger.additional_supply;
-    effect.additional_supply_after = ledger.additional_supply;
+    if effect.count == 0 {
+        effect.primary_supply_before = ledger.selected_supply;
+        effect.primary_supply_after = ledger.selected_supply;
+        effect.additional_supply_before = ledger.additional_supply;
+        effect.additional_supply_after = ledger.additional_supply;
+    }
     let mut i = 0usize;
     while i < count
         decreases count - i
@@ -4934,9 +4941,15 @@ pub fn routed_settlement(
         if q.scale > profile.max_scale {
             return None;
         }
-        let mut amounts = if secondary { fee_holdings } else if extra { other } else { primary };
+        let mut amounts = if secondary {
+            provisional.fees
+        } else if extra {
+            provisional.other
+        } else {
+            provisional.primary
+        };
         let mut supply = if secondary {
-            fee_supply
+            provisional.fee_supply
         } else if extra {
             effect.additional_supply_after
         } else {
@@ -5047,18 +5060,34 @@ pub fn routed_settlement(
             }
         }
         if secondary {
-            fee_supply = supply;
-            fee_holdings = amounts;
+            provisional.fee_supply = supply;
+            provisional.fees = amounts;
         } else if extra {
             effect.additional_asset = ledger.additional_definition;
             effect.additional_supply_after = supply;
-            other = amounts;
+            provisional.other = amounts;
         } else {
             effect.primary_supply_after = supply;
-            primary = amounts;
+            provisional.primary = amounts;
         }
         i += 1;
     }
+    Some(Completion::Invocation)
+}
+
+pub fn routed_fee(
+    ledger: &Ledger,
+    provisional: &RouteBalances,
+    owner: [u8; 32],
+    bytes: u64,
+    gas: u64,
+) -> Option<Completion> {
+    let payer = match account(&ledger, owner) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     let fee = match fee_receipt::charge_metered(ledger.fees, bytes, 0, gas) {
         Some(v) => v,
         None => {
@@ -5066,9 +5095,9 @@ pub fn routed_settlement(
         }
     };
     let available = if ledger.definition == ledger.fees.asset {
-        amount_at(&primary, payer)
+        amount_at(&provisional.primary, payer)
     } else {
-        amount_at(&fee_holdings, payer)
+        amount_at(&provisional.fees, payer)
     };
     if quantity::at_most(fee, available) {
         Some(Completion::Invocation)

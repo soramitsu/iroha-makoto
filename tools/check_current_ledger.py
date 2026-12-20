@@ -28,6 +28,7 @@ from check_current_outputs import amount, u32, u64
 from tamper_replay import Block, compact, fields, reframe, vector
 
 
+ATOMIC_REVISION = "ee78441d0ecc7cefc064327ce800d21f61cdd587"
 BURN_ROUTE_REVISION = "791eaf88cd68d74c2b66ac703781625882fbd17b"
 CROSS_REVISION = "aa32bfdebfe86bf30bf6778cefb75b977e90b04f"
 REVISION = "10f26b14a44110c22fb6f56fb9376b37d0ab6510"
@@ -286,13 +287,16 @@ def scenario(name, image=IMAGE, *, failure=None, gas=828, pc=112, reason=None):
             grant_gas = 192 if failure == 138 and not dual else 288
         invocations = (scalar.Call("grant", 0, 0, grant_gas, 1),)
         if failure is not None:
-            invocations += (scalar.Call("rollback", 0, 200000, gas, failure),)
+            limit = 2000 if name == "ledger-cross-batch-gas" else 200000
+            invocations += (scalar.Call("rollback", 0, limit, gas, failure),)
         else:
             rollback = {"ledger-other-funded": 0, "ledger-dual-short": 130, "ledger-routes-repeat": 0,
                         "ledger-routes-drain": 144, "ledger-cross-funded": 0,
                         "ledger-cross-fee-short": 130}
             repeat = name in rollback
-            invocations += (scalar.Call("insert", 0, 200000, gas, 1, True),
+            # The Boolean writer toggles the value at every invocation.
+            inserted = name not in current_cross.BATCHES
+            invocations += (scalar.Call("insert", 0, 200000, gas, 1, inserted),
                             scalar.Call("rollback" if repeat else "replace", 0, 200000, gas + 88,
                                         rollback.get(name, 1), repeat))
     elif name in ("ledger-repeat", "ledger-burn-read"):
@@ -313,7 +317,9 @@ def scenario(name, image=IMAGE, *, failure=None, gas=828, pc=112, reason=None):
     return Ledger(name, calls.BUNDLE.with_name(f"{name}.zip"), None, None, image,
                   invocations, 0, {}, None, fault_pc=pc, fault_kind=reason,
                   state_probe=name, typed_args=(name,),
-                  exporter_revision=(BURN_ROUTE_REVISION if name.startswith("ledger-cross-fee")
+                  batch_size=2 if name in current_cross.BATCHES else None,
+                  exporter_revision=(ATOMIC_REVISION if name in current_cross.BATCHES
+                                     else BURN_ROUTE_REVISION if name.startswith("ledger-cross-fee")
                                      or name in ("ledger-cross-recredit", "ledger-cross-depleted")
                                      else CROSS_REVISION if name in current_cross.STEPS
                                      else CREATION_REVISION if name.startswith("ledger-routes-create")
@@ -323,6 +329,18 @@ def scenario(name, image=IMAGE, *, failure=None, gas=828, pc=112, reason=None):
 
 
 SCENARIOS = {case.guest: case for case in (
+    scenario("ledger-cross-batch", "fb88b9902eeec3e0b315eaebc905596a12e2a05af7714a8f9563520d90af0e05",
+             gas=3386),
+    scenario("ledger-cross-batch-funded", "6466a17352e777a94007066daedac1e1e7022dd7d5297580552216f3079c7ee3",
+             gas=3386, failure=0),
+    scenario("ledger-cross-batch-fee", "73eaac3b54d99d495e56506420321811321aeec2ceab8d6515f3286f44219de6",
+             gas=3702),
+    scenario("ledger-cross-batch-denied", "fb88b9902eeec3e0b315eaebc905596a12e2a05af7714a8f9563520d90af0e05",
+             gas=1649, failure=138),
+    scenario("ledger-cross-batch-missing", "c9116220701207b9c1fc7d31c1bf3a1873f86864674010032c55b4cd01f519c9",
+             gas=2122, failure=144),
+    scenario("ledger-cross-batch-gas", "fb88b9902eeec3e0b315eaebc905596a12e2a05af7714a8f9563520d90af0e05",
+             gas=1900, failure=180, pc=44),
     scenario("ledger-cross", "db8c946d2db417f21daf914761233687faf805324f44c6012d0569a90969554e",
              gas=2029),
     scenario("ledger-cross-reverse", "8c2578528da5add88f396ddfddda6c15e7438a795a0415306de086efc5f981e5",
@@ -802,7 +820,7 @@ def validate(files, case):
         literals.insert(2, (1, frame(ACCOUNT, owners[2])))
         if case.additional:
             literals.insert(4, (2, frame(ASSET, current_routes.ADDITIONAL, flags=2)))
-        if case.guest.startswith("ledger-cross-fee"):
+        if case.cross and any(asset == 2 for _, asset, _, _ in current_cross.STEPS[case.guest]):
             literals.insert(5, (2, frame(ASSET, fee_asset, flags=2)))
     if not case.mixed and case.operation != "transfer":
         del literals[1]
@@ -835,8 +853,8 @@ def validate(files, case):
         if h == 3 and case.has_grant:
             permission, executable = grant(files, subject, proposal, case)
         elif h > 2:
-            executable = deployment.signed_call(target, code, b"\0")
-            if not body[6].endswith(b"\1\x08" + u64(200000)):
+            executable = deployment.signed_call(target, code, b"\0", case.batch_size)
+            if not body[6].endswith(b"\1\x08" + u64(case.invocations[h - 3].limit)):
                 raise AssertionError(f"{label}: wrong signed gas limit")
         if h > 2 and (body[1] != owner or body[3] != executable or body[7:] != [u64(0), b"\0"]):
             raise AssertionError(f"{label}: wrong authority, selector or argument")
@@ -968,6 +986,9 @@ def ledger_refusals(peer, work, case, cases, refuse):
         inputs = cases[h][1]
         if case.additional:
             additional_refusals(refuse, inputs, h)
+        if case.batch_size is not None:
+            for label, damaged in scalar.damaged_batch(inputs["block.nrt"], case.batch_size):
+                refuse(label, source_height=h, changes={"block.nrt": damaged})
         if case.cross and h == 5:
             prior = cases[4][1]
             key = "additional-definition.bare"
@@ -1043,6 +1064,8 @@ def evidence_refusals(row, journal, evidence, case):
     alternatives = []
     if journal and journal.witness != u64(0):
         alternatives.append(("missing transfer transcript", {}))
+    if manifest["decisions"] == [180]:
+        alternatives.append(("wrong out-of-gas offset", dict(fault_pc=case.fault_pc ^ 4)))
     if manifest["decisions"] == [183]:
         alternatives.extend((
             ("wrong trap offset", dict(fault_pc=case.fault_pc ^ 4, fault_kind=case.fault_kind)),

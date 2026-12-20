@@ -205,7 +205,9 @@ for mode in ledger-transfer ledger-transfer-ds ledger-transfer-denied ledger-tra
         ledger-cross-mint-denied ledger-cross-burn-denied ledger-cross-transfer-denied \
         ledger-cross-overdraw ledger-cross-funded ledger-cross-short \
         ledger-cross-recredit ledger-cross-depleted ledger-cross-fee ledger-cross-fee-denied \
-        ledger-cross-fee-short ledger-cross-fee-primary; do
+        ledger-cross-fee-short ledger-cross-fee-primary \
+        ledger-cross-batch ledger-cross-batch-funded ledger-cross-batch-fee \
+        ledger-cross-batch-denied ledger-cross-batch-missing ledger-cross-batch-gas; do
     python3 -B tools/check_current_ledger.py --recorded --case "$mode" --peer "$peer" || exit 1
 done
 ```
@@ -329,7 +331,7 @@ python3 -B tools/check_native_shadow.py --rust "$rust" --shadow "$shadow" \
 
 ### Regenerate the signed contract ledger histories
 
-Use Iroha `10f26b14a44110c22fb6f56fb9376b37d0ab6510` for the first twelve transfer cases through `ledger-short`. For the sixteen cases starting at `ledger-mint`, including `ledger-transfer-wrong-grant`, use Iroha `8bdcfffc2cb081915429bf62f357229eb7a6dd7d`. The nine `ledger-mixed` and `ledger-other` cases use Iroha `ade996001d9c83255681899d9514b9a8a168dc52`. The four `ledger-dual` cases use Iroha `91d9084b1d6d140aa089f205c19c37d56ae213ac`. The first eight cases starting at `ledger-routes` use Iroha `1623ab78524468957d11cd382fb878502dbc6168`. For the four starting at `ledger-routes-additional`, use `7a791a2b90dac8fc8fed2e0c0ff2e4d5b411f5ca`. The two `ledger-routes-create` cases use `e30b2f1acbcdd626da92350f6239f257f6c7c596`. Use `aa32bfdebfe86bf30bf6778cefb75b977e90b04f` for the first eleven `ledger-cross` histories through `ledger-cross-short`. The six cases starting with `ledger-cross-recredit` use Iroha `791eaf88cd68d74c2b66ac703781625882fbd17b`, including the changes at `0aa214ae7e`. Set `$ledger_rust` to a separate checkout of the selected revision. The exporter uses a single-process certified test chain.
+Use Iroha `10f26b14a44110c22fb6f56fb9376b37d0ab6510` for the first twelve transfer cases through `ledger-short`. For the sixteen cases starting at `ledger-mint`, including `ledger-transfer-wrong-grant`, use Iroha `8bdcfffc2cb081915429bf62f357229eb7a6dd7d`. The nine `ledger-mixed` and `ledger-other` cases use Iroha `ade996001d9c83255681899d9514b9a8a168dc52`. The four `ledger-dual` cases use Iroha `91d9084b1d6d140aa089f205c19c37d56ae213ac`. The first eight cases starting at `ledger-routes` use Iroha `1623ab78524468957d11cd382fb878502dbc6168`. For the four starting at `ledger-routes-additional`, use `7a791a2b90dac8fc8fed2e0c0ff2e4d5b411f5ca`. The two `ledger-routes-create` cases use `e30b2f1acbcdd626da92350f6239f257f6c7c596`. Use `aa32bfdebfe86bf30bf6778cefb75b977e90b04f` for the first eleven `ledger-cross` histories through `ledger-cross-short`. The six cases starting with `ledger-cross-recredit` use Iroha `791eaf88cd68d74c2b66ac703781625882fbd17b`, including the changes at `0aa214ae7e`. For the six `ledger-cross-batch` histories use `ee78441d0ecc7cefc064327ce800d21f61cdd587`. Set `$ledger_rust` to a separate checkout of the selected revision. The exporter uses a single-process certified test chain.
 
 ```sh
 (cd "$ledger_rust" && RUSTC_WRAPPER= CARGO_TARGET_DIR="$work/ledger-build" CARGO_INCREMENTAL=0 \
@@ -377,6 +379,12 @@ The three permission failures omit just the named right on the second definition
 In `ledger-cross-recredit` the signer sends 17 of the second asset and burns the remaining 233. A mint of 255 recreates the holding, then another transfer of 5 to the same recipient restores the source to 250. The recipient gains 22, the supply increases by 22, and the other recipient gains 18 of the first asset. A transfer from the depleted holding without that mint in `ledger-cross-depleted` returns the exact missing AssetId (144) and rolls back the entire queue.
 
 The `ledger-cross-fee` series adds explicit burns on a third asset. The complete grant costs 672 gas for seven independently scoped permissions. The guest burns 3 and 13 of the fee currency between business movements. Both burns use the contract subject. The final fee uses the signer. `ledger-cross-fee-denied` has both business burn grants and lacks just the fee burn right. `ledger-cross-fee-short` burns 3 and 497,500 and leaves too little for the automatic fee on the repeat call. `ledger-cross-fee-primary` places the fee permission first and exercises two recipients on a single business definition alongside that explicit burn.
+
+Each `ledger-cross-batch` transaction signs two calls together. In the two successful histories, each item mints 30 on A, sends 17 to the first recipient, mints 43 on B, sends 19 to the second recipient and burns 9 on A and 7 on B. The fee variant adds an explicit burn of 3 after the first transfer in each item. Check the one automatic fee after all 12 or 14 guest effects. The first call toggles a new Boolean to true and the second leaves it false. At H5 the record starts and ends at false. At H4 the regular batch uses 3,386 gas and the fee variant uses 3,702. Repeating either costs 88 more.
+
+The funded batch spends more than the remaining holding on its second call. The missing case exhausts B on the first call and tries to spend it again after a transfer on A. Check that the rejection names B and that neither transfer on A survives. The denied case stops at the first missing burn grant. The gas case exhausts its 2,000 limit in the second guest at offset 44, consumes 1,900 gas and pays 1,902. In each case verify the original business holdings, both supplies, absence of the new State record and the single fee. Change the signed item count and the final selector independently, including for the case where the first item already fails.
+
+The Rust bootstrap policy retains at most 16 quantity effects per entry for the optional FASTPQ archive, including the automatic burn. Two eight-operation items plus the fee exceed this limit. Rust can commit the mandatory journal while the exporter cannot retrieve the optional tape. The successful batch histories stay within the limit to compare the complete tape and witness.
 
 ### Regenerate the instruction and fee Worlds
 
