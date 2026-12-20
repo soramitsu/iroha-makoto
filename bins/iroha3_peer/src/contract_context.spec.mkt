@@ -164,8 +164,10 @@ pub struct CurrentExecution {
 /// across calls in the same signed Batch. Each successful item sees the
 /// earlier items' State and custody. Stop at the first refusal or trap
 /// and discard the entire journal, including earlier items. The failing
-/// instruction index is local to its call. Separately signed transactions
-/// with movements in the same proposal still defer.
+/// instruction index is local to its call. For several signatures the
+/// caller passes a separate source-indexed movement block to measure_current.
+/// Each signature begins with the preceding committed State and custody,
+/// including the fee for a refused predecessor (ledger-cross-block-gas).
 pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractTransfer>;
 
 /// Require a public Kotoage. If the signed review is present it must
@@ -259,6 +261,7 @@ pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractT
 /// sees this transaction's opening, even after a queued supply change.
 /// Iroha 8bdcfffc2c, ledger-burn-read, H4 and H5.
 pub fn measure_current(
+    movements: &mut call_movements::Block,
     grant: &mut contract_grant::Rows,
     handlers: &mut transfer_effects::HandlerEvents,
     proposal: &[u8],

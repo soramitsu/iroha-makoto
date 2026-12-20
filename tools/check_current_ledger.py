@@ -7,6 +7,9 @@
 For a grant history the peer executes one or more signed grants
 at H3. H4 consumes the published grant and H5 the published State. Each
 step checks the full local result against the corresponding Rust certificate.
+The ledger-cross-block histories exercise several separately signed
+transactions at H4. Each pays its own fee, including on a paid rejection.
+The ledger-cross-batch histories share one signature and rollback point.
 """
 
 from dataclasses import dataclass
@@ -28,6 +31,7 @@ from check_current_outputs import amount, u32, u64
 from tamper_replay import Block, compact, fields, reframe, vector
 
 
+BLOCK_REVISION = "df52d73d859691862fe06f9854e3e20442750a4c"
 ATOMIC_REVISION = "ee78441d0ecc7cefc064327ce800d21f61cdd587"
 BURN_ROUTE_REVISION = "791eaf88cd68d74c2b66ac703781625882fbd17b"
 CROSS_REVISION = "aa32bfdebfe86bf30bf6778cefb75b977e90b04f"
@@ -294,7 +298,7 @@ def scenario(name, image=IMAGE, *, failure=None, gas=828, pc=112, reason=None):
                         "ledger-routes-drain": 144, "ledger-cross-funded": 0,
                         "ledger-cross-fee-short": 130}
             repeat = name in rollback
-            # The Boolean writer toggles the value at every invocation.
+            # The Boolean writer inserts true and replaces an existing row with false.
             inserted = name not in current_cross.BATCHES
             invocations += (scalar.Call("insert", 0, 200000, gas, 1, inserted),
                             scalar.Call("rollback" if repeat else "replace", 0, 200000, gas + 88,
@@ -434,6 +438,37 @@ SCENARIOS = {case.guest: case for case in (
 )}
 
 
+def signed_block(name, gas, decisions, *, limits=(200_000, 199_999), pc=36):
+    # Reuse the pinned deployments and grants of the individual guests.
+    # Only the H4 proposal separates the calls into signatures.
+    guest = SCENARIOS[current_cross.BLOCKS[name]]
+    successes = decisions.count(1)
+    # Rust contract_typed selects the replacement literal on presence.
+    # A third successful SET still writes false. Paid refusals preserve prior State.
+    closed = (successes == 1) if successes else None
+    block = scalar.Call("signed", 0, limits, gas, decisions, closed, fault_pc=pc)
+    return Ledger(name, calls.BUNDLE.with_name(f"{name}.zip"), None, None, guest.image_hash,
+                  (guest.invocations[0], block), 0, {}, None, fault_pc=pc,
+                  state_probe=name, typed_args=(name,), exporter_revision=BLOCK_REVISION)
+
+
+SCENARIOS.update({case.guest: case for case in (
+    signed_block("ledger-cross-block", (1649, 1737), (1, 1)),
+    signed_block("ledger-cross-block-reverse", (1649, 1737), (1, 1), limits=(199_999, 200_000)),
+    signed_block("ledger-cross-block-three", (1649, 1737, 1737), (1, 1, 1),
+                 limits=(200_000, 199_999, 199_998)),
+    signed_block("ledger-cross-block-gas", (1649, 876, 1737), (1, 180, 1),
+                 limits=(200_000, 1_000, 199_999), pc=104),
+    signed_block("ledger-cross-block-gas-first", (976, 1649), (180, 1),
+                 limits=(1_000, 199_999), pc=120),
+    signed_block("ledger-cross-block-fee", (1807, 1895), (1, 1)),
+    signed_block("ledger-cross-block-fee-short", (2155, 2243), (1, 130)),
+    signed_block("ledger-cross-block-funded", (1649, 1737), (1, 0)),
+    signed_block("ledger-cross-block-denied", (1649, 1649), (138, 138)),
+    signed_block("ledger-cross-block-missing", (1017, 1105), (1, 144)),
+)})
+
+
 def authorization(subject, source, destination, quantity):
     """Bind the debit principal, policy and scoped holdings into the Rust journal."""
     account = b"iroha_data_model::account::model::AccountId"
@@ -467,6 +502,48 @@ class LedgerEffects:
     executed: bytes
     witness: bytes
     secondary_burn: int = 0
+
+    @property
+    def transactions(self):
+        return (self,)
+
+
+@dataclass(frozen=True)
+class BlockEffects:
+    # Statement order is signed order. The transcript map omits failed
+    # calls and sorts successful transfer groups by the transaction hash.
+    transactions: tuple[LedgerEffects | None, ...]
+    executed: bytes
+    witness: bytes
+    missing: tuple[bytes | None, ...]
+
+
+def cross_effects(label, bodies, subject, owners, files, replayed, fee_asset):
+    entries, groups = [], {}
+    many = len(bodies) > 1
+    for body, outcome in zip(bodies, replayed, strict=True):
+        if not outcome.steps:
+            entries.append(None)
+            continue
+        intent = calls.iroha_hash(u32(0) + compact(compact(*body)))
+        before, after, steps = outcome.before, outcome.after, outcome.steps
+        legs, changes = current_cross.journal(label, subject, owners, files, steps, fee_asset,
+                                              intent=intent if many else None)
+        entry = transfer_journal(intent, subject, legs, after[0][0] - before[0][0], changes=changes,
+                                 supply_delta=sum(after[0]) - sum(before[0]),
+                                 secondary_burn=before[2][0] - after[2][0])
+        entries.append(entry)
+        if not legs or intent in groups:
+            raise AssertionError(f"{label}: expected one transfer group per successful source")
+        groups[intent] = entry.executed[8:]
+    if not many:
+        return entries[0]
+    if label.startswith("ledger-cross-block-reverse/") and list(groups) == sorted(groups):
+        raise AssertionError("reverse fixture must distinguish proposal and transcript order")
+    ordered = [groups[intent] for intent in sorted(groups)]
+    count = u64(len(ordered))
+    missing = tuple(compact(owners[0], entry.missing, u32(0)) if entry.missing else None for entry in replayed)
+    return BlockEffects(tuple(entries), count + b"".join(ordered), count + compact(*ordered), missing)
 
 
 def transfer_journal(intent, subject, legs, balance_delta, offset=0, *, changes=None, supply_delta=0, secondary_burn=0):
@@ -524,7 +601,9 @@ def captures(files, case):
     originals = dict(files)
     cases = {2: (deployment.verify(originals, **case.profile), originals)}
     for h, (gas, verdict) in case.expected.items():
-        data = {name: files[f"fresh-height-{h}/{name}"] for name in (*calls.PROPOSAL, *calls.REFERENCE)
+        charges = calls.per_transaction(gas)
+        extra = tuple(f"gas-{i}.txt" for i in range(1, len(charges)))
+        data = {name: files[f"fresh-height-{h}/{name}"] for name in (*calls.PROPOSAL, *calls.REFERENCE, *extra)
                 if name != "opening.nrt"}
         prior, previous = cases[h - 1]
         data["opening.nrt"] = previous["closing.nrt"]
@@ -538,18 +617,21 @@ def captures(files, case):
         m = json.loads(data["manifest.json"])
         _, signed, parent = calls.block_parts(data["parent.wire"])
         _, proposal, header = calls.block_parts(data["block.nrt"])
-        body = calls.transaction_body(proposal)
+        bodies = calls.transaction_bodies(proposal, len(charges))
         parent_hash = calls.application_hash(parent)
         if (signed != calls.block_parts(previous["block.nrt"])[1] or parent[0] != u64(h - 1)
                 or header[0] != u64(h) or header[1] != b"\1" + compact(parent_hash)
                 or parent[7] != u64(m["parent_time_ms"]) or header[7] != u64(m["block_time_ms"])
                 or prior["block_time_ms"] != m["parent_time_ms"] or m["parent_time_ms"] >= m["block_time_ms"]
                 or prior["network_id"] != m["network_id"] or parent_hash.hex() != m["parent_iroha_hash"]
-                or body[0] != u32(0) + compact(bytes.fromhex(m["network_id"]))
+                or any(body[0] != u32(0) + compact(bytes.fromhex(m["network_id"])) for body in bodies)
                 or prior["closing_root"] != m["opening_root"] or m["closing_root"] != m["applied_root"]):
             raise AssertionError(f"height {h} does not extend the exact signed Rust parent")
-        if (m["height"] != h or m["decisions"] != [verdict] or data["gas-0.txt"] != str(gas).encode()
-                or m["fees"] != [str(gas + 2 + (len(case.grant_operations) if h == 3 else 0))]):
+        grants = len(case.grant_operations) if h == 3 else 0
+        if (m["height"] != h or m["decisions"] != list(calls.per_transaction(verdict))
+                or len(m["decisions"]) != len(charges)
+                or any(data[f"gas-{i}.txt"] != str(g).encode() for i, g in enumerate(charges))
+                or m["fees"] != [str(g + 2 + grants) for g in charges]):
             raise AssertionError(f"height {h} has the wrong charge or verdict")
         cases[h] = m, data
     scalar.state_inputs(files, cases, case)
@@ -656,7 +738,7 @@ def ordered_movements(operation, movement):
 
 
 def check_events(raw, manifest, holders, supply, movement, permission, subject, operation,
-                 *, fee_holders, fee_supply, dual, routed_case=None, cross_steps=()):
+                 *, fee_holders, fee_supply, dual, routed_case=None, replayed=None):
     def event(category, variant, *values):
         payload = u32(category) + compact(u32(variant) + compact(compact(*values)))
         return u32(2) + compact(compact(compact(payload)))
@@ -670,12 +752,7 @@ def check_events(raw, manifest, holders, supply, movement, permission, subject, 
     expected = []
     asset = fields(holders[0], 0, len(holders[0]), 3)[1]
     fee_asset = fields(fee_holders[0], 0, len(fee_holders[0]), 3)[1]
-    if cross_steps:
-        owners = [fields(key, 0, len(key), 3)[0] for key in holders]
-        expected.extend(current_cross.events(event, owners, cross_steps, fee_asset))
-        fee_supply -= sum(step.quantity for step in cross_steps if step.asset == 2)
-        movement = ()
-    elif routed_case is not None:
+    if routed_case is not None:
         pairs = current_routes.event_pairs(holders, routed_case, h, movement)
     for index, (kind, q) in enumerate(ordered_movements(operation, movement)):
         if dual and kind == "burn":
@@ -701,12 +778,18 @@ def check_events(raw, manifest, holders, supply, movement, permission, subject, 
     for grant in permission or ():
         expected.append(event(2, 3, subject, grant))
     prior = manifest["parent_time_ms"]
-    fee = int(manifest["fees"][0])
     interval = compact(u64(prior), u64(manifest["block_time_ms"] - prior))
     if holders == fee_holders:
         fee_supply = supply
-    expected.extend((event(4, 6, fee_asset, amount(fee_supply - fee)), event(3, 3, fee_holders[0], amount(fee)),
-                     u32(3) + compact(compact(interval))))
+    for i, fee in enumerate(map(int, manifest["fees"])):
+        if replayed:
+            owners = [fields(key, 0, len(key), 3)[0] for key in holders]
+            steps = replayed[i].steps
+            expected.extend(current_cross.events(event, owners, steps, fee_asset))
+            fee_supply -= sum(step.quantity for step in steps if step.asset == 2)
+        fee_supply -= fee
+        expected.extend((event(4, 6, fee_asset, amount(fee_supply)), event(3, 3, fee_holders[0], amount(fee))))
+    expected.append(u32(3) + compact(compact(interval)))
     if h == 2:  # Four deployment events precede the fee and interval.
         rows = rows[4:]
     if rows != expected:
@@ -744,9 +827,11 @@ def check_custody(manifest, inputs, holders, balances, movement, subject, case,
         if kind == "transfer":
             closing[1] += q
     # A shared holding pays the fee from the post-instruction balance.
-    fee = int(manifest["fees"][0])
+    # Replay has already charged preceding transactions and applied
+    # the final successful queue. Its own automatic charge closes the block.
+    fee = int(manifest["fees"][-1])
     if case.cross and not same_asset:
-        fee_closing = list(replayed.after[2])
+        fee_closing = list(replayed[-1].after[2])
     if fee > fee_closing[0]:
         raise AssertionError(f"height {h}: insufficient fee balance")
     fee_closing[0] -= fee
@@ -771,7 +856,8 @@ def check_custody(manifest, inputs, holders, balances, movement, subject, case,
         changed = compact(*definition[:11], amount(sum(after)), definition[12])
         check_row("world.asset_definitions", definition[0], value_hash(raw).hex(), value_hash(changed).hex())
         for holder, old, new in zip(keys, before, after, strict=True):
-            check_row("world.assets", holder, value_hash(amount(old)).hex(), value_hash(amount(new)).hex())
+            check_row("world.assets", holder, value_hash(amount(old)).hex() if old else None,
+                      value_hash(amount(new)).hex() if new else None)
 
     original = case.grant_digest
     check_row("world.account_permissions", subject, original if h >= 4 else None,
@@ -779,9 +865,9 @@ def check_custody(manifest, inputs, holders, balances, movement, subject, case,
     if case.cross:
         current_cross.custody(inputs, owners, h, replayed, check_asset, originals)
         if h > 2:
-            if balances != replayed.before[0] or asset != current_routes.PRIMARY:
+            if balances != replayed[0].before[0] or asset != current_routes.PRIMARY:
                 raise AssertionError("wrong primary business opening")
-            closing = replayed.after[0]
+            closing = replayed[-1].after[0]
     elif case.multi:
         projected = current_routes.custody(case, manifest, inputs, owners, balances, movement, check_row)
         if h > 2:
@@ -844,7 +930,7 @@ def validate(files, case):
     for h, (manifest, inputs) in cases.items():
         label = f"{case.guest}/{h}"
         _, proposal, _ = calls.block_parts(inputs["block.nrt"])
-        body = calls.transaction_body(proposal)
+        bodies = calls.transaction_bodies(proposal, case.count(h))
         policy = inputs["parameters.bare"]
         contracts = fields(policy, 0, len(policy), 6)[4]
         if fields(contracts, 0, len(contracts), 5)[3] != u64(1 if case.fault_kind == "output-items" else 4096):
@@ -854,14 +940,17 @@ def validate(files, case):
             permission, executable = grant(files, subject, proposal, case)
         elif h > 2:
             executable = deployment.signed_call(target, code, b"\0", case.batch_size)
-            if not body[6].endswith(b"\1\x08" + u64(case.invocations[h - 3].limit)):
-                raise AssertionError(f"{label}: wrong signed gas limit")
-        if h > 2 and (body[1] != owner or body[3] != executable or body[7:] != [u64(0), b"\0"]):
+            limits = calls.per_transaction(case.invocations[h - 3].limit)
+            for i, (body, limit) in enumerate(zip(bodies, limits, strict=True)):
+                if not body[6].endswith(b"\1\x08" + u64(limit)):
+                    raise AssertionError(f"{label}/{i}: wrong signed gas limit")
+        if h > 2 and any(body[1] != owner or body[3] != executable or body[7:] != [u64(0), b"\0"]
+                         for body in bodies):
             raise AssertionError(f"{label}: wrong authority, selector or argument")
         if case.guest == "ledger-burn-read" and h >= 4:
             if (balances[0] == 999177) != (manifest["decisions"] == [1]):
                 raise AssertionError("balance query must see the holding before this burn and fee")
-        movement = case.quantities if h >= 4 and manifest["decisions"] == [1] else ()
+        movement = case.quantities if not case.cross and h >= 4 and manifest["decisions"] == [1] else ()
         if case.mixed and h >= 4:
             first, send, last = case.quantities
             provisional = balances[0] + (first if case.operation == "mixed" else 0 if case.dual else -first)
@@ -880,16 +969,12 @@ def validate(files, case):
             raise AssertionError("the debit should succeed before the fee fails")
         journal = None
         replayed = current_cross.replay(case.guest, manifest, business, fee_balances) if case.cross else None
-        if movement:
-            intent = calls.iroha_hash(u32(0) + compact(compact(*body)))
+        if case.cross and h >= 4:
+            journal = cross_effects(label, bodies, subject, owners, files, replayed, fee_asset)
+        elif movement:
+            intent = calls.iroha_hash(u32(0) + compact(compact(*bodies[0])))
             incarnation = files[f"{label}/{result.INCARNATION}"]
-            if case.cross:
-                before, after, steps = replayed.before, replayed.after, replayed.steps
-                legs, changes = current_cross.journal(label, subject, owners, files, steps, fee_asset)
-                journal = transfer_journal(intent, subject, legs, after[0][0] - before[0][0], changes=changes,
-                                           supply_delta=sum(after[0]) - sum(before[0]),
-                                           secondary_burn=before[2][0] - after[2][0])
-            elif case.multi:
+            if case.multi:
                 legs, delta = current_routes.transfers(case, h, owners, balances, files)
                 journal = transfer_journal(intent, subject, legs, delta)
             elif case.operation == "transfer":
@@ -925,20 +1010,21 @@ def validate(files, case):
         before = fee_balances if h == 2 else balances
         check_events(files[f"{label}/events.nrt"], manifest, active, sum(before), movement, permission, subject,
                      case.operation, fee_holders=fee_holders, fee_supply=sum(fee_balances), dual=case.dual,
-                     routed_case=case if case.routes and movement else None,
-                     cross_steps=replayed.steps if case.cross else ())
+                     routed_case=case if case.routes and movement else None, replayed=replayed)
         after, fee_balances = check_custody(
             manifest, inputs, active, before, movement, subject, case,
             fee_holders=fee_holders, fee_balances=fee_balances, replayed=replayed, originals=cases[3][1])
         if h > 2 or not case.separate:
             balances = after
         if case.cross:
-            business = replayed.after[:2]
-        raw = {name: files[f"{label}/{name}"] for name in outputs.output_files(1)}
+            business = replayed[-1].after[:2]
+        raw = {name: files[f"{label}/{name}"] for name in outputs.output_files(case.count(h))}
         missing = None
-        if manifest["decisions"] == [144]:
-            if case.cross:
-                missing = compact(owner, replayed.missing, u32(0))
+        if 144 in manifest["decisions"]:
+            if isinstance(journal, BlockEffects):
+                missing = journal.missing
+            elif case.cross:
+                missing = compact(owner, replayed[0].missing, u32(0))
             else:
                 missing = current_routes.missing_holding(case, h, owner)
         tip, execution = outputs.verify(manifest, inputs, raw, fault_pc=case.fault_pc, missing_holding=missing,
@@ -1061,36 +1147,66 @@ def ledger_refusals(peer, work, case, cases, refuse):
 
 def evidence_refusals(row, journal, evidence, case):
     label, manifest, inputs, raw, _ = row
+    decisions = manifest["decisions"]
+    original = dict(transcripts=journal.executed if journal else u64(0),
+                    fault_pc=case.fault_pc, fault_kind=case.fault_kind)
+    if isinstance(journal, BlockEffects):
+        original["missing_holding"] = journal.missing
     alternatives = []
     if journal and journal.witness != u64(0):
-        alternatives.append(("missing transfer transcript", {}))
-    if manifest["decisions"] == [180]:
+        alternatives.append(("missing transfer transcript", dict(transcripts=u64(0))))
+        if isinstance(journal, BlockEffects):
+            groups = [entry.executed[8:] for entry in journal.transactions if entry]
+            if len(groups) > 1:
+                # The first field of each entry is a fixed-width intent.
+                reversed_map = u64(len(groups)) + b"".join(sorted(groups, reverse=True))
+                alternatives.append(("reversed transfer map", dict(transcripts=reversed_map)))
+    if 180 in decisions:
         alternatives.append(("wrong out-of-gas offset", dict(fault_pc=case.fault_pc ^ 4)))
-    if manifest["decisions"] == [183]:
+    if decisions == [183]:
         alternatives.extend((
-            ("wrong trap offset", dict(fault_pc=case.fault_pc ^ 4, fault_kind=case.fault_kind)),
-            ("wrong trap kind", dict(fault_pc=case.fault_pc, fault_kind="assertion")),
+            ("wrong trap offset", dict(fault_pc=case.fault_pc ^ 4)),
+            ("wrong trap kind", dict(fault_kind="assertion")),
         ))
-    if manifest["decisions"] == [144]:
-        alternatives.append(("missing source without an AssetId", {}))
-        alternatives.append(("wrong missing source", dict(missing_holding=bytes(97))))
-    if manifest["decisions"] != [1]:
+    if 144 in decisions:
+        wrong = tuple(bytes(97) if code == 144 else None for code in decisions)
+        alternatives.append(("missing source without an AssetId", dict(missing_holding=None)))
+        alternatives.append(("wrong missing source", dict(missing_holding=wrong)))
+        if isinstance(journal, BlockEffects):
+            # The first transfer of the failing call spent the primary.
+            # A stale leg index must not identify it as the depleted asset.
+            owner = account(json.loads(inputs["opening.json"])["accounts"][0]["key"])
+            primary = compact(owner, current_routes.PRIMARY, u32(0))
+            stale = tuple(primary if code == 144 else None for code in decisions)
+            alternatives.append(("wrong missing definition", dict(missing_holding=stale)))
+    for i, decision in enumerate(decisions):
+        if decision == 1:
+            continue
+        changed = list(decisions)
+        changed[i] = 1
+        options = dict(original)
+        if "missing_holding" in options:
+            options["missing_holding"] = tuple(None if j == i else value
+                                               for j, value in enumerate(options["missing_holding"]))
         try:
-            outputs.verify({**manifest, "decisions": [1]}, inputs, raw)
+            outputs.verify({**manifest, "decisions": changed}, inputs, raw, **options)
         except AssertionError:
-            pass
-        else:
-            raise AssertionError(f"{label} accepted a missing paid rejection")
+            continue
+        raise AssertionError(f"{label} accepted a missing paid rejection at position {i}")
     for reason, options in alternatives:
         try:
-            outputs.verify(manifest, inputs, raw, **options)
+            outputs.verify(manifest, inputs, raw, **{**original, **options})
         except AssertionError:
             continue
         raise AssertionError(f"{label} accepted {reason}")
     if journal:
-        for name in ("fastpq-effects-0.nrt", "fastpq-statement-0.nrt", "witness.nrt"):
-            if journal.witness == u64(0) and name == "witness.nrt":
-                continue  # No separate transfer transcript for a supply change.
+        # Check each signed source, including fee-only statements for
+        # paid refusals between two successful ledger transactions.
+        names = [(name, entry) for i, entry in enumerate(journal.transactions)
+                 for name in result.fast_files(i)]
+        if journal.witness != u64(0):
+            names.append(("witness.nrt", None))
+        for name, entry in names:
             key = f"{label}/{name}"
             data = evidence[key]
             payload = data[40:]
@@ -1099,10 +1215,10 @@ def evidence_refusals(row, journal, evidence, case):
                     raise AssertionError(f"{label} missing original transcript")
                 bad = journal.witness[:-1] + bytes([journal.witness[-1] ^ 1])
                 payload = payload.replace(journal.witness, bad)
-            elif name == "fastpq-effects-0.nrt":
+            elif name.startswith("fastpq-effects-") and entry:
                 # Keep the fee effect and ordinal intact. Alter the
                 # explicit secondary burn even when it executes first.
-                last = journal.effects[0 if case.dual and case.operation == "reverse" else -1]
+                last = entry.effects[0 if case.dual and case.operation == "reverse" else -1]
                 if payload.count(last) != 1:
                     raise AssertionError(f"{label} missing original ledger effect")
                 bad = last[:-1] + bytes([last[-1] ^ 1])

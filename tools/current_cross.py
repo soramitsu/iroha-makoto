@@ -74,11 +74,20 @@ BATCHES = {
     "ledger-cross-batch-gas": PAIRED,
 }
 STEPS.update(BATCHES)
+# These programs also run as separately signed calls. Each entry runs
+# the guest once and settles independently before the next entry starts.
+BLOCKS = {name.replace("-batch", "-block"): name for name in BATCHES}
+BLOCKS["ledger-cross-block-reverse"] = "ledger-cross-batch"
+BLOCKS["ledger-cross-block-three"] = "ledger-cross-batch"
+BLOCKS["ledger-cross-block-gas-first"] = "ledger-cross-batch"
+BLOCKS["ledger-cross-block-fee-short"] = "ledger-cross-fee-short"
+STEPS.update({name: STEPS[guest] for name, guest in BLOCKS.items()})
 DENIED = {"mint": 137, "burn": 138, "transfer": 142}
 ASSETS = PRIMARY, ADDITIONAL
 
 
 def grants(name):
+    name = BLOCKS.get(name, name)
     if name == "ledger-cross-batch-denied":
         name = "ledger-cross-burn-denied"
     business = tuple((kind, asset) for asset in (0, 1) for kind in DENIED
@@ -108,12 +117,14 @@ class Outcome(NamedTuple):
     missing: bytes | None = None
 
 
-def replay(name, manifest, business, fees):
+def settle(name, height, index, before, fee):
     """Keep each provisional holding through the automatic fee check."""
-    before = [*business, fees]
-    height = manifest["height"]
     if height < 4:
-        return Outcome(before, before, ())
+        return 1, Outcome(before, before, ())
+    if (name == "ledger-cross-block-gas" and index == 1
+            or name == "ledger-cross-block-gas-first" and index == 0):
+        # This execution runs out of gas before releasing its queue.
+        return 180, Outcome(before, before, ())
     after = [row.copy() for row in before]
     steps = []
     verdict = 1
@@ -140,18 +151,34 @@ def replay(name, manifest, business, fees):
         steps.append(Step(kind, asset, to, q, balance, supply, row[to]))
         if kind == "transfer":
             row[to] += q
-    fee = int(manifest["fees"][0])
+    if name == "ledger-cross-block-fee-short" and index == 1 and (verdict != 1 or after[2][0] >= fee):
+        raise AssertionError("second balance must cover guest burns and fall short once the fee is included")
     if verdict == 1 and after[2][0] < fee:
         verdict = 130
-    if manifest["decisions"] != [verdict]:
-        raise AssertionError(f"{name}/{height}: wrong mixed queue verdict, expected {verdict}")
     if verdict == 1:
-        return Outcome(before, after, tuple(steps))
-    return Outcome(before, before, (), missing)
+        return verdict, Outcome(before, after, tuple(steps))
+    return verdict, Outcome(before, before, (), missing)
+
+
+def replay(name, manifest, business, fees):
+    """The next signature opens on committed guest effects and every paid fee."""
+    before = [*business, fees]
+    height = manifest["height"]
+    entries = []
+    for i, (charge, decision) in enumerate(zip(manifest["fees"], manifest["decisions"], strict=True)):
+        fee = int(charge)
+        verdict, entry = settle(name, height, i, before, fee)
+        if decision != verdict or entry.after[2][0] < fee:
+            raise AssertionError(f"{name}/{height}/{i}: expected decision {verdict} and full fee payment")
+        entries.append(entry)
+        payer = entry.after[2].copy()
+        payer[0] -= fee
+        before = [*entry.after[:2], payer]
+    return entries
 
 
 def custody(inputs, owners, height, replayed, check_asset, originals):
-    before, after = replayed.before, replayed.after
+    before, after = replayed[0].before, replayed[-1].after
     if height > 2:
         opening = json.loads(inputs["additional-opening.json"])
         if (additional_asset(inputs) != ADDITIONAL or opening["max_scale"] != 28
@@ -183,10 +210,10 @@ def events(event, owners, steps, fee_asset):
             yield event(3, 2 if mint else 3, source, amount(q))
 
 
-def journal(label, subject, owners, files, steps, fee_asset):
+def journal(label, subject, owners, files, steps, fee_asset, *, intent=None):
     """Supply changes take effect ordinals but no transfer transcript slots."""
     legs, changes = [], {}
-    digests = iter(POSEIDON[label])
+    digests = iter(POSEIDON[label] if intent is None else SIGNED_POSEIDON[intent.hex()])
     for i, step in enumerate(steps):
         asset = (*ASSETS, fee_asset)[step.asset]
         key = (result.INCARNATION, result.ADDITIONAL_INCARNATION, result.FEE_INCARNATION)[step.asset]
@@ -229,6 +256,44 @@ GRANT_PINS = {
 
 
 # Only the transcript Poseidon observations come from the Rust witness.
+# A signed intent has identical transfer digests across proposals even
+# when another entry changes its position and its opening balances.
+SIGNED_POSEIDON = {
+    "05582ba1900a1e79836327dcf804a80f8248a8a70bcdad39eb2a988a8f754787": (
+        "7aa9ac41871f48f5b278802452a3829078aeb3b7d183251047b41a3a087b8c2d",
+        "17b8feaa61770a12331203516361b4775b13ef81c82bb227636107d974a2f71b",
+    ),
+    "44467913ff418fd9ae4f86b266e77a93038bbc149d201c62b482320988738a5d": (
+        "58a881c24d5003058c532680e880f2e372f65bed6b29a49d60e65326963a3129",
+        "edee37f5804abcc2240771404d87a9dfa89a55e40ed89248acf97677e4203a21",
+    ),
+    "48b5a05b19a79341db20ef388438aeecfcec65e2b160fb7d73e9189cd8da0833": (
+        "badcf699fe84c4f540001b3549b6ec78d8bfbf11408b4dfcf215393cbe111413",
+        "1d3974b52cb7fade6dea94ea34dd2b62fa5e19266d4d349a76d6ef2bfd4dec1d",
+    ),
+    "5500857f758c146ca22f8e07b87b1908a3ec5a10a11ba3c00d9fade713e8d721": (
+        "134b45a3d74605784c178ff2f09bf27b237fcae07e856da1d2368099c94ae719",
+        "b1ca2a73a2c368f59805a3aefbd5567832d6165b55f24d0f2ccbe4f43bbe7907",
+        "baab32e3924b8a97faa3d92191cf5f6e1acfeb1ca85e38aa2127a4f570e3e10f",
+    ),
+    "77610c8d2cd010f22fd4694a8a8de364f4aa1c0a3ee09bb6e8808c449f553101": (
+        "b8fc8dd0e5be38f46c2f4901e64385b8a97b0e63c58c4257f05da87437e9972f",
+        "f73853444ecaf0cab41fbb6281c75a11033cfd6b8f2e684145efe1b6e011252f",
+    ),
+    "98f2673529e52d93301829910727f29d527149c500b8151eb121931ccc88efe1": (
+        "80b376e721f77b4f431addd8f910389c4776a5b744e5bb90cb4ae0b03d150f17",
+        "88c153dc412899155dd1bf44eb8a86e091cfee95199846b288be588b2fd84825",
+    ),
+    "b4db1a4759c5e4f0566fdc08939a312dab27956743bf2195634e918f7ebd68d1": (
+        "feaa906663947788b4821a530407ff172aaddbd703fad3997c8ec25783e1b215",
+        "a5223ca2f7f33380859a96fc34a73789f0a1d3407bd46ffe133c9c9e97a25e29",
+    ),
+    "d6f456bc1be8a4874206db1373fa351712e468908bb57669bb3dc8b1f4502e93": (
+        "21cce1b17030e485e82c72459df5e8c6915a7d1a9a0c7aebb37f32195e158703",
+        "19c674eedd25dbb3ae88598bb83a7ebe356c44ac97a40eae29a5c3f26b996117",
+    ),
+}
+
 POSEIDON = {
     "ledger-cross-batch-fee/5": (
         "05834765b5924d4811eedce98f9df8dbae6a4b176de696d5f05f5338ca4ab923",

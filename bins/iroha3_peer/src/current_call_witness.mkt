@@ -1,4 +1,8 @@
 pub fn close(
+    movements: &call_movements::Block,
+    business: Option<fastpq_source::BusinessAsset>,
+    additional: [u8; 16],
+    other_incarnation: [u8; 32],
     proposal: &[u8],
     used: usize,
     network: [u8; 32],
@@ -35,6 +39,21 @@ pub fn close(
     if !fastpq_source::verify_current_incarnation(&world, world_size, root, asset, incarnation) {
         return None;
     }
+    match business {
+        Some(other) => {
+            if other.asset == asset
+                || !fastpq_source::verify_current_incarnation(
+                    &world,
+                    world_size,
+                    root,
+                    other.asset,
+                    other.incarnation,
+                ) {
+                return None;
+            }
+        }
+        None => {}
+    }
     let permissions = match current_permissions::permission_root(&world, world_size, root) {
         Some(v) => v,
         None => {
@@ -58,6 +77,10 @@ pub fn close(
     };
     let mut d7 = [0u8; 1024];
     let written = manifest(
+        &movements,
+        business,
+        additional,
+        other_incarnation,
         &proposal,
         used,
         network,
@@ -86,6 +109,10 @@ pub fn close(
 // The closing projection is already available. Seal the ordered sources
 // immediately, without buffering an array of per-transaction journals.
 fn manifest(
+    movements: &call_movements::Block,
+    business: Option<fastpq_source::BusinessAsset>,
+    additional: [u8; 16],
+    other_incarnation: [u8; 32],
     proposal: &[u8],
     used: usize,
     network: [u8; 32],
@@ -124,6 +151,15 @@ fn manifest(
         None => {
             return None;
         }
+    };
+    let routed = call_movements::count(&movements) != 0;
+    if (routed && call_movements::count(&movements) != count)
+        || (!routed && (business != None || additional != [0u8; 16])) {
+        return None;
+    }
+    let mut supply = match business {
+        Some(v) => v.supply_before,
+        None => facts.supply_before,
     };
     let mut census = fastpq_source::census(network, height, count as u32);
     let mut frame = [0u8; 1024];
@@ -179,18 +215,6 @@ fn manifest(
         if !quantity::at_most(amount, batch.fee_limit) {
             return None;
         }
-        running.fee_after = match quantity::checked_sub(running.fee_before, amount) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-        running.supply_after = match quantity::checked_sub(running.supply_before, amount) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
         let source = fastpq_source::Entry {
             network: network,
             height: height,
@@ -198,18 +222,133 @@ fn manifest(
             input: meter.source,
         };
         let mut journal = fastpq_source::begin(source);
-        if amount != quantity::zero() {
-            let recorded = fastpq_source::current_fee(
-                &mut journal,
+        if routed {
+            let endpoints = match call_movements::facts(&movements, i) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let mut effect = match call_movements::movement(&movements, i, meter.source) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if endpoints.supply_before != running.supply_before
+                || quantity::checked_sub(endpoints.fee_before, amount)
+                    != Some(endpoints.fee_after) {
+                return None;
+            }
+            let mut row_business = business;
+            let mut available = running.fee_before;
+            if effect.count != 0 {
+                if transfer_input::settled_verdict(batch) != Some(1u8) {
+                    return None;
+                }
+                if effect.additional_asset != [0u8; 16] {
+                    if effect.additional_asset != additional || additional == asset {
+                        return None;
+                    }
+                    effect.additional_incarnation = other_incarnation;
+                }
+                match business {
+                    Some(v) => {
+                        if effect.primary_supply_before != supply {
+                            return None;
+                        }
+                        let mut changed = v;
+                        changed.supply_before = supply;
+                        supply = effect.primary_supply_after;
+                        changed.supply_after = supply;
+                        row_business = Some(changed);
+                        let mut k = 0usize;
+                        while k < effect.count
+                            decreases effect.count - k
+                        {
+                            if fastpq_source::secondary_burn(&effect, k) {
+                                let q = match fastpq_source::transfer_amount(&effect, k) {
+                                    Some(v) => v,
+                                    None => {
+                                        return None;
+                                    }
+                                };
+                                available = match quantity::checked_sub(available, q) {
+                                    Some(v) => v,
+                                    None => {
+                                        return None;
+                                    }
+                                };
+                            }
+                            k += 1;
+                        }
+                    }
+                    None => {
+                        if available != endpoints.source_before {
+                            return None;
+                        }
+                        available = endpoints.source_after;
+                    }
+                }
+            } else {
+                match business {
+                    Some(v) => {
+                        let mut unchanged = v;
+                        unchanged.supply_before = supply;
+                        unchanged.supply_after = supply;
+                        row_business = Some(unchanged);
+                    }
+                    None => {}
+                }
+            }
+            if available != endpoints.fee_before {
+                return None;
+            }
+            let movement = if effect.count == 0 { None } else { Some(effect) };
+            journal = match fastpq_source::current_asset_journal(
+                movement,
+                row_business,
+                &proposal,
+                envelope,
+                source,
                 asset,
                 incarnation,
                 payer,
                 amount,
-                running,
-                &mut frame,
-            );
-            if recorded == None {
-                return None;
+                endpoints,
+            ) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            running = endpoints;
+        } else {
+            running.fee_after = match quantity::checked_sub(running.fee_before, amount) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            running.supply_after = match quantity::checked_sub(running.supply_before, amount) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if amount != quantity::zero() {
+                let recorded = fastpq_source::current_fee(
+                    &mut journal,
+                    asset,
+                    incarnation,
+                    payer,
+                    amount,
+                    running,
+                    &mut frame,
+                );
+                if recorded == None {
+                    return None;
+                }
             }
         }
         let observed = fastpq_source::observe(&mut census, source, journal, time, permissions, txs);
@@ -224,6 +363,14 @@ fn manifest(
         || running.fee_before != facts.fee_after
         || running.supply_before != facts.supply_after {
         return None;
+    }
+    match business {
+        Some(v) => {
+            if supply != v.supply_after {
+                return None;
+            }
+        }
+        None => {}
     }
     let written = fastpq_source::close(census, &mut d7);
     written

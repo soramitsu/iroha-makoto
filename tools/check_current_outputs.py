@@ -295,6 +295,12 @@ def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None, fault_ki
         sites = fault_pc
     else:
         sites = (fault_pc,) * count
+    if isinstance(missing_holding, tuple):
+        if len(missing_holding) != count:
+            raise AssertionError("missing holding details do not cover the signed transactions")
+        missing = missing_holding
+    else:
+        missing = (missing_holding,) * count
     if block[2] != b"\0" or header[0] != u64(height) or len(manifest["fees"]) != count:
         raise AssertionError("unexpected height, result or fee count")
     intents, rows = [], []
@@ -306,7 +312,7 @@ def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None, fault_ki
         verdict = manifest["decisions"][i]
         if verdict in (180, 182, 183) and sites[i] is None:
             raise AssertionError(f"transaction {i}: missing expected fault site")
-        output = execution_row(verdict, fee, files, index=i, fault_pc=sites[i], missing_holding=missing_holding,
+        output = execution_row(verdict, fee, files, index=i, fault_pc=sites[i], missing_holding=missing[i],
                                numeric_tag=numeric_tag if verdict == 183 else None,
                                fault_kind=fault_kind if verdict == 183 else None)
         if (entry != evidence[f"input-{i}.bare"] or fee != evidence[f"receipt-{i}.bare"]

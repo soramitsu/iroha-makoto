@@ -5,7 +5,16 @@
 /// for the failed original and retains its fee. Recompute each direct
 /// burn under the active policy and require the chained holding and
 /// supply deltas to match the caller's actual aggregate settlement.
+/// Rust ledger-cross-block-fee and ledger-cross-block-gas. Seal a
+/// separate journal for each transaction in proposal order, retaining
+/// explicit burns under the subject before the payer's direct charge.
+/// A refused call contributes just that charge. Check the authenticated
+/// business and fee supply endpoints against the complete chain.
 pub fn close(
+    movements: &call_movements::Block,
+    business: Option<fastpq_source::BusinessAsset>,
+    additional: [u8; 16],
+    other_incarnation: [u8; 32],
     proposal: &[u8],
     used: usize,
     network: [u8; 32],

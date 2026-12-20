@@ -199,6 +199,37 @@ pub fn current_assets(
     shared: bool,
     out: &mut [u8],
 ) -> Option<usize> {
+    let mut groups = empty();
+    let mut slots = [0u8; 36864];
+    let kept = add_assets(
+        &mut groups,
+        &mut slots,
+        0,
+        batch_hash,
+        payer,
+        definition,
+        effect,
+        facts,
+        shared,
+    );
+    if kept == None {
+        return None;
+    }
+    let size = pack(&groups, &slots, 1, &mut out);
+    size
+}
+
+fn add_assets(
+    groups: &mut Groups,
+    slots: &mut [u8],
+    index: usize,
+    batch_hash: [u8; 32],
+    payer: [u8; 32],
+    definition: [u8; 16],
+    effect: fastpq_source::ContractTransfer,
+    facts: fastpq_source::Facts,
+    shared: bool,
+) -> Option<usize> {
     if !fastpq_source::has_transfers(&effect) {
         return None;
     }
@@ -243,8 +274,6 @@ pub fn current_assets(
     if a != Some(58) {
         return None;
     }
-    let mut groups = empty();
-    let mut slots = [0u8; 36864];
     let owner = authority(&effect.subject);
     let mut leg = facts;
     let mut i = 0usize;
@@ -306,7 +335,7 @@ pub fn current_assets(
                 let recorded = encode(
                     &mut groups,
                     &mut slots,
-                    0,
+                    index,
                     batch_hash,
                     owner,
                     &from,
@@ -325,8 +354,7 @@ pub fn current_assets(
         }
         i += 1;
     }
-    let size = pack(&groups, &slots, 1, &mut out);
-    size
+    Some(groups.counts[index] as usize)
 }
 
 fn encode(
@@ -731,4 +759,71 @@ fn repeated_route_rejects_a_stale_credit_before_hashing_any_prefix() {
     let mut out = [91u8; 1152];
     let stale = current_assets([3u8; 32], payer, primary, effect, facts, false, &mut out);
     assert first && second && stale == None && out == [91u8; 1152];
+}
+
+pub fn signed_calls(
+    movements: &call_movements::Block,
+    measured: &transfer_input::MeasuredCall,
+    payer: [u8; 32],
+    definition: [u8; 16],
+    shared: bool,
+    counts: &mut [u8; 128],
+    slots: &mut [u8],
+    out: &mut [u8],
+) -> Option<usize> {
+    let count = call_movements::count(&movements);
+    if count < 2 || count != transfer_input::payment_count(&measured) {
+        return None;
+    }
+    let mut groups = empty();
+    let mut i = 0usize;
+    while i < count
+        decreases count - i
+    {
+        let row = match transfer_input::payment_at(&measured, i) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let effect = match call_movements::movement(&movements, i, row.source) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        counts[i] = 0;
+        if fastpq_source::has_transfers(&effect) {
+            let endpoints = match call_movements::facts(&movements, i) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let wrote = add_assets(
+                &mut groups,
+                &mut slots,
+                i,
+                row.source,
+                payer,
+                definition,
+                effect,
+                endpoints,
+                shared,
+            );
+            let n = match wrote {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if n == 0 || n > 32 {
+                return None;
+            }
+            counts[i] = n as u8;
+        }
+        i += 1;
+    }
+    let packed = pack(&groups, &slots, count, &mut out);
+    packed
 }

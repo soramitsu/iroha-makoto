@@ -1367,7 +1367,9 @@ fn apply(
 {
     let mut unused = [0u8; 0];
     let mut ignored = no_events();
+    let mut unused_movements = call_movements::empty();
     let projected_count = project(
+        &mut unused_movements,
         None,
         None,
         &mut ignored,
@@ -1385,6 +1387,7 @@ fn apply(
 }
 
 fn project(
+    movements: &mut call_movements::Block,
     movement: Option<fastpq_source::ContractTransfer>,
     measured: Option<transfer_input::MeasuredCall>,
     events: &mut HandlerEvents,
@@ -1408,6 +1411,7 @@ fn project(
     let mut no_failure = ordinary_results::empty_failures();
     let no_world = [0u8; 0];
     let applied = apply_block(
+        &mut movements,
         movement,
         &mut events,
         &no_world,
@@ -2185,6 +2189,7 @@ pub fn admits_deployment(ledger: &Ledger, batch: Batch) -> bool {
 }
 
 pub fn apply_current_world(
+    movements: &mut call_movements::Block,
     movement: Option<fastpq_source::ContractTransfer>,
     measured: Option<transfer_input::MeasuredCall>,
     ledger: &mut Ledger,
@@ -2295,6 +2300,7 @@ pub fn apply_current_world(
     }
     let mut kinds = [0u8; 128];
     let projected_count = project(
+        &mut movements,
         movement,
         measured,
         &mut events,
@@ -2338,7 +2344,9 @@ pub fn apply_selected(
     let mut staged: Ledger = ledger;
     staged.capture_permissions = false;
     let mut ignored = no_events();
+    let mut unused_movements = call_movements::empty();
     let projected = apply_block(
+        &mut unused_movements,
         None,
         &mut ignored,
         &world,
@@ -2376,6 +2384,7 @@ fn amount_at(h: &Holdings, index: usize) -> Quantity {
 }
 
 fn apply_block(
+    movements: &mut call_movements::Block,
     movement: Option<fastpq_source::ContractTransfer>,
     events: &mut HandlerEvents,
     world: &[u8],
@@ -2424,6 +2433,16 @@ fn apply_block(
         || count.value == 0
         || count.value > verdicts.len() as u64
         || count.value > kinds.len() as u64 {
+        return None;
+    }
+    let routed_count = call_movements::count(&movements);
+    if routed_count != 0
+        && (!selected_signers
+            || !current
+            || movement != None
+            || measured == None
+            || routed_count < 2
+            || routed_count as u64 != count.value) {
         return None;
     }
     let mut staged = ledger.holdings;
@@ -2578,14 +2597,46 @@ fn apply_block(
         // immutable subject. Its gas was already charged by the syscall.
         // Keep the changes in the same overlay as native instructions
         // until the payer can also satisfy the direct burn.
-        match movement {
+        let signed_movement = if routed_count == 0 {
+            movement
+        } else {
+            let head = match measured {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let payment = match transfer_input::payment_at(&head, i) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let tx = match transfer_input::current_call(&data, envelope, network) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if payment.source != tx.source {
+                return None;
+            }
+            let row = match call_movements::movement(&movements, i, tx.source) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if row.count == 0 { None } else { Some(row) }
+        };
+        match signed_movement {
             Some(effect) => {
                 if !current
                     || !selected_signers
                     || measured == None
                     || execution.kind != 6
                     || execution.code != 1
-                    || count.value != 1
+                    || (count.value != 1 && routed_count == 0)
                     || invocation != None {
                     return None;
                 }
@@ -2812,6 +2863,7 @@ fn apply_block(
             store(&mut funds, payer, after != quantity::zero(), after);
         }
         // The fee burn follows the committed supply effects, or their complete rollback.
+        let initial_fee_supply = fee_total;
         let before_burn = if shared {
             total
         } else if code == 1 {
@@ -2825,6 +2877,53 @@ fn apply_block(
                 return None;
             }
         };
+        if routed_count != 0 {
+            let payer = match account(&ledger, input.authority) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let physical = if shared {
+                amount_at(&staged, payer)
+            } else {
+                amount_at(&ledger.fee_holdings, payer)
+            };
+            let zero = quantity::zero();
+            let facts = fastpq_source::Facts {
+                source_before: amount_at(&before, payer),
+                source_after: amount_at(&staged, payer),
+                destination_before: zero,
+                destination_after: zero,
+                fee_before: physical,
+                fee_after: amount_at(&funds, payer),
+                supply_before: initial_fee_supply,
+                supply_after: fee_total,
+            };
+            match signed_movement {
+                Some(effect) => {
+                    if code != 1
+                        || effect.primary_supply_before != initial_total
+                        || effect.primary_supply_after != total
+                        || effect.additional_supply_before != prior_extra_supply
+                        || effect.additional_supply_after != ledger.additional_supply
+                        || !fastpq_source::valid_routes(
+                            &effect,
+                            input.authority,
+                            ledger.definition,
+                            facts,
+                            shared,
+                        ) {
+                        return None;
+                    }
+                }
+                None => {}
+            }
+            let saved = call_movements::settle(&mut movements, i, facts);
+            if !saved {
+                return None;
+            }
+        }
         if current && selected_signers {
             // The settled verdict also covers late fee-custody rollback.
             if code == 1 {
@@ -4843,6 +4942,8 @@ fn route_target(ledger: &Ledger, machine: &c10_run::Machine, index: usize) -> Op
 
 pub fn open_routes(ledger: &Ledger) -> RouteBalances {
     RouteBalances {
+        primary_supply: ledger.selected_supply,
+        other_supply: ledger.additional_supply,
         primary: ledger.holdings,
         other: ledger.additional_holdings,
         fees: ledger.fee_holdings,
@@ -4876,10 +4977,10 @@ pub fn routed_settlement(
         }
     };
     if effect.count == 0 {
-        effect.primary_supply_before = ledger.selected_supply;
-        effect.primary_supply_after = ledger.selected_supply;
-        effect.additional_supply_before = ledger.additional_supply;
-        effect.additional_supply_after = ledger.additional_supply;
+        effect.primary_supply_before = provisional.primary_supply;
+        effect.primary_supply_after = provisional.primary_supply;
+        effect.additional_supply_before = provisional.other_supply;
+        effect.additional_supply_after = provisional.other_supply;
     }
     let mut i = 0usize;
     while i < count
@@ -5065,9 +5166,11 @@ pub fn routed_settlement(
         } else if extra {
             effect.additional_asset = ledger.additional_definition;
             effect.additional_supply_after = supply;
+            provisional.other_supply = supply;
             provisional.other = amounts;
         } else {
             effect.primary_supply_after = supply;
+            provisional.primary_supply = supply;
             provisional.primary = amounts;
         }
         i += 1;
@@ -5104,4 +5207,54 @@ pub fn routed_fee(
     } else {
         Some(Completion::TransferFeeShort)
     }
+}
+
+pub fn advance_routes(
+    ledger: &Ledger,
+    provisional: &mut RouteBalances,
+    payer: [u8; 32],
+    bytes: u64,
+    gas: u64,
+    opening: &mut Option<Quantity>,
+) -> bool {
+    let index = match account(&ledger, payer) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let shared = ledger.definition == ledger.fees.asset;
+    let available = if shared {
+        amount_at(&provisional.primary, index)
+    } else {
+        amount_at(&provisional.fees, index)
+    };
+    let supply = if shared { provisional.primary_supply } else { provisional.fee_supply };
+    let fee = match fee_receipt::charge_metered(ledger.fees, bytes, 0, gas) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let after = match quantity::checked_sub(available, fee) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let total = match quantity::checked_sub(supply, fee) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let present = after != quantity::zero();
+    store(&mut provisional.fees, index, present, after);
+    provisional.fee_supply = total;
+    if shared {
+        store(&mut provisional.primary, index, present, after);
+        provisional.primary_supply = total;
+    }
+    opening = if present { Some(after) } else { None };
+    true
 }

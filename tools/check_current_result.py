@@ -118,6 +118,9 @@ def fast_manifest(manifest, files, originals, fee_incarnation, amx, observations
     definition = files["fee-definition.bare"]
     if fields(definition, 0, len(definition), 13)[11] != outputs.amount(supply):
         raise AssertionError("fee holdings do not cover the opening supply")
+    transfers = (None,) * count if transfer is None else transfer.transactions
+    if len(transfers) != count:
+        raise AssertionError("ledger journals do not cover the signed sources")
     entries, statements = [], []
     for i, (charge, observed) in enumerate(zip(manifest["fees"], observations, strict=True)):
         raw = originals[f"receipt-{i}.bare"]
@@ -129,18 +132,19 @@ def fast_manifest(manifest, files, originals, fee_incarnation, amx, observations
         source = compact(context, entry[40:])
         # Each signed transaction pays even when its contract writes roll back.
         journal = []
-        if transfer is not None:
-            if count != 1 or manifest["decisions"] != [1]:
+        movement = transfers[i]
+        if movement is not None:
+            if manifest["decisions"][i] != 1:
                 raise AssertionError("unexpected successful transfer journal")
-            journal.extend(transfer.effects)
+            journal.extend(movement.effects)
             # Apply only the explicit movements of the charged currency.
             # Its automatic fee uses the following ordinal and signer.
             if business == fee_asset:
-                balance += transfer.balance_delta
-                supply += transfer.supply_delta
+                balance += movement.balance_delta
+                supply += movement.supply_delta
             else:
-                balance -= transfer.secondary_burn
-                supply -= transfer.secondary_burn
+                balance -= movement.secondary_burn
+                supply -= movement.secondary_burn
         fee = int(charge)
         journal.append(burn_effect(receipt, fee_incarnation, balance, supply, fee, len(journal)))
         balance -= fee

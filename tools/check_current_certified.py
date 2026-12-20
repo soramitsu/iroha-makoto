@@ -207,6 +207,18 @@ def damaged(wire):
         result_fields[3] = transcripts[:-1] + bytes([transcripts[-1] ^ 1])
         block.result = b"\x01" + compact(compact(*result_fields))
         yield "transfer transcript", block.wire()
+        groups = int.from_bytes(transcripts[:8], "little")
+        if groups > 1:
+            # Move intact transcript groups, then exchange only their
+            # values under the original sorted signed-intent keys.
+            rows = fields(transcripts, 8, len(transcripts), 2 * groups)
+            for name, start in (
+                ("transcript map order", [*rows[2:4], *rows[:2]]),
+                ("transcript source", [rows[0], rows[3], rows[2], rows[1]]),
+            ):
+                result_fields[3] = transcripts[:8] + compact(*start, *rows[4:])
+                block.result = b"\x01" + compact(compact(*result_fields))
+                yield name, block.wire()
     block = Block(wire)
     block.qc = reframe(block.qc, block.qc[40:-1] + bytes([block.qc[-1] ^ 1]))
     yield "commit signature", block.wire()

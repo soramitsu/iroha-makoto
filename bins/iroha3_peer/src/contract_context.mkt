@@ -3945,6 +3945,7 @@ fn ledger_grants(
 }
 
 pub fn measure_current(
+    movements: &mut call_movements::Block,
     grant: &mut contract_grant::Rows,
     handlers: &mut transfer_effects::HandlerEvents,
     proposal: &[u8],
@@ -4179,7 +4180,7 @@ pub fn measure_current(
         }
     };
     let transfers = c10_run::needs_transfer(&executable);
-    if transfers && (count != 1 || ledger.fees.asset != tx.fee_asset) {
+    if transfers && ledger.fees.asset != tx.fee_asset {
         return None;
     }
     let mut provisional = transfer_effects::open_routes(&ledger);
@@ -4382,6 +4383,13 @@ pub fn measure_current(
         // Each independent signature starts from the preceding retained
         // records. Its atomic items share this one rollback point.
         let opening = limits;
+        let opening_funds = provisional;
+        if index != 0 {
+            effect = fastpq_source::empty_transfers();
+            settlement = Completion::Invocation;
+            missing_definition = [0u8; 16];
+            retained_transfer = false;
+        }
         let mut pending = current.repetitions;
         let mut fault = transfer_input::no_fault();
         while pending > 0
@@ -4565,7 +4573,7 @@ pub fn measure_current(
                     // Every Batch item appends to one journal, even when
                     // the first item touches just a single account.
                     let offset = effect.count;
-                    let mut routed = current.batched;
+                    let mut routed = current.batched || count > 1;
                     let mut transfers_seen = false;
                     let mut item = 0usize;
                     while item < sent
@@ -4728,7 +4736,32 @@ pub fn measure_current(
             return None;
         }
         let used_here = effective - machine.gas;
-        if reads_balance && index + 1 < count {
+        if transfers && count > 1 {
+            if fault.kind != Trap::Clear || settlement != Completion::Invocation {
+                provisional = opening_funds;
+            }
+            let kept = call_movements::append(
+                &mut movements,
+                index,
+                current.source,
+                current.authority,
+                if retained_transfer { Some(effect) } else { None },
+            );
+            if !kept {
+                return None;
+            }
+            let charged = transfer_effects::advance_routes(
+                &ledger,
+                &mut provisional,
+                current.authority,
+                current.payload_bytes,
+                used_here,
+                &mut opening_balance,
+            );
+            if !charged {
+                return None;
+            }
+        } else if reads_balance && index + 1 < count {
             // A paid rejection also changes the next query. The ledger
             // owner independently settles every fee and rechecks the
             // remaining payer funds against the next full allowance.
@@ -4785,7 +4818,7 @@ pub fn measure_current(
         }
     }
     Some(CurrentExecution {
-        has_transfer: retained_transfer,
+        has_transfer: count == 1 && retained_transfer,
         transfer: effect,
         state: state,
         measured: measured,

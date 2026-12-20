@@ -996,6 +996,7 @@ fn execute(
         let mut handlers = transfer_effects::no_events();
         let mut prior_time = 0u64;
         let mut gas_rows = [0u64; 128];
+        let mut movements = call_movements::empty();
         let mut transactions = 1usize;
         let mut execution: Option<contract_context::CurrentExecution> = None;
         if contract {
@@ -1048,6 +1049,7 @@ fn execute(
                 plan
             } else {
                 let measurement = contract_context::measure_current(
+                    &mut movements,
                     &mut grant,
                     &mut handlers,
                     &proposal,
@@ -1133,6 +1135,7 @@ fn execute(
         let mut retained: Option<fastpq_source::Facts> = None;
         let mut business_supply = quantity::zero();
         let projected = ledger_writes::derive_current(
+            &mut movements,
             execution,
             &ledger,
             &world,
@@ -1354,6 +1357,51 @@ fn execute(
                     return 19;
                 }
                 one
+            } else if call_movements::count(&movements) != 0 {
+                let payer = match execution {
+                    Some(v) => v.owner,
+                    None => {
+                        return 19;
+                    }
+                };
+                // The predecessor has already been authenticated. Its
+                // buffer is free until the result preimage is assembled.
+                let mut counts = [0u8; 128];
+                let packed = transfer_transcripts::signed_calls(
+                    &movements,
+                    &meter,
+                    payer,
+                    ledger.definition,
+                    ledger.definition == ledger.fees.asset,
+                    &mut counts,
+                    &mut scratch_bytes(147456),
+                    &mut parent_wire,
+                );
+                let n = match packed {
+                    Some(v) => v,
+                    None => {
+                        return 19;
+                    }
+                };
+                let many = ordinary_executed_block::write_current_many_with_transfers(
+                    &proposal,
+                    used,
+                    network,
+                    height,
+                    ledger.fees,
+                    meter,
+                    &verdict,
+                    &world,
+                    world_size,
+                    expected_world,
+                    &mut tape,
+                    &mut scratch_bytes(350208),
+                    &mut executed_wire,
+                    &parent_wire,
+                    n,
+                    &counts,
+                );
+                many
             } else {
                 let many = ordinary_executed_block::write_current_many(
                     &proposal,
@@ -1430,9 +1478,6 @@ fn execute(
                 }
                 let mut business: Option<fastpq_source::BusinessAsset> = None;
                 if ledger.definition != ledger.fees.asset {
-                    if transactions != 1 {
-                        return 19;
-                    }
                     business = Some(fastpq_source::BusinessAsset {
                         asset: ledger.definition,
                         incarnation: inc,
@@ -1457,37 +1502,39 @@ fn execute(
                 }
                 let mut lane = [0u8; 512];
                 let mut siblings = [0u8; 8192];
+                let mut other = [0u8; 32];
+                if ledger.additional_definition != [0u8; 16] {
+                    let name = b"additional-asset-incarnation.bare";
+                    let n = input(&name, &mut original_id);
+                    if n == 0 {
+                        return 12;
+                    }
+                    if n != 33 || original_id[0] != 32 {
+                        return 19;
+                    }
+                    let mut k = 0usize;
+                    while k < 32
+                        decreases 32 - k
+                    {
+                        other[k] = original_id[k + 1];
+                        k += 1;
+                    }
+                    if !fastpq_source::verify_current_incarnation(
+                        &successor,
+                        size,
+                        closing,
+                        ledger.additional_definition,
+                        other,
+                    ) {
+                        return 19;
+                    }
+                }
                 let closed = if transactions == 1 {
                     let mut movement = match execution {
                         Some(call) => contract_context::movement(&call),
                         None => None,
                     };
                     if ledger.additional_definition != [0u8; 16] {
-                        let name = b"additional-asset-incarnation.bare";
-                        let n = input(&name, &mut original_id);
-                        if n == 0 {
-                            return 12;
-                        }
-                        if n != 33 || original_id[0] != 32 {
-                            return 19;
-                        }
-                        let mut other = [0u8; 32];
-                        let mut k = 0usize;
-                        while k < 32
-                            decreases 32 - k
-                        {
-                            other[k] = original_id[k + 1];
-                            k += 1;
-                        }
-                        if !fastpq_source::verify_current_incarnation(
-                            &successor,
-                            size,
-                            closing,
-                            ledger.additional_definition,
-                            other,
-                        ) {
-                            return 19;
-                        }
                         match movement {
                             Some(value) => {
                                 let mut updated = value;
@@ -1528,6 +1575,10 @@ fn execute(
                     resolved
                 } else {
                     let resolved = current_call_witness::close(
+                        &movements,
+                        business,
+                        ledger.additional_definition,
+                        other,
                         &proposal,
                         used,
                         network,

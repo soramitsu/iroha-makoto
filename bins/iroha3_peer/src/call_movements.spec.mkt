@@ -1,0 +1,45 @@
+use fastpq_source::ContractTransfer;
+use fastpq_source::Facts;
+
+/// In Rust ledger-cross-block, effects retain signed proposal order even
+/// though the witness transfer map is in source hash order. Each source
+/// gets a slice of the committed movements. A paid refusal has an empty
+/// slice and its own fee. Store up to 128 signatures and 128 movements
+/// in total, with at most 32 movements per signature. The subject and
+/// additional definition are common to calls of the same entrypoint.
+pub struct Block {
+    entries: usize,
+    settled: usize,
+    used: usize,
+    sources: [u8; 4096],
+    subject: [u8; 58],
+    additional: [u8; 16],
+    starts: [usize; 128],
+    sizes: [usize; 128],
+    actions: [fastpq_source::MovementKind; 128],
+    extra: [bool; 128],
+    fee: [bool; 128],
+    recipients: [u8; 4096],
+    magnitudes: [u16; 53248],
+    scales: [u32; 1664],
+}
+
+pub fn empty() -> Block;
+pub fn count(block: &Block) -> usize;
+/// Call only after rollback has been decided. Do not publish a partially
+/// filled block on error. Even a refused call retains its external hash.
+pub fn append(
+    block: &mut Block,
+    index: usize,
+    source: [u8; 32],
+    payer: [u8; 32],
+    movement: Option<ContractTransfer>,
+) -> bool;
+/// Recover the exact movement prefix for this signed source. An empty
+/// effect is distinct from an out-of-order or unrecognized signature.
+pub fn movement(block: &Block, index: usize, source: [u8; 32]) -> Option<ContractTransfer>;
+/// Store the physical endpoints independently observed by World replay.
+/// The fee holding opens immediately after all explicit burns. The fee
+/// supply opens at the start of the transaction, before explicit burns.
+pub fn settle(block: &mut Block, index: usize, facts: Facts) -> bool;
+pub fn facts(block: &Block, index: usize) -> Option<Facts>;

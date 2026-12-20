@@ -449,6 +449,7 @@ fn paired_writes(
 }
 
 pub fn derive_current(
+    movements: &mut call_movements::Block,
     execution: Option<contract_context::CurrentExecution>,
     parent: &Ledger,
     world: &[u8],
@@ -493,6 +494,7 @@ pub fn derive_current(
         None => None,
     };
     let applied = transfer_effects::apply_current_world(
+        &mut movements,
         movement,
         measured,
         &mut next,

@@ -103,6 +103,7 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool;
 /// authenticated State rows once after settlement. A failed transaction
 /// preserves the preceding successful writes and pays its own fee.
 pub fn derive_current(
+    movements: &mut call_movements::Block,
     execution: Option<contract_context::CurrentExecution>,
     parent: &Ledger,
     world: &[u8],

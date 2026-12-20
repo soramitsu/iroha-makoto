@@ -1,0 +1,284 @@
+use fastpq_source::MovementKind;
+use quantity::Quantity;
+
+pub fn empty() -> Block {
+    Block {
+        entries: 0,
+        settled: 0,
+        used: 0,
+        sources: [0u8; 4096],
+        subject: [0u8; 58],
+        additional: [0u8; 16],
+        starts: [0usize; 128],
+        sizes: [0usize; 128],
+        actions: [MovementKind::Transfer; 128],
+        extra: [false; 128],
+        fee: [false; 128],
+        recipients: [0u8; 4096],
+        magnitudes: [0u16; 53248],
+        scales: [0u32; 1664],
+    }
+}
+
+pub fn count(block: &Block) -> usize {
+    block.entries
+}
+
+// Ten quantities per signed call (four supplies and six endpoints),
+// followed by the amount and two physical openings for each movement.
+fn put(block: &mut Block, slot: usize, q: Quantity) {
+    block.scales[slot] = q.scale;
+    let mut i = 0usize;
+    while i < 32
+        decreases 32 - i
+    {
+        block.magnitudes[32 * slot + i] = q.magnitude[i * 2] as u16
+            | ((q.magnitude[i * 2 + 1] as u16) << 8);
+        i += 1;
+    }
+}
+
+fn get(block: &Block, slot: usize) -> Quantity {
+    let mut q = quantity::zero();
+    q.scale = block.scales[slot];
+    let mut i = 0usize;
+    while i < 32
+        decreases 32 - i
+    {
+        let word = block.magnitudes[32 * slot + i];
+        q.magnitude[i * 2] = (word & 255) as u8;
+        q.magnitude[i * 2 + 1] = (word >> 8) as u8;
+        i += 1;
+    }
+    q
+}
+
+fn blank() -> Facts {
+    let zero = quantity::zero();
+    Facts {
+        source_before: zero,
+        source_after: zero,
+        destination_before: zero,
+        destination_after: zero,
+        fee_before: zero,
+        fee_after: zero,
+        supply_before: zero,
+        supply_after: zero,
+    }
+}
+
+pub fn append(
+    block: &mut Block,
+    index: usize,
+    source: [u8; 32],
+    payer: [u8; 32],
+    movement: Option<ContractTransfer>,
+) -> bool {
+    if index != block.entries || index >= 128 || block.settled != 0 {
+        return false;
+    }
+    let mut j = 0usize;
+    while j < 32
+        decreases 32 - j
+    {
+        block.sources[32 * index + j] = source[j];
+        j += 1;
+    }
+    block.starts[index] = block.used;
+    let effect = match movement {
+        Some(v) => v,
+        None => {
+            block.entries += 1;
+            return true;
+        }
+    };
+    if !fastpq_source::routed(&effect)
+        || effect.count > 32
+        || block.used > 128 - effect.count
+        || (block.used != 0 && effect.subject != block.subject) {
+        return false;
+    }
+    block.subject = effect.subject;
+    if effect.additional_asset != [0u8; 16] {
+        if block.additional != [0u8; 16] && effect.additional_asset != block.additional {
+            return false;
+        }
+        block.additional = effect.additional_asset;
+    }
+    put(&mut block, index * 10, effect.primary_supply_before);
+    put(&mut block, index * 10 + 1, effect.primary_supply_after);
+    put(&mut block, index * 10 + 2, effect.additional_supply_before);
+    put(&mut block, index * 10 + 3, effect.additional_supply_after);
+    let mut leg = blank();
+    let mut i = 0usize;
+    while i < effect.count
+        decreases effect.count - i
+    {
+        let at = block.used + i;
+        let slot = 1280 + at * 3;
+        let stepped = fastpq_source::route_step(&effect, payer, i, &mut leg);
+        let q = match stepped {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let action = match fastpq_source::movement_kind(&effect, i) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let fee = fastpq_source::secondary_burn(&effect, i);
+        block.actions[at] = action;
+        block.extra[at] = fastpq_source::route_additional(&effect, i);
+        block.fee[at] = fee;
+        put(&mut block, slot, q);
+        put(&mut block, slot + 1, if fee { leg.fee_before } else { leg.source_before });
+        let mut other = leg.supply_before;
+        if action == MovementKind::Transfer {
+            let to = match fastpq_source::route_recipient(&effect, i) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            // A self-credit sees the post-debit value. The journal
+            // records the physical row before the pair of operations.
+            other = if to == payer { leg.source_before } else { leg.destination_before };
+            let mut k = 0usize;
+            while k < 32
+                decreases 32 - k
+            {
+                block.recipients[at * 32 + k] = to[k];
+                k += 1;
+            }
+        }
+        put(&mut block, slot + 2, other);
+        i += 1;
+    }
+    block.sizes[index] = effect.count;
+    block.used += effect.count;
+    block.entries += 1;
+    true
+}
+
+pub fn movement(block: &Block, index: usize, source: [u8; 32]) -> Option<ContractTransfer> {
+    if index >= block.entries || index >= 128 {
+        return None;
+    }
+    let mut j = 0usize;
+    while j < 32
+        decreases 32 - j
+    {
+        if source[j] != block.sources[index * 32 + j] {
+            return None;
+        }
+        j += 1;
+    }
+    let mut effect = fastpq_source::empty_transfers();
+    effect.subject = block.subject;
+    effect.primary_supply_before = get(&block, index * 10);
+    effect.primary_supply_after = get(&block, index * 10 + 1);
+    effect.additional_supply_before = get(&block, index * 10 + 2);
+    effect.additional_supply_after = get(&block, index * 10 + 3);
+    let n = block.sizes[index];
+    let start = block.starts[index];
+    if n > 32 || block.used > 128 || start > block.used || n > block.used - start {
+        return None;
+    }
+    let mut i = 0usize;
+    while i < n
+        decreases n - i
+    {
+        let at = start + i;
+        let slot = 1280 + at * 3;
+        let amount = get(&block, slot);
+        let balance = get(&block, slot + 1);
+        let other = get(&block, slot + 2);
+        let extra = block.extra[at];
+        if extra {
+            effect.additional_asset = block.additional;
+        }
+        let action = block.actions[at];
+        let ok = if block.fee[at] {
+            let kept = fastpq_source::push_route_fee_burn(&mut effect, amount, balance, other);
+            kept
+        } else if action == MovementKind::Transfer {
+            let mut to = [0u8; 32];
+            let mut k = 0usize;
+            while k < 32
+                decreases 32 - k
+            {
+                to[k] = block.recipients[at * 32 + k];
+                k += 1;
+            }
+            let kept = fastpq_source::push_route(&mut effect, amount, to, extra, balance, other);
+            kept
+        } else {
+            let kept = fastpq_source::push_route_supply(
+                &mut effect,
+                action,
+                amount,
+                extra,
+                balance,
+                other,
+            );
+            kept
+        };
+        if !ok {
+            return None;
+        }
+        i += 1;
+    }
+    Some(effect)
+}
+
+pub fn settle(block: &mut Block, index: usize, facts: Facts) -> bool {
+    if index != block.settled || index >= block.entries || index >= 128 {
+        return false;
+    }
+    let slot = index * 10 + 4;
+    put(&mut block, slot, facts.source_before);
+    put(&mut block, slot + 1, facts.source_after);
+    put(&mut block, slot + 2, facts.fee_before);
+    put(&mut block, slot + 3, facts.fee_after);
+    put(&mut block, slot + 4, facts.supply_before);
+    put(&mut block, slot + 5, facts.supply_after);
+    block.settled += 1;
+    true
+}
+
+pub fn facts(block: &Block, index: usize) -> Option<Facts> {
+    if index >= block.settled || block.settled != block.entries || index >= 128 {
+        return None;
+    }
+    let slot = index * 10 + 4;
+    let mut row = blank();
+    row.source_before = get(&block, slot);
+    row.source_after = get(&block, slot + 1);
+    row.fee_before = get(&block, slot + 2);
+    row.fee_after = get(&block, slot + 3);
+    row.supply_before = get(&block, slot + 4);
+    row.supply_after = get(&block, slot + 5);
+    Some(row)
+}
+
+#[test]
+fn signed_rows_bind_sources_and_keep_empty_rollback_positions() {
+    let mut block = empty();
+    let payer = [7u8; 32];
+    let mut effect = fastpq_source::empty_transfers();
+    let q = quantity::from_u64(9);
+    let opening = quantity::from_u64(100);
+    let transfer = fastpq_source::push_route(&mut effect, q, payer, false, opening, opening);
+    let burn = fastpq_source::push_route_fee_burn(&mut effect, q, opening, opening);
+    let first = append(&mut block, 0, [1u8; 32], payer, Some(effect));
+    let refused = append(&mut block, 1, [2u8; 32], payer, None);
+    let original = movement(&block, 0, [1u8; 32]);
+    let wrong = movement(&block, 1, [1u8; 32]);
+    let skipped = settle(&mut block, 1, blank());
+    let before = facts(&block, 0);
+    assert transfer && burn && first && refused && original == Some(effect);
+    assert wrong == None && !skipped && before == None;
+}

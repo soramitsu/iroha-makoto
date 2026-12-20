@@ -247,6 +247,7 @@ pub fn no_events() -> HandlerEvents;
 /// definition owned by the grantor. Keep its supply change separate from
 /// the fee and emit the supply and holding events in instruction order.
 pub fn apply_current_world(
+    movements: &mut call_movements::Block,
     movement: Option<fastpq_source::ContractTransfer>,
     measured: Option<transfer_input::MeasuredCall>,
     ledger: &mut Ledger,
@@ -368,9 +369,12 @@ pub fn bind_additional(
 
 pub fn additional_balance(ledger: &Ledger, index: usize) -> Option<Quantity>;
 
-/// Provisional custody for a single signed transaction. The journal
-/// retains both business supplies and the exact opening of each leg.
+/// Provisional custody for the next signed transaction. Restore the
+/// per-signature opening on rejection, then retain its metered fee.
+#[derive(Copy)]
 pub struct RouteBalances {
+    primary_supply: Quantity,
+    other_supply: Quantity,
     primary: Holdings,
     other: Holdings,
     fees: Holdings,
@@ -378,6 +382,18 @@ pub struct RouteBalances {
 }
 
 pub fn open_routes(ledger: &Ledger) -> RouteBalances;
+
+/// Rust ledger-cross-block-fee. A guest burn debits the fee holding before
+/// the automatic burn. Preserve the new opening for subsequent queries
+/// and operations. A paid failure still advances the direct charge.
+pub fn advance_routes(
+    ledger: &Ledger,
+    provisional: &mut RouteBalances,
+    payer: [u8; 32],
+    bytes: u64,
+    gas: u64,
+    opening: &mut Option<Quantity>,
+) -> bool;
 
 /// Rust ledger-cross, ledger-routes and ledger-recipients. Apply mint,
 /// burn and transfer instructions in guest order, maintaining separate
