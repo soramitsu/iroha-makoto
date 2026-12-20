@@ -62,10 +62,22 @@ class Scenario:
     state_type: str = "bool"
     state_names: tuple[bytes, ...] = ()
     group_seed: tuple[bytes, ...] = ()
+    # A signed Executable::Batch can contain repeated ContractCall items.
+    # It still has a single gas cap, receipt and transaction decision.
+    batch_size: int | None = None
+    single_call: "Scenario | None" = None
 
     @property
     def deletes_group(self):
         return self.typed_args[:1] == ("multi-delete",)
+
+    @property
+    def live_group(self):
+        if self.deletes_group:
+            return self.state_names[1::2]
+        if self.typed_args == ("map-write",):
+            return self.state_names[1:]  # Only the true key was written.
+        return self.state_names
 
     @property
     def seeded_writer(self):
@@ -106,8 +118,11 @@ class Scenario:
             if (self.state_names or self.state_type != "bool" or self.typed_args == ("no-result",)
                     or self.typed_args and self.typed_args[0].startswith("math-")):
                 origin["example_revision"] = "07ff34887b687532ae64c630db077c4823a82166"
-            if self.typed_args in (("pointer",), ("argument",)) or (self.state_names and len(self.typed_args) == 1):
+            if self.typed_args in (("pointer",), ("argument",)) or (
+                    self.state_names and (len(self.typed_args) == 1 or self.typed_args == ("multi-slots", "2"))):
                 origin["example_revision"] = "f97cf37652abd98d451e055c7d511a0d0398dd47"
+            if self.batch_size is not None or self.typed_args == ("multi-slots", "16"):
+                origin["example_revision"] = "9eee2b778e34f47ce60db730c8b54b89cbbad286"
             if self.state_probe == "present":
                 origin["driver_patch"] = "tools/current_state_seed.patch"
             if self.state_probe == "output-short":
@@ -337,14 +352,13 @@ def group_originals(root, files, scenario):
     for h, call in enumerate(scenario.invocations, 3):
         if call.publishes_record:
             folder = f"fresh-height-{h}"
-            live = scenario.state_names[1::2] if scenario.deletes_group else scenario.state_names
-            files[f"{folder}/closing-state.bare"] = collect(root / folder, "closing-state", live)
+            files[f"{folder}/closing-state.bare"] = collect(root / folder, "closing-state", scenario.live_group)
 
 
 def group_inputs(files, cases, scenario):
     """Reconstruct the Rust group's KRV1 bytes and World claims independently."""
     mode, *arguments = scenario.typed_args
-    limit = int(arguments[0]) if mode in ("items", "items-get") else 4096
+    limit = int(arguments[0]) if mode in ("items", "items-get", "batch-items") else 4096
     names = scenario.state_names
     table = "world.smart_contract_state"
     keys = {name: value_hash(state_path(files, scenario, name)).hex() for name in names}
@@ -381,7 +395,10 @@ def group_inputs(files, cases, scenario):
             call = scenario.invocations[h - 3]
             if call.decision == 1:
                 if scenario.deletes_group:
-                    values = {name: values[name] for name in names[1::2]}
+                    values = {name: values[name] for name in scenario.live_group}
+                elif call.closing_literal is not None:
+                    literal = state_literal(files[f"{scenario.guest}.to"], call.closing_literal)
+                    values = {name: literal for name in scenario.live_group}
                 elif mode != "multi-fee-read":
                     values = {name: balance_record(h == 3) for name in names}
             if values:
@@ -474,6 +491,15 @@ def state_refusals(files, scenario, cases, refuse):
             refuse(f"{label} balance", source_height=height, changes={"state.bare": replacement},
                    expected=(12,) if replacement is None else (19,))
         if scenario.state_names:
+            if scenario.typed_args == ("map-write",):
+                # Moving the value to the other legal map index must fail.
+                opening = cases[height][1]["opening.nrt"]
+                off, on = (value_hash(state_path(files, scenario, n)) for n in scenario.state_names)
+                if opening[40:].count(on) != 1 or off in opening[40:]:
+                    raise AssertionError("unexpected map key inventory")
+                altered = reframe(opening, opening[40:].replace(on, off))
+                refuse("swapped map key", source_height=height, changes={"opening.nrt": altered})
+                refuse("extra map original", source_height=height, changes={"state.bare": correct * 2})
             # More than one row can have the same value hash. Change just
             # the last original and retain the signed World and other rows.
             refuse("altered last original", source_height=height,
@@ -490,6 +516,22 @@ def state_refusals(files, scenario, cases, refuse):
             refuse(label, source_height=height, changes={"opening.nrt": changed})
 
 
+def damaged_batch(wire, count):
+    """Alter the signed count or last selector, keeping all outer lengths and CRC valid."""
+    block, proposal, _ = calls.block_parts(wire)
+    executable = calls.transaction_body(proposal)[3]
+    items, = fields(executable, 4, len(executable), 1)
+    rows = fields(items, 8, len(items), count)
+    if (executable[:4] != u32(4) or items[:8] != u64(count)
+            or rows[-1].count(compact(b"run")) != 1 or block[1].count(executable) != 1):
+        raise AssertionError("cannot isolate the signed batch")
+    other = rows[-1].replace(compact(b"run"), compact(b"set"))
+    for label, changed in (("wrong batch count", u64(count - 1) + items[8:]),
+                           ("altered last call", u64(count) + compact(*rows[:-1], other))):
+        altered = block[1].replace(executable, u32(4) + compact(changed))
+        yield label, wire[:1] + reframe(wire[1:], compact(block[0], altered, *block[2:]))
+
+
 def validate(files, scenario):
     # Store each complete World once. Fresh import verifies the exact chain
     # before discarding the duplicate opening bytes.
@@ -498,7 +540,7 @@ def validate(files, scenario):
         previous = "" if h == 3 else f"fresh-height-{h - 1}/"
         originals[f"fresh-height-{h}/opening.nrt"] = files[f"{previous}closing.nrt"]
     cases = {2: (deployment.verify(originals, **scenario.profile), originals),
-             **calls.captures(originals, scenario.expected, **scenario.profile)}
+             **calls.captures(originals, scenario.expected, batch_size=scenario.batch_size, **scenario.profile)}
     if scenario.state_probe is not None:
         state_inputs(files, cases, scenario)
     rows = []
@@ -552,12 +594,19 @@ def check(peer, verifier, files, work, scenario):
     negatives = list(rejected(files, cases, scenario))
     # Exercise the ordinary execution command without any finality carrier.
     deployment.check(peer, files, work, **scenario.profile)
-    deployment.follow(peer, work, files, cases, scenario.expected, args, guest=scenario.guest)
+    deployment.follow(peer, work, files, cases, scenario.expected, args,
+                      guest=scenario.guest, batch_size=scenario.batch_size)
     refuse = calls.call_refusals(peer, {h: cases[h] for h in scenario.expected}, work)
     for name, wire in negatives:
         refuse(name, changes={"block.nrt": wire})
     if scenario.state_probe is not None:
         state_refusals(files, scenario, cases, refuse)
+    if scenario.batch_size is not None:
+        for h in scenario.expected:
+            for name in ("contract-keys.bare", "parameters.bare"):
+                refuse(f"missing {name}", source_height=h, changes={name: None}, expected=(12,))
+            for label, wire in damaged_batch(cases[h][1]["block.nrt"], scenario.batch_size):
+                refuse(label, source_height=h, changes={"block.nrt": wire})
 
     # Independently verify the carrier chain and obtain each preceding
     # checkpoint via observer replay. Another valid history supplies a
@@ -578,7 +627,15 @@ def check(peer, verifier, files, work, scenario):
                 raise AssertionError(f"{label} does not extend the certified Makoto publication")
             extended = deployment.from_publication(previous.parent, inputs, rows[h - 3][2])
             row = label, manifest, {**extended, "opening.nrt": opening}, raw, execution
-        if h == 5:
+        if h == 3 and scenario.single_call is not None:
+            # A valid QC for a single call with the same parent, image and
+            # output limits must never authorize an atomic batch.
+            single = scenario.single_call
+            sibling = single.unpack(single.bundle.read_bytes())
+            if sibling["fresh-height-3/parent.wire"] != inputs["parent.wire"]:
+                raise AssertionError("single call and batch do not share the same deployment")
+            other = sibling["fresh-height-4/parent.wire"]
+        elif h == 5:
             # The Unit history ends at four. Use a fifth block signed
             # for a different C10 proposal as this negative control.
             from check_current_state_write import SCENARIOS as writers

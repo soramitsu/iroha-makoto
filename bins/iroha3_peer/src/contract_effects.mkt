@@ -14,18 +14,19 @@ pub fn no_current_state() -> CurrentState {
         active: false,
         key: [0u8; 32],
         prior: [0u8; 32],
-        value: [0u8; 8256],
+        value: [0u8; 16512],
         size: 0,
         group: false,
         changes: 0,
-        before: [0u8; 768],
-        after: [0u8; 768],
+        before: [0u8; 1536],
+        after: [0u8; 1536],
     }
 }
 
 fn empty_slot() -> Slot {
     Slot {
         name: Span { start: 0, end: 0 },
+        tag: 0,
         key: [0u8; 32],
         prior: [0u8; 32],
         touched: false,
@@ -44,6 +45,14 @@ fn read_slot(journal: &Journal, index: usize) -> Slot {
         5 => journal.slot5,
         6 => journal.slot6,
         7 => journal.slot7,
+        8 => journal.slot8,
+        9 => journal.slot9,
+        10 => journal.slot10,
+        11 => journal.slot11,
+        12 => journal.slot12,
+        13 => journal.slot13,
+        14 => journal.slot14,
+        15 => journal.slot15,
         _ => empty_slot(),
     }
 }
@@ -73,6 +82,30 @@ fn write_slot(journal: &mut Journal, index: usize, value: Slot) {
         },
         7 => {
             journal.slot7 = value;
+        },
+        8 => {
+            journal.slot8 = value;
+        },
+        9 => {
+            journal.slot9 = value;
+        },
+        10 => {
+            journal.slot10 = value;
+        },
+        11 => {
+            journal.slot11 = value;
+        },
+        12 => {
+            journal.slot12 = value;
+        },
+        13 => {
+            journal.slot13 = value;
+        },
+        14 => {
+            journal.slot14 = value;
+        },
+        15 => {
+            journal.slot15 = value;
         },
         _ => {},
     }
@@ -116,6 +149,14 @@ pub fn empty() -> Journal {
         slot5: slot,
         slot6: slot,
         slot7: slot,
+        slot8: slot,
+        slot9: slot,
+        slot10: slot,
+        slot11: slot,
+        slot12: slot,
+        slot13: slot,
+        slot14: slot,
+        slot15: slot,
         slot_count: 0,
         scope: [0u8; 32],
     }
@@ -286,9 +327,9 @@ pub fn pack(record: &[u8], n: usize, out: &mut [u8]) -> Option<usize> {
 fn ordered(
     image: &[u8],
     after: usize,
-    starts: &mut [usize; 8],
-    ends: &mut [usize; 8],
-    tags: &mut [u8; 8],
+    starts: &mut [usize; 16],
+    ends: &mut [usize; 16],
+    tags: &mut [u8; 16],
 ) -> usize {
     let count = contract_binding::declared_count(&image, after);
     let mut i = 0usize;
@@ -356,7 +397,7 @@ fn append_opening(
     names: &[u8],
     name: Span,
     tag: u8,
-    book: &ledger_originals::Book,
+    source: &[u8],
     value: Span,
 ) -> Option<usize> {
     let capacity = wire.len();
@@ -391,7 +432,7 @@ fn append_opening(
     if !bounded {
         return None;
     }
-    world_snapshot::append_span(&mut wire, end + 5, &book.wire, value)
+    world_snapshot::append_span(&mut wire, end + 5, &source, value)
 }
 
 pub fn open_states(
@@ -405,7 +446,7 @@ pub fn open_states(
     root: [u8; 32],
     book: &ledger_originals::Book,
 ) -> bool {
-    let mut tags = [0u8; 8];
+    let mut tags = [0u8; 16];
     let resolved = resolve_group(
         &mut journal,
         scope,
@@ -417,7 +458,7 @@ pub fn open_states(
         asset_rows::baseline_schema(),
         &mut tags,
     );
-    if !resolved {
+    if !resolved || journal.slot_count > 8 {
         return false;
     }
     let bound = bind_group(&mut journal, &mut host, &tags, &book, false);
@@ -436,15 +477,27 @@ fn resolve_group(
     size: usize,
     root: [u8; 32],
     schema: [u8; 32],
-    tags: &mut [u8; 8],
+    tags: &mut [u8; 16],
 ) -> bool {
-    let mut starts = [0usize; 8];
-    let mut ends = [0usize; 8];
-    let count = ordered(&image, after, &mut starts, &mut ends, &mut tags);
-    if count < 2 || count > 8 || journal.slot_count != 0 {
+    let mut starts = [0usize; 16];
+    let mut ends = [0usize; 16];
+    let declared = ordered(&image, after, &mut starts, &mut ends, &mut tags);
+    // A single general declaration is a StateMap<bool, V>. Derive both
+    // logical paths from its authenticated name, even if neither exists.
+    let map = declared == 1;
+    if map {
+        if contract_binding::bool_map(&image, after) == None {
+            return false;
+        }
+        starts[1] = starts[0];
+        ends[1] = ends[0];
+        tags[1] = tags[0];
+    }
+    let count = if map { 2usize } else { declared };
+    if count < 2 || count > state_slots::SLOTS || journal.slot_count != 0 {
         return false;
     }
-    let mut claims = [0u8; 768];
+    let mut claims = [0u8; 1536];
     let table = b"world.smart_contract_state";
     let mut offset = 0usize;
     let mut i = 0usize;
@@ -452,14 +505,23 @@ fn resolve_group(
         decreases count - i
     {
         let label = Span { start: starts[i], end: ends[i] };
-        let key = match contract_state_rows::key(scope, &image, label.start, label.end) {
+        let end = world_snapshot::append_span(&mut journal.slot_names, offset, &image, label);
+        let mut next = match end {
             Some(v) => v,
             None => {
                 return false;
             }
         };
-        let end = world_snapshot::append_span(&mut journal.slot_names, offset, &image, label);
-        let next = match end {
+        if map {
+            let extended = state_page::append_key(&mut journal.slot_names, next, i);
+            next = match extended {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+        }
+        let key = match contract_state_rows::key(scope, &journal.slot_names, offset, next) {
             Some(v) => v,
             None => {
                 return false;
@@ -476,7 +538,7 @@ fn resolve_group(
         offset = next;
         i += 1;
     }
-    let mut values = [0u8; 256];
+    let mut values = [0u8; 512];
     let opened = world_snapshot::read_table_values(
         &world,
         size,
@@ -512,16 +574,17 @@ fn resolve_group(
 fn bind_group(
     journal: &mut Journal,
     host: &mut State,
-    tags: &[u8; 8],
+    tags: &[u8; 16],
     book: &ledger_originals::Book,
     current: bool,
 ) -> bool {
     let count = journal.slot_count;
-    if count < 2 || count > 8 {
+    if count < 2 || count > state_slots::SLOTS {
         return false;
     }
 
-    let mut rows = [0u8; 24632];
+    // Shared name buffer plus sixteen 7-byte headers and 1,024-byte records.
+    let mut rows = [0u8; 32880];
     let mut used = 0usize;
     let mut i = 0usize;
     while i < count
@@ -545,7 +608,7 @@ fn bind_group(
             &journal.slot_names,
             slot.name,
             tags[i],
-            &book,
+            &book.wire,
             retained,
         );
         used = match row {
@@ -582,7 +645,7 @@ pub fn open_current_group(
     raw: &mut [u8],
     missing: &mut bool,
 ) -> bool {
-    let mut tags = [0u8; 8];
+    let mut tags = [0u8; 16];
     let resolved = resolve_group(
         &mut journal,
         scope,
@@ -606,6 +669,7 @@ pub fn open_current_group(
         decreases count - i
     {
         let mut slot = read_slot(&journal, i);
+        slot.tag = tags[i];
         if slot.prior != [0u8; 32] {
             if at == 0 {
                 let name = b"state.bare";
@@ -640,15 +704,56 @@ pub fn open_current_group(
                 return false;
             }
             slot.size = span.end - at;
-            write_slot(&mut journal, i, slot);
             at = span.end;
         }
+        write_slot(&mut journal, i, slot);
         i += 1;
     }
     if at != used {
         return false;
     }
     let bound = bind_group(&mut journal, &mut host, &tags, &book, true);
+    bound
+}
+
+pub fn advance_current_group(journal: &mut Journal, completed: &State, next: &mut State) -> bool {
+    let n = journal.slot_count;
+    if n < 2 || n > state_slots::SLOTS || journal.fault.kind != Trap::Clear {
+        return false;
+    }
+    let captured = capture_slots(&mut journal, &completed);
+    if !captured {
+        return false;
+    }
+    // These are the just-validated VM outputs or the authenticated
+    // originals. A packed value has an eight-byte byte-vector length.
+    let mut rows = [0u8; 32880];
+    let mut at = 0usize;
+    let mut i = 0usize;
+    while i < n
+        decreases n - i
+    {
+        let slot = read_slot(&journal, i);
+        let start = if slot.size == 0 { 0usize } else { 8usize };
+        let row = append_opening(
+            &mut rows,
+            at,
+            &journal.slot_names,
+            slot.name,
+            slot.tag,
+            &slot.value,
+            Span { start: start, end: slot.size },
+        );
+        at = match row {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        i += 1;
+    }
+    install_limits(&journal, &mut next);
+    let bound = baseline_host::bind_current_states(&mut next, journal.scope, &rows, at);
     bound
 }
 
@@ -659,7 +764,7 @@ pub fn close_current_group(
     fault: transfer_input::CallFault,
 ) -> bool {
     let count = journal.slot_count;
-    if !state.active || count < 2 || count > 8 || state.group || state.size != 0 {
+    if !state.active || count < 2 || count > state_slots::SLOTS || state.group || state.size != 0 {
         return false;
     }
     journal.fault = fault;
@@ -673,8 +778,8 @@ pub fn close_current_group(
             return false;
         }
     };
-    let mut before = [0u8; 768];
-    let mut after = [0u8; 768];
+    let mut before = [0u8; 1536];
+    let mut after = [0u8; 1536];
     let mut i = 0usize;
     while i < count
         decreases count - i
@@ -719,7 +824,7 @@ pub fn close_current_group(
 
 fn capture_slots(journal: &mut Journal, host: &State) -> bool {
     let count = journal.slot_count;
-    if count > 8
+    if count > state_slots::SLOTS
         || baseline_host::opening_refused(&host)
         || baseline_host::general_count(&host) != count {
         return false;
@@ -891,7 +996,7 @@ pub fn append_current(
             return Some(at);
         }
         if verdict != 1
-            || n > 8
+            || n > state_slots::SLOTS
             || at > before.len() / 96
             || at > after.len() / 96
             || n > before.len() / 96 - at
@@ -1180,8 +1285,8 @@ fn a_failed_batch_call_discards_the_composed_writes_and_keeps_its_fault() {
     };
     let refused = rollback(&mut block, transfer_input::no_fault());
     let discarded = rollback(&mut block, fault);
-    let mut before = [0u8; 768];
-    let mut after = [0u8; 768];
+    let mut before = [0u8; 1536];
+    let mut after = [0u8; 1536];
     let mut book = ledger_originals::empty();
     let published = publish(&block, 180, 5, &mut before, &mut after, &mut book);
     let cell = read_slot(&block, 1);

@@ -161,7 +161,7 @@ def from_publication(directory, inputs, previous):
     return inputs
 
 
-def follow(peer, work, files, cases, expected, arguments, *, guest="unit"):
+def follow(peer, work, files, cases, expected, arguments, *, guest="unit", batch_size=None):
     """Chain the published Worlds, checking application header ancestry before each call."""
     target, code, owner, derived = deployment_inputs(files, cases[3][1]["signing.nrt"], guest=guest)
     prior = json.loads(files["manifest.json"])
@@ -174,6 +174,11 @@ def follow(peer, work, files, cases, expected, arguments, *, guest="unit"):
         parent_hash = application_hash(prior_header)
         body = transaction_body(proposal)
         expected_call = (1).to_bytes(4, "little") + compact(compact(target, code, compact(b"run"), arguments[height]))
+        if batch_size is not None:
+            # The signed batch contains identical ContractCall items. Verify
+            # every item, including those skipped after a previous fault.
+            items = batch_size.to_bytes(8, "little") + compact(*([expected_call] * batch_size))
+            expected_call = (4).to_bytes(4, "little") + compact(items)
         if (carried != published_proposal or manifest["network_id"] != prior["network_id"]
                 or manifest["parent_iroha_hash"] != parent_hash.hex()
                 or header[1] != b"\x01" + compact(parent_hash)
@@ -196,7 +201,10 @@ def follow(peer, work, files, cases, expected, arguments, *, guest="unit"):
         compare_call(peer, work, calls.MODE, manifest, inputs, names, expected[height][0])
         prior, previous = manifest, originals
     count = len(expected)
-    label = "call" if count == 1 else "calls"
+    if batch_size is not None:
+        label = "batch" if count == 1 else "batches"
+    else:
+        label = "call" if count == 1 else "calls"
     print(f"Matched {count} linked {label} using the preceding Makoto publications.")
 
 

@@ -3713,6 +3713,76 @@ fn bind_current_slot(
     true
 }
 
+fn execute_current_item(
+    image: &[u8],
+    machine: &mut c10_run::Machine,
+    code: [u8; 32],
+) -> Option<transfer_input::CallFault>
+    uses io
+{
+    let mut published = [0u8; 32768];
+    let stopped = c10_run::run(
+        &image,
+        &mut machine,
+        &mut scratch_bytes(5341184),
+        &mut published,
+        1000000,
+    );
+    let mut fault = transfer_input::no_fault();
+    if !c10_run::returned_unit(&machine)
+        && c10_run::returned_bool(&machine) == None
+        && c10_run::returned_int(&machine) == None {
+        match c10_run::exhausted_at(&machine) {
+            Some(pc) => {
+                fault.kind = Trap::OutOfGas;
+                fault.pc = pc;
+            }
+            None => {
+                match c10_run::numeric_at(&machine) {
+                    Some(pc) => {
+                        fault.kind = Trap::Numeric;
+                        fault.detail = machine.host.staged.fault_tag;
+                        fault.pc = pc;
+                    }
+                    None => {
+                        let failure = match c10_run::state_failure(&machine) {
+                            Some(v) => v,
+                            None => {
+                                return None;
+                            }
+                        };
+                        fault.pc = failure.pc;
+                        fault.kind = match failure.kind {
+                            StateTrap::Host => match host_trap(machine.host.fault) {
+                                Some(v) => {
+                                    if v == Trap::Pointer {
+                                        fault.detail = machine.host.staged.fault_tag;
+                                    }
+                                    v
+                                }
+                                None => {
+                                    return None;
+                                }
+                            },
+                            StateTrap::CycleLimit => Trap::CycleLimit,
+                            StateTrap::Assertion => Trap::Assertion,
+                            StateTrap::Decode => Trap::DecodeError,
+                            StateTrap::ControlFlow => Trap::ControlFlow,
+                            StateTrap::Divide => {
+                                fault.detail = 3;
+                                Trap::Numeric
+                            }
+                        };
+                    }
+                }
+            }
+        }
+        fault.position = FaultPosition::Execute;
+        fault.code = code;
+    }
+    Some(fault)
+}
+
 pub fn measure_current(
     proposal: &[u8],
     used: usize,
@@ -4038,65 +4108,44 @@ pub fn measure_current(
         }
         None => {}
     }
-    let mut published = [0u8; 32768];
-    let stopped = c10_run::run(
-        &image,
-        &mut machine,
-        &mut scratch_bytes(5341184),
-        &mut published,
-        1000000,
-    );
+    if tx.repetitions == 0 || (tx.repetitions > 1 && group == None) {
+        return None;
+    }
+    // Keep the transaction opening while intermediate invocations change
+    // the journal. Only the final successful view reaches settlement.
+    let opening = limits;
+    let mut pending = tx.repetitions;
     let mut fault = transfer_input::no_fault();
-    if !c10_run::returned_unit(&machine)
-        && c10_run::returned_bool(&machine) == None
-        && c10_run::returned_int(&machine) == None {
-        match c10_run::exhausted_at(&machine) {
-            Some(pc) => {
-                fault.kind = Trap::OutOfGas;
-                fault.pc = pc;
-            }
+    while pending > 0
+        decreases pending
+    {
+        let outcome = execute_current_item(&image, &mut machine, tx.code);
+        fault = match outcome {
+            Some(v) => v,
             None => {
-                match c10_run::numeric_at(&machine) {
-                    Some(pc) => {
-                        fault.kind = Trap::Numeric;
-                        fault.detail = machine.host.staged.fault_tag;
-                        fault.pc = pc;
-                    }
-                    None => {
-                        let failure = match c10_run::state_failure(&machine) {
-                            Some(v) => v,
-                            None => {
-                                return None;
-                            }
-                        };
-                        fault.pc = failure.pc;
-                        fault.kind = match failure.kind {
-                            StateTrap::Host => match host_trap(machine.host.fault) {
-                                Some(v) => {
-                                    if v == Trap::Pointer {
-                                        fault.detail = machine.host.staged.fault_tag;
-                                    }
-                                    v
-                                }
-                                None => {
-                                    return None;
-                                }
-                            },
-                            StateTrap::CycleLimit => Trap::CycleLimit,
-                            StateTrap::Assertion => Trap::Assertion,
-                            StateTrap::Decode => Trap::DecodeError,
-                            StateTrap::ControlFlow => Trap::ControlFlow,
-                            StateTrap::Divide => {
-                                fault.detail = 3;
-                                Trap::Numeric
-                            }
-                        };
-                    }
-                }
+                return None;
             }
+        };
+        pending -= 1;
+        if fault.kind != Trap::Clear {
+            limits = opening;
+            pending = 0;
+        } else if pending != 0 {
+            let mut next = c10_run::start(executable, machine.gas, 0, &initial);
+            let installed = baseline_host::set_contract_address(&mut next.host, &literal);
+            if !installed {
+                return None;
+            }
+            let advanced = contract_effects::advance_current_group(
+                &mut limits,
+                &machine.host,
+                &mut next.host,
+            );
+            if !advanced {
+                return None;
+            }
+            machine = next;
         }
-        fault.position = FaultPosition::Execute;
-        fault.code = tx.code;
     }
     // A writer exposes the final view only after the VM has completed
     // return validation or rolled the journal back to the opening cell.

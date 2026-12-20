@@ -144,8 +144,9 @@ def damaged(wire):
 def certified_history(peer, verifier, directory, guest, cases, saved, originals, evidence, *, heights=None):
     directory.mkdir()
     anchor = "denied" if guest == "denied" else "unit"
-    # HAS and GET probes use the same signed item limit.
+    # HAS, GET and atomic batches use the same signed item limit.
     policy = guest.replace("state-group-items-get-", "state-group-items-")
+    policy = policy.replace("state-batch-items-", "state-group-items-")
     digest, network, initial = OUTPUT_PINS.get(policy, PINS[anchor])
     if guest == "state-present":
         # The same signed genesis opens over a populated test World.

@@ -125,14 +125,25 @@ for mode in math-mantissa math-scale math-repeat math-exact-scale math-bad-scale
     python3 -B tools/check_current_state_math.py --recorded --case "$mode" --peer "$peer" || exit 1
 done
 for mode in items-1 items-2 items-get-1 items-get-2 multi-slots-3 \
-            multi-slots-8 multi-delete-2 multi-delete-8; do
+            multi-slots-8 multi-slots-9 multi-slots-16 multi-delete-2 multi-delete-8; do
     python3 -B tools/check_current_state_group.py --recorded --case "$mode" --peer "$peer" || exit 1
 done
 for mode in multi-hints multi-hints-gas multi-cycle multi-contract-abort \
             multi-fee-read multi-foreign-get multi-malformed-open; do
     python3 -B tools/check_current_state_group_fault.py --recorded --case "$mode" --peer "$peer" || exit 1
 done
+for ty in bool int decimal quantity bytes name string unit; do
+    python3 -B tools/check_current_state_group_record.py --recorded --case "$ty" --peer "$peer" || exit 1
+    python3 -B tools/check_current_state_map.py --recorded --case "$ty" --peer "$peer" || exit 1
+done
+for mode in batch-items-1 batch-items-2 batch-fail; do
+    python3 -B tools/check_current_state_batch.py --recorded --case "$mode" --peer "$peer" || exit 1
+done
 ```
+
+The [paired-record](../tools/check_current_state_group_record.py) and [Boolean-key map](../tools/check_current_state_map.py) comparisons use `--contract-typed TYPE multi-slots 2` and `--contract-typed TYPE map-write` from Rust `f97cf37652`. They reuse the signed guest literals to reconstruct all eight scalar record types. The check includes both physical keys even when their values have identical hashes. The map also tests a changed key and an extra supplied original.
+
+Rust `9eee2b778e` extends `multi-slots` through 16. The [batch comparison](../tools/check_current_state_batch.py) uses that same exporter with `--contract-typed bool batch-items N` for N equal to one or two, and `--contract-typed bool batch-fail`. Regenerate the paired Bool and items-get archives first. Their signed height-three blocks supply different proposals extending the same deployments. The first batch hits its one-item cap at the first invocation’s second SET. A two-item cap lets each invocation write twice. All three captures use one signed source and one receipt per batch.
 
 The [Unit input comparison](../tools/check_current_review.py) uses `--contract-typed bool argument` at Iroha `f97cf37652`. Regenerate with `--oracle "$EXAMPLE" --regenerate`. The first capture used the same single-process driver and cached core described above with the transaction builder from that revision. It signs contract address, code hash, entrypoint and payload. The checker derives both the metadata and the canonical entrypoint record from the expected Boolean. Omitting the metadata changes the signed proposal and fails this comparison.
 

@@ -197,7 +197,8 @@ def unpack(data, names=None, *, origin=ORIGIN):
     return originals
 
 
-def captures(originals, expected=EXPECTED, *, guest="unit", source=SOURCE, image_hash=IMAGE_HASH):
+def captures(originals, expected=EXPECTED, *, guest="unit", source=SOURCE, image_hash=IMAGE_HASH,
+             batch_size=None):
     code = deployment_hash(originals, guest=guest, source=source, image_hash=image_hash)
     cases = {}
     previous = None
@@ -217,7 +218,7 @@ def captures(originals, expected=EXPECTED, *, guest="unit", source=SOURCE, image
                 or parent_hash.hex() != manifest["parent_iroha_hash"]
                 or header[1] != b"\x01" + compact(parent_hash)
                 or len(network) != 32 or body[0] != bytes(4) + compact(network)
-                or body[3].count(code) != 1):
+                or body[3].count(code) != (batch_size or 1)):
             raise AssertionError(f"wrong parent, network or deployed code at height {height}")
         if (manifest["height"] != height or manifest["decisions"] != [decision]
                 or files["gas-0.txt"] != str(gas).encode() or manifest["fees"] != [str(gas + 2)]

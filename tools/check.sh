@@ -91,12 +91,19 @@ for mode in math-mantissa math-scale math-repeat math-exact-scale math-bad-scale
     python3 -B tools/check_current_state_math.py --recorded --case "$mode" --peer "$peer"
 done
 for mode in items-1 items-2 items-get-1 items-get-2 multi-slots-3 \
-            multi-slots-8 multi-delete-2 multi-delete-8; do
+            multi-slots-8 multi-slots-9 multi-slots-16 multi-delete-2 multi-delete-8; do
     python3 -B tools/check_current_state_group.py --recorded --case "$mode" --peer "$peer"
 done
 for mode in multi-hints multi-hints-gas multi-cycle multi-contract-abort \
             multi-fee-read multi-foreign-get multi-malformed-open; do
     python3 -B tools/check_current_state_group_fault.py --recorded --case "$mode" --peer "$peer"
+done
+for ty in bool int decimal quantity bytes name string unit; do
+    python3 -B tools/check_current_state_group_record.py --recorded --case "$ty" --peer "$peer"
+    python3 -B tools/check_current_state_map.py --recorded --case "$ty" --peer "$peer"
+done
+for mode in batch-items-1 batch-items-2 batch-fail; do
+    python3 -B tools/check_current_state_batch.py --recorded --case "$mode" --peer "$peer"
 done
 python3 -B tools/check_current_denied.py --recorded --peer "$peer" --bindings "$bindings/unit-a1fce15b31.bin.gz"
 python3 -B tools/check_current_outputs.py --recorded --peer "$peer" --unit-bindings "$bindings/unit-a1fce15b31.bin.gz" --bool-bindings "$bindings/bool-a1fce15b31.bin.gz"

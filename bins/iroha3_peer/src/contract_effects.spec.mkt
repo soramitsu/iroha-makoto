@@ -2,7 +2,7 @@ use payload::Span;
 use baseline_host::State;
 
 /// The final state of an authenticated C10 writer. A group carries up to
-/// eight claims, and concatenates the present bare originals in ascending
+/// sixteen claims, and concatenates the present bare originals in ascending
 /// physical path order. For the single-slot representation,
 /// key is the World hash of the bare physical StatePath, prior the parent
 /// value hash or zero for absence. A present value includes its eight-byte
@@ -14,9 +14,9 @@ pub struct CurrentState {
     pub prior: [u8; 32],
     group: bool,
     changes: usize,
-    before: [u8; 768],
-    after: [u8; 768],
-    pub value: [u8; 8256],
+    before: [u8; 1536],
+    after: [u8; 1536],
+    pub value: [u8; 16512],
     pub size: usize,
 }
 
@@ -34,13 +34,14 @@ pub fn append_current(
     after: &mut [u8],
 ) -> Option<usize>
     ensures match result {
-        Some(end) => end == at || (verdict == 1 && end > at && end - at <= 8),
+        Some(end) => end == at || (verdict == 1 && end > at && end - at <= 16),
         None => true,
     };
 
 #[derive(Copy)]
 struct Slot {
     name: Span,
+    tag: u8,
     key: [u8; 32],
     prior: [u8; 32],
     touched: bool,
@@ -88,6 +89,14 @@ pub struct Journal {
     slot5: Slot,
     slot6: Slot,
     slot7: Slot,
+    slot8: Slot,
+    slot9: Slot,
+    slot10: Slot,
+    slot11: Slot,
+    slot12: Slot,
+    slot13: Slot,
+    slot14: Slot,
+    slot15: Slot,
     slot_count: usize,
     scope: [u8; 32],
 }
@@ -165,7 +174,11 @@ pub fn open_states(
 ) -> bool
     ensures !result || (journal.slot_count >= 2 && journal.slot_count <= 8);
 
-/// Open the complete signed declaration group against the current World.
+/// Open two to sixteen signed scalar declarations against the current
+/// World. Keep the physical ordering across the entire group, including
+/// slot10 before slot2 when their paths have the same deployment prefix.
+/// A StateMap<bool, V> expands into two paths under the signed name,
+/// in lexicographic order of the complete encoded Boolean key records.
 /// Each present row consumes one bare byte vector from state.bare, in
 /// physical path order. Absences consume no bytes. Verify every hash and
 /// reject trailing bytes before handing the ordered rows to the VM.
@@ -184,6 +197,13 @@ pub fn open_current_group(
     missing: &mut bool,
 ) -> bool
     uses io;
+
+/// After a protected success, carry all current records into a fresh
+/// invocation of the same entry without publishing them. Preserve the
+/// transaction opening separately until every item has succeeded. Rebuild
+/// the physical inventory in its original order with the same type tags.
+/// Gas is shared across the batch. Output limits start over for each call.
+pub fn advance_current_group(journal: &mut Journal, completed: &State, next: &mut State) -> bool;
 
 /// Capture changed claims and all closing originals from the same journal.
 /// The initial originals survive a paid failure, including a partial SET.
