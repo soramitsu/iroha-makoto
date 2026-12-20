@@ -70,6 +70,8 @@ This profile supports one Ed25519 transaction calling a live Universal deploymen
 
 The output adds `contract-gas 0 GAS` before the verdict. Both a successful call and a paid Execute out-of-gas trap advance the schedule and include the block Time event after the fee events. Optional publication uses the same exclusive filename as instruction execution. A missing original exits 12. Unsupported or inconsistent evidence exits 19. [Replay the Rust Worlds](../../tools/check_current_contract.py).
 
+With an output directory, append `--outputs` to either C10 command to report the fee receipt, Network execution output, input and output roots, and executed block before certification. Byte strings start with their length followed by decimal bytes. Roots contain 32 decimal bytes after the height. The peer checks the fee against the signed transaction and measured work, verifies the input root and assembles the block before publishing the World. [Compare the Rust executions](../../tools/check_current_outputs.py)
+
 ## Execute a C10 program
 
 These local workers run public programs on a fresh VM. They do not vote, change the World or accept an authenticated ledger invocation.

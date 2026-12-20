@@ -18,6 +18,10 @@ pub enum Phase {
 /// schedule and the authenticated time event.
 /// CurrentDeployment handles first Universal public registration, including
 /// a paid alias denial with rollback of every provisional registration row.
+/// An optional --outputs after OUTPUT_DIR on either contract phase prints
+/// the original Global fee receipt, Network output, input and output roots
+/// and pre-certificate executed block derived from this execution. Validate
+/// the receipt and assemble the entire block before World publication.
 /// Scheduled advances the native consensus window. Block additionally authenticates the
 /// prior header time and membership, computes transaction events and stages a resumable local cut.
 pub fn run(height: u64, phase: Phase) -> u8

@@ -1,3 +1,4 @@
+use payload::Span;
 use contract_effects::Refusal;
 
 use transfer_input::Completion;
@@ -193,6 +194,36 @@ fn print_digest(root: [u8; 32])
         i += 1;
     }
     println();
+}
+
+fn print_original(wire: &[u8], field: payload::Span)
+    uses io
+{
+    print_uint((field.end - field.start) as u64);
+    let mut i = field.start;
+    while i < field.end
+        decreases field.end - i
+    {
+        print_str(" ");
+        print_uint(wire[i] as u64);
+        i += 1;
+    }
+    println();
+}
+
+fn report_output(height: u64, wire: &[u8], report: ordinary_results::CurrentResult)
+    uses io
+{
+    print_str("fee-receipt 0 ");
+    print_original(&wire, report.receipt);
+    print_str("execution-output 0 ");
+    print_original(&wire, report.output);
+    print_str("input-root ");
+    print_uint(height);
+    print_digest(report.input_root);
+    print_str("output-root ");
+    print_uint(height);
+    print_digest(report.output_root);
 }
 
 // Append the native schedule singleton after all business writes. The root
@@ -450,6 +481,7 @@ enum Purpose {
     Assemble,
     Author,
     Report,
+    Outputs,
     Authorize,
     Local,
     CollectPrepare,
@@ -1119,6 +1151,38 @@ fn execute(
         if (event_commitment == None) != (handlers.count == 0) {
             return 19;
         }
+        // Produce the original bytes from the same measurement and policy as
+        // settlement. Reopen the nested receipt independently before publishing.
+        let mut wire = [0u8; 1024];
+        let mut report: Option<ordinary_executed_block::CurrentBlock> = None;
+        if purpose == Purpose::Outputs {
+            let meter = match measured {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            let built = ordinary_executed_block::write_current(
+                &proposal,
+                used,
+                network,
+                height,
+                ledger.fees,
+                meter,
+                verdict[0],
+                &world,
+                world_size,
+                expected_world,
+                &mut wire,
+                &mut executed_wire,
+            );
+            report = match built {
+                Some(v) => Some(v),
+                None => {
+                    return 19;
+                }
+            };
+        }
         if export {
             let name = b"instruction-world.nrt";
             let published = evidence_io::publish_named(7, &name, &successor, size);
@@ -1144,6 +1208,16 @@ fn execute(
         match event_commitment {
             Some(digest) => print_digest(digest),
             None => println(),
+        }
+        match report {
+            Some(block) => {
+                report_output(height, &wire, block.row);
+                print_str("executed-wire ");
+                print_uint(height);
+                print_str(" ");
+                print_original(&executed_wire, Span { start: 0, end: block.size });
+            }
+            None => {}
         }
         return 0;
     }
@@ -2635,7 +2709,13 @@ pub fn run(height: u64, phase: Phase) -> u8 {
     if path_size != -2 && path_size <= 0 {
         return 64;
     }
-    let extra = os_arg(8, &mut path);
+    let arg8 = os_arg(8, &mut path);
+    let flag = b"--outputs";
+    let outputs = (phase == Phase::CurrentContract || phase == Phase::CurrentDeployment)
+        && arg8 == flag.len() as i64
+        && path_size > 0
+        && operator_json::same(&path, Span { start: 0, end: flag.len() }, &flag);
+    let extra = if outputs { -2i64 } else { arg8 };
     let pin_arg = os_arg(9, &mut path);
     let end = os_arg(10, &mut path);
     if end != -2
@@ -2688,7 +2768,7 @@ pub fn run(height: u64, phase: Phase) -> u8 {
         extra > 0,
         pin,
         None,
-        Purpose::Report,
+        if outputs { Purpose::Outputs } else { Purpose::Report },
         None,
         0,
         &mut owner,

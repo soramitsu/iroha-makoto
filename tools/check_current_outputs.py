@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""Compare all seven signed public deployment and call outputs with Rust.
+
+    python3 -B tools/check_current_outputs.py --recorded --peer PEER
+
+To regenerate, build the isolated Rust example following the instructions in
+tools/check_current_contract.py. Run this script with --oracle EXAMPLE --peer
+PEER --regenerate. It runs --contract-state once per guest and --contract-no-grant
+for the denied deployment. For existing exports, replace --oracle EXAMPLE with
+--unit-fixtures DIR --bool-fixtures DIR --denied-fixtures DIR.
+
+The signed proposals, deployment evidence and Worlds come from deployment.zip,
+contract.zip, bool.zip and denied.zip. outputs.zip stores the original Rust
+execution rows, wire blocks and headers. No output evidence is given to the
+peer. The checker reconstructs the one-transaction commitments and execution
+wires and checks parent links without validating consensus certificates.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+import check_current_bool as boolean
+import check_current_contract as calls
+import check_current_denied as denied
+import check_current_deployment as deployment
+from check_current_world import damaged_transactions
+from tamper_replay import compact, fields, reframe
+
+
+BUNDLE = calls.BUNDLE.with_name("outputs.zip")
+HEIGHTS = {"unit": (2, 3, 4), "bool": (2, 3, 4), "denied": (2,)}
+EVIDENCE = ("core-header.nrt", "execution.json", "input-0.bare", "receipt-0.bare",
+            "output-0.bare", "executed.wire")
+FILES = tuple(f"{guest}/{height}/{name}" for guest, heights in HEIGHTS.items()
+              for height in heights for name in EVIDENCE)
+ORIGIN = {**calls.ORIGIN, "denied_example": denied.ORIGIN["example"],
+          "bool_revision": boolean.ORIGIN["binding_revision"],
+          "proposals": ["deployment.zip", "contract.zip", "bool.zip", "denied.zip"]}
+
+
+def recorded_cases():
+    unit = calls.unpack(deployment.BUNDLE.read_bytes(), deployment.FILES)
+    bools = boolean.unpack(boolean.BUNDLE.read_bytes())
+    refused = calls.unpack(denied.BUNDLE.read_bytes(), denied.FILES, origin=denied.ORIGIN)
+    return {
+        "unit": {2: (deployment.verify(unit), unit),
+                 **calls.captures(calls.unpack(calls.BUNDLE.read_bytes()))},
+        "bool": {2: (deployment.verify(bools, **boolean.PROFILE), bools),
+                 **calls.captures(bools, boolean.EXPECTED, **boolean.PROFILE)},
+        "denied": {2: (denied.verify(refused), refused)},
+    }
+
+
+def load_rust(roots, cases):
+    """Only accept fresh exports of the exact same signed proposals and Worlds."""
+    originals = {}
+    for guest, heights in HEIGHTS.items():
+        for height in heights:
+            path = roots[guest] if height == 2 else roots[guest] / f"fresh-height-{height}"
+            _, files = cases[guest][height]
+            for name in (*calls.PROPOSAL, *calls.REFERENCE, "applied.nrt"):
+                expected = files["closing.nrt" if name == "applied.nrt" else name]
+                if (path / name).read_bytes() != expected:
+                    raise AssertionError(f"{guest}/{height}/{name} differs from the recorded transition")
+            for name in EVIDENCE:
+                originals[f"{guest}/{height}/{name}"] = (path / name).read_bytes()
+    return originals
+
+
+def u64(n):
+    return n.to_bytes(8, "little")
+
+
+def u32(n):
+    return n.to_bytes(4, "little")
+
+
+def core_hash(frame, wire, opening, height):
+    """Sumeragi headers in this corpus have origin view zero and no control bytes."""
+    meta = fields(frame, 40, len(frame), 12)
+    epoch, context = fields(meta[1], 0, len(meta[1]), 2)
+    digest = calls.iroha_hash(b"sumeragi/payload" + wire)
+    if (frame[:4] != b"NRT0" or frame != reframe(frame, frame[40:])
+            or meta[2:4] != [u64(height), u64(0)] or opening["parent_height"] != height - 1
+            or meta[4] != compact(bytes.fromhex(opening["parent_hash"]))
+            or meta[5] != compact(bytes.fromhex(opening["parent_result"]))
+            or meta[6] != compact(digest) or meta[8] != u32(len(wire))
+            or meta[10:] != [u64(0), u64(0)]
+            or any(len(h) != 33 or h[0] != 32 for h in (meta[0], context, *meta[4:8]))):
+        raise AssertionError("wrong Sumeragi parent, height or proposal commitment")
+    preimage = (b"sumeragi/block" + meta[0][1:] + epoch[::-1] + context[1:] + meta[2][::-1]
+                + meta[3][::-1] + b"".join(x[1:] for x in meta[4:8]) + meta[8][::-1]
+                + meta[9][::-1] + u32(0) + u32(0))
+    return calls.iroha_hash(preimage).hex()
+
+
+def amount(n):
+    # Minimal signed little-endian coefficient, followed by scale zero.
+    coefficient = n.to_bytes((n.bit_length() + 8) // 8 if n else 0, "little", signed=True)
+    return compact(u32(len(coefficient)) + coefficient, u32(0))
+
+
+def receipt(manifest, opening, signed, intent, gas):
+    height = manifest["height"]
+    body = fields(signed[1], 0, len(signed[1]), 9)
+    asset = compact(*(bytes([x]) for x in bytes.fromhex(opening["definition"])))
+    count = 3 if height == 2 else 0
+    fee = gas + count + 2
+    if manifest["fees"] != [str(fee)] or body[6].count(asset) != 1:
+        raise AssertionError("unexpected Rust fee or signed fee asset")
+    billed = len(signed[1]) + 40 + len(signed[3])
+    schedule = compact(u64(billed), u64(count), u64(gas), amount(2), amount(0), amount(1), amount(1))
+    return compact(b"\x02\0", intent, compact(u64(0)), compact(u32(0)), u64(height),
+                   u32(0) + compact(body[1]), asset, b"\0", b"\0", amount(fee), u32(0), schedule)
+
+
+def execution_row(verdict, fee, files):
+    if verdict == 1:
+        decision = b"\0" + compact(u64(0))
+    elif verdict == 180:
+        # Rust reports Entrypoint(0), Execute at byte offset 36.
+        _, code = fields(files["artifact.bare"], 0, len(files["artifact.bare"]), 2)
+        site = compact(code, u32(1) + compact(u32(0)), u32(1) + compact(u64(36)))
+        fault = u32(4) + compact(compact(u32(0), site))
+        decision = b"\1" + compact(u32(2) + compact(fault))
+    elif verdict == 181:
+        text = b"authority is not permitted to manage contract alias `state_probe::universal`"
+        error = u32(2) + compact(u32(10) + compact(compact(text)))
+        decision = b"\1" + compact(u32(2) + compact(error))
+    else:
+        raise AssertionError(f"unexpected decision {verdict}")
+    result = compact(decision, u64(0), b"\1" + compact(fee), u64(0))
+    return u32(0) + compact(compact(u32(0), result, u64(0)))
+
+
+def verify(manifest, files, evidence):
+    """Reconstruct the receipt, row, two one-leaf roots and complete executed block."""
+    raw = files["block.nrt"]
+    block, proposal, header = calls.block_parts(raw)
+    height = manifest["height"]
+    opening = json.loads(files["opening.json"])
+    tip = core_hash(evidence["core-header.nrt"], raw, opening, height)
+    entry, = fields(proposal[1], 8, len(proposal[1]), 1)
+    envelope, = fields(entry, 4, len(entry), 1)
+    signed = fields(envelope, 0, len(envelope), 4)
+    intent = calls.iroha_hash(u32(0) + compact(signed[1]))
+    fee = receipt(manifest, opening, signed, intent, int(files["gas-0.txt"]))
+    output = execution_row(manifest["decisions"][0], fee, files)
+    if (proposal[1][:8] != u64(1) or entry[:4] != u32(0) or block[2] != b"\0"
+            or header[0] != u64(height) or entry != evidence["input-0.bare"]
+            or fee != evidence["receipt-0.bare"] or output != evidence["output-0.bare"]
+            or ("output-0.bare" in files and files["output-0.bare"] != output)):
+        raise AssertionError("signed input, receipt or execution row differs from Rust")
+    execution = json.loads(evidence["execution.json"])
+    for direction, digest in (("input", intent), ("output", calls.iroha_hash(output))):
+        root = calls.iroha_hash(b"iroha:merkle:leaf:v1\0" + digest)
+        if (execution[direction + "_hashes"] != [digest.hex()]
+                or execution[direction + "_root"] != root.hex()
+                or (direction == "input" and header[2] != b"\1" + compact(root))):
+            raise AssertionError(f"wrong Rust {direction} commitment")
+    tree = b"\1\1" + compact(u64(1) + compact(bytes.fromhex(execution["output_root"])))
+    body = compact(u64(1) + compact(output), tree, u64(1), u64(0), u64(0),
+                   compact(u64(0), u64(0)), u64(0))
+    block[2] = b"\1" + compact(body)
+    executed = raw[:1] + reframe(raw[1:], compact(*block))
+    if (evidence["executed.wire"] != executed or execution["executed_wire_len"] != len(executed)
+            or execution["executed_wire_hash"] != calls.iroha_hash(executed).hex()):
+        raise AssertionError("executed Rust block does not extend the signed proposal")
+    return tip, execution
+
+
+def validate(cases, originals):
+    rows = []
+    for guest, heights in HEIGHTS.items():
+        prior = None
+        for height in heights:
+            label = f"{guest}/{height}"
+            manifest, files = cases[guest][height]
+            evidence = {name: originals[f"{label}/{name}"] for name in EVIDENCE}
+            tip, execution = verify(manifest, files, evidence)
+            opening = json.loads(files["opening.json"])
+            if prior and prior != (opening["parent_hash"], opening["parent_result"], files["opening.nrt"]):
+                raise AssertionError(f"{label} does not extend its preceding Rust execution")
+            prior = tip, manifest["result"], files["closing.nrt"]
+            rows.append((label, manifest, files, evidence, execution))
+    return rows
+
+
+def line(kind, index, data, sized=True):
+    prefix = [kind, str(index)]
+    if sized:
+        prefix.append(str(len(data)))
+    return " ".join([*prefix, *map(str, data)])
+
+
+def check(peer, work, label, manifest, files, evidence, execution):
+    height = manifest["height"]
+    deploy = height == 2
+    names = deployment.INPUTS if deploy else (*calls.PROPOSAL, *calls.DEPLOYMENT)
+    mode = deployment.MODE if deploy else calls.MODE
+    inputs, store = work / label / "inputs", work / label / "published"
+    inputs.mkdir(parents=True)
+    store.mkdir()
+    for name in names:
+        (inputs / name).write_bytes(files[name])
+
+    def run(output):
+        command = [peer, mode, inputs, manifest["network_id"], manifest["opening_root"],
+                   manifest["parent_iroha_hash"], str(height), output, "--outputs"]
+        return subprocess.run(command, cwd=inputs, env={**os.environ, "PATH": ""},
+                              capture_output=True, text=True, timeout=300)
+
+    result = run(store)
+    lines = result.stdout.splitlines()
+    expected = [
+        line("fee-receipt", 0, evidence["receipt-0.bare"]),
+        line("execution-output", 0, evidence["output-0.bare"]),
+        line("input-root", height, bytes.fromhex(execution["input_root"]), False),
+        line("output-root", height, bytes.fromhex(execution["output_root"]), False),
+        line("executed-wire", height, evidence["executed.wire"]),
+    ]
+    if result.returncode or len(lines) != 4 + len(expected):
+        raise AssertionError(f"{label}: exit {result.returncode}, {len(lines)} lines, {result.stderr!r}")
+    result.stdout = "\n".join(lines[:4]) + "\n"
+    calls.compare(result, manifest, int(files["gas-0.txt"]))
+    for actual, reference in zip(lines[4:], expected, strict=True):
+        if actual != reference:
+            left, right = actual.split(), reference.split()
+            at = next((i for i, pair in enumerate(zip(left, right)) if pair[0] != pair[1]),
+                      min(len(left), len(right)))
+            raise AssertionError(f"{label}: {right[0]} field {at} differs, "
+                                 f"got {left[at:at+3]}, expected {right[at:at+3]}")
+    world = store / "instruction-world.nrt"
+    # The regular exclusive publication path also leaves an empty lock file.
+    lock = store / ".evidence.lock"
+    published = set(store.iterdir())
+    if (published not in ({world}, {world, lock}) or (lock in published and lock.read_bytes())
+            or world.read_bytes() != files["closing.nrt"]):
+        raise AssertionError(f"{label}: unexpected files or published World")
+    before = world.stat()
+    repeat = run(store)
+    after = world.stat()
+    if (repeat.returncode != 12 or repeat.stdout or before.st_ino != after.st_ino
+            or before.st_mtime_ns != after.st_mtime_ns or set(store.iterdir()) != published
+            or world.read_bytes() != files["closing.nrt"]):
+        raise AssertionError(f"{label}: repeat publication leaked output or replaced the World")
+    rejected = inputs.parent / "refused"
+    rejected.mkdir()
+    for field, damaged in damaged_transactions(files["block.nrt"]):
+        (inputs / "block.nrt").write_bytes(damaged)
+        result = run(rejected)
+        if result.returncode != 19 or result.stdout or any(rejected.iterdir()):
+            raise AssertionError(f"{label}: altered {field} produced outputs or exit {result.returncode}")
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--peer", type=Path, default=calls.ROOT / "bins/iroha3_peer/target/debug/iroha3_peer")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--recorded", action="store_true", help="compare to the recorded Rust originals")
+    source.add_argument("--oracle", type=Path, help="patched Rust makoto_certified_world_execution")
+    source.add_argument("--unit-fixtures", type=Path, help="Unit --contract-state directory")
+    parser.add_argument("--bool-fixtures", type=Path, help="Boolean --contract-state directory")
+    parser.add_argument("--denied-fixtures", type=Path, help="Unit --contract-no-grant directory")
+    parser.add_argument("--unit-bindings", type=Path, help="check or use this Unit admission corpus")
+    parser.add_argument("--bool-bindings", type=Path, help="check or use this Boolean admission corpus")
+    parser.add_argument("--regenerate", action="store_true", help="replace outputs.zip after comparison")
+    args = parser.parse_args()
+    if not (bool(args.unit_fixtures) == bool(args.bool_fixtures) == bool(args.denied_fixtures)):
+        parser.error("supply all three fixture directories together")
+    if args.recorded and args.regenerate:
+        parser.error("--regenerate requires a Rust export")
+    return args
+
+
+def export(args, work):
+    if args.unit_fixtures:
+        return {key: getattr(args, key + "_fixtures") for key in HEIGHTS}
+    roots = {}
+    for guest in HEIGHTS:
+        folder = work / ("export-" + guest)
+        folder.mkdir()
+        options = argparse.Namespace(oracle=args.oracle, bindings=args.unit_bindings, fixtures=None)
+        image = boolean.bool_image(args.bool_bindings or boolean.BINDINGS) if guest == "bool" else None
+        mode = denied.MODE if guest == "denied" else "--contract-state"
+        roots[guest] = calls.export(options, folder, mode=mode, bool_image=image)
+    return roots
+
+
+def unpack(data):
+    return calls.unpack(data, FILES, origin=ORIGIN)
+
+
+def main():
+    args = parse_args()
+    peer = args.peer.resolve(strict=True)
+    cases = recorded_cases()
+    if args.unit_bindings and calls.unit_image(args.unit_bindings) != cases["unit"][2][1]["unit.to"]:
+        raise AssertionError("staged Unit binding differs from the recorded image")
+    if args.bool_bindings and boolean.bool_image(args.bool_bindings) != cases["bool"][2][1]["bool.to"]:
+        raise AssertionError("staged Boolean binding differs from the recorded image")
+    with tempfile.TemporaryDirectory(prefix="makoto-current-outputs-") as tmp:
+        work = Path(tmp)
+        originals = unpack(BUNDLE.read_bytes()) if args.recorded else load_rust(export(args, work), cases)
+        for row in validate(cases, originals):
+            check(peer, work, *row)
+        if args.regenerate:
+            data = calls.pack(originals, FILES, origin=ORIGIN)
+            if unpack(data) != originals:
+                raise AssertionError("execution output archive did not round-trip")
+            with tempfile.TemporaryDirectory(dir=BUNDLE.parent) as staging:
+                target = Path(staging) / BUNDLE.name
+                target.write_bytes(data)
+                target.replace(BUNDLE)
+        elif not args.recorded and unpack(BUNDLE.read_bytes()) != originals:
+            raise AssertionError("fresh execution rows differ from the saved Rust archive")
+    print("Matched seven Rust receipts, execution rows, input and output roots, complete executed blocks "
+          "and published Worlds. Refused 21 altered transactions and seven repeat publications.")
+
+
+if __name__ == "__main__":
+    main()
