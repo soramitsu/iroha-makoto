@@ -49,8 +49,9 @@ fn record(
 fn execute(input: &mut &[u8], out: &mut impl Write) -> io::Result<()> {
     let gas = u64::from_le_bytes(fixed(input));
     let [result, count, variant, index] = fixed(input);
-    assert!((2..=16).contains(&count) && index < count);
+    assert!((1..=16).contains(&count) && index < count);
     let result = match result {
+        0 => "()",
         1 => "bool",
         2 => "int",
         _ => panic!("unknown result type"),

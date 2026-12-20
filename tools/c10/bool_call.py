@@ -153,11 +153,11 @@ def check_reference(cases, records, rows):
 CONTROLS = ("bool/identity-1-294", "bool/renamed-1-295", "bool/const-1-36")
 
 
-def replay(peer, cases, records, expected, controls=CONTROLS):
+def replay(peer, cases, records, expected, controls=CONTROLS, *, prefix="bool"):
     primary, renamed, other = controls
 
     def invoke(name, args, code):
-        result = subprocess.run([peer, "run-c10-bool", *args], capture_output=True, timeout=30)
+        result = subprocess.run([peer, f"run-c10-{prefix}", *args], capture_output=True, timeout=30)
         if result.returncode != code or (code and result.stdout):
             raise SystemExit(f"{name} expected exit {code}, got {result.returncode}, "
                              f"stdout={result.stdout[:200]!r}, stderr={result.stderr[:200]!r}")
@@ -171,10 +171,10 @@ def replay(peer, cases, records, expected, controls=CONTROLS):
     def install(name):
         case = cases[name]
         b = case.binding
-        (directory / "bool.to").write_bytes(b.image)
-        (directory / "bool.manifest").write_bytes(b.manifest)
-        (directory / "bool.signature").write_bytes(b.signature)
-        path = directory / "bool.record"
+        (directory / f"{prefix}.to").write_bytes(b.image)
+        (directory / f"{prefix}.manifest").write_bytes(b.manifest)
+        (directory / f"{prefix}.signature").write_bytes(b.signature)
+        path = directory / f"{prefix}.record"
         if records[name]:
             path.write_bytes(records[name])
         else:
@@ -185,10 +185,10 @@ def replay(peer, cases, records, expected, controls=CONTROLS):
         directory = Path(tmp)
         actual = {name: invoke(name, install(name), 19 if expected[name] == (1,) else 0)
                   for name in cases}
-        compare("Makoto Boolean", expected, actual, COLUMNS)
+        compare(f"Makoto {prefix}", expected, actual, COLUMNS)
         args = install(primary)
         for suffix in ["to", "manifest", "signature", "record"]:
-            path = directory / f"bool.{suffix}"
+            path = directory / f"{prefix}.{suffix}"
             data = path.read_bytes()
             path.unlink()
             invoke(f"missing {suffix}", args, 12)
@@ -197,10 +197,10 @@ def replay(peer, cases, records, expected, controls=CONTROLS):
             path.write_bytes(data + b"\0")
             invoke(f"extra byte in {suffix}", args, 19)
             path.write_bytes(data)
-        (directory / "bool.record").write_bytes(records[renamed])
+        (directory / f"{prefix}.record").write_bytes(records[renamed])
         invoke("wrong parameter name", args, 19)
         args = install(other)
-        (directory / "bool.record").write_bytes(records[primary])
+        (directory / f"{prefix}.record").write_bytes(records[primary])
         invoke("unexpected record", args, 19)
         args = install(other)
         invoke("missing argument", args[:-1], 64)

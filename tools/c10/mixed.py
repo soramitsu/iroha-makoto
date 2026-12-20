@@ -32,9 +32,11 @@ class Case:
     mutation: int = 0
     index: int = 0
     cost: int | None = None
+    unit: bool = False
 
     def frame(self):
-        data = pack("<QBBBB", self.gas, 1 if self.boolean else 2, len(self.args),
+        kind = 0 if self.unit else 1 if self.boolean else 2
+        data = pack("<QBBBB", self.gas, kind, len(self.args),
                     self.mutation, self.index)
         for value in self.args:
             if type(value) is bool:
@@ -226,7 +228,7 @@ def check_reference(cases, records, rows):
             continue
         result = (0,) * 10
         if not case.status:
-            if case.boolean:
+            if case.boolean or case.unit:
                 result = (1, int(case.result), *(0,) * 8)
             else:
                 limbs = unpack("<8Q", case.result.to_bytes(64, "little", signed=True))

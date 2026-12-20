@@ -45,6 +45,9 @@ python3 -B tools/c10/compare.py --peer "$peer"
 python3 -B tools/c10/compare.py --peer "$peer" --values
 python3 -B tools/c10/compare.py --peer "$peer" --host
 python3 -B tools/c10/unit.py --peer "$peer"
+python3 -B tools/c10/unit_arguments.py --peer "$peer"
+python3 -B tools/c10/mixed.py --peer "$peer"
+python3 -B tools/check_current_review.py --recorded --peer "$peer"
 python3 -B tools/c10/bool_call.py --peer "$peer"
 python3 -B tools/c10/multi_bool.py --peer "$peer"
 python3 -B tools/c10/int_call.py --peer "$peer"
@@ -126,6 +129,8 @@ for mode in items-1 items-2 items-get-1 items-get-2 multi-slots-3 \
     python3 -B tools/check_current_state_group.py --recorded --case "$mode" --peer "$peer" || exit 1
 done
 ```
+
+The [Unit input comparison](../tools/check_current_review.py) uses `--contract-typed bool argument` at Iroha `f97cf37652`. Regenerate with `--oracle "$EXAMPLE" --regenerate`. The first capture used the same single-process driver and cached core described above with the transaction builder from that revision. It signs contract address, code hash, entrypoint and payload. The checker derives both the metadata and the canonical entrypoint record from the expected Boolean. Omitting the metadata changes the signed proposal and fails this comparison.
 
 The [mixed comparison](../tools/check_current_mixed.py) executes a Boolean choice between two signed integers. The 84-byte and 100-byte envelopes occupy separate aligned allocations. The first branch returns −2 for 1,064 gas and the other returns 2¹²⁸ for 1,082 gas. The record needs at least 798 gas to prepare. The nine signed refusals include a wrong kind in each position and a cap of 797. Run `python3 -B tools/check_current_mixed.py --recorded --peer "$peer"` or replace `--recorded` with `--regenerate --oracle "$driver"`. A second run reproduced all 111 Rust files.
 

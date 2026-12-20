@@ -46,8 +46,10 @@ def mantissa(value):
     return value.to_bytes((bits + 8) // 8, "little", signed=True) if value else b""
 
 
-def bindings(path, *, mixed=False):
+def bindings(path, *, mixed=False, unit=False):
     accept, refuse = (b"\x0b", b"\x0c") if mixed else (b"\x07", b"\x08")
+    if unit:
+        accept, refuse = b"\x11", b"\x12"
     data = path.read_bytes()
     if path.suffix == ".gz":
         data = gzip.decompress(data)
@@ -72,7 +74,10 @@ def bindings(path, *, mixed=False):
         raw = data[start:source.tell()]
         if tag == accept:
             _, _, _, count, kind = unpack("<IIIIB", take(17))
-            if mixed:
+            if unit:
+                if not 1 <= count <= 16 or kind != 0:
+                    raise SystemExit("unsupported Unit argument signature")
+            elif mixed:
                 if not 2 <= count <= 16 or kind not in (1, 2):
                     raise SystemExit("unsupported mixed signature")
             elif count != 1 or kind != 2:

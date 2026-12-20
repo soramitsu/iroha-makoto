@@ -139,7 +139,11 @@ pub struct CurrentExecution {
     pub gas: u64,
 }
 
-/// Require a public Kotoage. For two to eight declarations, authenticate
+/// Require a public Kotoage. If the signed review is present it must
+/// identify this address, code and selector and contain the exact one
+/// Boolean field and value in the selected schema and signed record.
+/// A nonzero Unit result is a paid DecodeError at the return instruction.
+/// For two to eight declarations, authenticate
 /// each original in physical path order, share the output meter and publish
 /// all closing originals atomically with the World. Arithmetic pointer
 /// failures retain the staged PointerAbiFaultV1 discriminant.

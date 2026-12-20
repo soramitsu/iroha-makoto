@@ -104,7 +104,7 @@ class Scenario:
             if (self.state_names or self.state_type != "bool" or self.typed_args == ("no-result",)
                     or self.typed_args and self.typed_args[0].startswith("math-")):
                 origin["example_revision"] = "07ff34887b687532ae64c630db077c4823a82166"
-            if self.typed_args == ("pointer",):
+            if self.typed_args in (("pointer",), ("argument",)):
                 origin["example_revision"] = "f97cf37652abd98d451e055c7d511a0d0398dd47"
             if self.state_probe == "present":
                 origin["driver_patch"] = "tools/current_state_seed.patch"
@@ -125,7 +125,7 @@ class Scenario:
             f"{self.guest}.to", *deployment.INPUTS, *calls.REFERENCE, *calls.DEPLOYMENT,
             *(f"fresh-height-{h}/{name}" for h in self.expected
               for name in (*calls.PROPOSAL, *calls.REFERENCE) if name != "opening.nrt"),
-            *(f"{call.name}.record" for call in self.invocations if self.record is not None),
+            *(f"{call.name}.record" for call in self.invocations if self.record is not None and self.typed_args != ("argument",)),
             *(("state.bare",) if self.state_probe == "present" or self.seeded_writer or self.deletes_group else ()),
             *(("schema.nrt",) if self.schema is not None else ()),
             *(f"fresh-height-3/{name}.{ext}" for name in self.denied for ext in ("nrt", "txt", "hash")),
@@ -227,6 +227,21 @@ def load_rust(root, program, scenario):
     return files
 
 
+def approval_metadata(files, scenario, call):
+    target, digest, _, _ = deployment.deployment_inputs(files, files["signing.nrt"], guest=scenario.guest)
+    address, = fields(target, 0, len(target), 1)
+    rows = {
+        "contract_address": address.decode("ascii"),
+        "contract_code_hash": digest.hex(),
+        "contract_entrypoint": "run",
+        "contract_payload": {"approved": bool(call.value)},
+    }
+    return u64(len(rows)) + compact(*(
+        compact(compact(name.encode()), compact(compact(json.dumps(value, separators=(",", ":")).encode())))
+        for name, value in rows.items()
+    ))
+
+
 def arguments(files, cases, scenario):
     if scenario.schema is not None and files["schema.nrt"] != scenario.schema:
         raise AssertionError("Rust schema differs from the declared parameters")
@@ -234,13 +249,16 @@ def arguments(files, cases, scenario):
     for height, call in enumerate(scenario.invocations, 3):
         _, proposal, _ = calls.block_parts(cases[height][1]["block.nrt"])
         body = calls.transaction_body(proposal)
-        if body[7:] != [bytes(8), b"\0"] or not body[6].endswith(b"\1\x08" + u64(call.limit)):
+        reviewed = scenario.typed_args == ("argument",)
+        metadata = approval_metadata(files, scenario, call) if reviewed else bytes(8)
+        if body[7:] != [metadata, b"\0"] or not body[6].endswith(b"\1\x08" + u64(call.limit)):
             raise AssertionError(f"wrong signed {scenario.guest} metadata or gas limit at height {height}")
         if scenario.record is None:
             args[height] = b"\0"
         else:
-            wire = files[f"{call.name}.record"]
-            if wire != scenario.record(call.value, None):
+            canonical = scenario.record(call.value, None)
+            wire = canonical if reviewed else files[f"{call.name}.record"]
+            if wire != canonical:
                 raise AssertionError(f"wrong signed {scenario.guest} record at height {height}")
             args[height] = b"\1" + compact(vector(wire))
     return args

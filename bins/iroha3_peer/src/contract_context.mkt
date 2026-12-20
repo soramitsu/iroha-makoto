@@ -3935,6 +3935,27 @@ pub fn measure_current(
                 return None;
             }
         };
+        if tx.review.start != tx.review.end {
+            let address_text = Span { start: tx.address.start + 1, end: tx.address.end };
+            let mut review = BooleanReview { name: [0u8; 64], size: 0, value: false };
+            let consistent = contract_review::checked(
+                &proposal,
+                tx.review,
+                address_text,
+                &tx.code,
+                tx.selector,
+                true,
+                &mut review,
+            );
+            if !consistent || review.size == 0 {
+                return None;
+            }
+            let schema = c10_run::argument_schema(&executable);
+            let confirmed = reviewed_argument(&image, &schema, &review, &record, length);
+            if confirmed == None {
+                return None;
+            }
+        }
         let prepared = c10_run::prepare(&mut executable, &image, &record, length, effective);
         if !prepared {
             return None;

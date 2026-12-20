@@ -232,10 +232,10 @@ pub(crate) fn invoke(
     if status == 0 {
         let value = value.unwrap();
         assert_eq!(count.unwrap(), 1);
-        if result == "bool" {
-            assert!(value <= 1);
-            // The mixed transcript keeps the same columns as the Int
-            // transcript. A scalar Bool has no returned pointer payload.
+        if result == "bool" || result == "()" {
+            assert!(value == 0 || (result == "bool" && value == 1));
+            // Unit and Bool use the same transcript columns as Int.
+            // Neither scalar has a returned pointer payload.
             return writeln!(out, " 1 {value} 0 0 0 0 0 0 0 0");
         }
         let tlv = vm

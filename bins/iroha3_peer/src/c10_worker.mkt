@@ -259,47 +259,45 @@ pub fn contract(entry: Entry, image: &mut [u8], manifest: &mut [u8], record: &mu
             return 19;
         }
     };
-    if boolean || integer {
-        let mut path = [0u8; 1024];
-        let found = if integer {
-            let filename = b"int.record";
-            let read = evidence_io::named_input(2, 0, &filename, &mut path);
-            read
-        } else {
-            let filename = b"bool.record";
-            let read = evidence_io::named_input(2, 0, &filename, &mut path);
-            read
-        };
-        let length = match found {
+    let mut path = [0u8; 1024];
+    let found = if integer {
+        let filename = b"int.record";
+        let read = evidence_io::named_input(2, 0, &filename, &mut path);
+        read
+    } else {
+        let filename = if boolean { b"bool.record" } else { b"unit.record" };
+        let read = evidence_io::named_input(2, 0, &filename, &mut path);
+        read
+    };
+    let length = match found {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    let fd = os_open(&path, length, 0);
+    if c10_run::needs_record(executable) {
+        if fd < 0 {
+            return 12;
+        }
+        let loaded_record = evidence_io::read_file(fd, &mut record);
+        let closed = os_close(fd);
+        if closed != 0 {
+            return 12;
+        }
+        let size = match loaded_record {
             Some(v) => v,
             None => {
-                return 12;
-            }
-        };
-        let fd = os_open(&path, length, 0);
-        if c10_run::needs_record(executable) {
-            if fd < 0 {
-                return 12;
-            }
-            let loaded_record = evidence_io::read_file(fd, &mut record);
-            let closed = os_close(fd);
-            if closed != 0 {
-                return 12;
-            }
-            let size = match loaded_record {
-                Some(v) => v,
-                None => {
-                    return 19;
-                }
-            };
-            let prepared = c10_run::prepare(&mut executable, &image, &record, size, gas);
-            if !prepared {
                 return 19;
             }
-        } else if fd >= 0 {
-            let closed = os_close(fd);
+        };
+        let prepared = c10_run::prepare(&mut executable, &image, &record, size, gas);
+        if !prepared {
             return 19;
         }
+    } else if fd >= 0 {
+        let closed = os_close(fd);
+        return 19;
     }
     let initial = [0u64; 32];
     observe(executable, gas, 0, &initial, &image, true, integer);

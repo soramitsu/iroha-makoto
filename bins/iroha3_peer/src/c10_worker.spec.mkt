@@ -24,9 +24,9 @@ pub enum Entry {
 /// run-c10-unit, run-c10-bool or run-c10-int DIR ENTRY GAS SIGNER_HEX CODE_HASH_HEX
 /// Read unit.to, unit.manifest and unit.signature from DIR. Only a verified
 /// guest completion reports a returned word. Refuse bad bindings before output.
-/// Bool calls use the bool prefix and require bool.record exactly when
+/// Unit and Bool require unit.record or bool.record respectively when
 /// the signed interface declares parameters. Int uses the int prefix and
-/// requires int.record. Both accept one to sixteen Boolean and Int atoms
+/// requires int.record. All accept one to sixteen Boolean and Int atoms
 /// in signed order. For Int results print the result pointer followed by
 /// the eight little-endian u64 limbs of the signed integer. Without a
 /// completed result the count, pointer and all eight limbs are zero.

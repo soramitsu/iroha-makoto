@@ -8,6 +8,7 @@ python3 -B tools/c10/compare.py --peer "$peer"
 python3 -B tools/c10/compare.py --peer "$peer" --values
 python3 -B tools/c10/compare.py --peer "$peer" --host
 python3 -B tools/c10/unit.py --peer "$peer"
+python3 -B tools/c10/unit_arguments.py --peer "$peer"
 python3 -B tools/c10/bool_call.py --peer "$peer"
 python3 -B tools/c10/multi_bool.py --peer "$peer"
 python3 -B tools/c10/int_call.py --peer "$peer"
@@ -120,6 +121,19 @@ Use the same bindings and Rust libraries as above.
 
 ```sh
 python3 -B tools/c10/mixed.py "$@" --ivm-abi-rlib "$deps"/libivm_abi-*.rlib \
+    --iroha-primitives-rlib "$deps"/libiroha_primitives-*.rlib --write-fixture --peer "$peer"
+```
+
+The [parameterized Unit suite](unit_arguments.py) uses the same six Rust
+libraries as the mixed runner. It includes the signed approval guest and
+four compiler-built entries with Boolean, Int and mixed parameters.
+The Rust VM and the peer refuse 297 gas before execution. At 298 the
+approval guest spends 248. The false input produces a nonzero Unit word
+and traps at RETURN. The transcript includes all registers and the
+published result count, including zero after a trap.
+
+```sh
+python3 -B tools/c10/unit_arguments.py "$@" --ivm-abi-rlib "$deps"/libivm_abi-*.rlib \
     --iroha-primitives-rlib "$deps"/libiroha_primitives-*.rlib --write-fixture --peer "$peer"
 ```
 
