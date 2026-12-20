@@ -44,6 +44,7 @@ class Scenario:
     record: Callable[[int, str | None], bytes]
     fault_pc: int = 36
     schema: bytes | None = None
+    binding_index: int = 0
 
     @property
     def profile(self):
@@ -55,8 +56,8 @@ class Scenario:
 
     @property
     def origin(self):
-        origin = {**calls.ORIGIN, "binding": self.guest, "binding_index": 0, "chain": certified.CHAIN,
-                  "issuer": certified.ISSUER, "image": self.environment}
+        origin = {**calls.ORIGIN, "binding": self.guest, "binding_index": self.binding_index,
+                  "chain": certified.CHAIN, "issuer": certified.ISSUER, "image": self.environment}
         origin["binding_revision"] = origin.pop("unit_revision")
         return origin
 
