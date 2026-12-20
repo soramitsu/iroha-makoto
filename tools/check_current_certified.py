@@ -132,6 +132,24 @@ def damaged(wire):
     proposal = fields(block.proposal, 0, len(block.proposal), 8)
     count = int.from_bytes(proposal[1][:8], "little")
     original = block.result
+    # One committed fragment per signed transaction, including a paid
+    # failure. A repeated ContractCall inside a Batch never adds another.
+    # Keep every receipt and the field width intact, as in Iroha
+    # prepared_signatures/parent_result.rs at b87098e6cd.
+    body, = fields(original, 1, len(original), 1)
+    result_fields = fields(body, 0, len(body), 7)
+    if original[:1] != b"\x01" or result_fields[2] != count.to_bytes(8, "little"):
+        raise AssertionError("committed fragment count differs from the signed transaction count")
+    wrong_count = count - 1
+    if count == 1:
+        executable = calls.transaction_body(proposal)[3]
+        if executable[:4] == outputs.u32(4):
+            batch, = fields(executable, 4, len(executable), 1)
+            wrong_count = int.from_bytes(batch[:8], "little")
+    if wrong_count and wrong_count != count:
+        result_fields[2] = wrong_count.to_bytes(8, "little")
+        block.result = b"\x01" + compact(compact(*result_fields))
+        yield "committed fragment count", block.wire()
     for i, (_, tx) in enumerate(calls.signed_transactions(proposal, count)):
         source = calls.iroha_hash(outputs.u32(0) + compact(tx[1]))
         if original.count(source) != 1:

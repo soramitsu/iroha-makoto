@@ -174,20 +174,25 @@ pub struct CurrentExecution {
 /// The argument record is mandatory exactly for a parameterized entry.
 /// Bind its type, schema and gas allowance
 /// before the guest runs. An invalid record is an admission failure.
-/// Replay up to 128 independently signed invocations of one argument-free
+/// Replay up to 128 independently signed invocations of one
 /// scalar or grouped writer by one owner. Reopen scalar records from the
 /// preceding successful item and refresh the exact prefix row. Rust CoreHost
 /// applies each completed overlay to the transaction World before the next
 /// host opens. A failed Batch restores the opening of its signed transaction.
-/// For independent calls with a typed record and no State services,
+/// A single Boolean writer may accept one Boolean parameter. Every
+/// independent call, including a stateless entry with a typed record, must
 /// recheck the original argument frame and optional review on every
 /// signature, including after a paid failure. Each call receives its
-/// own table, gas and protected result. See Rust block-argument. Check
-/// every signature, selector, address, code hash and independent fee cap.
-/// A batch of repeated, argument-free
-/// calls to one writer uses the same authenticated program. Each
-/// invocation starts with the preceding records, fresh scratch and fresh
-/// output limits, drawing from the remaining transaction gas. A paid
+/// own table, gas and protected result. Check every signature, selector,
+/// address, code hash and independent fee cap. See Rust block-argument
+/// and block-argument-write.
+/// A Batch of calls to one writer uses the same authenticated program.
+/// A Boolean writer can take a distinct argument record on each item.
+/// Meter preparation against the remaining transaction gas, even for
+/// equal values. Read the previous staged value before replacing it.
+/// Rust batch-argument-write spends 483 + 571 on an initially absent
+/// key and 571 + 571 on a present key. Each invocation starts with fresh
+/// scratch and output limits. A paid
 /// fault stops the batch and restores the original transaction opening.
 /// Rust executor.rs and the batch-items and batch-fail histories at
 /// 9eee2b778e charge one receipt for the sum of invocation debits.

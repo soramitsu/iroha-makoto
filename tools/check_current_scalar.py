@@ -24,8 +24,9 @@ from tamper_replay import Block, byte_vector, compact, fields, reframe, vector
 class Call:
     name: str | tuple[str, ...]
     value: int | tuple[int, ...]
-    # Tuples describe separate signed transactions invoking the same entry
-    # point at one height. Closing values always describe the whole block.
+    # A typed batch carries one value per item under one signed limit.
+    # Tuples of limits describe separate signed transactions at one height.
+    # Closing values always describe the whole block.
     limit: int | tuple[int, ...]
     gas: int | tuple[int, ...]
     decision: int | tuple[int, ...]
@@ -179,7 +180,8 @@ class Scenario:
             *(f"fresh-height-{h}/{name}" for h in self.expected
               for name in (*calls.PROPOSAL, *calls.REFERENCE) if name != "opening.nrt"),
             *(f"fresh-height-{h}/gas-{i}.txt" for h in self.expected for i in range(1, self.count(h))),
-            *(name for call in self.invocations if self.record is not None and self.review is None
+            *(name for call in self.invocations
+              if self.record is not None and self.review is None and self.batch_size is None
               for name in call.records),
             *(("state.bare",) if self.state_probe == "present" or self.seeded_writer or self.deletes_group or self.group_seed else ()),
             *(("schema.nrt",) if self.schema is not None else ()),
@@ -297,6 +299,9 @@ def arguments(files, cases, scenario):
         _, proposal, _ = calls.block_parts(cases[height][1]["block.nrt"])
         bodies = calls.transaction_bodies(proposal, scenario.count(height))
         values = calls.per_transaction(call.value) if scenario.record else (None,) * len(bodies)
+        typed_batch = scenario.batch_size is not None and scenario.record is not None
+        if typed_batch:
+            values = (values,)  # A single signature, with the arguments embedded in its items.
         records = []
         for i, (body, limit, value) in enumerate(zip(bodies, calls.per_transaction(call.limit), values, strict=True)):
             metadata = scenario.review(target, code, value) if scenario.review else bytes(8)
@@ -305,14 +310,17 @@ def arguments(files, cases, scenario):
             if scenario.record is None:
                 records.append(b"\0")
                 continue
-            canonical = scenario.record(value, None)
-            argument = b"\1" + compact(vector(canonical))
-            if scenario.review is None and (len(call.records) != len(bodies) or files[call.records[i]] != canonical):
-                raise AssertionError(f"wrong Rust {scenario.guest} record at {height}/{i}")
+            if typed_batch:
+                argument = tuple(b"\1" + compact(vector(scenario.record(item, None))) for item in value)
+            else:
+                canonical = scenario.record(value, None)
+                argument = b"\1" + compact(vector(canonical))
+                if scenario.review is None and (len(call.records) != len(bodies) or files[call.records[i]] != canonical):
+                    raise AssertionError(f"wrong Rust {scenario.guest} record at {height}/{i}")
             if body[3] != deployment.signed_call(target, code, argument, scenario.batch_size):
                 raise AssertionError(f"wrong signed {scenario.guest} executable at {height}/{i}")
             records.append(argument)
-        args[height] = records[0] if len(records) == 1 else tuple(records)
+        args[height] = records[0] if len(records) == 1 and not typed_batch else tuple(records)
     return args
 
 
@@ -730,8 +738,8 @@ def check(peer, verifier, files, work, scenario):
             extra, lines = result.controls(row, evidence)
             outputs.check(peer, work / "result", *row, extra_inputs=extra, result_lines=lines)
         if h == 3 and scenario.single_call is not None:
-            # A valid QC for a single call with the same parent, image and
-            # output limits must never authorize another signed proposal.
+            # A valid QC with the same parent, image and output limits
+            # must never authorize another signed proposal.
             single = scenario.single_call
             sibling = single.unpack(single.bundle.read_bytes())
             if sibling["fresh-height-3/parent.wire"] != inputs["parent.wire"]:

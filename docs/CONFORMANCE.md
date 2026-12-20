@@ -190,7 +190,7 @@ The [range cases](../tools/check_current_state_range.py) use Rust `f97cf37652` w
 
 The [single-key boundary](../tools/check_current_state_large.py) uses `--contract-typed bytes large-write` at Iroha `7c60ceff30`. A 1,918-byte Blob fills the 2,048-byte KRV1. The second call fails under a ten-gas cap, preserving the insertion. The third replaces it with the two bytes `00 ff`. The comparison rebuilds both records and checks the submitted World originals, including substitutions of 1,917, 1,918 and 1,919 bytes. The signed deployment also appears in the Rust admission stream.
 
-The context, balance and full-size scalar histories used the cached Rust core and a single-process test chain. The local driver compared each closing root with the signed successor header, including an empty successor after the final call. The cache lacks the dev-tools publication scan, so these histories do not establish an independent snapshot scan for the current Rust workspace. The pinned VM and the VM built with the `521bc2adef` sources produced identical admission streams.
+The context, balance, full-size scalar, mixed block and reviewed writer histories used the cached Rust core and a single-process test chain. The local driver compared each closing root with the signed successor header, including an empty successor after the final call. The cache lacks the dev-tools publication scan, so these histories do not establish an independent snapshot scan for the current Rust workspace. The pinned VM and the VM built with the `521bc2adef` sources produced identical admission streams.
 
 The [large records](../tools/check_current_state_large.py) use `--contract-typed bytes multi-large-open` and `multi-large-set` at Iroha `20cf7f37cf`. The previous exporter asserted that only the first empty slot used the large literal. Both slots take that literal. The corrected driver reproduced 154 files including all signed bytes from the interrupted run. It completed both applied-root fields and emitted the missing original. The read-only case reproduced all 223 files, including the two different initial records. As with the earlier typed runs, this comparison used the cached core and verified signed successors.
 
@@ -200,6 +200,25 @@ Iroha `edd45fa2f0` adds `--contract-typed bool block-argument`. Run the original
 
 ```sh
 python3 -B tools/check_current_review.py --case block-argument --recorded --peer "$peer"
+```
+
+A source comparison from `521bc2adef` to `b87098e6cd` found no changes in the VM, ABI or example guests. The later commit changes prepared parent comparison and witness processing. The prepared result comparison in `crates/iroha_data_model/src/block/prepared_signatures/parent_result.rs` starts at 512 KiB for eligible successes. These C10 cases use smaller results. The source review does not substitute for running a full node built at the later revision.
+
+The [certificate checker](../tools/check_current_certified.py) verifies one committed fragment per signed transaction. For a block with several sources, it reduces the count by one while preserving all receipts. For a single signed batch, it substitutes the number of calls. Each changed result retains its original width and a valid outer checksum. Running with `--rust-verifier` checks that Rust stops at the preceding height. The peer must refuse publication.
+
+The [Boolean writer](../tools/check_current_review.py) stores the submitted approval before returning Unit. Use the Rust example at `21e0223ace` for `block-argument-write` and `eda87e0c1b` for `batch-argument-write`. Both use `--contract-typed bool` with the case name and the same 944-byte image. To regenerate, replace `--recorded` with `--oracle "$EXAMPLE" --regenerate`. Keep the order below so the batch check can try the independently signed competing block at height three.
+
+```sh
+python3 -B tools/check_current_review.py --case block-argument-write --recorded --peer "$peer"
+python3 -B tools/check_current_review.py --case batch-argument-write --recorded --peer "$peer"
+```
+
+A true approval returns Unit. A false one stages a different value and fails at byte 56. Separate signatures give independent receipts. A batch signs both records together and has a single receipt. Its second call reads the provisional 88-byte record, even if the previous World had no such row. The failed insert at height three and successful insert at height four each cost 1,054 gas. The failed replacement at height five costs 1,142. The peer must reproduce the opening and closing Worlds, fees, fault position and executed block in every case.
+
+The [longer batch](../fixtures/current-world/review-batch-many.zip) uses `--contract-typed bool batch-argument-many` at Iroha `c6a8ebabec`. Regenerate after the two-item batch so its certificate is available for the competing proposal test. The opening permits 100,000 instructions in a transaction. The first transaction carries 129 true approvals and spends 483 plus 128 times 571 gas. The second carries true, false and 127 more true approvals. Rust and Makoto validate the signed suffix, stop executing on the second return and charge just 1,142. The 128-entry payment table counts separate signed transactions.
+
+```sh
+python3 -B tools/check_current_review.py --case batch-argument-many --recorded --peer "$peer"
 ```
 
 The [mixed comparison](../tools/check_current_mixed.py) executes a Boolean choice between two signed integers. The 84-byte and 100-byte envelopes occupy separate aligned allocations. The first branch returns −2 for 1,064 gas and the other returns 2¹²⁸ for 1,082 gas. The record needs at least 798 gas to prepare. The nine signed refusals include a wrong kind in each position and a cap of 797. Run `python3 -B tools/check_current_mixed.py --recorded --peer "$peer"` or replace `--recorded` with `--regenerate --oracle "$driver"`. A second run reproduced all 111 Rust files.

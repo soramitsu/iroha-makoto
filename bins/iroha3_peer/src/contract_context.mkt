@@ -4180,9 +4180,6 @@ pub fn measure_current(
             || reads_balance) {
         return None;
     }
-    if state.active && (count > 1 || tx.repetitions > 1) && c10_run::needs_record(template) {
-        return None;
-    }
     let mut head: Option<transfer_input::MeasuredCall> = None;
     let mut total = 0u64;
     let mut index = 0usize;
@@ -4218,7 +4215,9 @@ pub fn measure_current(
                 return None;
             }
         }
-        if current.repetitions == 0 || (!state.active && current.repetitions != 1) {
+        if current.repetitions == 0
+            || (!state.active && current.repetitions != 1)
+            || (current.batched && c10_run::needs_record(template) && !state.active) {
             return None;
         }
         // Each independent signature starts from the preceding retained
@@ -4232,6 +4231,25 @@ pub fn measure_current(
             let first_item = pending == current.repetitions;
             if index != 0 || !first_item {
                 let budget = if first_item { effective } else { machine.gas };
+                if !first_item && c10_run::needs_record(template) {
+                    // The signature covers the whole Batch, but each call
+                    // authenticates and pays for its own argument table.
+                    let advanced = transfer_input::advance_arguments(&proposal, &mut current);
+                    if !advanced {
+                        return None;
+                    }
+                    executable = template;
+                    let prepared = prepare_current_input(
+                        &mut executable,
+                        &image,
+                        &proposal,
+                        current,
+                        budget,
+                    );
+                    if !prepared {
+                        return None;
+                    }
+                }
                 let mut next = c10_run::start(executable, budget, 0, &initial);
                 if state.active {
                     let installed = baseline_host::set_contract_address(&mut next.host, &literal);

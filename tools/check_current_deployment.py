@@ -162,12 +162,13 @@ def from_publication(directory, inputs, previous):
 
 
 def signed_call(target, code, argument, batch_size=None):
-    executable = (1).to_bytes(4, "little") + compact(compact(target, code, compact(b"run"), argument))
     if batch_size is None:
-        return executable
-    # A batch is one signature with identical ContractCall items, including
-    # any skipped after a previous fault.
-    items = batch_size.to_bytes(8, "little") + compact(*([executable] * batch_size))
+        return (1).to_bytes(4, "little") + compact(compact(target, code, compact(b"run"), argument))
+    # One signature covers every item, including any skipped after a fault.
+    args = argument if isinstance(argument, tuple) else (argument,) * batch_size
+    if len(args) != batch_size:
+        raise AssertionError("wrong number of signed batch arguments")
+    items = batch_size.to_bytes(8, "little") + compact(*(signed_call(target, code, arg) for arg in args))
     return (4).to_bytes(4, "little") + compact(items)
 
 
