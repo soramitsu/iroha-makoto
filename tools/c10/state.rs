@@ -16,6 +16,13 @@ fn status(trap: &VmTrap) -> u8 {
         InvalidOpcode(_) => 9,
         MissingHalt => 10,
         NumericFault(NumericFaultV1::DivisionByZero) => 11,
+        // Diagnostic statuses 23–34 cover the remaining ABI numeric tags.
+        // Preserve the original division-by-zero observation (11).
+        NumericFault(other) => {
+            let tag = u8::try_from(other.tag()).expect("numeric tag");
+            assert!((1..=13).contains(&tag));
+            22 + tag - u8::from(tag > 3)
+        }
         RegisterIntegerOverflow => 12,
         OutOfMemory => 13,
         NoritoInvalid => 14,

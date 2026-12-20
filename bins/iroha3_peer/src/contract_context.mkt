@@ -3862,15 +3862,24 @@ pub fn measure_current(
     if !c10_run::returned_unit(&machine)
         && c10_run::returned_bool(&machine) == None
         && c10_run::returned_int(&machine) == None {
-        let pc = match c10_run::exhausted_at(&machine) {
-            Some(v) => v,
-            None => {
-                return None;
+        match c10_run::exhausted_at(&machine) {
+            Some(pc) => {
+                fault.kind = Trap::OutOfGas;
+                fault.pc = pc;
             }
-        };
-        fault.kind = Trap::OutOfGas;
+            None => {
+                let offset = match c10_run::numeric_at(&machine) {
+                    Some(pc) => pc,
+                    None => {
+                        return None;
+                    }
+                };
+                fault.kind = Trap::Numeric;
+                fault.detail = machine.host.staged.fault_tag;
+                fault.pc = offset;
+            }
+        }
         fault.position = FaultPosition::Execute;
-        fault.pc = pc;
         fault.code = tx.code;
     }
     let gas = effective - machine.gas;

@@ -33,6 +33,10 @@ python3 -B tools/check_current_world.py --recorded --peer "$peer"
 python3 -B tools/check_current_deployment.py --recorded --sequential --peer "$peer"
 python3 -B tools/check_current_contract.py --recorded --peer "$peer"
 python3 -B tools/check_current_bool.py --recorded --peer "$peer"
+python3 -B tools/check_current_pair.py --recorded --peer "$peer"
+python3 -B tools/check_current_conjunction.py --recorded --peer "$peer"
+python3 -B tools/check_current_integer.py --recorded --peer "$peer"
+python3 -B tools/check_current_addition.py --recorded --peer "$peer"
 python3 -B tools/check_current_denied.py --recorded --peer "$peer"
 python3 -B tools/check_current_outputs.py --recorded --peer "$peer"
 python3 -B tools/check_current_result.py --recorded --peer "$peer"
@@ -42,6 +46,9 @@ python3 -B tools/c10/compare.py --peer "$peer" --values
 python3 -B tools/c10/compare.py --peer "$peer" --host
 python3 -B tools/c10/unit.py --peer "$peer"
 python3 -B tools/c10/bool_call.py --peer "$peer"
+python3 -B tools/c10/multi_bool.py --peer "$peer"
+python3 -B tools/c10/int_call.py --peer "$peer"
+python3 -B tools/c10/int_math.py --peer "$peer"
 python3 -B tools/check_native_shadow.py --shadow "$shadow"
 ```
 
@@ -59,11 +66,13 @@ The [deployed contract comparison](../tools/check_current_contract.py) replays a
 
 The [Boolean deployment and calls](../tools/check_current_bool.py) bind both Boolean values to the signed schema. Four signed refusals cover missing arguments, the wrong schema or atom and one gas less than the required preparation bound. The [denied deployment](../tools/check_current_denied.py) retains the first controller record and fee, rolls back the contract, and advances the schedule. Use the same patched example for these comparisons.
 
+The [signed addition comparison](../tools/check_current_addition.py) executes the first signed Int arithmetic binding. It passes one at height 3 and the largest signed 512-bit value at height 4. The last addition produces a paid overflow. The checker reconstructs the IVM failure from its nested tag and program offset and compares the fee receipt, original execution output and certificate. Use the same driver and regeneration flags as for the Int identity.
+
 The [16-argument comparison](../tools/check_current_conjunction.py) executes a conjunction of the first, ninth and last Boolean values. The 194-byte signed record overlaps the size range of single-Int records. At a gas cap of 1,052 Rust finishes preparation but cannot pay the last result validation charge. The trap at byte 72 leaves five gas unused. A limit of 1,051 refuses preparation and creates no fee receipt.
 
 The [two-argument comparison](../tools/check_current_pair.py) covers an ordered pair of Boolean arguments in two calls with opposite values. Use the same example driver as the Int comparison. The initial capture used the same cached core and successor-header checks described below.
 
-The [signed Int comparison](../tools/check_current_integer.py) checks deployment and two successive calls, including every output, witness, result and certificate described below. Run `python3 -B tools/check_current_integer.py --regenerate --oracle "$driver" --peer "$peer" --rust-verifier "$verifier"` with the patched example or substitute `--fixtures DIR` for an existing export. The initial capture used a single-process test driver based on `431517d743` and cached `libiroha_core-962447021a158cfc.rlib`. This cache lacks the dev-tools publication diagnostics. We reused the Boolean opening permissions after matching the signed genesis and parent certificate, and verified each applied root against the next signed header. A second run matched all Int files. A control run reproduced the pinned Boolean carriers, Worlds and results. The three Boolean manifests lacked only the publication change lists. The cached core’s exact source revision is unverified.
+The [signed Int comparison](../tools/check_current_integer.py) checks deployment and two successive calls, including every output, witness, result and certificate described below. Run `python3 -B tools/check_current_integer.py --regenerate --oracle "$driver" --peer "$peer" --rust-verifier "$verifier"` with the patched example or substitute `--fixtures DIR` for an existing export. The initial Int, pair, conjunction and addition captures used a single-process test driver based on `431517d743` and cached `libiroha_core-962447021a158cfc.rlib`. This cache lacks the dev-tools publication diagnostics. We reused the Boolean opening permissions after matching the signed genesis and parent certificate, and verified each applied root against the next signed header. A second run matched all Int files. A control run reproduced the pinned Boolean carriers, Worlds and results. The three Boolean manifests lacked only the publication change lists. The cached core’s exact source revision is unverified.
 
 The [output comparison](../tools/check_current_outputs.py) uses the same three Rust runs as the World comparisons. It checks the fee receipt, complete typed Network output, transaction input and output roots and the executed block before certification for every height. This includes the final alias denial and the Unit out-of-gas result. Regenerate with the same patched example and `--regenerate --oracle "$driver" --peer "$peer"`. The peer receives proposal and parent inputs only. The checker retains the expected bytes separately.
 

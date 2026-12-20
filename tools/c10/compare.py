@@ -70,7 +70,7 @@ def check_reference(rows, values_only, host_only):
     # A refusal for every image, an unsupported runner or skipped instructions must
     # never become a valid replacement corpus, even during explicit regeneration.
     for name, row in rows.items():
-        if row[0] > 22 or (len(row) > 1 and row[4] != 0):
+        if row[0] > 34 or (len(row) > 1 and row[4] != 0):
             raise SystemExit(f"Unexpected reference result for {name} {row}")
     if host_only:
         for name, row in rows.items():
@@ -84,6 +84,15 @@ def check_reference(rows, values_only, host_only):
                 raise SystemExit(f"guest did not read back the {mode} round trip")
         return
     if values_only:
+        for tag in range(1, 14):
+            expected = 11 if tag == 3 else 22 + tag - (tag > 3)
+            row = rows[f"value/numeric-trap-{tag}"]
+            if row[0] != expected:
+                raise SystemExit(f"numeric trap {tag} produced {row}")
+            if tag not in (10, 11, 12):
+                row = rows[f"value/numeric-recover-{tag}"]
+                if row[0] != 0 or row[14:16] != (0, tag):
+                    raise SystemExit(f"numeric status {tag} produced {row}")
         controls = (("rfc8032-2", 10, 1), ("signature-mismatch", 10, 0),
                     ("int-add-constructed", 10, (1 << 64) - 29),
                     ("quantity-underflow-status", 11, 9))

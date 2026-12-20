@@ -138,8 +138,11 @@ pub struct CurrentExecution {
     pub gas: u64,
 }
 
-/// Require a public Kotoage with no host effects. The argument record is
-/// mandatory exactly for a parameterized entry. Bind its type, schema and gas allowance
+/// Require a public Kotoage without ledger effects. The Int profile permits
+/// checked arithmetic and guest input publication. Preserve the nested
+/// NumericFaultV1 tag and the failing SCALL offset on a paid trap.
+/// The argument record is mandatory exactly for a parameterized entry.
+/// Bind its type, schema and gas allowance
 /// before the guest runs. An invalid record is an admission failure.
 /// Replay the sole signed transaction. Check the manifest, artifact key,
 /// contract instance and subject binding against the trusted predecessor.

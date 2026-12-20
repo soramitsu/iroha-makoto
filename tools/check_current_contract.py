@@ -415,6 +415,7 @@ def export(args, work, *, mode="--contract-state", bool_image=None):
     env.pop("C10_SIGNED_IMAGE", None)
     env.pop("C10_BOOL_IMAGE", None)
     env.pop("C10_INT_IMAGE", None)
+    env.pop("C10_MATH_IMAGE", None)
     image = work / ("unit.to" if bool_image is None else "bool.to")
     image.write_bytes(unit_image(args.bindings or UNIT) if bool_image is None else bool_image)
     env["C10_SIGNED_IMAGE" if bool_image is None else "C10_BOOL_IMAGE"] = str(image)

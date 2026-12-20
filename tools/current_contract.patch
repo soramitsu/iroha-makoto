@@ -19,22 +19,28 @@
 +    }
      use iroha_data_model::smart_contract::{entrypoint::*, manifest::*};
      let mut descriptor = ivm::EmbeddedContractInterfaceV1 {
-@@ -210,4 +223,323 @@
+@@ -210,4 +223,345 @@
      Ok(code)
  }
 +#[derive(Clone, Copy, PartialEq, Eq)]
 +enum Scalar {
 +    Boolean,
 +    Integer,
++    Addition,
 +}
 +fn scalar_image() -> Option<(Scalar, std::ffi::OsString)> {
 +    if env::args().nth(2).as_deref() != Some("--contract-state") {
 +        return None;
 +    }
-+    let image = match (env::var_os("C10_BOOL_IMAGE"), env::var_os("C10_INT_IMAGE")) {
-+        (Some(path), None) => (Scalar::Boolean, path),
-+        (None, Some(path)) => (Scalar::Integer, path),
-+        (None, None) => return None,
++    let image = match (
++        env::var_os("C10_BOOL_IMAGE"),
++        env::var_os("C10_INT_IMAGE"),
++        env::var_os("C10_MATH_IMAGE"),
++    ) {
++        (Some(path), None, None) => (Scalar::Boolean, path),
++        (None, Some(path), None) => (Scalar::Integer, path),
++        (None, None, Some(path)) => (Scalar::Addition, path),
++        (None, None, None) => return None,
 +        _ => panic!("expected a single scalar artifact"),
 +    };
 +    assert!(unit_image().is_none(), "expected a single C10 artifact");
@@ -72,11 +78,20 @@
 +    let call = |name: &str, value: bool| -> Result<Executable> {
 +        let atom = match kind {
 +            Scalar::Boolean => EntrypointValueAtomV1::Bool(value),
-+            Scalar::Integer => {
-+                // Single canonical signed byte, +1 for H3 and -1 for H4.
-+                let bytes = if value { [1] } else { [0xff] };
-+                let integer = iroha_primitives::bigint::BigInt::from_twos_bytes(&bytes)
-+                    .expect("single signed byte");
++            Scalar::Integer | Scalar::Addition => {
++                // H3 passes one. H4 passes minus one to the identity or
++                // the largest signed 512-bit integer to the addition.
++                let mut maximum = [0xffu8; 64];
++                maximum[63] = 0x7f;
++                let bytes: &[u8] = if value {
++                    &[1]
++                } else if kind == Scalar::Addition {
++                    &maximum
++                } else {
++                    &[0xff]
++                };
++                let integer = iroha_primitives::bigint::BigInt::from_twos_bytes(bytes)
++                    .expect("canonical signed integer");
 +                EntrypointValueAtomV1::Pointer(
 +                    ivm_abi::numeric_tlv::encode_int(&integer).expect("signed Int TLV"),
 +                )
@@ -138,11 +153,17 @@
 +        Scalar::Boolean if conjunction => 32 + schema_bytes.len() as u64 + 2 * 194 + 8 * 16,
 +        Scalar::Boolean if pair => 32 + schema_bytes.len() as u64 + 2 * 96 + 16,
 +        Scalar::Boolean => 294,
-+        Scalar::Integer => 484,
++        Scalar::Integer | Scalar::Addition => 484,
 +    };
 +    // The signed controls need headroom to decode an extra atom. The
 +    // seventeenth Bool raises preparation from 1052 to 1066.
-+    let full = if conjunction { 1100 } else { 1000 };
++    let full = if kind == Scalar::Addition {
++        2000
++    } else if conjunction {
++        1100
++    } else {
++        1000
++    };
 +    let mut controls = vec![
 +        ("missing-record", full),
 +        ("wrong-schema", full),
@@ -217,6 +238,7 @@
 +        Scalar::Boolean if conjunction => [("selected", full, 1), ("all", minimum, 180)],
 +        Scalar::Boolean => [("true", 1000, 1), ("false", minimum, 1)],
 +        Scalar::Integer => [("one", 1000, 1), ("minus", 632, 180)],
++        Scalar::Addition => [("one", full, 1), ("maximum", full, 183)],
 +    };
 +    for (i, (name, gas, verdict)) in calls.into_iter().enumerate() {
 +        let height = i + 3;
@@ -343,7 +365,7 @@
 +}
  pub(super) fn cases(
      chain: &mut CertifiedTestChain,
-@@ -347,4 +679,7 @@
+@@ -347,4 +701,7 @@
          }
      }
 +    if let Some((kind, _)) = scalar_image() {
@@ -351,7 +373,7 @@
 +    }
      let call = Executable::ContractCall(ContractInvocation {
          contract_address: address.clone(),
-@@ -358,4 +693,7 @@
+@@ -358,4 +715,7 @@
      if writes::selected() {
          return writes::execute(chain, keys, id, output, call, &address);
 +    }
@@ -359,26 +381,45 @@
 +        unit_controls(chain, &keys[0], id, &call, &output.join("fresh-height-3"))?;
      }
      capture_executables(
-@@ -375,4 +713,5 @@
+@@ -375,4 +735,5 @@
          100_000,
      )?;
 +    let short = if unit_image().is_some() { 35 } else { 100 };
      capture_executables(
          chain,
-@@ -380,5 +719,5 @@
+@@ -380,5 +741,5 @@
          id,
          id,
 -        [(&keys[0], call, NonZeroU64::new(100))].into_iter(),
 +        [(&keys[0], call, NonZeroU64::new(short))].into_iter(),
          &[180],
          &output.join("fresh-height-4"),
-@@ -412,5 +751,11 @@
+@@ -390,4 +751,6 @@
+ pub(super) fn fault_code() -> u8 {
+-    if writes::output_refused() {
++    if matches!(scalar_image(), Some((Scalar::Addition, _))) {
++        183
++    } else if writes::output_refused() {
+         190
+     } else if writes::reserved() {
+@@ -405,5 +768,9 @@
+     // The original direct-path guest reaches the later STATE_LEN instead.
+     let pointer = pointer();
+-    let kind = if writes::output_refused() {
++    let scalar = scalar_image().map(|(kind, _)| kind);
++    let kind = if scalar == Some(Scalar::Addition) {
++        assert_eq!(NumericFaultV1::MantissaOverflow as u64, 1);
++        IvmFaultKindV1::Numeric(NumericFaultV1::MantissaOverflow)
++    } else if writes::output_refused() {
+         IvmFaultKindV1::HostOutputBytesExceeded
+     } else if writes::reserved() {
+@@ -412,5 +779,11 @@
          IvmFaultKindV1::OutOfGas
      };
 -    let pc_offset = if writes::reserved() {
-+    let pc_offset = if matches!(scalar_image(), Some((Scalar::Boolean, _))) {
++    let pc_offset = if scalar == Some(Scalar::Boolean) {
 +        72 // Final result word in the 16-argument conjunction.
-+    } else if matches!(scalar_image(), Some((Scalar::Integer, _))) {
++    } else if matches!(scalar, Some(Scalar::Integer | Scalar::Addition)) {
 +        40
 +    } else if unit_image().is_some() {
 +        36

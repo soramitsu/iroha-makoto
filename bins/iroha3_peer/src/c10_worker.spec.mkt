@@ -7,6 +7,10 @@ use baseline_memory::Fault;
 
 /// Run one complete image on a fresh public machine. Emit one observation
 /// after load and execution. Profile 0 is ABI V1 and 1 is GenericCarrier.
+/// NumericFaultV1 tag 3 retains status 11. The remaining numeric tags
+/// in order report statuses 23 through 34. Recoverable results leave the
+/// ABI tag in r11 and continue. The diagnostic numbers are local to this
+/// worker and never replace a protocol fault tag.
 /// A load refusal prints 1 alone. Status 255 is local and is never certified.
 pub fn execute(profile: u64, gas: u64, cap: u64, initial: &[u64; 32], image: &[u8], used: usize)
     uses io;

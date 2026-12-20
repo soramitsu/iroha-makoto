@@ -11,6 +11,7 @@ python3 -B tools/c10/unit.py --peer "$peer"
 python3 -B tools/c10/bool_call.py --peer "$peer"
 python3 -B tools/c10/multi_bool.py --peer "$peer"
 python3 -B tools/c10/int_call.py --peer "$peer"
+python3 -B tools/c10/int_math.py --peer "$peer"
 ```
 
 Standalone execution, value and host fixtures store the complete request bytes in hex. Signed call fixtures bind the request by SHA-256. Boolean and Int rows also store the original argument record. The comparisons check admission, terminal status, PC, remaining gas, completed cycles and every architectural register. Contract calls additionally check the completed result count and word. The [peer guide](../../bins/iroha3_peer/README.md#execute-a-c10-program) documents the input and output formats.
@@ -18,7 +19,15 @@ Standalone execution, value and host fixtures store the complete request bytes i
 - `programs.py` covers whole images, both standalone profiles, scalar and control instructions, memory permissions, aliasing, gas boundaries and trace limits. The worker also receives truncated and invalid streams.
 - `values.py` constructs typed literals, numeric operations, signatures and JSON fields. Guest loads bring output bytes back through registers for comparison. The AccountId cases include single-key, multisignature and protocol commitments, a retired ID and damaged text. Four additional controls check the Rust guest result and the Makoto local refusal separately for unsupported domain and controller inputs. The local refusal must preserve the instruction, registers and gas.
 - `host.py` fills in the remaining public syscall numbers. Regeneration checks the combined inventory against Rust's policy. A number exercised with a missing operand establishes that refusal only. A default-host trap says nothing about a ledger host with an authenticated World.
-- The signed call runners consume the [admission library's bindings](../../libraries/ivm_artifact_admission/conformance/executable). The tests change the signed image, selector, manifest, signer and registered hash independently. Validly signed programs also exercise frame faults, return integrity and noncanonical results. Boolean calls carry the canonical argument record when required by the schema. Int identity calls validate the returned pointer and all eight little-endian 64-bit limbs of the signed result.
+- The signed call runners consume the [admission library's bindings](../../libraries/ivm_artifact_admission/conformance/executable). The tests change the signed image, selector, manifest, signer and registered hash independently. Validly signed programs also exercise frame faults, return integrity and noncanonical results. Boolean calls carry the canonical argument record when required by the schema. Int calls validate the returned pointer and all eight little-endian 64-bit limbs of the signed result.
+
+### Numeric fault diagnostics
+
+The worker preserves status 11 for division by zero. Other NumericFaultV1 tags
+use diagnostic status 22 + tag for tags 1–2 and 21 + tag for tags 4–13. The
+value suite checks every trapped tag and ten recoverable cases. A recovered
+call continues with zero in r10 and its ABI tag in r11. A charged execution
+failure retains the original nested fault tag in the protocol output.
 
 ## Regenerate from Rust
 
@@ -43,7 +52,7 @@ python3 -B tools/c10/bool_call.py "$@" --ivm-abi-rlib "$deps"/libivm_abi-*.rlib 
 python3 -B tools/c10/multi_bool.py "$@" --ivm-abi-rlib "$deps"/libivm_abi-*.rlib --write-fixture
 ```
 
-Omit `--write-fixture` to compare a Rust build against the recorded rows. After regeneration, replay all seven suites with the peer. Review changes to the signed bindings in the admission repository separately from the execution observations here.
+Omit `--write-fixture` to compare a Rust build against the recorded rows. After regeneration, replay all eight suites with the peer. Review changes to the signed bindings in the admission repository separately from the execution observations here.
 
 ### Multiple signed Boolean arguments
 
@@ -60,7 +69,7 @@ separate refusal before preparation from a paid fault after entry.
 The original single-argument and constant suite keeps its own bindings and
 transcript.
 
-### Signed Int identity
+### Signed Int identity and arithmetic
 
 Use the signed Int admission bindings from the executable comparison above.
 The Rust adapter constructs `EntrypointArgumentRecordV1` using the signed
@@ -70,16 +79,26 @@ The peer receives the original record as `int.record`. An invalid record
 must fail before execution. A paid trap must leave the result count,
 pointer and all eight limbs zero.
 
-The suite covers zero and both signed limits of every mantissa width from
+`int_call.py` covers zero and both signed limits of every mantissa width from
 one to 64 bytes. It exercises nested length changes, pointer alignment,
 preparation, protected return charges and signed programs with malformed
 results. The parameter names `value` and `amount` yield distinct signed
 schemas. Swapping their records must fail.
 
+`int_math.py` uses the same adapter and Rust's default host for numeric
+syscalls. Its separate signed programs exercise addition, subtraction,
+negation, multiplication, division, remainder and a chained expression.
+The runner checks the returned value against Python integer arithmetic
+and the pointer against the aligned input allocations. It tests both
+sides of the 512-bit squaring limit. Separate cases probe gas just below
+and at the cost of division by zero and signed overflow.
+
 With the same `deps` directory and positional arguments as above, regenerate
-and replay the signed Int transcript with
+and replay both signed Int transcripts with
 
 ```sh
 python3 -B tools/c10/int_call.py "$@" --ivm-abi-rlib "$deps"/libivm_abi-*.rlib \
+    --iroha-primitives-rlib "$deps"/libiroha_primitives-*.rlib --write-fixture --peer "$peer"
+python3 -B tools/c10/int_math.py "$@" --ivm-abi-rlib "$deps"/libivm_abi-*.rlib \
     --iroha-primitives-rlib "$deps"/libiroha_primitives-*.rlib --write-fixture --peer "$peer"
 ```

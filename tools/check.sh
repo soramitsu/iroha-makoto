@@ -65,6 +65,7 @@ python3 -B tools/check_current_deployment.py --recorded --sequential --peer "$pe
 python3 -B tools/check_current_contract.py --recorded --peer "$peer" --bindings "$bindings/unit-a1fce15b31.bin.gz"
 python3 -B tools/check_current_bool.py --recorded --peer "$peer" --bindings "$bindings/bool-a1fce15b31.bin.gz"
 python3 -B tools/check_current_integer.py --recorded --peer "$peer" --bindings "$bindings/int-a1fce15b31.bin.gz"
+python3 -B tools/check_current_addition.py --recorded --peer "$peer" --bindings "$bindings/int-math-a1fce15b31.bin.gz"
 python3 -B tools/check_current_pair.py --recorded --peer "$peer" --bindings "$bindings/multi-bool-a1fce15b31.bin.gz"
 python3 -B tools/check_current_conjunction.py --recorded --peer "$peer" --bindings "$bindings/multi-bool-a1fce15b31.bin.gz"
 python3 -B tools/check_current_denied.py --recorded --peer "$peer" --bindings "$bindings/unit-a1fce15b31.bin.gz"
@@ -81,6 +82,7 @@ python3 -B tools/c10/unit.py --peer "$peer" --bindings "$bindings/unit-a1fce15b3
 python3 -B tools/c10/bool_call.py --peer "$peer" --bindings "$bindings/bool-a1fce15b31.bin.gz"
 python3 -B tools/c10/multi_bool.py --peer "$peer" --bindings "$bindings/multi-bool-a1fce15b31.bin.gz"
 python3 -B tools/c10/int_call.py --peer "$peer" --bindings "$bindings/int-a1fce15b31.bin.gz"
+python3 -B tools/c10/int_math.py --peer "$peer" --bindings "$bindings/int-math-a1fce15b31.bin.gz"
 
 step "check Kura shadow"
 python3 -B tools/check_native_shadow.py --shadow "$stage/bins/iroha3_shadow/target/debug/iroha3_shadow"

@@ -45,6 +45,7 @@ class Scenario:
     fault_pc: int = 36
     schema: bytes | None = None
     binding_index: int = 0
+    numeric_tag: int | None = None
 
     @property
     def profile(self):
@@ -104,7 +105,7 @@ def export(args, work, program, scenario):
     source = work / f"{scenario.guest}.to"
     source.write_bytes(program)
     env = os.environ.copy()
-    for key in ("C10_SIGNED_IMAGE", "C10_BOOL_IMAGE", "C10_INT_IMAGE"):
+    for key in ("C10_SIGNED_IMAGE", "C10_BOOL_IMAGE", "C10_INT_IMAGE", "C10_MATH_IMAGE"):
         env.pop(key, None)
     env[scenario.environment] = str(source)
     subprocess.run([args.oracle.resolve(strict=True), folder, "--contract-state"],
@@ -207,7 +208,18 @@ def validate(files, scenario):
         label = f"{scenario.guest}/{h}"
         manifest, inputs = cases[h]
         raw = {name: files[f"{label}/{name}"] for name in outputs.EVIDENCE}
-        tip, execution = outputs.verify(manifest, inputs, raw, fault_pc=scenario.fault_pc)
+        tag = scenario.numeric_tag if manifest["decisions"] == [183] else None
+        tip, execution = outputs.verify(manifest, inputs, raw, fault_pc=scenario.fault_pc, numeric_tag=tag)
+        if tag is not None:
+            # Keep the signed output fixed. Both the exact numeric cause
+            # and the failing instruction must be necessary to reproduce it.
+            pc = scenario.fault_pc
+            for offset, cause in ((pc, None), (pc, 2 if tag == 1 else 1), (pc ^ 4, tag)):
+                try:
+                    outputs.verify(manifest, inputs, raw, fault_pc=offset, numeric_tag=cause)
+                except AssertionError:
+                    continue
+                raise AssertionError(f"{label} accepted numeric tag {cause} at offset {offset}")
         opening = json.loads(inputs["opening.json"])
         if previous and previous != (opening["parent_hash"], opening["parent_result"]):
             raise AssertionError(f"wrong certified predecessor at height {h}")

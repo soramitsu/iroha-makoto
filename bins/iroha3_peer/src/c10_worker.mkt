@@ -19,7 +19,15 @@ fn c10_status(stop: Stop, fault: Failure, memory: Fault, numeric: u8) -> u64 {
             Failure::PermissionDenied => 16,
             Failure::AbiTypeNotAllowed => 17,
             Failure::PointerAbiFault => 18,
-            Failure::NumericFault => if numeric == 3 { 11 } else { 255 },
+            Failure::NumericFault => if numeric == 3 {
+                11
+            } else if numeric == 1 || numeric == 2 {
+                22 + numeric as u64
+            } else if numeric >= 4 && numeric <= 13 {
+                21 + numeric as u64
+            } else {
+                255
+            },
             Failure::NotImplemented => 21,
             Failure::MemoryAccess => 4,
             Failure::PrivacyViolation => 20,
@@ -296,4 +304,17 @@ pub fn contract(entry: Entry, image: &mut [u8], manifest: &mut [u8], record: &mu
     let initial = [0u64; 32];
     observe(executable, gas, 0, &initial, &image, true, integer);
     0
+}
+
+#[test]
+fn numeric_diagnostics_keep_zero_and_unassigned_tags_local() {
+    let trap = Stop::HostFault;
+    let kind = Failure::NumericFault;
+    let overflow = c10_status(trap, kind, Fault::Clear, 1);
+    let zero = c10_status(trap, kind, Fault::Clear, 3);
+    let negative_root = c10_status(trap, kind, Fault::Clear, 13);
+    let absent = c10_status(trap, kind, Fault::Clear, 0);
+    let unknown = c10_status(trap, kind, Fault::Clear, 14);
+    assert overflow == 23 && zero == 11 && negative_root == 34;
+    assert absent == 255 && unknown == 255;
 }

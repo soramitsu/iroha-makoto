@@ -225,6 +225,29 @@ def scaled(emit):
                  after=() if comparison else read_result(11))
             emit(f"{kind}-{name}-bad-operand", op, *inputs[:-1], tlv(b"12"), regs=regs)
 
+    # NumericFaultV1 tags in ABI order. Check the paid trap and, where
+    # the controls themselves are valid, the recoverable status path.
+    one = number(17, 1)
+    faults = (
+        (0x10105, (number(17, (1 << 511) - 1), one), {}),
+        (0x10124, (decimal(1, 28), decimal(1, 1)), {}),
+        (0x10108, (one, number(17, 0)), {}),
+        (0x10125, (decimal(1), decimal(3)), {}),
+        (0x10125, (decimal(1, 28), decimal(2)), {}),
+        (0x10126, (decimal(1), decimal(3), number(17, 29)), {13: 4}),
+        (0x1012d, (decimal(1, 1),), {}),
+        (0x10140, (number(17, -1),), {}),
+        (0x10144, (quantity(1), quantity(2)), {}),
+        (0x10126, (decimal(1), decimal(3), scale), {13: 255}),
+        (0x10105, (one, one), {14: 2}),
+        (0x10105, (one, one), {12: 1}),
+        (0x10114, (number(17, -1),), {}),
+    )
+    for tag, (op, operands, registers) in enumerate(faults, 1):
+        emit(f"numeric-trap-{tag}", op, *operands, regs=registers)
+        if tag not in (10, 11, 12):
+            emit(f"numeric-recover-{tag}", op, *operands, regs={**registers, 14: 1})
+
     emit("decimal-divide-zero", 0x10125, decimal(2), decimal(0))
     emit("decimal-inexact-status", 0x10125, decimal(1), decimal(3), regs={14: 1})
     emit("decimal-scale-status", 0x10124, decimal(1, 28), decimal(1, 1), regs={14: 1})

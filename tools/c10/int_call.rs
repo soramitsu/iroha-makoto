@@ -1,9 +1,9 @@
-//! Execute signed, registered public Int identity calls on the C10 Rust IVM.
+//! Execute signed, registered public Int calls on the C10 Rust IVM.
 use iroha_crypto::{Algorithm, PublicKey, Signature};
 use iroha_primitives::{bigint::BigInt, numeric_abi::IntValueV1};
 use ivm::{
     IVM, IvmProfileId, PreparedArgumentRecord, VMError, contract_code_hash,
-    host::{IVMHost, SyscallContext, SyscallQuote},
+    host::{DefaultHost, IVMHost, SyscallContext, SyscallQuote},
     prepare_contract_for_profile,
 };
 use ivm_abi::entrypoint::{
@@ -22,16 +22,18 @@ use std::{
 
 mod state;
 
-struct Input(PreparedArgumentRecord);
+// Supply the bound public argument plan and let Rust's actual default host
+// handle the compiler's numeric constructors and arithmetic.
+struct Input(PreparedArgumentRecord, DefaultHost);
 impl IVMHost for Input {
     fn prepared_entrypoint_arguments(&self) -> Option<PreparedArgumentRecord> {
         Some(self.0.clone())
     }
-    fn prepare_syscall(&self, _: u32, _: SyscallQuote<'_>) -> Result<u64, VMError> {
-        panic!("unexpected guest syscall")
+    fn prepare_syscall(&self, number: u32, vm: SyscallQuote<'_>) -> Result<u64, VMError> {
+        self.1.prepare_syscall(number, vm)
     }
-    fn syscall(&mut self, _: u32, _: &mut dyn SyscallContext) -> Result<u64, VMError> {
-        panic!("unexpected guest syscall")
+    fn syscall(&mut self, number: u32, vm: &mut dyn SyscallContext) -> Result<u64, VMError> {
+        self.1.syscall(number, vm)
     }
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -199,7 +201,7 @@ fn execute(input: &mut &[u8], out: &mut impl Write) -> io::Result<()> {
     vm.load_prepared(&prepared).expect("prepared contract");
     vm.select_entrypoint(entry).expect("signed entry");
     match plan.precharge_vm(&mut vm) {
-        Ok(()) => vm.set_host(Input(plan)),
+        Ok(()) => vm.set_host(Input(plan, DefaultHost::default())),
         Err(VMError::Trap(_)) => return writeln!(out, "1"),
         Err(e) => panic!("argument precharge deferred: {e:?}"),
     }
@@ -214,8 +216,11 @@ fn execute(input: &mut &[u8], out: &mut impl Write) -> io::Result<()> {
             .expect("completed public Int pointer");
         // Follow the returned pointer after the protected call completes.
         // Comparing the pointer alone would miss changes to the Int payload.
-        assert_eq!(vm.clone_tlv(value).unwrap(), encode_int(&integer).unwrap());
         let number = IntValueV1::decode_frame(tlv.payload).unwrap();
+        assert_eq!(
+            vm.clone_tlv(value).unwrap(),
+            encode_int(number.as_int()).unwrap()
+        );
         let bytes = number.as_int().to_twos_bytes();
         let mut full = [if bytes.last().is_some_and(|b| *b & 128 != 0) {
             0xff

@@ -31,6 +31,8 @@ class Case:
     status: int
     variant: int = 0
     cost: int | None = None
+    result: int | None = None
+    pointer: int = 0x200000
 
     def frame(self):
         # The Rust runner constructs the nominal argument record from the
@@ -108,7 +110,8 @@ def programs(path):
     def identity(label, value, gas=1_000_000, binding=0):
         threshold, _, cost = charges(value, 78 if binding == 2 else 77)
         status = 1 if gas < threshold else 2 if gas < cost else 0
-        cases[f"int/{label}"] = Case(corpus[binding], gas, value, status, cost=cost)
+        cases[f"int/{label}"] = Case(corpus[binding], gas, value, status,
+                                     cost=cost if status == 0 else None)
 
     # The public amount parameter has one more byte than value. It is a
     # legal parameter even though that spelling is reserved as a type.
@@ -170,11 +173,11 @@ def rust_results(libraries, frames):
     return records, rows
 
 
-def recorded(frames):
+def recorded(frames, fixture):
     # Each transcript input binds the signed admission and gas to the actual
     # canonical or malformed Norito bytes supplied to both implementations.
     records, rows = {}, {}
-    with gzip.open(FIXTURE) as source:
+    with gzip.open(fixture) as source:
         if source.readline() != TITLE:
             raise SystemExit("wrong C10 Int fixture revision")
         for name, frame in frames.items():
@@ -200,15 +203,18 @@ def check_reference(cases, records, rows):
                 raise SystemExit(f"{name} unexpected Int payload")
         if row == (1,):
             continue
-        result = ((1, 0x200000, *unpack("<8Q", case.value.to_bytes(64, "little", signed=True)))
+        value = case.value if case.result is None else case.result
+        result = ((1, case.pointer, *unpack("<8Q", value.to_bytes(64, "little", signed=True)))
                   if case.status == 0 else (0,) * 10)
         if row[-10:] != result:
             raise SystemExit(f"{name} unexpected result {row[-10:]}")
-        if case.status == 0 and case.cost is not None and row[2] != case.gas - case.cost:
+        if case.cost is not None and row[2] != case.gas - case.cost:
             raise SystemExit(f"{name} unexpected gas charge {case.gas - row[2]}")
 
 
-def replay(peer, cases, records, expected):
+def replay(peer, cases, records, expected, controls):
+    primary, renamed = controls
+
     def invoke(name, args, code):
         result = subprocess.run([peer, "run-c10-int", *args], capture_output=True, timeout=30)
         if result.returncode != code or (code and result.stdout):
@@ -229,7 +235,7 @@ def replay(peer, cases, records, expected):
         (directory / "int.signature").write_bytes(b.signature)
         # A bad signature or selector fails before Rust can bind an argument
         # schema. Still provide a complete record to the peer in these cases.
-        (directory / "int.record").write_bytes(records[name] or records["int/binding-0"])
+        (directory / "int.record").write_bytes(records[name] or records[primary])
         return [directory, b.entry, str(case.gas), b.signer.hex(), b.registered.hex()]
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -237,7 +243,7 @@ def replay(peer, cases, records, expected):
         actual = {name: invoke(name, install(name), 19 if expected[name] == (1,) else 0)
                   for name in cases}
         compare("Makoto Int", expected, actual, COLUMNS)
-        args = install("int/binding-0")
+        args = install(primary)
         for suffix in ["to", "manifest", "signature", "record"]:
             path = directory / f"int.{suffix}"
             data = path.read_bytes()
@@ -248,9 +254,9 @@ def replay(peer, cases, records, expected):
             path.write_bytes(data + b"\0")
             invoke(f"extra byte in {suffix}", args, 19)
             path.write_bytes(data)
-        (directory / "int.record").write_bytes(records["int/binding-2"])
+        (directory / "int.record").write_bytes(records[renamed])
         invoke("wrong parameter name", args, 19)
-        args = install("int/binding-0")
+        args = install(primary)
         invoke("missing argument", args[:-1], 64)
         invoke("extra argument", args + ["extra"], 64)
         for index, invalid in ((2, "-1"), (2, str(1 << 64)), (3, "zz" * 32), (4, "00")):
@@ -259,10 +265,10 @@ def replay(peer, cases, records, expected):
             invoke(f"invalid argument {index}", changed, 64)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def run_suite(description, *, title, binding_path, fixture, build_cases, controls):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--peer", type=Path, help="path to iroha3_peer (run-c10-int)")
-    parser.add_argument("--bindings", type=Path, default=BINDINGS)
+    parser.add_argument("--bindings", type=Path, default=binding_path)
     parser.add_argument("--write-fixture", action="store_true")
     for name in CRATES:
         parser.add_argument(f"--{name.replace('_', '-')}-rlib", type=Path)
@@ -272,12 +278,12 @@ def main():
         parser.error("supply all six rlibs from the same Rust build")
     if not args.peer and not all(libraries):
         parser.error("specify --peer or the Rust libraries")
-    cases = programs(args.bindings)
+    cases = build_cases(args.bindings)
     frames = {name: case.frame() for name, case in cases.items()}
     if args.write_fixture:
         records, expected = rust_results(libraries, frames)
     else:
-        records, expected = recorded(frames)
+        records, expected = recorded(frames, fixture)
         if all(libraries):
             generated, rust = rust_results(libraries, frames)
             if generated != records:
@@ -285,17 +291,18 @@ def main():
             compare("Rust Int", expected, rust, COLUMNS)
     check_reference(cases, records, expected)
     if args.peer:
-        replay(args.peer.resolve(strict=True), cases, records, expected)
+        replay(args.peer.resolve(strict=True), cases, records, expected, controls)
     if args.write_fixture:
         inputs = {name: sha256(frame).digest() + records[name] for name, frame in frames.items()}
-        record(FIXTURE, inputs, expected)
-        if recorded(frames) != (records, expected):
+        record(fixture, inputs, expected)
+        if recorded(frames, fixture) != (records, expected):
             raise SystemExit("Int fixture round trip failed")
     totals = Counter(row[0] for row in expected.values())
-    print(f"C10 Int {REVISION[:10]} {len(cases)} cases, {totals[0]} completed, "
+    print(f"C10 {title} {REVISION[:10]} {len(cases)} cases, {totals[0]} completed, "
           f"{totals[1]} refused, {len(cases) - totals[0] - totals[1]} trapped"
           + (", 19 peer input checks" if args.peer else " (Rust IVM)"))
 
 
 if __name__ == "__main__":
-    main()
+    run_suite(__doc__, title="Int", binding_path=BINDINGS, fixture=FIXTURE,
+              build_cases=programs, controls=("int/binding-0", "int/binding-2"))

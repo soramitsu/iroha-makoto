@@ -118,14 +118,24 @@ def receipt(manifest, opening, signed, intent, gas):
                    u32(0) + compact(body[1]), asset, b"\0", b"\0", amount(fee), u32(0), schedule)
 
 
-def execution_row(verdict, fee, files, *, fault_pc=36):
+def execution_row(verdict, fee, files, *, fault_pc=36, numeric_tag=None):
     if verdict == 1:
         decision = b"\0" + compact(u64(0))
-    elif verdict == 180:
-        # The signed Unit and Int calls fault at different instruction offsets.
+    elif verdict in (180, 183):
+        # The local outcome alone cannot identify a typed IVM failure.
+        # The Rust diagnostic and the original output must agree on both
+        # the nested NumericFaultV1 discriminant and the executable offset.
+        if verdict == 183:
+            if numeric_tag is None or not 1 <= numeric_tag <= 13:
+                raise AssertionError("missing or invalid NumericFaultV1 discriminant")
+            reason = u32(10) + compact(u32(numeric_tag))
+        else:
+            if numeric_tag is not None:
+                raise AssertionError("unexpected numeric detail on OutOfGas")
+            reason = u32(0)
         _, code = fields(files["artifact.bare"], 0, len(files["artifact.bare"]), 2)
         site = compact(code, u32(1) + compact(u32(0)), u32(1) + compact(u64(fault_pc)))
-        fault = u32(4) + compact(compact(u32(0), site))
+        fault = u32(4) + compact(compact(reason, site))
         decision = b"\1" + compact(u32(2) + compact(fault))
     elif verdict == 181:
         text = b"authority is not permitted to manage contract alias `state_probe::universal`"
@@ -137,7 +147,7 @@ def execution_row(verdict, fee, files, *, fault_pc=36):
     return u32(0) + compact(compact(u32(0), result, u64(0)))
 
 
-def verify(manifest, files, evidence, *, fault_pc=36):
+def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None):
     """Reconstruct the receipt, row, two one-leaf roots and complete executed block."""
     raw = files["block.nrt"]
     block, proposal, header = calls.block_parts(raw)
@@ -149,7 +159,8 @@ def verify(manifest, files, evidence, *, fault_pc=36):
     signed = fields(envelope, 0, len(envelope), 4)
     intent = calls.iroha_hash(u32(0) + compact(signed[1]))
     fee = receipt(manifest, opening, signed, intent, int(files["gas-0.txt"]))
-    output = execution_row(manifest["decisions"][0], fee, files, fault_pc=fault_pc)
+    output = execution_row(manifest["decisions"][0], fee, files,
+                           fault_pc=fault_pc, numeric_tag=numeric_tag)
     if (proposal[1][:8] != u64(1) or entry[:4] != u32(0) or block[2] != b"\0"
             or header[0] != u64(height) or entry != evidence["input-0.bare"]
             or fee != evidence["receipt-0.bare"] or output != evidence["output-0.bare"]
