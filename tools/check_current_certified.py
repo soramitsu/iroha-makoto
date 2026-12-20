@@ -125,6 +125,9 @@ def certified_history(peer, verifier, directory, guest, cases, saved, originals,
         # The same signed genesis opens over a populated test World.
         # Rust's H1 carrier authenticates a distinct genesis result.
         initial = "bb60ec714747afedca2759a57addf5714e9d739c4303312596e4c1cb695ca870"
+    if guest in ("state-count-remove", "state-count-remove-gas"):
+        # A populated balance, an unrelated key and a lexical neighbour.
+        initial = "723f4b3a4f1f5bb9bdccf23ae432fac97f5a0ae05996f491c7966f84418d7f32"
     genesis = saved[f"{anchor}/genesis.wire"]
     if hashlib.sha256(genesis).hexdigest() != digest:
         raise AssertionError(f"{guest}: wrong genesis pin")

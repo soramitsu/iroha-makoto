@@ -74,6 +74,9 @@ python3 -B tools/check_current_state_present.py --recorded --peer "$peer"
 for mode in write clear reserved output-short output-exact output-above; do
     python3 -B tools/check_current_state_write.py --recorded --case "$mode" --peer "$peer"
 done
+for mode in write exact clear gas remove remove-gas; do
+    python3 -B tools/check_current_state_count.py --recorded --case "$mode" --peer "$peer"
+done
 python3 -B tools/check_current_denied.py --recorded --peer "$peer" --bindings "$bindings/unit-a1fce15b31.bin.gz"
 python3 -B tools/check_current_outputs.py --recorded --peer "$peer" --unit-bindings "$bindings/unit-a1fce15b31.bin.gz" --bool-bindings "$bindings/bool-a1fce15b31.bin.gz"
 python3 -B tools/check_current_result.py --recorded --peer "$peer" --unit-bindings "$bindings/unit-a1fce15b31.bin.gz" --bool-bindings "$bindings/bool-a1fce15b31.bin.gz"

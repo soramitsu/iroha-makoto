@@ -26,3 +26,16 @@ pub fn registration(
     book: &mut ledger_originals::Book,
 ) -> bool
     uses io;
+
+/// Bind the complete physical prefix of a deployed scalar from the ordered
+/// vector authenticated by supply_custody::verify_current. Keep same-prefix
+/// neighbours as well as descendants. The host filters live descendants
+/// when counting and includes all examined positions in its gas charge.
+pub fn bind_current_range(
+    host: &mut baseline_host::State,
+    scope: [u8; 32],
+    image: &[u8],
+    slot: payload::Span,
+    keys: &[u8],
+    used: usize,
+) -> bool;

@@ -3720,6 +3720,8 @@ pub fn measure_current(
     root: [u8; 32],
     parameters: &[u8],
     params_size: usize,
+    keys: &[u8],
+    keys_size: usize,
     ledger: &transfer_effects::Ledger,
     missing: &mut bool,
     raw: &mut [u8],
@@ -3963,6 +3965,19 @@ pub fn measure_current(
             );
             if !bound {
                 return None;
+            }
+            if state.active {
+                let scope = iroha_hash::hash_bytes(&literal);
+                // On a reserved path the host can deny range binding. The
+                // single-key operations must still reach their own authorization.
+                let opened = contract_inventory::bind_current_range(
+                    &mut machine.host,
+                    scope,
+                    &image,
+                    slot,
+                    &keys,
+                    keys_size,
+                );
             }
         }
         None => {}

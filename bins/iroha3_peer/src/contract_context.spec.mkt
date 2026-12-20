@@ -146,6 +146,11 @@ pub struct CurrentExecution {
 /// CoreHost charges the path quote on successful HAS and LEN. A writer
 /// validates its opening KRV1 record, takes output limits from the signed
 /// parent parameters and captures the original after a failed invocation.
+/// The typed Boolean writer at e89023bece uses COUNT after SET and DEL.
+/// The caller authenticates the ordered physical keys against the complete
+/// table at the same parent root before execution. Count the staged slot
+/// and charge for all matching paths, including lexical neighbours and
+/// the exact position of a provisional deletion.
 /// Only a protected Unit return exposes a changed closing record. A failed
 /// reservation consumes only the instruction charge. The Int profile permits
 /// checked arithmetic and guest input publication. Preserve the nested
@@ -170,6 +175,8 @@ pub fn measure_current(
     root: [u8; 32],
     parameters: &[u8],
     params_size: usize,
+    keys: &[u8],
+    keys_size: usize,
     ledger: &transfer_effects::Ledger,
     missing: &mut bool,
     raw: &mut [u8],

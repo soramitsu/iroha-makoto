@@ -151,11 +151,11 @@ def deployment_inputs(files, signing, *, guest="unit"):
     }
 
 
-def from_publication(directory, inputs):
+def from_publication(directory, inputs, previous):
     """Carry the previous Makoto state original into the next writer call."""
-    if "closing-state.bare" in inputs and "state.bare" in inputs:
+    if "closing-state.bare" in previous:
         state = (directory / "state.bare").read_bytes()
-        if state != inputs["state.bare"]:
+        if state != inputs.get("state.bare"):
             raise AssertionError("published state differs from the next Rust opening")
         return {**inputs, "state.bare": state}
     return inputs
@@ -185,7 +185,7 @@ def follow(peer, work, files, cases, expected, arguments, *, guest="unit"):
                 or any(originals[name] != content for name, content in derived.items())):
             raise AssertionError(f"height {height} does not invoke the signed deployment")
         directory = work / f"published-{height - 1}"
-        originals = from_publication(directory, originals)
+        originals = from_publication(directory, originals, previous)
         opening = (directory / "instruction-world.nrt").read_bytes()
         if opening != originals["opening.nrt"]:
             raise AssertionError(f"height {height} published input differs from the Rust opening")

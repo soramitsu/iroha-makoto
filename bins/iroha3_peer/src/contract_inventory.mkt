@@ -75,6 +75,20 @@ fn original(
     ledger_originals::set(&mut book, key, 5, &value, Span { start: 0, end: n })
 }
 
+fn append_live(rows: &mut [u8], at: usize, keys: &[u8], relative: Span) -> Option<usize> {
+    if relative.start >= relative.end
+        || relative.end - relative.start > 16316
+        || at > rows.len()
+        || rows.len() - at < 3 {
+        return None;
+    }
+    let length = relative.end - relative.start;
+    rows[at] = 1;
+    rows[at + 1] = (length / 256) as u8;
+    rows[at + 2] = (length % 256) as u8;
+    world_snapshot::append_span(&mut rows, at + 3, &keys, relative)
+}
+
 pub fn hydrate(
     scope: [u8; 32],
     directory: usize,
@@ -148,15 +162,8 @@ pub fn hydrate(
                 return false;
             }
             let relative = Span { start: full.start + 68, end: full.end };
-            let length = relative.end - relative.start;
             let at = journal.used;
-            if length > 16316 || at > journal.rows.len() || journal.rows.len() - at < 3 {
-                return false;
-            }
-            journal.rows[at] = 1;
-            journal.rows[at + 1] = (length / 256) as u8;
-            journal.rows[at + 2] = (length % 256) as u8;
-            let copied = world_snapshot::append_span(&mut journal.rows, at + 3, &keys, relative);
+            let copied = append_live(&mut journal.rows, at, &keys, relative);
             journal.used = match copied {
                 Some(v) => v,
                 None => {
@@ -255,4 +262,82 @@ pub fn registration(
         }
     };
     ledger_originals::set(&mut book, address, 4, &packed, Span { start: 0, end: end })
+}
+
+pub fn bind_current_range(
+    host: &mut baseline_host::State,
+    scope: [u8; 32],
+    image: &[u8],
+    slot: Span,
+    keys: &[u8],
+    used: usize,
+) -> bool {
+    if slot.start >= slot.end || slot.end > image.len() || used > keys.len() {
+        return false;
+    }
+    let mut path = [0u8; 16387];
+    let encoded = contract_state_rows::path(scope, &image, slot.start, slot.end, &mut path);
+    let n = match encoded {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let prefix = match payload::read_string(&path, 0, n, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let width = slot.end - slot.start;
+    if width > 16316 || prefix.end - prefix.start != 68 + width {
+        return false;
+    }
+    let mut label = [0u8; 16316];
+    let copied = world_snapshot::append_span(&mut label, 0, &image, slot);
+    if copied != Some(width) {
+        return false;
+    }
+    let mut rows = [0u8; 65535];
+    let mut at = 0usize;
+    let mut r = compact_record::reader(&keys, Span { start: 0, end: used });
+    let mut left = compact_record::count(&keys, &mut r);
+    while left > 0
+        decreases left
+    {
+        let entry = compact_record::field(&keys, &mut r);
+        if !r.ok {
+            return false;
+        }
+        let full = match payload::read_string(&keys, entry.start, entry.end, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if full.end != entry.end || full.start > full.end {
+            return false;
+        }
+        if full.end - full.start >= 68 + width
+            && round_block::same_bytes(
+                &path,
+                prefix,
+                &keys,
+                Span { start: full.start, end: full.start + 68 + width },
+            ) {
+            let relative = Span { start: full.start + 68, end: full.end };
+            let written = append_live(&mut rows, at, &keys, relative);
+            at = match written {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+        }
+        left -= 1;
+    }
+    if !compact_record::done(&r) {
+        return false;
+    }
+    baseline_host::bind_scalar_prefix(&mut host, scope, &label, width, &rows, at)
 }

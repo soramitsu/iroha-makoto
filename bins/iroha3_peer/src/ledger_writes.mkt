@@ -401,10 +401,6 @@ pub fn derive_current(
     world: &[u8],
     world_size: usize,
     root: [u8; 32],
-    parameters: &[u8],
-    params_size: usize,
-    keys: &[u8],
-    keys_size: usize,
     proposal: &[u8],
     used: usize,
     network: [u8; 32],
@@ -431,16 +427,7 @@ pub fn derive_current(
         Some(v) => Some(v.measured),
         None => None,
     };
-    if !ordinary_accounts(deployer, true, &parent, &world, world_size, root)
-        || !supply_custody::verify_current(
-            &world,
-            world_size,
-            root,
-            &parameters,
-            params_size,
-            &keys,
-            keys_size,
-        ) {
+    if !ordinary_accounts(deployer, true, &parent, &world, world_size, root) {
         return None;
     }
     let mut next: Ledger = parent;

@@ -932,6 +932,20 @@ fn execute(
         return 19;
     }
     if current {
+        // A hashed position cannot establish which other names share the
+        // requested prefix. Prove the entire physical inventory before any
+        // invocation can use it. The same check covers non-contract batches.
+        if !supply_custody::verify_current(
+            &world,
+            world_size,
+            expected_world,
+            &parameters,
+            parameters_size,
+            &keys,
+            keys_size,
+        ) {
+            return 19;
+        }
         let mut registration = deployment_wire::empty_rows();
         let mut handlers = transfer_effects::no_events();
         let mut prior_time = 0u64;
@@ -995,6 +1009,8 @@ fn execute(
                     expected_world,
                     &parameters,
                     parameters_size,
+                    &keys,
+                    keys_size,
                     &ledger,
                     &mut missing,
                     &mut scratch_bytes(1048632),
@@ -1045,10 +1061,6 @@ fn execute(
             &world,
             world_size,
             expected_world,
-            &parameters,
-            parameters_size,
-            &keys,
-            keys_size,
             &proposal,
             used,
             network,

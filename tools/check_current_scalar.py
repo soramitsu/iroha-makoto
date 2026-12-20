@@ -30,6 +30,7 @@ class Call:
     gas: int
     decision: int
     closing_balance: bool | None = None
+    fault_pc: int | None = None
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,11 @@ class Scenario:
     # A StateProbe reads or writes the contract-scoped balance key.
     # A populated opening requires its authenticated value in state.bare.
     state_probe: str | None = None
+    typed_args: tuple[str, ...] = ()
+
+    @property
+    def seeded_writer(self):
+        return self.typed_args[:1] in (("remove",), ("remove-gas",))
 
     @property
     def heights(self):
@@ -57,6 +63,8 @@ class Scenario:
 
     @property
     def oracle_args(self):
+        if self.typed_args:
+            return ("--contract-typed", "bool", *self.typed_args)
         if self.state_probe in ("write", "clear", "reserved"):
             return (f"--contract-state-{self.state_probe}",)
         if self.state_probe in ("output-short", "output-exact", "output-above"):
@@ -79,6 +87,8 @@ class Scenario:
             origin = {"example_revision": calls.ORIGIN["example_revision"], "image": self.guest,
                       "example": " ".join(("makoto_certified_world_execution", *self.oracle_args)),
                       "chain": certified.CHAIN, "issuer": certified.ISSUER}
+            if self.typed_args:
+                origin["example_revision"] = "e89023becea760c13673c01597c671f0e653133e"
             if self.state_probe == "present":
                 origin["driver_patch"] = "tools/current_state_seed.patch"
             if self.state_probe == "output-short":
@@ -99,7 +109,7 @@ class Scenario:
             *(f"fresh-height-{h}/{name}" for h in self.expected
               for name in (*calls.PROPOSAL, *calls.REFERENCE) if name != "opening.nrt"),
             *(f"{call.name}.record" for call in self.invocations if self.record is not None),
-            *(("state.bare",) if self.state_probe == "present" else ()),
+            *(("state.bare",) if self.state_probe == "present" or self.seeded_writer else ()),
             *(("schema.nrt",) if self.schema is not None else ()),
             *(f"fresh-height-3/{name}.{ext}" for name in self.denied for ext in ("nrt", "txt", "hash")),
             *(f"fresh-height-{h}/closing-state.bare" for h, call in enumerate(self.invocations, 3)
@@ -181,6 +191,9 @@ def load_rust(root, program, scenario):
         prior = folder
     tip = f"{scenario.heights[-1]}.wire"
     files[tip] = (prior / tip).read_bytes()
+    if scenario.seeded_writer:
+        key = value_hash(state_path(files, scenario, b"balance")).hex()
+        files["state.bare"] = (root / f"1.state-{key}.bare").read_bytes()
     for name in scenario.files:
         if name not in files:
             files[name] = (root / name).read_bytes()
@@ -262,7 +275,7 @@ def state_inputs(files, cases, scenario):
     key = b"pkdeploy_verified_lane_relay_shadow" if scenario.state_probe == "reserved" else b"balance"
     location = "world.smart_contract_state", value_hash(state_path(files, scenario, key)).hex()
     value = files.get("state.bare")
-    if scenario.state_probe == "present" and value != balance_record(True):
+    if (scenario.state_probe == "present" or scenario.seeded_writer) and value != balance_record(True):
         raise AssertionError("wrong Boolean state opening")
     for h, (manifest, inputs) in cases.items():
         policy = inputs["parameters.bare"]
@@ -280,6 +293,13 @@ def state_inputs(files, cases, scenario):
                 if closed != balance_record(state):
                     raise AssertionError(f"height {h} has the wrong published Boolean")
                 inputs["closing-state.bare"] = value = closed
+            elif scenario.seeded_writer:
+                # The Rust remove-gas driver checks the opening value after
+                # every failure. Verify its hash against the closing World too.
+                if manifest["decisions"] == [1]:
+                    value = None
+                else:
+                    inputs["closing-state.bare"] = value
         after = value_hash(value).hex() if value is not None else None
         for name, expected in (("opening.nrt", before), ("closing.nrt", after)):
             if world_rows(inputs[name]).get(location) != expected:
@@ -296,6 +316,23 @@ def state_refusals(files, scenario, cases, refuse):
     balance = value_hash(state_path(files, scenario, b"balance"))
     sibling = value_hash(state_path(files, scenario, b"balance_extra"))
     for height in scenario.expected:
+        if scenario.typed_args:
+            inventory = cases[height][1]["contract-keys.bare"]
+            count = int.from_bytes(inventory[:8], "little")
+            names = fields(inventory, 8, len(inventory), count)
+            if scenario.seeded_writer:
+                # Keep the exact balance, dropping only a lexical neighbour.
+                near = state_path(files, scenario, b"balance_extra")
+                if near not in names:
+                    raise AssertionError("missing signed lexical neighbour")
+                short = [key for key in names if key != near]
+            else:
+                short = names[:-1]
+            for label, rows in (("incomplete", short), ("unordered", list(reversed(names))),
+                                ("duplicate", [names[0], *names[:-1]])):
+                altered = u64(len(rows)) + compact(*rows)
+                refuse(f"{label} physical inventory", source_height=height,
+                       changes={"contract-keys.bare": altered})
         correct = cases[height][1].get("state.bare")
         if correct is None:
             continue
@@ -335,11 +372,19 @@ def validate(files, scenario):
         raw = {name: files[f"{label}/{name}"] for name in outputs.EVIDENCE}
         tag = scenario.numeric_tag if manifest["decisions"] == [183] else None
         exhausted = scenario.state_probe == "output-short" and h == 3
-        tip, execution = outputs.verify(manifest, inputs, raw, fault_pc=scenario.fault_pc,
+        site = scenario.invocations[h - 3].fault_pc if h > 2 else None
+        pc = scenario.fault_pc if site is None else site
+        tip, execution = outputs.verify(manifest, inputs, raw, fault_pc=pc,
                                         numeric_tag=tag, output_exhausted=exhausted)
+        if site is not None and manifest["decisions"] == [180]:
+            try:
+                outputs.verify(manifest, inputs, raw, fault_pc=site ^ 4)
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError(f"{label} accepted the wrong gas trap site")
         if manifest["decisions"] == [182] or exhausted:
             # A paid policy fault must bind both its cause and exact syscall.
-            pc = scenario.fault_pc
             changes = [({**manifest, "decisions": [180]}, pc, None, False),
                        (manifest, pc ^ 4, None, exhausted)]
             if exhausted:
@@ -355,7 +400,6 @@ def validate(files, scenario):
         if tag is not None:
             # Keep the signed output fixed. Both the exact numeric cause
             # and the failing instruction must be necessary to reproduce it.
-            pc = scenario.fault_pc
             for offset, cause in ((pc, None), (pc, 2 if tag == 1 else 1), (pc ^ 4, tag)):
                 try:
                     outputs.verify(manifest, inputs, raw, fault_pc=offset, numeric_tag=cause)
@@ -374,7 +418,7 @@ def validate(files, scenario):
     return cases, rows, evidence
 
 
-def check(peer, verifier, files, work, scenario, scenarios=None):
+def check(peer, verifier, files, work, scenario):
     cases, rows, evidence = validate(files, scenario)
     args = arguments(files, cases, scenario)
     negatives = list(rejected(files, cases, scenario))
@@ -404,12 +448,13 @@ def check(peer, verifier, files, work, scenario, scenarios=None):
             opening = previous.read_bytes()
             if opening != inputs["opening.nrt"]:
                 raise AssertionError(f"{label} does not extend the certified Makoto publication")
-            extended = deployment.from_publication(previous.parent, inputs)
+            extended = deployment.from_publication(previous.parent, inputs, rows[h - 3][2])
             row = label, manifest, {**extended, "opening.nrt": opening}, raw, execution
         if h == 5:
             # The Unit history ends at four. Use a fifth block signed
             # for a different C10 proposal as this negative control.
-            guest = scenarios["clear" if scenario.state_probe == "write" else "write"]
+            from check_current_state_write import SCENARIOS as writers
+            guest = writers["clear" if scenario.state_probe == "write" else "write"]
             other = guest.unpack(guest.bundle.read_bytes())[f"{h}.wire"]
         else:
             other = alternate["unit/4.wire"] if h == 4 else unit[f"fresh-height-{h + 1}/parent.wire"]
@@ -451,7 +496,7 @@ def run(description, scenario, binding_path=None, image=None, *, scenarios=None)
                 raise AssertionError("signed binding differs from the deployed image")
         else:
             files = load_rust(export(args, work, program, scenario), program, scenario)
-        check(peer, verifier, files, work, scenario, scenarios)
+        check(peer, verifier, files, work, scenario)
         if args.regenerate:
             data = calls.pack(files, scenario.files, origin=scenario.origin)
             if scenario.unpack(data) != files:

@@ -78,7 +78,9 @@ pub fn derive(
 pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool;
 
 /// For an admitted current proposal, prove the default accounts, metadata
-/// absence, original balances, fees, executor and ordinary custody. Derive
+/// absence, original balances and fees. The caller verifies the executor,
+/// custody and physical key list with supply_custody::verify_current at this
+/// root before measuring any guest, including one using STATE_COUNT. Derive
 /// the net balance and definition changes of one Global instruction batch.
 /// The caller supplies the independently trusted root and original typed inputs.
 /// For an admitted C10 deployment or call, retain the physical holding
@@ -92,10 +94,6 @@ pub fn derive_current(
     world: &[u8],
     world_size: usize,
     root: [u8; 32],
-    parameters: &[u8],
-    params_size: usize,
-    keys: &[u8],
-    keys_size: usize,
     proposal: &[u8],
     used: usize,
     network: [u8; 32],
