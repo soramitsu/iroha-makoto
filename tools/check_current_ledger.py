@@ -28,6 +28,7 @@ from tamper_replay import Block, compact, fields, reframe, vector
 REVISION = "10f26b14a44110c22fb6f56fb9376b37d0ab6510"
 SUPPLY_REVISION = "8bdcfffc2cb081915429bf62f357229eb7a6dd7d"
 MIXED_REVISION = "ade996001d9c83255681899d9514b9a8a168dc52"
+DUAL_REVISION = "91d9084b1d6d140aa089f205c19c37d56ae213ac"
 PERMISSIONS = "subject-permissions.bare"
 # Operation, singleton permission original and signed H3 entry.
 GRANTS = {
@@ -44,6 +45,9 @@ GRANTS = {
 # Indexed by the business asset and signed order. The on-chain permission
 # set is sorted separately and its digest must match the publication.
 MIXED_GRANTS = {
+    "ledger-dual": (
+        "209c6e7977e010a132a8c27a90da62ed5f3ba3e0de12d15e4ce1335f7a3ea0ef",
+        "b284433d57efd28b0e257f086de52eac6e7567cfa23a85ab0470e52a74550b7c"),
     "ledger-mixed": (
         "470b681e06666b3e647a770dfbb120e729958ce9479487e92e7b848b1f54c4cd",
         "e9884076c76bfe79456de48167c1662cd85b057fe05b088828e46d65925b6383"),
@@ -57,6 +61,9 @@ MIXED_GRANTS = {
         "0f35e83ce8b09eb946c4a4d8ce269d6674ad53debebfec2288020e46fcdfe207",
         "ebe9b3a1cac4012b01a77ef3fa74a0ad449e3869cf46bec8c88d03fd125f3e75"),
 }
+DUAL = "91f68bda05c252430b897633a26784c85aea7e3a79086c537a563d9719ed3810"
+DUAL_SHORT = "f5e2bbbbed0c3ed43e3e5d92c08efc21618b6a9f47614b547f459faf23b662fa"
+DUAL_REVERSE = "136a61e2b707eb1770886470c896cf72110c86c43a24cc37e22bfd39fbd36ba2"
 MIXED = "892cd7b3c9915b09a5e4d06f3338056b9a0c144579d0a30fc9fbe02a1708c128"
 OTHER = "c0506819f8067e7cabd41f8b166690646d4bc766d63fba217590c35c07c553b3"
 MIXED_REVERSE = "aa046248b0727aed94f42bd21fc20eea929f97d204e31fff216841d512fa57c6"
@@ -81,6 +88,17 @@ OVERDRAW = "bc7a061d8e1922a17e2f611319adba16d62ce7b9b5f4773ab8a0cbb6b58bcc66"
 REPEAT = "9309dd1e95e58249ef57ecf116a6d8fcd46ec53c59de80aa2f9bf62ed95913bf"
 SHORT = "23360c0f7a1990eed4889aafbee588d020857074e7e1d3809804742f3d95c73b"
 POSEIDON = {
+    "ledger-dual-reverse": (
+        "9f5ef0094d27e1939cf5d23a8e10c2e0430a391af07cc0d8ed78ca610c44511b",
+        "e19d04f14cbd97016ff2a16e23f425cec16896cea58d16e994d0ccfa02d9cb21",
+    ),
+    "ledger-dual-short": (
+        "4496c8273fcff26b1f53b5ea02617890524eeebeca17c33fd4e0530068511211",
+    ),
+    "ledger-dual": (
+        "aa986b91e5305d85059c6b6b8e522fa7f299f97f8019e7d7e05c2ad8aa892923",
+        "388df7c3dd483fa77427f21a0a81b129d68b2f08fd1eac2157d178fe358a8427",
+    ),
     "ledger-mixed": (
         "50533d50358e75c7c46f9cb7d565e22f00393003b5c387dde6885b40eb94c41f",
         "b6342096d1566674d196ccb1dd4c42729e51f4ede1ef30364c388b1f8d7e4f17",
@@ -126,8 +144,12 @@ class Ledger(scalar.Scenario):
         return self.invocations[0].name == "grant"
 
     @property
+    def dual(self):
+        return self.guest.startswith("ledger-dual")
+
+    @property
     def separate(self):
-        return self.guest.startswith("ledger-other")
+        return self.dual or self.guest.startswith("ledger-other")
 
     @property
     def mixed(self):
@@ -152,7 +174,7 @@ class Ledger(scalar.Scenario):
             return ()
         if not self.mixed:
             return (self.grant_operation,)
-        if self.guest.endswith("-denied"):
+        if self.guest.endswith("-denied") and not self.dual:
             return ("mint", "transfer")
         return ("mint", "burn", "transfer")
 
@@ -160,6 +182,10 @@ class Ledger(scalar.Scenario):
     def grant_pins(self):
         if not self.mixed:
             return GRANTS[self.grant_operation][1:]
+        if self.dual:
+            # The denied case has all three rights, but its burn is on
+            # the uncharged business holding instead of the fee holding.
+            return MIXED_GRANTS["ledger-other" if self.guest.endswith("-denied") else "ledger-dual"]
         name = "ledger-other" if self.separate else "ledger-mixed"
         return MIXED_GRANTS[name + ("-denied" if self.guest.endswith("-denied") else "")]
 
@@ -171,7 +197,8 @@ class Ledger(scalar.Scenario):
     def quantities(self):
         if self.mixed:
             transfer = {"ledger-other-overdraw": 1031, "ledger-other-funded": 1017}.get(self.guest, 17)
-            return (9, transfer, 30) if self.operation == "reverse" else (30, transfer, 9)
+            burn = 498500 if self.guest == "ledger-dual-short" else 9
+            return (burn, transfer, 30) if self.operation == "reverse" else (30, transfer, burn)
         if self.guest == "ledger-repeat":
             return (300000, 200000)
         if self.guest in ("ledger-short", "ledger-burn-short"):
@@ -192,17 +219,19 @@ class Ledger(scalar.Scenario):
 
 
 def scenario(name, image=IMAGE, *, failure=None, gas=828, pc=112, reason=None):
-    mixed = name.startswith(("ledger-mixed", "ledger-other"))
+    dual = name.startswith("ledger-dual")
+    mixed = dual or name.startswith(("ledger-mixed", "ledger-other"))
     if mixed and failure != 183:
         gas = 1143
-        invocations = (scalar.Call("grant", 0, 0, 192 if failure == 138 else 288, 1),)
+        invocations = (scalar.Call("grant", 0, 0, 192 if failure == 138 and not dual else 288, 1),)
         if failure is not None:
             invocations += (scalar.Call("rollback", 0, 200000, gas, failure),)
         else:
-            repeat = name == "ledger-other-funded"
+            rollback = {"ledger-other-funded": 0, "ledger-dual-short": 130}
+            repeat = name in rollback
             invocations += (scalar.Call("insert", 0, 200000, gas, 1, True),
                             scalar.Call("rollback" if repeat else "replace", 0, 200000, gas + 88,
-                                        0 if repeat else 1, repeat))
+                                        rollback.get(name, 1), repeat))
     elif name in ("ledger-repeat", "ledger-burn-read"):
         rejection = 183 if name == "ledger-burn-read" else 0
         invocations = (scalar.Call("grant", 0, 0, 96, 1),
@@ -221,11 +250,16 @@ def scenario(name, image=IMAGE, *, failure=None, gas=828, pc=112, reason=None):
     return Ledger(name, calls.BUNDLE.with_name(f"{name}.zip"), None, None, image,
                   invocations, 0, {}, None, fault_pc=pc, fault_kind=reason,
                   state_probe=name, typed_args=(name,),
-                  exporter_revision=MIXED_REVISION if mixed else SUPPLY_REVISION if supply else REVISION)
+                  exporter_revision=(DUAL_REVISION if dual else MIXED_REVISION if mixed
+                                     else SUPPLY_REVISION if supply else REVISION))
 
 
 SCENARIOS = {case.guest: case for case in (
     scenario("ledger-transfer"),
+    scenario("ledger-dual-denied", DUAL, failure=138),
+    scenario("ledger-dual-reverse", DUAL_REVERSE),
+    scenario("ledger-dual-short", DUAL_SHORT),
+    scenario("ledger-dual", DUAL),
     scenario("ledger-mixed", MIXED),
     scenario("ledger-other", OTHER),
     scenario("ledger-mixed-reverse", MIXED_REVERSE),
@@ -297,6 +331,7 @@ class LedgerEffects:
     effects: tuple[bytes, ...]
     executed: bytes
     witness: bytes
+    secondary_burn: int = 0
 
 
 def transfer(intent, subject, asset, incarnation, owners, balances, quantities, poseidon, *, offset=0):
@@ -443,7 +478,7 @@ def ordered_movements(operation, movement):
 
 
 def check_events(raw, manifest, holders, supply, movement, permission, subject, operation,
-                 *, fee_holders, fee_supply):
+                 *, fee_holders, fee_supply, dual):
     def event(category, variant, *values):
         payload = u32(category) + compact(u32(variant) + compact(compact(*values)))
         return u32(2) + compact(compact(compact(payload)))
@@ -456,7 +491,12 @@ def check_events(raw, manifest, holders, supply, movement, permission, subject, 
         raise AssertionError(f"height {h}: wrong ordered event commitment")
     expected = []
     asset = fields(holders[0], 0, len(holders[0]), 3)[1]
+    fee_asset = fields(fee_holders[0], 0, len(fee_holders[0]), 3)[1]
     for kind, q in ordered_movements(operation, movement):
+        if dual and kind == "burn":
+            fee_supply -= q
+            expected.extend((event(4, 6, fee_asset, amount(fee_supply)), event(3, 3, fee_holders[0], amount(q))))
+            continue
         if kind in ("mint", "burn"):
             supply += q if kind == "mint" else -q
             expected.extend((event(4, 6, asset, amount(supply)),
@@ -472,7 +512,6 @@ def check_events(raw, manifest, holders, supply, movement, permission, subject, 
     prior = manifest["parent_time_ms"]
     fee = int(manifest["fees"][0])
     interval = compact(u64(prior), u64(manifest["block_time_ms"] - prior))
-    fee_asset = fields(fee_holders[0], 0, len(fee_holders[0]), 3)[1]
     if holders == fee_holders:
         fee_supply = supply
     expected.extend((event(4, 6, fee_asset, amount(fee_supply - fee)), event(3, 3, fee_holders[0], amount(fee)),
@@ -501,14 +540,19 @@ def check_custody(manifest, inputs, holders, balances, movement, subject, case,
     if same_asset and (balances != fee_balances or inputs["definition.bare"] != inputs["fee-definition.bare"]):
         raise AssertionError(f"height {h}: inconsistent shared fee asset")
     closing = list(balances)
+    fee_closing = closing if same_asset else list(fee_balances)
     for kind, q in ordered_movements(case.operation, movement):
+        if case.dual and kind == "burn":
+            if not 0 < q <= fee_closing[0]:
+                raise AssertionError(f"height {h}: invalid secondary burn")
+            fee_closing[0] -= q
+            continue
         if q <= 0 or (kind != "mint" and q > closing[0]):
             raise AssertionError(f"height {h}: invalid successful {kind}")
         closing[0] += q if kind == "mint" else -q
         if kind == "transfer":
             closing[1] += q
     # A shared holding pays the fee from the post-instruction balance.
-    fee_closing = closing if same_asset else list(fee_balances)
     fee = int(manifest["fees"][0])
     if fee > fee_closing[0]:
         raise AssertionError(f"height {h}: insufficient fee balance")
@@ -545,7 +589,7 @@ def check_custody(manifest, inputs, holders, balances, movement, subject, case,
     if ([row for row in manifest["execution_changes"] if row["field"] in tables]
             != sorted(changes, key=lambda row: (row["field"], row["key"]))):
         raise AssertionError(f"height {h}: wrong ledger changes")
-    return closing
+    return closing, fee_closing
 
 
 def validate(files, case):
@@ -569,6 +613,8 @@ def validate(files, case):
                 (2, frame(ASSET, asset, flags=2)), *((16, quantity_frame(q)) for q in quantities)]
     if not case.mixed and case.operation != "transfer":
         del literals[1]
+    if case.dual:
+        literals.append((2, frame(ASSET, fee_asset, flags=2)))
     if case.guest == "ledger-burn-read":
         literals.append((16, quantity_frame(999177)))
     if case.guest == "ledger-transfer-ds":
@@ -603,7 +649,7 @@ def validate(files, case):
         movement = case.quantities if h >= 4 and manifest["decisions"] == [1] else ()
         if case.mixed and h >= 4:
             first, send, last = case.quantities
-            provisional = balances[0] + (first if case.operation == "mixed" else -first)
+            provisional = balances[0] + (first if case.operation == "mixed" else 0 if case.dual else -first)
             if (send > provisional) != (manifest["decisions"] == [0]):
                 raise AssertionError("transfer must spend from the provisional business balance")
             if case.guest == "ledger-other-funded" and h == 4 and not balances[0] < send <= provisional - last:
@@ -611,7 +657,11 @@ def validate(files, case):
         overdraw = case.guest in ("ledger-overdraw", "ledger-burn-overdraw") or case.guest == "ledger-repeat" and h == 5
         if h >= 4 and overdraw and not (0 < case.quantities[0] < balances[0] < sum(case.quantities)):
             raise AssertionError("only the second debit should exhaust the source")
-        if case.guest.endswith("-short") and h == 4 and not (0 <= balances[0] - sum(case.quantities) < int(manifest["fees"][0])):
+        if case.guest == "ledger-dual-short" and h >= 4:
+            remainder = fee_balances[0] - case.quantities[-1]
+            if (0 <= remainder < int(manifest["fees"][0])) != (h == 5):
+                raise AssertionError("expected a fee shortfall only after the second explicit burn")
+        if case.guest in ("ledger-short", "ledger-burn-short") and h == 4 and not (0 <= balances[0] - sum(case.quantities) < int(manifest["fees"][0])):
             raise AssertionError("the debit should succeed before the fee fails")
         journal = None
         if movement:
@@ -623,7 +673,7 @@ def validate(files, case):
             else:
                 effects = []
                 executed = witness = u64(0)
-                debit = supply = 0
+                debit = supply = secondary = 0
                 for index, (kind, q) in enumerate(ordered_movements(case.operation, movement)):
                     if kind == "transfer":
                         sent = transfer(intent, subject, asset, incarnation, owners,
@@ -632,27 +682,29 @@ def validate(files, case):
                         executed, witness = sent.executed, sent.witness
                         effects.extend(sent.effects)
                         debit -= q
+                    elif kind == "burn" and case.dual:
+                        secondary = q
+                        fee_epoch = files[f"{label}/{result.FEE_INCARNATION}"]
+                        effects.append(result.supply_effect(subject, owner, fee_asset, fee_epoch,
+                                                            fee_balances[0], sum(fee_balances), -q, index))
                     else:
                         step = q if kind == "mint" else -q
                         effects.append(result.supply_effect(subject, owner, asset, incarnation, balances[0] + debit,
                                                             sum(balances) + supply, step, index))
                         supply += step
                         debit += step
-                journal = LedgerEffects(debit, supply, tuple(effects), executed, witness)
+                journal = LedgerEffects(debit, supply, tuple(effects), executed, witness, secondary)
         # Deployment exposes only the fee asset. Subsequent openings can
         # attest a second definition, with a separately authenticated supply.
         active = fee_holders if h == 2 else holders
         before = fee_balances if h == 2 else balances
         check_events(files[f"{label}/events.nrt"], manifest, active, sum(before), movement, permission, subject,
-                     case.operation, fee_holders=fee_holders, fee_supply=sum(fee_balances))
-        after = check_custody(manifest, inputs, active, before, movement, subject, case,
-                              fee_holders=fee_holders, fee_balances=fee_balances)
+                     case.operation, fee_holders=fee_holders, fee_supply=sum(fee_balances), dual=case.dual)
+        after, fee_balances = check_custody(
+            manifest, inputs, active, before, movement, subject, case,
+            fee_holders=fee_holders, fee_balances=fee_balances)
         if h > 2 or not case.separate:
             balances = after
-        if case.separate:
-            fee_balances = [fee_balances[0] - int(manifest["fees"][0]), fee_balances[1]]
-        else:
-            fee_balances = after
         raw = {name: files[f"{label}/{name}"] for name in outputs.output_files(1)}
         tip, execution = outputs.verify(manifest, inputs, raw, fault_pc=case.fault_pc,
                                         fault_kind=case.fault_kind, transcripts=journal.executed if journal else u64(0))
@@ -678,6 +730,8 @@ def ledger_refusals(peer, work, case, cases, refuse):
             target = b"4duzS" if case.separate else b"6TEAJ"
             changes = [("missing", None), ("empty", u64(0)), ("truncated", value[:-1]),
                        ("wrong asset", value.replace(target, b"7TEAJ"))]
+            if case.dual and not case.guest.endswith("-denied"):
+                changes.append(("wrong burn scope", value.replace(b"6TEAJ", b"7TEAJ")))
             if case.mixed:
                 tokens = fields(value, 8, len(value), len(case.grant_operations))
                 changes.extend((("missing right", u64(len(tokens) - 1) + compact(*tokens[1:])),
@@ -763,9 +817,9 @@ def evidence_refusals(row, journal, evidence, case):
                 bad = journal.witness[:-1] + bytes([journal.witness[-1] ^ 1])
                 payload = payload.replace(journal.witness, bad)
             elif name == "fastpq-effects-0.nrt":
-                # Keep the fee effect and ordinal intact. Change only
-                # the last quantity of the operation, before the fee burn.
-                last = journal.effects[-1]
+                # Keep the fee effect and ordinal intact. Alter the
+                # explicit secondary burn even when it executes first.
+                last = journal.effects[0 if case.dual and case.operation == "reverse" else -1]
                 if payload.count(last) != 1:
                     raise AssertionError(f"{label} missing original ledger effect")
                 bad = last[:-1] + bytes([last[-1] ^ 1])

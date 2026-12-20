@@ -133,11 +133,14 @@ def fast_manifest(manifest, files, originals, fee_incarnation, amx, observations
             if count != 1 or manifest["decisions"] != [1]:
                 raise AssertionError("unexpected successful transfer journal")
             journal.extend(transfer.effects)
-            # Only a shared holding carries the post-business balance and
-            # supply into the fee burn. Effect ordinals span both assets.
+            # Apply only the explicit movements of the charged currency.
+            # Its automatic fee uses the following ordinal and signer.
             if business == fee_asset:
                 balance += transfer.balance_delta
                 supply += transfer.supply_delta
+            else:
+                balance -= transfer.secondary_burn
+                supply -= transfer.secondary_burn
         fee = int(charge)
         journal.append(burn_effect(receipt, fee_incarnation, balance, supply, fee, len(journal)))
         balance -= fee

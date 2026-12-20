@@ -195,7 +195,8 @@ for mode in ledger-transfer ledger-transfer-ds ledger-transfer-denied ledger-tra
         ledger-mint-pair ledger-burn-pair ledger-mint-pair-bytes ledger-burn-pair-bytes ledger-burn-short ledger-burn-overdraw \
         ledger-burn-read ledger-burn-wrong-grant ledger-mint-wrong-grant ledger-transfer-wrong-grant \
         ledger-mixed ledger-mixed-reverse ledger-mixed-denied ledger-mixed-bytes \
-        ledger-other ledger-other-reverse ledger-other-denied ledger-other-overdraw ledger-other-funded; do
+        ledger-other ledger-other-reverse ledger-other-denied ledger-other-overdraw ledger-other-funded \
+        ledger-dual ledger-dual-short ledger-dual-reverse ledger-dual-denied; do
     python3 -B tools/check_current_ledger.py --recorded --case "$mode" --peer "$peer" || exit 1
 done
 ```
@@ -319,7 +320,7 @@ python3 -B tools/check_native_shadow.py --rust "$rust" --shadow "$shadow" \
 
 ### Regenerate the signed contract ledger histories
 
-Use Iroha `10f26b14a44110c22fb6f56fb9376b37d0ab6510` for the first twelve transfer cases through `ledger-short`. For the sixteen cases starting at `ledger-mint`, including `ledger-transfer-wrong-grant`, use Iroha `8bdcfffc2cb081915429bf62f357229eb7a6dd7d`. The nine `ledger-mixed` and `ledger-other` cases use Iroha `ade996001d9c83255681899d9514b9a8a168dc52`. Set `$ledger_rust` to a separate checkout of the selected revision. The exporter uses a single-process certified test chain.
+Use Iroha `10f26b14a44110c22fb6f56fb9376b37d0ab6510` for the first twelve transfer cases through `ledger-short`. For the sixteen cases starting at `ledger-mint`, including `ledger-transfer-wrong-grant`, use Iroha `8bdcfffc2cb081915429bf62f357229eb7a6dd7d`. The nine `ledger-mixed` and `ledger-other` cases use Iroha `ade996001d9c83255681899d9514b9a8a168dc52`. The four `ledger-dual` cases use Iroha `91d9084b1d6d140aa089f205c19c37d56ae213ac`. Set `$ledger_rust` to a separate checkout of the selected revision. The exporter uses a single-process certified test chain.
 
 ```sh
 (cd "$ledger_rust" && RUSTC_WRAPPER= CARGO_TARGET_DIR="$work/ledger-build" CARGO_INCREMENTAL=0 \
@@ -347,6 +348,8 @@ The direct grant is a separate signed transaction. Check its exact signed entry 
 For mixed calls the signer grants mint, burn and transfer in that order. The canonical permission set sorts burn before mint. The denial cases omit burn. The checker reconstructs each provisional balance and supply, the transfer transcript and each effect ordinal. The reverse guests burn before transferring. A 1,013-byte cap traps on the final queued instruction at byte 120.
 
 The `ledger-other` histories add a second definition at genesis, with 1,000 units for the caller and 100 for the recipient. Starting at H3 the opening selects these holdings, while `fee-holdings.json` still names the original currency balances. Supply both `asset-incarnation.bare` and `fee-asset-incarnation.bare` to verify the result. In `ledger-other-funded`, minting 30 funds a transfer of 1,017 and a burn of 9. Repeating this call with 4 units rolls back all business effects and preserves the previously published State.
+
+The `ledger-dual` histories reuse the two-definition genesis. The guest mints and transfers the business currency but burns the fee currency. Verify that the signed burn and the automatic charge have distinct authorities and effect ordinals. The reverse case starts with the explicit burn. The denied case grants a burn on the wrong asset. In the short case the second burn of 498,500 would leave 838 units to cover a fee of 1,233. Both holdings revert before the ordinary charge and the prior State survives.
 
 ### Regenerate the instruction and fee Worlds
 

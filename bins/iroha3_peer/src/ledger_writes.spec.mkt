@@ -89,7 +89,9 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool;
 /// mint or burn in order before deriving the fee effect. Failed calls
 /// have no business movements. Repeated direct-owner calls retain
 /// the aggregate opening and ending quantities for FASTPQ. Retain
-/// the business supply separately from the fee currency's supply.
+/// the business supply separately from the fee currency's supply. Retain
+/// the fee balance after explicit burns and before the automatic charge,
+/// so an explicit burn cannot be included in the fee receipt.
 /// Keep the signed measurements in proposal order and apply the net
 /// authenticated State rows once after settlement. A failed transaction
 /// preserves the preceding successful writes and pays its own fee.

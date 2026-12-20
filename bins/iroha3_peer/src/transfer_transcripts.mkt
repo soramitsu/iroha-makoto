@@ -202,6 +202,29 @@ pub fn current_assets(
     if !fastpq_source::has_transfers(&effect) {
         return None;
     }
+    // A later instruction can invalidate an earlier transfer. Check the
+    // complete physical endpoints before hashing any transfer prefix.
+    // A singleton is already checked by movement_step before encode.
+    if effect.count > 1 {
+        let mut closing = facts;
+        let mut position = 0usize;
+        while position < effect.count
+            decreases effect.count - position
+        {
+            let applied = fastpq_source::movement_step(
+                &effect,
+                payer,
+                position,
+                facts,
+                shared,
+                &mut closing,
+            );
+            if applied == None {
+                return None;
+            }
+            position += 1;
+        }
+    }
     let source = match account_commitment::single_id(0, &payer, 0, 32) {
         Some(v) => v,
         None => {
@@ -610,4 +633,33 @@ fn mixed_queue_transcripts_check_the_trailing_burn_before_publication() {
     let mut out = [91u8; 1152];
     let stale = current_assets(input, owner, asset, effect, facts, false, &mut out);
     assert a && b && c && stale == None && out == [91u8; 1152];
+}
+
+#[test]
+fn an_explicit_burn_must_reach_the_direct_fee_boundary_before_transcript_publication() {
+    let mut effect = fastpq_source::empty_transfers();
+    let input = [3u8; 32];
+    let owner = [5u8; 32];
+    let asset = b"\x05\x05\x05\x05\x05\x05@\x05\x80\x05\x05\x05\x05\x05\x05\x05";
+    effect.recipient = [7u8; 32];
+    let a = fastpq_source::push_movement(
+        &mut effect,
+        MovementKind::Transfer,
+        quantity::from_u64(17),
+    );
+    let b = fastpq_source::push_secondary_burn(&mut effect, quantity::from_u64(9));
+    let facts = fastpq_source::Facts {
+        source_before: quantity::from_u64(100),
+        source_after: quantity::from_u64(83),
+        destination_before: quantity::from_u64(9),
+        destination_after: quantity::from_u64(26),
+        fee_before: quantity::from_u64(55),
+        fee_after: quantity::from_u64(50),
+        supply_before: quantity::from_u64(1000),
+        // Omits the nine units burned under contract authority.
+        supply_after: quantity::from_u64(995),
+    };
+    let mut out = [91u8; 1152];
+    let stale = current_assets(input, owner, asset, effect, facts, false, &mut out);
+    assert a && b && stale == None && out == [91u8; 1152];
 }

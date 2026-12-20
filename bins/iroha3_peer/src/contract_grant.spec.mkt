@@ -15,7 +15,9 @@ pub struct Rows {
 pub fn empty() -> Rows;
 
 /// The caller authenticates the signed grant with current_transfer_grant,
-/// including the exact I105 payer and Global business holding. A mint
+/// including the exact I105 payer and selected Global holding. In
+/// ledger-dual the signed burn token selects the separate fee holding.
+/// Keep its original scope when sorting grants into the World. A mint
 /// grant must also pass the definition owner check during settlement. Require
 /// the authenticated chain, current deployer and controller, the derived
 /// contract account and registration, and proven absence of a prior set.

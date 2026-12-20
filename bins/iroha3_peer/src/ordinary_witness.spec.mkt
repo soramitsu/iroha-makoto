@@ -19,8 +19,10 @@ pub fn complete(
 /// One current deployment or call. The Rust scalar writer has no witness
 /// reads and the same five witness writes as the reader. The quantity
 /// journal includes each transfer, mint and burn in execution order before
-/// the retained fee. Derive the fee from the charged holding. An independent
-/// business currency needs its own marked incarnation and supply endpoints.
+/// the retained fee. A contract burn in the fee currency precedes the
+/// automatic charge. Derive only the latter from fee_before and fee_after.
+/// A separate business currency needs its own marked incarnation and supply
+/// endpoints.
 /// Verify lane configuration, both incarnations, roles and four ordinary
 /// protocol records against the actual local closing World. The caller
 /// supplies the measured transaction identity and authenticated parameters.

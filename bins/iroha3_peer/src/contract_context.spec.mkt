@@ -143,8 +143,11 @@ pub struct CurrentExecution {
 }
 
 /// A successful protected return exposes up to 32 ordered Global transfers,
-/// mints and burns on one signer holding. Transfers share a registered
-/// recipient. The business definition may differ from the fee definition.
+/// mints and burns. Transfers share a registered recipient. All operations
+/// use the business holding except explicit burns, which may also select
+/// the separate fee asset. A grant for one holding never confers permission
+/// over the other. Rust ledger-dual-denied pays the ordinary charge and
+/// rejects the third instruction even with a valid business burn grant.
 /// Authenticate direct CanTransferAsset, CanMintAssetToAccount and
 /// CanBurnAsset rights separately for the subject and exact target.
 /// At each instruction check permission before advancing the provisional

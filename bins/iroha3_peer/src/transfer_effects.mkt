@@ -1494,7 +1494,10 @@ fn queue_result(
     fee: Quantity,
     effect: &fastpq_source::ContractTransfer,
     rights: GrantSet,
+    separate: Option<Quantity>,
+    separate_scale: u32,
 ) -> Option<Completion> {
+    let mut fee_source = separate;
     if effect.count == 0 || effect.count > 32 || (!same && !fastpq_source::has_transfers(&effect)) {
         return None;
     }
@@ -1510,9 +1513,13 @@ fn queue_result(
                 return None;
             }
         };
+        let secondary = fastpq_source::secondary_burn(&effect, i);
+        if secondary && (kind != MovementKind::Burn || separate == None) {
+            return None;
+        }
         let permitted = match kind {
             MovementKind::Mint => rights.mint,
-            MovementKind::Burn => rights.burn,
+            MovementKind::Burn => if secondary { rights.secondary_burn } else { rights.burn },
             MovementKind::Transfer => rights.transfer,
         };
         if !permitted {
@@ -1531,51 +1538,71 @@ fn queue_result(
                 return None;
             }
         };
-        let held = match source {
-            Some(v) => v,
-            // A depleted holding has a distinct Find::Asset rejection.
-            None => {
-                return None;
-            }
-        };
-        if kind == MovementKind::Transfer {
-            if q.scale > scale {
-                return None;
-            }
-            if !quantity::at_most(q, held) {
-                return Some(Completion::TransferOverdrawn);
-            }
-            let step = match asset_balance::transfer(source, destination, q, same, scale) {
+        if secondary {
+            let held = match fee_source {
                 Some(v) => v,
                 None => {
                     return None;
                 }
             };
-            source = if step.source_present { Some(step.source) } else { None };
-            destination = Some(step.destination);
-        } else {
-            let mint = kind == MovementKind::Mint;
-            if !mint && !quantity::at_most(q, held) {
+            if q.scale > separate_scale {
+                return None;
+            }
+            if !quantity::at_most(q, held) {
                 return Some(Completion::TransferFeeShort);
             }
-            if q.scale > scale {
+            fee_source = quantity::checked_sub(held, q);
+            if fee_source == None {
                 return None;
             }
-            source = if mint {
-                quantity::checked_add(held, q)
-            } else {
-                quantity::checked_sub(held, q)
+        } else {
+            let held = match source {
+                Some(v) => v,
+                // A depleted holding has a distinct Find::Asset rejection.
+                None => {
+                    return None;
+                }
             };
-            if source == None {
-                return None;
+            if kind == MovementKind::Transfer {
+                if q.scale > scale {
+                    return None;
+                }
+                if !quantity::at_most(q, held) {
+                    return Some(Completion::TransferOverdrawn);
+                }
+                let step = match asset_balance::transfer(source, destination, q, same, scale) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                source = if step.source_present { Some(step.source) } else { None };
+                destination = Some(step.destination);
+            } else {
+                let mint = kind == MovementKind::Mint;
+                if !mint && !quantity::at_most(q, held) {
+                    return Some(Completion::TransferFeeShort);
+                }
+                if q.scale > scale {
+                    return None;
+                }
+                source = if mint {
+                    quantity::checked_add(held, q)
+                } else {
+                    quantity::checked_sub(held, q)
+                };
+                if source == None {
+                    return None;
+                }
             }
-        }
-        if same {
-            destination = source;
+            if same {
+                destination = source;
+            }
         }
         i += 1;
     }
-    let available = match source {
+    let settled = if separate == None { source } else { fee_source };
+    let available = match settled {
         Some(q) => q,
         None => quantity::zero(),
     };
@@ -1618,10 +1645,8 @@ pub fn transfer_settlement(
             return None;
         }
     };
-    // An independent fee asset is untouched by every provisional leg.
-    let reserved = if ledger.definition == ledger.fees.asset {
-        fee
-    } else {
+    let mut separate: Option<Quantity> = None;
+    if ledger.definition != ledger.fees.asset {
         let available = match balance(&ledger.fee_holdings, from) {
             Some(v) => v,
             None => {
@@ -1631,22 +1656,30 @@ pub fn transfer_settlement(
         if !quantity::at_most(fee, available) {
             return None;
         }
-        quantity::zero()
-    };
+        separate = Some(available);
+    }
     queue_result(
         balance(&ledger.holdings, from),
         balance(&ledger.holdings, to),
         from == to,
         ledger.terms.max_scale,
-        reserved,
+        fee,
         &effect,
         rights,
+        separate,
+        ledger.fee_terms.max_scale,
     )
 }
 
 #[test]
 fn supply_queues_reserve_one_fee_against_the_final_holding() {
-    let rights = GrantSet { mint: true, burn: true, transfer: true, complete: true };
+    let rights = GrantSet {
+        mint: true,
+        burn: true,
+        secondary_burn: false,
+        transfer: true,
+        complete: true,
+    };
     let mut effect = fastpq_source::empty_transfers();
     effect.kind = MovementKind::Burn;
     let a = fastpq_source::push_transfer(&mut effect, quantity::from_u64(30));
@@ -1655,9 +1688,9 @@ fn supply_queues_reserve_one_fee_against_the_final_holding() {
     let exact = Some(quantity::from_u64(57));
     let short = Some(quantity::from_u64(56));
     let low = Some(quantity::from_u64(46));
-    let done = queue_result(exact, exact, true, 0, fee, &effect, rights);
-    let missed = queue_result(short, short, true, 0, fee, &effect, rights);
-    let failed = queue_result(low, low, true, 0, fee, &effect, rights);
+    let done = queue_result(exact, exact, true, 0, fee, &effect, rights, None, 0);
+    let missed = queue_result(short, short, true, 0, fee, &effect, rights, None, 0);
+    let failed = queue_result(low, low, true, 0, fee, &effect, rights, None, 0);
     effect = fastpq_source::empty_transfers();
     let minted_a = fastpq_source::push_movement(
         &mut effect,
@@ -1669,8 +1702,8 @@ fn supply_queues_reserve_one_fee_against_the_final_holding() {
         MovementKind::Mint,
         quantity::from_u64(17),
     );
-    let wrong = queue_result(low, short, false, 0, fee, &effect, rights);
-    let minted = queue_result(low, low, true, 0, quantity::from_u64(93), &effect, rights);
+    let wrong = queue_result(low, short, false, 0, fee, &effect, rights, None, 0);
+    let minted = queue_result(low, low, true, 0, quantity::from_u64(93), &effect, rights, None, 0);
     assert a
         && b
         && done == Some(Completion::Invocation)
@@ -1684,13 +1717,19 @@ fn supply_queues_reserve_one_fee_against_the_final_holding() {
 
 #[test]
 fn a_later_debit_opens_the_prior_credit_or_the_reduced_balance() {
-    let rights = GrantSet { mint: true, burn: true, transfer: true, complete: true };
+    let rights = GrantSet {
+        mint: true,
+        burn: true,
+        secondary_burn: false,
+        transfer: true,
+        complete: true,
+    };
     let mut effect = fastpq_source::empty_transfers();
     let a = fastpq_source::push_transfer(&mut effect, quantity::from_u64(600000));
     let b = fastpq_source::push_transfer(&mut effect, quantity::from_u64(500000));
     let first = Some(quantity::from_u64(999177));
-    let over = queue_result(first, None, false, 0, quantity::zero(), &effect, rights);
-    let shared = queue_result(first, first, true, 0, quantity::zero(), &effect, rights);
+    let over = queue_result(first, None, false, 0, quantity::zero(), &effect, rights, None, 0);
+    let shared = queue_result(first, first, true, 0, quantity::zero(), &effect, rights, None, 0);
     let depleted = queue_result(
         Some(quantity::from_u64(600000)),
         None,
@@ -1699,6 +1738,8 @@ fn a_later_debit_opens_the_prior_credit_or_the_reduced_balance() {
         quantity::zero(),
         &effect,
         rights,
+        None,
+        0,
     );
     let exact = queue_result(
         Some(quantity::from_u64(1100000)),
@@ -1708,6 +1749,8 @@ fn a_later_debit_opens_the_prior_credit_or_the_reduced_balance() {
         quantity::zero(),
         &effect,
         rights,
+        None,
+        0,
     );
     let fee = quantity::from_u64(1017);
     let short = queue_result(
@@ -1718,6 +1761,8 @@ fn a_later_debit_opens_the_prior_credit_or_the_reduced_balance() {
         fee,
         &effect,
         rights,
+        None,
+        0,
     );
     let covered = queue_result(
         Some(quantity::from_u64(1101017)),
@@ -1727,6 +1772,8 @@ fn a_later_debit_opens_the_prior_credit_or_the_reduced_balance() {
         fee,
         &effect,
         rights,
+        None,
+        0,
     );
     assert short == Some(Completion::TransferFeeShort) && covered == Some(Completion::Invocation);
     assert a
@@ -1735,6 +1782,53 @@ fn a_later_debit_opens_the_prior_credit_or_the_reduced_balance() {
         && shared == Some(Completion::Invocation)
         && exact == Some(Completion::Invocation)
         && depleted == None;
+}
+
+#[test]
+fn explicit_fee_currency_burn_precedes_the_automatic_charge() {
+    let mut effect = fastpq_source::empty_transfers();
+    let a = fastpq_source::push_movement(&mut effect, MovementKind::Mint, quantity::from_u64(30));
+    let b = fastpq_source::push_movement(
+        &mut effect,
+        MovementKind::Transfer,
+        quantity::from_u64(17),
+    );
+    let c = fastpq_source::push_secondary_burn(&mut effect, quantity::from_u64(498500));
+    let mut rights = GrantSet {
+        mint: true,
+        burn: false,
+        secondary_burn: true,
+        transfer: true,
+        complete: true,
+    };
+    let owner = Some(quantity::from_u64(1000));
+    let recipient = Some(quantity::from_u64(100));
+    let funds = Some(quantity::from_u64(998983));
+    let remaining = Some(quantity::from_u64(499338));
+    let fee = quantity::from_u64(1145);
+    let first = queue_result(owner, recipient, false, 0, fee, &effect, rights, funds, 0);
+    let second = queue_result(
+        owner,
+        recipient,
+        false,
+        0,
+        quantity::from_u64(1233),
+        &effect,
+        rights,
+        remaining,
+        0,
+    );
+    rights.burn = true;
+    rights.secondary_burn = false;
+    let wrong = queue_result(owner, recipient, false, 0, fee, &effect, rights, funds, 0);
+    let no_currency = queue_result(owner, recipient, false, 0, fee, &effect, rights, None, 0);
+    assert a
+        && b
+        && c
+        && first == Some(Completion::Invocation)
+        && second == Some(Completion::TransferFeeShort)
+        && wrong == Some(Completion::BurnDenied)
+        && no_currency == None;
 }
 
 #[test]
@@ -1747,17 +1841,43 @@ fn mint_funds_the_next_transfer_and_the_last_burn_requires_its_own_right() {
         quantity::from_u64(1017),
     );
     let c = fastpq_source::push_movement(&mut effect, MovementKind::Burn, quantity::from_u64(9));
-    let mut rights = GrantSet { mint: true, burn: true, transfer: true, complete: true };
+    let mut rights = GrantSet {
+        mint: true,
+        burn: true,
+        secondary_burn: false,
+        transfer: true,
+        complete: true,
+    };
     let first = Some(quantity::from_u64(1000));
     let second = Some(quantity::from_u64(100));
     let four = quantity::from_u64(4);
-    let paid = queue_result(first, second, false, 0, four, &effect, rights);
-    let short = queue_result(first, second, false, 0, quantity::from_u64(5), &effect, rights);
-    let again = queue_result(Some(four), second, false, 0, quantity::zero(), &effect, rights);
+    let paid = queue_result(first, second, false, 0, four, &effect, rights, None, 0);
+    let short = queue_result(
+        first,
+        second,
+        false,
+        0,
+        quantity::from_u64(5),
+        &effect,
+        rights,
+        None,
+        0,
+    );
+    let again = queue_result(
+        Some(four),
+        second,
+        false,
+        0,
+        quantity::zero(),
+        &effect,
+        rights,
+        None,
+        0,
+    );
     rights.burn = false;
-    let denied = queue_result(first, second, false, 0, four, &effect, rights);
+    let denied = queue_result(first, second, false, 0, four, &effect, rights, None, 0);
     rights.complete = false;
-    let unknown = queue_result(first, second, false, 0, four, &effect, rights);
+    let unknown = queue_result(first, second, false, 0, four, &effect, rights, None, 0);
     assert a
         && b
         && c
@@ -2317,7 +2437,9 @@ fn apply_block(
         };
         let shared = ledger.definition == ledger.fees.asset;
         let granted = transfer_input::granted_asset(&batch);
-        if granted != None && granted != Some(ledger.definition) {
+        let secondary_grant = transfer_input::granted_secondary_burn(&batch);
+        if (granted != None && granted != Some(ledger.definition))
+            || (secondary_grant != None && (shared || secondary_grant != Some(ledger.fees.asset))) {
             return None;
         }
         if transfer_input::grants_mint(&batch)
@@ -2456,11 +2578,19 @@ fn apply_block(
                             return None;
                         }
                     };
+                    let secondary = fastpq_source::secondary_burn(&effect, position);
+                    if secondary && (operation != Kind::Burn || shared) {
+                        return None;
+                    }
                     let leg = asset_amount_isi::Instruction {
                         kind: operation,
                         asset: transfer_input::Bucket {
                             holder: batch.authority,
-                            definition: ledger.definition,
+                            definition: if secondary {
+                                ledger.fees.asset
+                            } else {
+                                ledger.definition
+                            },
                         },
                         recipient: if operation == Kind::Transfer {
                             effect.recipient
@@ -2469,7 +2599,9 @@ fn apply_block(
                         },
                         amount: value,
                     };
-                    let mut profile = ledger.terms;
+                    let mut profile = if secondary { ledger.fee_terms } else { ledger.terms };
+                    let mut amounts = if secondary { ledger.fee_holdings } else { staged };
+                    let mut supply = if secondary { ledger.fee_supply } else { total };
                     let mut inserted = false;
                     let applied = apply_asset(
                         leg,
@@ -2481,18 +2613,25 @@ fn apply_block(
                         &mut groups,
                         &mut transcript_slots,
                         &mut ledger,
-                        &mut staged,
-                        &mut total,
+                        &mut amounts,
+                        &mut supply,
                         1,
                         &mut inserted,
                     );
                     if applied != Some(1) {
                         return None;
                     }
+                    if secondary {
+                        ledger.fee_holdings = amounts;
+                        ledger.fee_supply = supply;
+                    } else {
+                        staged = amounts;
+                        total = supply;
+                    }
                     let emitted = ordinary_events::current_asset(
                         &mut pending.tree,
                         leg,
-                        total,
+                        supply,
                         inserted,
                     );
                     let added = match emitted {

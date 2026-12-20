@@ -40,9 +40,12 @@ pub fn current(
 ) -> Option<usize>;
 
 /// Replay all business movements on the selected Global definition.
+/// Check the complete queue before encoding any transfer prefix.
 /// Only transfers produce transcript entries. Intervening mints and burns
-/// update the next debit opening. Check the pre-fee balance against that
-/// opening only if business operations and fees use the same currency.
+/// update the next debit opening on their own currency. A secondary burn
+/// advances its fee holding without changing either primary endpoint or
+/// producing a transfer. Check the primary opening against the pre-fee
+/// balance only if business operations and fees use the same currency.
 pub fn current_assets(
     batch_hash: [u8; 32],
     payer: [u8; 32],

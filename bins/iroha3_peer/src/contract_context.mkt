@@ -3826,6 +3826,7 @@ fn ledger_grants(
     chain: u16,
     payer: [u8; 32],
     definition: [u8; 16],
+    fee_asset: [u8; 16],
     world: &[u8],
     size: usize,
     root: [u8; 32],
@@ -3849,6 +3850,7 @@ fn ledger_grants(
     let mut rights = transfer_effects::GrantSet {
         mint: false,
         burn: false,
+        secondary_burn: false,
         transfer: false,
         complete: true,
     };
@@ -3903,6 +3905,9 @@ fn ledger_grants(
             AssetGrant::Transfer,
         ) {
             rights.transfer = true;
+        } else if definition != fee_asset
+            && transfer_input::ledger_token(&raw, row, chain, payer, fee_asset, AssetGrant::Burn) {
+            rights.secondary_burn = true;
         } else {
             rights.complete = false;
         }
@@ -4458,6 +4463,15 @@ pub fn measure_current(
                 if !bound {
                     return None;
                 }
+                if ledger.definition != ledger.fees.asset {
+                    let secondary = c10_run::bind_current_secondary(
+                        &mut machine,
+                        ledger.fees.asset,
+                    );
+                    if !secondary {
+                        return None;
+                    }
+                }
             }
             let outcome = execute_current_item(&image, &mut machine, current.code);
             fault = match outcome {
@@ -4501,6 +4515,7 @@ pub fn measure_current(
                         chain,
                         current.authority,
                         ledger.definition,
+                        ledger.fees.asset,
                         &world,
                         size,
                         root,
@@ -4531,7 +4546,17 @@ pub fn measure_current(
                                 return None;
                             }
                         };
-                        let pushed = fastpq_source::push_movement(&mut effect, kind, q);
+                        let pushed = if c10_run::movement_secondary(&machine, at) {
+                            if kind != MovementKind::Burn
+                                || ledger.definition == ledger.fees.asset {
+                                return None;
+                            }
+                            let added = fastpq_source::push_secondary_burn(&mut effect, q);
+                            added
+                        } else {
+                            let added = fastpq_source::push_movement(&mut effect, kind, q);
+                            added
+                        };
                         if !pushed {
                             return None;
                         }
@@ -4958,7 +4983,9 @@ pub fn measure_grant(
             return None;
         }
     };
+    let secondary = transfer_input::secondary_burn(&current.grant);
     if current.grant.definition != ledger.definition
+        || (secondary != None && secondary != Some(ledger.fees.asset))
         || current.batch.count == 0
         || current.batch.count > 3 {
         return None;

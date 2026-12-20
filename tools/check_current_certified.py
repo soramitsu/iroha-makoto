@@ -209,7 +209,7 @@ def certified_history(peer, verifier, directory, guest, cases, saved, originals,
     # HAS, GET and atomic batches use the same signed item limit.
     policy = guest.replace("state-group-items-get-", "state-group-items-")
     policy = policy.replace("state-batch-items-", "state-group-items-")
-    if guest.startswith("ledger-other-"):
+    if guest.startswith(("ledger-other-", "ledger-dual")):
         policy = "ledger-other"
     elif guest in ("ledger-mint-pair", "ledger-mixed", "ledger-mixed-denied", "ledger-mixed-reverse"):
         policy = "ledger-mint"

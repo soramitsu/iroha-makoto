@@ -314,6 +314,8 @@ pub fn admits_grant(ledger: &Ledger, batch: transfer_input::Batch) -> bool;
 pub struct GrantSet {
     pub mint: bool,
     pub burn: bool,
+    /// A burn scoped to the separate fee holding. Never implied by burn.
+    pub secondary_burn: bool,
     pub transfer: bool,
     pub complete: bool,
 }
@@ -324,9 +326,11 @@ pub struct GrantSet {
 /// balance may fall below the fee for the measured gas. Either refusal
 /// rolls back the entire invocation. Defer unsupported or missing rows.
 /// Resolve each instruction's exact permission and apply the previous
-/// provisional balance before testing the next debit. A separate fee
-/// currency spends from the opening fee balance, never from the business
-/// asset. The caller authenticates all opening rows before publication.
+/// provisional balance before testing the next debit. An explicit burn
+/// of the distinct fee currency needs its own permission. Subtract that
+/// burn before testing whether the final automatic charge fits. Failure
+/// restores both openings and keeps the ordinary fee on its original
+/// holding. Authenticate all opening rows before publication.
 pub fn transfer_settlement(
     ledger: &Ledger,
     owner: [u8; 32],

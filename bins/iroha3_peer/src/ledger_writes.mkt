@@ -589,6 +589,31 @@ pub fn derive_current(
                                 facts.fee_before = current;
                                 facts.source_after = current;
                             } else {
+                                // Guest burns precede the automatic charge. Only the latter
+                                // belongs in the fee receipt and signer-authorized effect.
+                                let mut k = 0usize;
+                                while k < effect.count
+                                    decreases effect.count - k
+                                {
+                                    if fastpq_source::secondary_burn(&effect, k) {
+                                        let q = match fastpq_source::transfer_amount(&effect, k) {
+                                            Some(v) => v,
+                                            None => {
+                                                return None;
+                                            }
+                                        };
+                                        facts.fee_before = match quantity::checked_sub(
+                                            facts.fee_before,
+                                            q,
+                                        ) {
+                                            Some(v) => v,
+                                            None => {
+                                                return None;
+                                            }
+                                        };
+                                    }
+                                    k += 1;
+                                }
                                 facts.source_after = match transfer_effects::selected_balance(
                                     &next,
                                     i,
