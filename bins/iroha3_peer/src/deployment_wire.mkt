@@ -1032,6 +1032,7 @@ pub fn stage(
         additional: transfer_input::empty_payments(),
         source: source,
         gas: transfer_input::deployment_gas(),
+        controller: false,
         completion: Completion::Deployed,
         missing_definition: [0u8; 16],
         fault: transfer_input::no_fault(),
@@ -1173,7 +1174,7 @@ fn single_controller(key: [u8; 32]) -> Option<[u8; 32]> {
     world_snapshot::value_hash(&wire, 0, 79)
 }
 
-pub fn recorded(key: [u8; 32], world: &[u8], size: usize, root: [u8; 32]) -> bool {
+pub fn controller_claim(key: [u8; 32], present: bool, claims: &mut [u8], at: usize) -> bool {
     let owner = match owner_hash(key) {
         Some(v) => v,
         None => {
@@ -1184,9 +1185,20 @@ pub fn recorded(key: [u8; 32], world: &[u8], size: usize, root: [u8; 32]) -> boo
     if value == None {
         return false;
     }
-    let mut claim = [0u8; 96];
     let table = b"world.account_controllers";
-    let stored = world_snapshot::claim(&mut claim, 0, &table, owner, value);
+    let stored = world_snapshot::claim(
+        &mut claims,
+        at,
+        &table,
+        owner,
+        if present { value } else { None },
+    );
+    stored
+}
+
+pub fn recorded(key: [u8; 32], world: &[u8], size: usize, root: [u8; 32]) -> bool {
+    let mut claim = [0u8; 96];
+    let stored = controller_claim(key, true, &mut claim, 0);
     stored && world_snapshot::verify(&world, size, asset_rows::current_schema(), root, &claim, 1)
 }
 

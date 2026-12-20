@@ -9,10 +9,12 @@ at H3. H4 consumes the published grant and H5 the published State. Each
 step checks the full local result against the corresponding Rust certificate.
 The ledger-cross-block histories exercise several separately signed
 transactions at H4. Each pays its own fee, including on a paid rejection.
+The ledger-cross-payers histories also change signing authorities within
+one block, keeping the guest's business holdings and grants fixed.
 The ledger-cross-batch histories share one signature and rollback point.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 
@@ -24,13 +26,16 @@ import check_current_result as result
 import check_current_scalar as scalar
 import current_cross
 import current_routes
-from current_routes import ROUTES, TransferLeg
 from check_current_context import ACCOUNT, ASSET, check_literals, frame, quantity_frame
-from check_current_denied import value_hash, world_rows
+from check_current_denied import ed25519_controller, value_hash, world_rows
 from check_current_outputs import amount, u32, u64
+from check_current_result import account
+from current_cross import PAYERS
+from current_routes import ROUTES, TransferLeg
 from tamper_replay import Block, compact, fields, reframe, vector
 
 
+PAYER_REVISION = "fa603158ee1c4f6937be9f3f62299f820e88106f"
 BLOCK_REVISION = "df52d73d859691862fe06f9854e3e20442750a4c"
 ATOMIC_REVISION = "ee78441d0ecc7cefc064327ce800d21f61cdd587"
 BURN_ROUTE_REVISION = "791eaf88cd68d74c2b66ac703781625882fbd17b"
@@ -161,6 +166,11 @@ ROUTE_IMAGE = "a7ee06fc0c4e61de8d053570d8daf0580fb26b1497c27ac00a31f23d3f43e480"
 
 
 class Ledger(scalar.Scenario):
+    def payers(self, height):
+        if height == 4 and self.guest in PAYERS:
+            return PAYERS[self.guest]
+        return (0,) * self.count(height)
+
     @property
     def routes(self):
         return ROUTES.get(self.guest, ())
@@ -226,6 +236,9 @@ class Ledger(scalar.Scenario):
 
     @property
     def grant_pins(self):
+        if self.guest in PAYERS:
+            scopes = current_cross.grants(self.guest)
+            return current_cross.GRANT_PINS[scopes][0], current_cross.PAYER_ENTRIES[scopes]
         if self.cross:
             return current_cross.GRANT_PINS[current_cross.grants(self.guest)]
         if self.creates_holding:
@@ -468,6 +481,28 @@ SCENARIOS.update({case.guest: case for case in (
     signed_block("ledger-cross-block-missing", (1017, 1105), (1, 144)),
 )})
 
+def payer_block(name, payers):
+    source = SCENARIOS[current_cross.payer_program(name)]
+    grant_call, block_call = source.invocations
+    # Under account_id_commitment §7.1 the signed limit applies to VM
+    # work. A first controller insert adds to the receipt and block gas.
+    # H2 already recorded the deployer's controller.
+    recorded = {0}
+    charges = []
+    for gas, limit, payer in zip(block_call.gas, block_call.limit, payers, strict=True):
+        if gas > limit:
+            raise AssertionError(f"{name}: VM exceeded its signed limit")
+        if payer not in recorded:
+            gas += 64 + len(ed25519_controller(bytes(32)))
+            recorded.add(payer)
+        charges.append(gas)
+    return replace(source, guest=name, bundle=calls.BUNDLE.with_name(f"{name}.zip"),
+                   invocations=(grant_call, replace(block_call, gas=tuple(charges))),
+                   state_probe=name, typed_args=(name,), exporter_revision=PAYER_REVISION)
+
+
+SCENARIOS.update({name: payer_block(name, payers) for name, payers in PAYERS.items()})
+
 
 def authorization(subject, source, destination, quantity):
     """Bind the debit principal, policy and scoped holdings into the Rust journal."""
@@ -589,12 +624,6 @@ def transfer(intent, subject, asset, incarnation, owners, balances, quantities, 
         debit -= q
         credit += q
     return transfer_journal(intent, subject, legs, -sum(quantities), offset)
-
-
-def account(key):
-    commitment = hashlib.blake2b(b"\x04\0\x01\x20" + bytes.fromhex(key), digest_size=48,
-                                person=b"iroha:acct:id:v1").digest()
-    return vector(b"\x04\x01" + commitment)
 
 
 def captures(files, case):
@@ -738,7 +767,7 @@ def ordered_movements(operation, movement):
 
 
 def check_events(raw, manifest, holders, supply, movement, permission, subject, operation,
-                 *, fee_holders, fee_supply, dual, routed_case=None, replayed=None):
+                 *, fee_holders, fee_supply, payers, dual, routed_case=None, replayed=None):
     def event(category, variant, *values):
         payload = u32(category) + compact(u32(variant) + compact(compact(*values)))
         return u32(2) + compact(compact(compact(payload)))
@@ -788,7 +817,8 @@ def check_events(raw, manifest, holders, supply, movement, permission, subject, 
             expected.extend(current_cross.events(event, owners, steps, fee_asset))
             fee_supply -= sum(step.quantity for step in steps if step.asset == 2)
         fee_supply -= fee
-        expected.extend((event(4, 6, fee_asset, amount(fee_supply)), event(3, 3, fee_holders[0], amount(fee))))
+        expected.extend((event(4, 6, fee_asset, amount(fee_supply)),
+                         event(3, 3, fee_holders[payers[i]], amount(fee))))
     expected.append(u32(3) + compact(compact(interval)))
     if h == 2:  # Four deployment events precede the fee and interval.
         rows = rows[4:]
@@ -830,11 +860,12 @@ def check_custody(manifest, inputs, holders, balances, movement, subject, case,
     # Replay has already charged preceding transactions and applied
     # the final successful queue. Its own automatic charge closes the block.
     fee = int(manifest["fees"][-1])
+    payer = case.payers(h)[-1]
     if case.cross and not same_asset:
         fee_closing = list(replayed[-1].after[2])
-    if fee > fee_closing[0]:
+    if fee > fee_closing[payer]:
         raise AssertionError(f"height {h}: insufficient fee balance")
-    fee_closing[0] -= fee
+    fee_closing[payer] -= fee
     opening_world, closing_world = (world_rows(inputs[name]) for name in ("opening.nrt", "closing.nrt"))
     changes = []
 
@@ -859,6 +890,13 @@ def check_custody(manifest, inputs, holders, balances, movement, subject, case,
             check_row("world.assets", holder, value_hash(amount(old)).hex() if old else None,
                       value_hash(amount(new)).hex() if new else None)
 
+    # H2 and H3 use the deployer. The H4 block must retain a new
+    # controller even if its first call rolled back all guest writes.
+    for index, row in enumerate(accounts):
+        controller = value_hash(ed25519_controller(bytes.fromhex(row["key"]))).hex()
+        before = controller if index == 0 and h > 2 else None
+        after = controller if index in case.payers(h) else before
+        check_row("world.account_controllers", owners[index], before, after)
     original = case.grant_digest
     check_row("world.account_permissions", subject, original if h >= 4 else None,
               original if h >= 3 else None)
@@ -876,7 +914,7 @@ def check_custody(manifest, inputs, holders, balances, movement, subject, case,
         check_asset(inputs["definition.bare"], holders, balances, closing)
     if not same_asset:
         check_asset(inputs["fee-definition.bare"], fee_holders, fee_balances, fee_closing)
-    tables = {"world.assets", "world.asset_definitions", "world.account_permissions"}
+    tables = {"world.assets", "world.asset_definitions", "world.account_permissions", "world.account_controllers"}
     if ([row for row in manifest["execution_changes"] if row["field"] in tables]
             != sorted(changes, key=lambda row: (row["field"], row["key"]))):
         raise AssertionError(f"height {h}: wrong ledger changes")
@@ -891,6 +929,7 @@ def validate(files, case):
     binding = derived["subject-binding.bare"]
     subject = fields(binding, 0, len(binding), 2)[0]
     opening = json.loads(files["opening.json"])
+    keys = [bytes.fromhex(row["key"]) for row in opening["accounts"]]
     owners = [account(a["key"]) for a in opening["accounts"]]
     if owners[0] != owner or len(set(owners)) != len(owners) or len(owners) != (3 if case.multi else 2):
         raise AssertionError("expected the signer and the selected registered recipients")
@@ -921,7 +960,7 @@ def validate(files, case):
     evidence = dict(files)
     rows = []
     prior = None
-    fee_balances = [1_000_000, 1_000]
+    fee_balances = [1_000_000, 1_000_000 if case.guest in PAYERS else 1_000]
     balances = [1_000, 100] if case.separate else fee_balances
     if case.multi:
         fee_balances.append(50)
@@ -930,7 +969,13 @@ def validate(files, case):
     for h, (manifest, inputs) in cases.items():
         label = f"{case.guest}/{h}"
         _, proposal, _ = calls.block_parts(inputs["block.nrt"])
-        bodies = calls.transaction_bodies(proposal, case.count(h))
+        payers = case.payers(h)
+        bodies = []
+        for i, (_, signed) in enumerate(calls.signed_transactions(proposal, case.count(h))):
+            key = keys[payers[i]]
+            if signed[2] != b"\0" or signed[3] != u32(0) + compact(u32(0), vector(key)):
+                raise AssertionError(f"{label}/{i}: wrong signed controller")
+            bodies.append(fields(signed[1], 0, len(signed[1]), 9))
         policy = inputs["parameters.bare"]
         contracts = fields(policy, 0, len(policy), 6)[4]
         if fields(contracts, 0, len(contracts), 5)[3] != u64(1 if case.fault_kind == "output-items" else 4096):
@@ -944,8 +989,8 @@ def validate(files, case):
             for i, (body, limit) in enumerate(zip(bodies, limits, strict=True)):
                 if not body[6].endswith(b"\1\x08" + u64(limit)):
                     raise AssertionError(f"{label}/{i}: wrong signed gas limit")
-        if h > 2 and any(body[1] != owner or body[3] != executable or body[7:] != [u64(0), b"\0"]
-                         for body in bodies):
+        if h > 2 and any(body[1] != owners[payer] or body[3] != executable or body[7:] != [u64(0), b"\0"]
+                         for body, payer in zip(bodies, payers, strict=True)):
             raise AssertionError(f"{label}: wrong authority, selector or argument")
         if case.guest == "ledger-burn-read" and h >= 4:
             if (balances[0] == 999177) != (manifest["decisions"] == [1]):
@@ -968,7 +1013,9 @@ def validate(files, case):
         if case.guest in ("ledger-short", "ledger-burn-short") and h == 4 and not (0 <= balances[0] - sum(case.quantities) < int(manifest["fees"][0])):
             raise AssertionError("the debit should succeed before the fee fails")
         journal = None
-        replayed = current_cross.replay(case.guest, manifest, business, fee_balances) if case.cross else None
+        replayed = None
+        if case.cross:
+            replayed = current_cross.replay(case.guest, manifest, business, fee_balances, payers)
         if case.cross and h >= 4:
             journal = cross_effects(label, bodies, subject, owners, files, replayed, fee_asset)
         elif movement:
@@ -1009,7 +1056,8 @@ def validate(files, case):
         active = fee_holders if h == 2 else holders
         before = fee_balances if h == 2 else balances
         check_events(files[f"{label}/events.nrt"], manifest, active, sum(before), movement, permission, subject,
-                     case.operation, fee_holders=fee_holders, fee_supply=sum(fee_balances), dual=case.dual,
+                     case.operation, fee_holders=fee_holders, fee_supply=sum(fee_balances), payers=payers,
+                     dual=case.dual,
                      routed_case=case if case.routes and movement else None, replayed=replayed)
         after, fee_balances = check_custody(
             manifest, inputs, active, before, movement, subject, case,
@@ -1072,6 +1120,12 @@ def ledger_refusals(peer, work, case, cases, refuse):
         inputs = cases[h][1]
         if case.additional:
             additional_refusals(refuse, inputs, h)
+        if case.guest in PAYERS and h == 4:
+            # A correct supply alone cannot establish which party paid.
+            amounts = json.loads(inputs["fee-holdings.json"])
+            amounts[0], amounts[1] = amounts[1], amounts[0]
+            refuse("exchanged fee payer balances", source_height=h,
+                   changes={"fee-holdings.json": json.dumps(amounts, separators=(",", ":")).encode()})
         if case.batch_size is not None:
             for label, damaged in scalar.damaged_batch(inputs["block.nrt"], case.batch_size):
                 refuse(label, source_height=h, changes={"block.nrt": damaged})
@@ -1146,12 +1200,30 @@ def ledger_refusals(peer, work, case, cases, refuse):
 
 
 def evidence_refusals(row, journal, evidence, case):
-    label, manifest, inputs, raw, _ = row
+    label, manifest, inputs, raw, execution = row
     decisions = manifest["decisions"]
     original = dict(transcripts=journal.executed if journal else u64(0),
                     fault_pc=case.fault_pc, fault_kind=case.fault_kind)
     if isinstance(journal, BlockEffects):
         original["missing_holding"] = journal.missing
+    if case.guest in PAYERS and manifest["height"] == 4:
+        # Change only the payer. The signed intent and charged amount
+        # remain exact. Both the receipt and fee effect must disagree.
+        first, second = (fields(data, 0, len(data), 12) for data in (raw["receipt-0.bare"], raw["receipt-1.bare"]))
+        second[5] = first[5]
+        altered = {**raw, "receipt-1.bare": compact(*second)}
+        try:
+            outputs.verify(manifest, inputs, altered, **original)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError(f"{label} accepted another signer's receipt")
+        try:
+            result.controls((label, manifest, inputs, altered, execution), evidence, transfer=journal)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError(f"{label} accepted another signer's fee effect")
     alternatives = []
     if journal and journal.witness != u64(0):
         alternatives.append(("missing transfer transcript", dict(transcripts=u64(0))))
@@ -1179,6 +1251,11 @@ def evidence_refusals(row, journal, evidence, case):
             primary = compact(owner, current_routes.PRIMARY, u32(0))
             stale = tuple(primary if code == 144 else None for code in decisions)
             alternatives.append(("wrong missing definition", dict(missing_holding=stale)))
+            if case.guest in PAYERS:
+                payer = account(json.loads(inputs["opening.json"])["accounts"][1]["key"])
+                other = compact(payer, current_cross.ADDITIONAL, u32(0))
+                stale = tuple(other if code == 144 else None for code in decisions)
+                alternatives.append(("missing payer instead of guest source", dict(missing_holding=stale)))
     for i, decision in enumerate(decisions):
         if decision == 1:
             continue
@@ -1233,8 +1310,49 @@ def evidence_refusals(row, journal, evidence, case):
             raise AssertionError(f"{label} accepted a changed {name}")
 
 
+def payer_refusals(files, case):
+    """Check first-use record retention and its fee independently of the guest verdict."""
+    if case.guest not in PAYERS:
+        return
+    key = "fresh-height-4/manifest.json"
+    manifest = json.loads(files[key])
+    changes = manifest["execution_changes"]
+    record, = [row for row in changes if row["field"] == "world.account_controllers"]
+    for label, changed in (("dropped", [row for row in changes if row != record]),
+                           ("duplicated", [*changes, record])):
+        altered = {**manifest, "execution_changes": changed}
+        try:
+            validate({**files, key: json.dumps(altered).encode()}, case)
+        except AssertionError as exc:
+            if "wrong ledger changes" not in str(exc):
+                raise
+        else:
+            raise AssertionError(f"{case.guest} accepted a {label} controller insert")
+
+    # Change the gas and fee together. Both errors leave VM execution
+    # unchanged. A charged rejection still records the first controller.
+    cost = 64 + len(ed25519_controller(bytes(32)))
+    adjustments = [(1, -cost)]
+    if case.guest == "ledger-cross-payers-reuse":
+        adjustments.append((2, cost))
+    for i, delta in adjustments:
+        gas_key = f"fresh-height-4/gas-{i}.txt"
+        fees = list(manifest["fees"])
+        fees[i] = str(int(fees[i]) + delta)
+        altered = {**files, key: json.dumps({**manifest, "fees": fees}).encode(),
+                   gas_key: str(int(files[gas_key]) + delta).encode()}
+        try:
+            captures(altered, case)
+        except AssertionError as exc:
+            if "wrong charge or verdict" not in str(exc):
+                raise
+        else:
+            raise AssertionError(f"{case.guest} accepted incorrect controller gas on call {i}")
+
+
 def check(peer, verifier, files, work, case):
     cases, rows, evidence = validate(files, case)
+    payer_refusals(files, case)
     # Authenticate the entire signed sequence before executing each entry locally.
     tip = f"{case.heights[-1]}.wire"
     saved = {"unit/genesis.wire": files["genesis.wire"], f"{case.guest}/{tip}": files[tip]}

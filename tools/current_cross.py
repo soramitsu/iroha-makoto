@@ -82,11 +82,32 @@ BLOCKS["ledger-cross-block-three"] = "ledger-cross-batch"
 BLOCKS["ledger-cross-block-gas-first"] = "ledger-cross-batch"
 BLOCKS["ledger-cross-block-fee-short"] = "ledger-cross-fee-short"
 STEPS.update({name: STEPS[guest] for name, guest in BLOCKS.items()})
+# The H4 authority pays for its signature. The guest still names
+# account zero as the source for every business instruction.
+PAYERS = {
+    "ledger-cross-payers": (0, 1),
+    "ledger-cross-payers-three": (0, 1, 0),
+    "ledger-cross-payers-gas": (0, 1, 0),
+    "ledger-cross-payers-reuse": (0, 1, 1),
+    "ledger-cross-payers-funded": (0, 1),
+    "ledger-cross-payers-denied": (0, 1),
+    "ledger-cross-payers-missing": (0, 1),
+}
+
+
+def payer_program(name):
+    if name == "ledger-cross-payers-reuse":
+        return "ledger-cross-block-gas"
+    return name.replace("-payers", "-block")
+
+
+STEPS.update({name: STEPS[payer_program(name)] for name in PAYERS})
 DENIED = {"mint": 137, "burn": 138, "transfer": 142}
 ASSETS = PRIMARY, ADDITIONAL
 
 
 def grants(name):
+    name = payer_program(name)
     name = BLOCKS.get(name, name)
     if name == "ledger-cross-batch-denied":
         name = "ledger-cross-burn-denied"
@@ -117,11 +138,11 @@ class Outcome(NamedTuple):
     missing: bytes | None = None
 
 
-def settle(name, height, index, before, fee):
+def settle(name, height, index, before, fee, payer):
     """Keep each provisional holding through the automatic fee check."""
     if height < 4:
         return 1, Outcome(before, before, ())
-    if (name == "ledger-cross-block-gas" and index == 1
+    if (payer_program(name) == "ledger-cross-block-gas" and index == 1
             or name == "ledger-cross-block-gas-first" and index == 0):
         # This execution runs out of gas before releasing its queue.
         return 180, Outcome(before, before, ())
@@ -151,29 +172,30 @@ def settle(name, height, index, before, fee):
         steps.append(Step(kind, asset, to, q, balance, supply, row[to]))
         if kind == "transfer":
             row[to] += q
-    if name == "ledger-cross-block-fee-short" and index == 1 and (verdict != 1 or after[2][0] >= fee):
+    if name == "ledger-cross-block-fee-short" and index == 1 and (verdict != 1 or after[2][payer] >= fee):
         raise AssertionError("second balance must cover guest burns and fall short once the fee is included")
-    if verdict == 1 and after[2][0] < fee:
+    if verdict == 1 and after[2][payer] < fee:
         verdict = 130
     if verdict == 1:
         return verdict, Outcome(before, after, tuple(steps))
     return verdict, Outcome(before, before, (), missing)
 
 
-def replay(name, manifest, business, fees):
+def replay(name, manifest, business, fees, payers):
     """The next signature opens on committed guest effects and every paid fee."""
     before = [*business, fees]
     height = manifest["height"]
     entries = []
-    for i, (charge, decision) in enumerate(zip(manifest["fees"], manifest["decisions"], strict=True)):
+    signed = zip(manifest["fees"], manifest["decisions"], payers, strict=True)
+    for i, (charge, decision, payer) in enumerate(signed):
         fee = int(charge)
-        verdict, entry = settle(name, height, i, before, fee)
-        if decision != verdict or entry.after[2][0] < fee:
+        verdict, entry = settle(name, height, i, before, fee, payer)
+        if decision != verdict or entry.after[2][payer] < fee:
             raise AssertionError(f"{name}/{height}/{i}: expected decision {verdict} and full fee payment")
         entries.append(entry)
-        payer = entry.after[2].copy()
-        payer[0] -= fee
-        before = [*entry.after[:2], payer]
+        remaining = entry.after[2].copy()
+        remaining[payer] -= fee
+        before = [*entry.after[:2], remaining]
     return entries
 
 
@@ -229,6 +251,13 @@ def journal(label, subject, owners, files, steps, fee_asset, *, intent=None):
     return legs, changes
 
 
+# The payer histories share grant scopes and permission sets but sign
+# the same H3 instructions under a different genesis network identifier.
+PAYER_ENTRIES = {
+    grants("ledger-cross-payers"): "36435f4d3d13c7c9d35aa360ce0df31c027f5a244aaa0ab67d4ce7543ead1251",
+    grants("ledger-cross-payers-denied"): "4fa719744eda6b26ebe2e1d5a1781e1f387f03dcc29b8ba6f6b27cdf718f0e4d",
+}
+
 # Rust permission-set hash and signed grant entry SHA-256 by scope.
 GRANT_PINS = {
     grants("ledger-cross"): (
@@ -263,6 +292,10 @@ SIGNED_POSEIDON = {
         "7aa9ac41871f48f5b278802452a3829078aeb3b7d183251047b41a3a087b8c2d",
         "17b8feaa61770a12331203516361b4775b13ef81c82bb227636107d974a2f71b",
     ),
+    "353f0ba7c658149db1cde168fe59268daacf30e00691e89f282a72d3dbc48945": (
+        "f22958234cb130f76cc306b88e57bd71cd5ca9257063cbdfd5b253814ab24a01",
+        "61296082eb6cbb919f095fba7e15bd9509c8a7de9afb3ba0f3148e7fccf69d01",
+    ),
     "44467913ff418fd9ae4f86b266e77a93038bbc149d201c62b482320988738a5d": (
         "58a881c24d5003058c532680e880f2e372f65bed6b29a49d60e65326963a3129",
         "edee37f5804abcc2240771404d87a9dfa89a55e40ed89248acf97677e4203a21",
@@ -276,9 +309,21 @@ SIGNED_POSEIDON = {
         "b1ca2a73a2c368f59805a3aefbd5567832d6165b55f24d0f2ccbe4f43bbe7907",
         "baab32e3924b8a97faa3d92191cf5f6e1acfeb1ca85e38aa2127a4f570e3e10f",
     ),
+    "7450278bb389f82e894250936f8831add1ffe687933e5bd2dac664a3e2c90533": (
+        "f9b718b1d7314b766158d75ea3314604252bb5801050f5ae6819c9f45f5bd317",
+        "0ae9de5c39da8ac0d461041349e6e3d4618bcf4eecfbf1c2f5dc8b98400dd80f",
+    ),
     "77610c8d2cd010f22fd4694a8a8de364f4aa1c0a3ee09bb6e8808c449f553101": (
         "b8fc8dd0e5be38f46c2f4901e64385b8a97b0e63c58c4257f05da87437e9972f",
         "f73853444ecaf0cab41fbb6281c75a11033cfd6b8f2e684145efe1b6e011252f",
+    ),
+    "8cc7864f0ed3ca2128b5cc29c847a0ccff7bb030ca6df44fb7deaf64746d687b": (
+        "9861c93cfbd9dc7abfa71290b16274294a207f18612eda6e1cf98f9064829c05",
+        "0981d59e644f12fefbc9122968597a890c7646e5638ae5bd88e484f669aa1703",
+    ),
+    "8d5974d2bf9d8512b0d7da8ae6e5b4ba28492789d1c9cd3c259578d946e06139": (
+        "b60bedb24d2dc7dc93a9fa333ba7d25e99c357be26224d44ff4f9ca5a88c3c03",
+        "4c36c5461de8830a67a389c8130996dd145e203eb49f1781caec13ae6fc7f815",
     ),
     "98f2673529e52d93301829910727f29d527149c500b8151eb121931ccc88efe1": (
         "80b376e721f77b4f431addd8f910389c4776a5b744e5bb90cb4ae0b03d150f17",
@@ -288,9 +333,17 @@ SIGNED_POSEIDON = {
         "feaa906663947788b4821a530407ff172aaddbd703fad3997c8ec25783e1b215",
         "a5223ca2f7f33380859a96fc34a73789f0a1d3407bd46ffe133c9c9e97a25e29",
     ),
+    "c39917693f264f1181515c6f7a6d6033862f30f9965b0d28350dec639ca9795d": (
+        "b76a792159feb20f15c192b2b3af0d8c4f8b01bf212f1e24c0e4052a6215f709",
+        "13ec9d3cffe0f7272e69ad8d09c3838c1090f8d7befe22002c55223a1623f10b",
+    ),
     "d6f456bc1be8a4874206db1373fa351712e468908bb57669bb3dc8b1f4502e93": (
         "21cce1b17030e485e82c72459df5e8c6915a7d1a9a0c7aebb37f32195e158703",
         "19c674eedd25dbb3ae88598bb83a7ebe356c44ac97a40eae29a5c3f26b996117",
+    ),
+    "dc6e66d67b163130004a65a7e43f7b948f30f5898267197022262f242fa405eb": (
+        "74ec4daebb503817ca0cfe5d351259698f7af9e259eb67d736df6d3b93844c29",
+        "78b3aa6876c32a061375d73e7ea043f4babba3e8dc628eab9f708502ec20e91f",
     ),
 }
 

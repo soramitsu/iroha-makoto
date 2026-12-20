@@ -9,6 +9,8 @@ use fastpq_source::Facts;
 /// additional definition are common to calls of the same entrypoint.
 pub struct Block {
     entries: usize,
+    inserted: usize,
+    controllers: [u8; 4096],
     settled: usize,
     used: usize,
     sources: [u8; 4096],
@@ -32,7 +34,7 @@ pub fn append(
     block: &mut Block,
     index: usize,
     source: [u8; 32],
-    payer: [u8; 32],
+    holder: [u8; 32],
     movement: Option<ContractTransfer>,
 ) -> bool;
 /// Recover the exact movement prefix for this signed source. An empty
@@ -43,3 +45,23 @@ pub fn movement(block: &Block, index: usize, source: [u8; 32]) -> Option<Contrac
 /// supply opens at the start of the transaction, before explicit burns.
 pub fn settle(block: &mut Block, index: usize, facts: Facts) -> bool;
 pub fn facts(block: &Block, index: usize) -> Option<Facts>;
+
+/// An Ed25519 signer with no record adds its 79-byte controller once.
+/// Authenticate a present record or the absence under the block opening.
+/// A paid rejection retains the insert. Later signatures reuse the record.
+/// See Iroha account_id_commitment section 7.1 and ledger-cross-payers-reuse.
+pub fn record_signer(
+    block: &mut Block,
+    key: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+) -> Option<bool>;
+/// Publish each newly proved controller alongside the retained fees,
+/// independently of the contract State rollback point.
+pub fn append_controllers(
+    block: &Block,
+    before: &mut [u8],
+    after: &mut [u8],
+    start: usize,
+) -> Option<usize>;

@@ -3604,8 +3604,7 @@ fn same_current_target(
     first: transfer_input::CurrentCall,
     next: transfer_input::CurrentCall,
 ) -> bool {
-    first.authority == next.authority
-        && first.code == next.code
+    first.code == next.code
         && equal_range(&data, first.address, &data, next.address)
         && equal_range(&data, first.selector, &data, next.selector)
 }
@@ -4348,6 +4347,7 @@ pub fn measure_current(
     while index < count
         decreases count - index
     {
+        let mut record = 0u64;
         if index != 0 {
             let selected = current_entry(&proposal, &mut entries, network);
             current = match selected {
@@ -4356,12 +4356,41 @@ pub fn measure_current(
                     return None;
                 }
             };
+            // The authenticated Unit descriptor selects Anyone. The
+            // deployer remains the granted holder even when another
+            // registered signer pays for calling this same writer.
+            let different = current.authority != tx.authority;
             if !same_current_target(&proposal, tx, current)
-                || !transfer_effects::admits_call(&ledger, current)
+                || (different
+                    && (!transfers
+                        || reads_balance
+                        || !c10_run::writes_state(&template)
+                        || ledger.definition == ledger.fees.asset))
                 || total > ceiling {
                 return None;
             }
-            let remaining = ceiling - total;
+            if different {
+                let charged = call_movements::record_signer(
+                    &mut movements,
+                    current.authority,
+                    &world,
+                    size,
+                    root,
+                );
+                if charged == None {
+                    return None;
+                }
+                if charged == Some(true) {
+                    record = transfer_input::CONTROLLER_GAS;
+                }
+            }
+            // Write 3 consumes block gas before invocation. It does not
+            // reduce the signed work allowance. See account_id_commitment 7.1.
+            if record > ceiling - total
+                || !transfer_effects::admits_recorded_call(&ledger, current, record != 0) {
+                return None;
+            }
+            let remaining = ceiling - total - record;
             effective = if current.gas < remaining { current.gas } else { remaining };
             executable = template;
             let ready = prepare_current_input(
@@ -4492,6 +4521,12 @@ pub fn measure_current(
                 if !bound {
                     return None;
                 }
+                if current.authority != tx.authority {
+                    let selected = c10_run::bind_current_holder(&mut machine, tx.authority);
+                    if !selected {
+                        return None;
+                    }
+                }
                 if ledger.definition != ledger.fees.asset {
                     let secondary = c10_run::bind_current_secondary(
                         &mut machine,
@@ -4551,7 +4586,7 @@ pub fn measure_current(
                     let loaded = ledger_grants(
                         effect.subject,
                         chain,
-                        current.authority,
+                        tx.authority,
                         ledger.definition,
                         ledger.fees.asset,
                         ledger.additional_definition,
@@ -4588,7 +4623,7 @@ pub fn measure_current(
                         let checked = transfer_effects::routed_settlement(
                             &ledger,
                             &mut provisional,
-                            current.authority,
+                            tx.authority,
                             &machine,
                             rights,
                             &mut effect,
@@ -4703,7 +4738,7 @@ pub fn measure_current(
                         &provisional,
                         current.authority,
                         current.payload_bytes,
-                        effective - machine.gas,
+                        effective - machine.gas + record,
                     ) {
                         Some(v) => v,
                         None => {
@@ -4735,7 +4770,7 @@ pub fn measure_current(
         if machine.gas > effective || total > ceiling || effective > ceiling - total {
             return None;
         }
-        let used_here = effective - machine.gas;
+        let used_here = effective - machine.gas + record;
         if transfers && count > 1 {
             if fault.kind != Trap::Clear || settlement != Completion::Invocation {
                 provisional = opening_funds;
@@ -4744,7 +4779,7 @@ pub fn measure_current(
                 &mut movements,
                 index,
                 current.source,
-                current.authority,
+                tx.authority,
                 if retained_transfer { Some(effect) } else { None },
             );
             if !kept {
@@ -4778,6 +4813,7 @@ pub fn measure_current(
         let mut row = transfer_input::measured_invocation(current.source, used_here, fault);
         row.completion = settlement;
         row.missing_definition = missing_definition;
+        row.controller = record != 0;
         match head {
             Some(v) => {
                 let mut prior = v;

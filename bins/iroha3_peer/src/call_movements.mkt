@@ -4,6 +4,8 @@ use quantity::Quantity;
 pub fn empty() -> Block {
     Block {
         entries: 0,
+        inserted: 0,
+        controllers: [0u8; 4096],
         settled: 0,
         used: 0,
         sources: [0u8; 4096],
@@ -71,7 +73,7 @@ pub fn append(
     block: &mut Block,
     index: usize,
     source: [u8; 32],
-    payer: [u8; 32],
+    holder: [u8; 32],
     movement: Option<ContractTransfer>,
 ) -> bool {
     if index != block.entries || index >= 128 || block.settled != 0 {
@@ -116,7 +118,7 @@ pub fn append(
     {
         let at = block.used + i;
         let slot = 1280 + at * 3;
-        let stepped = fastpq_source::route_step(&effect, payer, i, &mut leg);
+        let stepped = fastpq_source::route_step(&effect, holder, i, &mut leg);
         let q = match stepped {
             Some(v) => v,
             None => {
@@ -145,7 +147,7 @@ pub fn append(
             };
             // A self-credit sees the post-debit value. The journal
             // records the physical row before the pair of operations.
-            other = if to == payer { leg.source_before } else { leg.destination_before };
+            other = if to == holder { leg.source_before } else { leg.destination_before };
             let mut k = 0usize;
             while k < 32
                 decreases 32 - k
@@ -267,18 +269,95 @@ pub fn facts(block: &Block, index: usize) -> Option<Facts> {
 #[test]
 fn signed_rows_bind_sources_and_keep_empty_rollback_positions() {
     let mut block = empty();
-    let payer = [7u8; 32];
+    let holder = [7u8; 32];
     let mut effect = fastpq_source::empty_transfers();
     let q = quantity::from_u64(9);
     let opening = quantity::from_u64(100);
-    let transfer = fastpq_source::push_route(&mut effect, q, payer, false, opening, opening);
+    let transfer = fastpq_source::push_route(&mut effect, q, holder, false, opening, opening);
     let burn = fastpq_source::push_route_fee_burn(&mut effect, q, opening, opening);
-    let first = append(&mut block, 0, [1u8; 32], payer, Some(effect));
-    let refused = append(&mut block, 1, [2u8; 32], payer, None);
+    let first = append(&mut block, 0, [1u8; 32], holder, Some(effect));
+    let refused = append(&mut block, 1, [2u8; 32], holder, None);
     let original = movement(&block, 0, [1u8; 32]);
     let wrong = movement(&block, 1, [1u8; 32]);
     let skipped = settle(&mut block, 1, blank());
     let before = facts(&block, 0);
     assert transfer && burn && first && refused && original == Some(effect);
     assert wrong == None && !skipped && before == None;
+}
+
+fn signer(block: &Block, index: usize) -> [u8; 32]
+    requires index < 128
+{
+    let mut key = [0u8; 32];
+    let mut i = 0usize;
+    while i < 32
+        decreases 32 - i
+    {
+        key[i] = block.controllers[32 * index + i];
+        i += 1;
+    }
+    key
+}
+
+pub fn record_signer(
+    block: &mut Block,
+    key: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+) -> Option<bool> {
+    let mut i = 0usize;
+    while i < block.inserted && i < 128
+        decreases 128 - i
+    {
+        if signer(&block, i) == key {
+            return Some(false);
+        }
+        i += 1;
+    }
+    if deployment_wire::recorded(key, &world, size, root) {
+        return Some(false);
+    }
+    let mut claim = [0u8; 96];
+    let absent = deployment_wire::controller_claim(key, false, &mut claim, 0);
+    if !absent
+        || i >= 128
+        || !world_snapshot::verify(&world, size, asset_rows::current_schema(), root, &claim, 1) {
+        return None;
+    }
+    let mut j = 0usize;
+    while j < 32
+        decreases 32 - j
+    {
+        block.controllers[32 * i + j] = key[j];
+        j += 1;
+    }
+    block.inserted = i + 1;
+    Some(true)
+}
+
+pub fn append_controllers(
+    block: &Block,
+    before: &mut [u8],
+    after: &mut [u8],
+    start: usize,
+) -> Option<usize> {
+    if block.inserted > block.entries
+        || block.inserted > 128
+        || start > usize::MAX - block.inserted {
+        return None;
+    }
+    let mut i = 0usize;
+    while i < block.inserted && i < 128
+        decreases 128 - i
+    {
+        let key = signer(&block, i);
+        let prior = deployment_wire::controller_claim(key, false, &mut before, start + i);
+        let next = deployment_wire::controller_claim(key, true, &mut after, start + i);
+        if !prior || !next {
+            return None;
+        }
+        i += 1;
+    }
+    Some(start + i)
 }

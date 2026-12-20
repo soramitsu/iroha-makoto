@@ -23,7 +23,7 @@ import check_current_contract as calls
 import check_current_outputs as outputs
 from check_current_denied import value_hash, world_rows
 from check_current_outputs import ADDITIONAL_INCARNATION, FEE_INCARNATION, INCARNATION, u32, u64
-from tamper_replay import Block, byte_vector, compact, fields, reframe
+from tamper_replay import Block, byte_vector, compact, fields, reframe, vector
 
 
 BUNDLE = calls.BUNDLE.with_name("result.zip")
@@ -95,6 +95,13 @@ def burn_effect(receipt, incarnation, balance, supply, fee, ordinal=0):
     return supply_effect(payer, payer, asset, incarnation, balance, supply, -fee, ordinal)
 
 
+def account(key):
+    """Account wire commitment for a selected Ed25519 public key."""
+    commitment = hashlib.blake2b(b"\x04\0\x01\x20" + bytes.fromhex(key), digest_size=48,
+                                person=b"iroha:acct:id:v1").digest()
+    return vector(b"\x04\x01" + commitment)
+
+
 def fast_manifest(manifest, files, originals, fee_incarnation, amx, observations, transfer=None):
     """Rebuild every ordinary statement and its D7 manifest from signed inputs and fees."""
     digest = calls.iroha_hash
@@ -114,7 +121,10 @@ def fast_manifest(manifest, files, originals, fee_incarnation, amx, observations
             or (business == fee_asset and holdings != [a["balance"] for a in accounts])):
         raise AssertionError("inconsistent fee holdings")
     balances = list(map(int, holdings))
-    balance, supply = balances[0], sum(balances)
+    payers = {u32(0) + compact(account(row["key"])): i for i, row in enumerate(accounts)}
+    if len(payers) != len(accounts):
+        raise AssertionError("duplicate fee payer in the opening")
+    supply = sum(balances)
     definition = files["fee-definition.bare"]
     if fields(definition, 0, len(definition), 13)[11] != outputs.amount(supply):
         raise AssertionError("fee holdings do not cover the opening supply")
@@ -125,8 +135,9 @@ def fast_manifest(manifest, files, originals, fee_incarnation, amx, observations
     for i, (charge, observed) in enumerate(zip(manifest["fees"], observations, strict=True)):
         raw = originals[f"receipt-{i}.bare"]
         receipt = fields(raw, 0, len(raw), 12)
-        if receipt[6] != fee_asset:
-            raise AssertionError("fee receipt identifies a different asset")
+        if receipt[6] != fee_asset or receipt[5] not in payers:
+            raise AssertionError("fee receipt identifies a different asset or unselected payer")
+        payer = payers[receipt[5]]
         parts = receipt[1], u32(0), lane, compact(u64(0))
         entry = fast_frame(b"SourceExecutionEntry", compact(*parts))
         source = compact(context, entry[40:])
@@ -137,17 +148,17 @@ def fast_manifest(manifest, files, originals, fee_incarnation, amx, observations
             if manifest["decisions"][i] != 1:
                 raise AssertionError("unexpected successful transfer journal")
             journal.extend(movement.effects)
-            # Apply only the explicit movements of the charged currency.
-            # Its automatic fee uses the following ordinal and signer.
+            # The guest's explicit debits belong to its selected source.
+            # The automatic fee belongs to this signature's authority.
             if business == fee_asset:
-                balance += movement.balance_delta
+                balances[0] += movement.balance_delta
                 supply += movement.supply_delta
             else:
-                balance -= movement.secondary_burn
+                balances[0] -= movement.secondary_burn
                 supply -= movement.secondary_burn
         fee = int(charge)
-        journal.append(burn_effect(receipt, fee_incarnation, balance, supply, fee, len(journal)))
-        balance -= fee
+        journal.append(burn_effect(receipt, fee_incarnation, balances[payer], supply, fee, len(journal)))
+        balances[payer] -= fee
         supply -= fee
         effects = fast_frame(b"ExecutionEffects", compact(source, u64(len(journal)) + compact(*journal)))
         domain = b"fastpq:execution-effects:v1:"

@@ -106,6 +106,30 @@ pub fn selected_balance(ledger: &Ledger, index: usize) -> Option<Quantity> {
     balance(&ledger.holdings, index)
 }
 
+pub fn opening_fees(ledger: &Ledger) -> Holdings {
+    if ledger.definition == ledger.fees.asset { ledger.holdings } else { ledger.fee_holdings }
+}
+
+pub fn advance_fee_witness(
+    ledger: &Ledger,
+    balances: &mut Holdings,
+    payer: [u8; 32],
+    after: Quantity,
+) -> Option<Quantity> {
+    let index = match account(&ledger, payer) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let before = balance(&balances, index);
+    if before == None || !quantity::valid(after) {
+        return None;
+    }
+    store(&mut balances, index, after != quantity::zero(), after);
+    before
+}
+
 pub fn fee_balance(ledger: &Ledger, index: usize) -> Option<Quantity> {
     if index >= ledger.accounts {
         return None;
@@ -2031,8 +2055,18 @@ fn separate_calls_advance_the_payer_even_after_a_paid_fault() {
 }
 
 pub fn admits_call(ledger: &Ledger, tx: transfer_input::CurrentCall) -> bool {
+    admits_recorded_call(&ledger, tx, false)
+}
+
+pub fn admits_recorded_call(
+    ledger: &Ledger,
+    tx: transfer_input::CurrentCall,
+    insert: bool,
+) -> bool {
+    let extra = if insert { transfer_input::CONTROLLER_GAS } else { 0u64 };
+    let gas = if tx.gas > u64::MAX - extra { u64::MAX } else { tx.gas + extra };
     tx.fee_asset == ledger.fees.asset
-        && affordable(&ledger, tx.authority, tx.payload_bytes, 0, tx.gas, tx.fee_limit)
+        && affordable(&ledger, tx.authority, tx.payload_bytes, 0, gas, tx.fee_limit)
 }
 
 #[test]
@@ -2445,6 +2479,9 @@ fn apply_block(
             || routed_count as u64 != count.value) {
         return None;
     }
+    // The first signed call authenticated the deployment and the
+    // subject's grants. A later fee payer does not acquire these assets.
+    let mut holder = [0u8; 32];
     let mut staged = ledger.holdings;
     let mut total = ledger.selected_supply;
     ledger.mint_targets = [false; 128];
@@ -2483,6 +2520,11 @@ fn apply_block(
             }
         };
         let shared = ledger.definition == ledger.fees.asset;
+        if i == 0 || routed_count == 0 {
+            holder = batch.authority;
+        } else if shared && holder != batch.authority {
+            return None;
+        }
         let granted = transfer_input::granted_asset(&batch);
         let other_grant = transfer_input::granted_additional_transfer(&batch);
         if other_grant != None && (!current || other_grant != Some(ledger.additional_definition)) {
@@ -2538,7 +2580,17 @@ fn apply_block(
                     return None;
                 }
             };
-            if !admits_call(&ledger, tx) {
+            let payment = match measured {
+                Some(v) => transfer_input::payment_at(&v, i),
+                None => None,
+            };
+            let insert = match payment {
+                Some(v) => v.controller,
+                None => {
+                    return None;
+                }
+            };
+            if !admits_recorded_call(&ledger, tx, insert) {
                 return None;
             }
         }
@@ -2665,7 +2717,8 @@ fn apply_block(
                         }
                     };
                     let secondary = fastpq_source::secondary_burn(&effect, position);
-                    if secondary && (operation != Kind::Burn || shared) {
+                    if secondary
+                        && (operation != Kind::Burn || shared || holder != batch.authority) {
                         return None;
                     }
                     let additional = fastpq_source::route_additional(&effect, position);
@@ -2688,7 +2741,7 @@ fn apply_block(
                     let leg = asset_amount_isi::Instruction {
                         kind: operation,
                         asset: transfer_input::Bucket {
-                            holder: batch.authority,
+                            holder: holder,
                             definition: if additional {
                                 ledger.additional_definition
                             } else if secondary {
@@ -2697,11 +2750,7 @@ fn apply_block(
                                 ledger.definition
                             },
                         },
-                        recipient: if operation == Kind::Transfer {
-                            target
-                        } else {
-                            batch.authority
-                        },
+                        recipient: if operation == Kind::Transfer { target } else { holder },
                         amount: value,
                     };
                     let mut profile = if additional {
@@ -2712,7 +2761,7 @@ fn apply_block(
                         ledger.terms
                     };
                     if operation == Kind::Mint
-                        && (owner_of(&profile) != Some(batch.authority) || profile.budget != 0) {
+                        && (owner_of(&profile) != Some(holder) || profile.budget != 0) {
                         return None;
                     }
                     let mut amounts = if additional {
@@ -2732,7 +2781,7 @@ fn apply_block(
                     let mut inserted = false;
                     let applied = apply_asset(
                         leg,
-                        batch.authority,
+                        holder,
                         &registrations,
                         &mut profile,
                         [0u8; 32],
@@ -2884,6 +2933,12 @@ fn apply_block(
                     return None;
                 }
             };
+            let source_index = match account(&ledger, holder) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
             let physical = if shared {
                 amount_at(&staged, payer)
             } else {
@@ -2891,8 +2946,8 @@ fn apply_block(
             };
             let zero = quantity::zero();
             let facts = fastpq_source::Facts {
-                source_before: amount_at(&before, payer),
-                source_after: amount_at(&staged, payer),
+                source_before: amount_at(&before, source_index),
+                source_after: amount_at(&staged, source_index),
                 destination_before: zero,
                 destination_after: zero,
                 fee_before: physical,
@@ -2909,7 +2964,7 @@ fn apply_block(
                         || effect.additional_supply_after != ledger.additional_supply
                         || !fastpq_source::valid_routes(
                             &effect,
-                            input.authority,
+                            holder,
                             ledger.definition,
                             facts,
                             shared,
@@ -5257,4 +5312,41 @@ pub fn advance_routes(
     }
     opening = if present { Some(after) } else { None };
     true
+}
+
+#[test]
+fn signed_fees_reopen_each_payer_independently() {
+    let mut ledger = empty();
+    ledger.accounts = 2;
+    let owner = [7u8; 32];
+    let other = [5u8; 32];
+    let first = world_snapshot::append_span(
+        &mut ledger.keys,
+        0,
+        &owner,
+        Span { start: 0, end: 32 },
+    );
+    let second = world_snapshot::append_span(
+        &mut ledger.keys,
+        32,
+        &other,
+        Span { start: 0, end: 32 },
+    );
+    assert first == Some(32usize) && second == Some(64usize);
+    ledger.definition = [1u8; 16];
+    ledger.fees.asset = [2u8; 16];
+    let a = quantity::from_u64(999000);
+    let b = quantity::from_u64(1000000);
+    let left = quantity::from_u64(997349);
+    store(&mut ledger.fee_holdings, 0, true, a);
+    store(&mut ledger.fee_holdings, 1, true, b);
+    let mut fees = opening_fees(&ledger);
+    let x = advance_fee_witness(&ledger, &mut fees, owner, left);
+    let y = advance_fee_witness(&ledger, &mut fees, other, quantity::zero());
+    let z = advance_fee_witness(&ledger, &mut fees, owner, quantity::zero());
+    let missing = advance_fee_witness(&ledger, &mut fees, other, left);
+    let unknown = advance_fee_witness(&ledger, &mut fees, [9u8; 32], left);
+    assert x == Some(a) && y == Some(b) && z == Some(left);
+    let original = fee_balance(&ledger, 1);
+    assert missing == None && unknown == None && original == Some(b);
 }

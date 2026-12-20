@@ -19,7 +19,7 @@ pub fn close(
     incarnation: [u8; 32],
     payer: [u8; 32],
     facts: fastpq_source::Facts,
-    policy: fee_receipt::Schedule,
+    ledger: &transfer_effects::Ledger,
     measured: transfer_input::MeasuredCall,
     lane: &mut [u8],
     siblings: &mut [u8],
@@ -92,7 +92,7 @@ pub fn close(
         incarnation,
         payer,
         facts,
-        policy,
+        &ledger,
         measured,
         &mut d7,
     );
@@ -124,10 +124,11 @@ fn manifest(
     incarnation: [u8; 32],
     payer: [u8; 32],
     facts: fastpq_source::Facts,
-    policy: fee_receipt::Schedule,
+    ledger: &transfer_effects::Ledger,
     measured: transfer_input::MeasuredCall,
     d7: &mut [u8],
 ) -> Option<usize> {
+    let policy = ledger.fees;
     if asset != policy.asset {
         return None;
     }
@@ -163,6 +164,7 @@ fn manifest(
     };
     let mut census = fastpq_source::census(network, height, count as u32);
     let mut frame = [0u8; 1024];
+    let mut balances = transfer_effects::opening_fees(&ledger);
     let mut running = facts;
     let mut i = 0usize;
     while i < count
@@ -195,7 +197,8 @@ fn manifest(
                 return None;
             }
         };
-        if batch.authority != payer
+        let different = batch.authority != payer;
+        if (different && (i == 0 || !routed || business == None))
             || batch.fee_asset != asset
             || batch.contract_gas != meter.gas
             || transfer_input::settled_verdict(batch) == None {
@@ -241,7 +244,21 @@ fn manifest(
                 return None;
             }
             let mut row_business = business;
-            let mut available = running.fee_before;
+            let prior = transfer_effects::advance_fee_witness(
+                &ledger,
+                &mut balances,
+                batch.authority,
+                endpoints.fee_after,
+            );
+            let mut available = match prior {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if !different && available != running.fee_before {
+                return None;
+            }
             if effect.count != 0 {
                 if transfer_input::settled_verdict(batch) != Some(1u8) {
                     return None;
@@ -267,6 +284,9 @@ fn manifest(
                             decreases effect.count - k
                         {
                             if fastpq_source::secondary_burn(&effect, k) {
+                                if different {
+                                    return None;
+                                }
                                 let q = match fastpq_source::transfer_amount(&effect, k) {
                                     Some(v) => v,
                                     None => {
@@ -305,7 +325,7 @@ fn manifest(
                 return None;
             }
             let movement = if effect.count == 0 { None } else { Some(effect) };
-            journal = match fastpq_source::current_asset_journal(
+            journal = match fastpq_source::current_holder_journal(
                 movement,
                 row_business,
                 &proposal,
@@ -313,6 +333,7 @@ fn manifest(
                 source,
                 asset,
                 incarnation,
+                batch.authority,
                 payer,
                 amount,
                 endpoints,
@@ -322,7 +343,12 @@ fn manifest(
                     return None;
                 }
             };
-            running = endpoints;
+            // The aggregate holding proof is for the deployer. Keep it
+            // in place across calls charged to another account.
+            if !different {
+                running.fee_after = endpoints.fee_after;
+            }
+            running.supply_after = endpoints.supply_after;
         } else {
             running.fee_after = match quantity::checked_sub(running.fee_before, amount) {
                 Some(v) => v,

@@ -93,7 +93,10 @@ for mode in ledger-transfer ledger-transfer-ds ledger-transfer-denied ledger-tra
         ledger-cross-block ledger-cross-block-reverse ledger-cross-block-three \
         ledger-cross-block-gas ledger-cross-block-fee ledger-cross-block-funded \
         ledger-cross-block-denied ledger-cross-block-missing \
-        ledger-cross-block-fee-short ledger-cross-block-gas-first; do
+        ledger-cross-block-fee-short ledger-cross-block-gas-first \
+        ledger-cross-payers ledger-cross-payers-three ledger-cross-payers-gas \
+        ledger-cross-payers-reuse ledger-cross-payers-funded \
+        ledger-cross-payers-denied ledger-cross-payers-missing; do
     python3 -B tools/check_current_ledger.py --case "$mode" --recorded --peer "$peer"
 done
 python3 -B tools/check_current_mixed.py --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"

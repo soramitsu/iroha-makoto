@@ -58,6 +58,14 @@ def world_rows(snapshot):
     return result
 
 
+def ed25519_controller(public):
+    """Canonical Single key record retained on first paid use."""
+    if len(public) != 32:
+        raise AssertionError("wrong Ed25519 public key length")
+    signer = (33).to_bytes(8, "little") + compact(*(bytes([x]) for x in b"\0" + public))
+    return bytes(4) + compact(signer)
+
+
 def verify(files):
     manifest, _ = deployment.verify_parent(files)
     _, _, owner, _ = deployment.deployment_inputs(files, files["2.signing.nrt"])
@@ -87,8 +95,7 @@ def verify(files):
             or any(table == "world.account_roles" for table, _ in before)):
         raise AssertionError("expected the deployer's read permission and no role assignments")
     public = bytes.fromhex(json.loads(files["opening.json"])["accounts"][0]["key"])
-    signer = (33).to_bytes(8, "little") + compact(*(bytes([x]) for x in b"\0" + public))
-    controller = bytes(4) + compact(signer)
+    controller = ed25519_controller(public)
     changes = {row: (before.get(row), after.get(row)) for row in before.keys() | after.keys()
                if before.get(row) != after.get(row)}
     recorded = {(c["field"], c["key"]): (c["before"], c["after"]) for c in manifest["execution_changes"]}

@@ -205,7 +205,13 @@ pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractT
 /// Bind its type, schema and gas allowance
 /// before the guest runs. An invalid record is an admission failure.
 /// Replay up to 128 independently signed invocations of one
-/// scalar or grouped writer by one owner. Reopen scalar records from the
+/// scalar or grouped writer. The first signer must be the deployer.
+/// For a Unit ledger writer with Anyone authorization and a separate
+/// fee definition, another ordinary registered signer can pay for a
+/// later invocation. Its context and fee quote use that signer. Each
+/// guest AssetId and each grant still name the original holder. Reject
+/// a change of payer on a balance reader. See ledger-cross-payers-gas.
+/// Reopen scalar records from the
 /// preceding successful item and refresh the exact prefix row. Rust CoreHost
 /// applies each completed overlay to the transaction World before the next
 /// host opens. A failed Batch restores the opening of its signed transaction.

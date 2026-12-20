@@ -1595,7 +1595,7 @@ fn execute(
                         inc,
                         payer,
                         facts,
-                        ledger.fees,
+                        &ledger,
                         meter,
                         &mut lane,
                         &mut siblings,

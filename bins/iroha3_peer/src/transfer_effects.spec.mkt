@@ -427,3 +427,22 @@ pub fn routed_fee(
     bytes: u64,
     gas: u64,
 ) -> Option<transfer_input::Completion>;
+
+/// An independent cursor for per-signer FASTPQ fee holdings. The fee
+/// supply is common, while each signer reopens its own latest balance.
+/// See ledger-cross-payers-three and ledger-cross-payers-gas.
+pub fn opening_fees(ledger: &Ledger) -> Holdings;
+/// Record the next observed physical balance and return its prior
+/// opening. The witness must check that explicit burns and the metered
+/// fee connect them. Reject a missing or unregistered payer.
+pub fn advance_fee_witness(
+    ledger: &Ledger,
+    balances: &mut Holdings,
+    payer: [u8; 32],
+    after: Quantity,
+) -> Option<Quantity>;
+
+/// A first-use signer reserves the canonical Ed25519 record cost in
+/// addition to the signed VM work limit, with saturating u64 addition.
+/// Recheck against the running balance. See account_id_commitment 7.1.
+pub fn admits_recorded_call(ledger: &Ledger, tx: transfer_input::CurrentCall, insert: bool) -> bool;

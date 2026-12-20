@@ -120,3 +120,7 @@ pub fn append_current(
 /// top-level public transaction require Kotoage, then verify the original
 /// manifest, selector, authorization and signature with C10 admission.
 pub fn transaction_selector(data: &[u8], manifest: Span) -> Option<Span>;
+
+/// Bind the compact AccountId and either its exact Ed25519 controller
+/// or an absent row. A different record satisfies neither claim.
+pub fn controller_claim(key: [u8; 32], present: bool, claims: &mut [u8], at: usize) -> bool;

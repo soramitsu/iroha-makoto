@@ -572,12 +572,24 @@ pub fn derive_current(
     match execution {
         Some(call) => {
             let payments = transfer_input::payment_count(&call.measured);
+            let recorded = call_movements::append_controllers(
+                &movements,
+                &mut before,
+                &mut after,
+                count,
+            );
+            let start = match recorded {
+                Some(n) => n,
+                None => {
+                    return None;
+                }
+            };
             let changed = contract_effects::append_current_block(
                 &call.state,
                 &call.measured,
                 &verdicts,
                 payments,
-                count,
+                start,
                 &mut before,
                 &mut after,
             );
