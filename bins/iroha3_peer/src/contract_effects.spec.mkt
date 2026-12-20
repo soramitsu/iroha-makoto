@@ -169,6 +169,8 @@ pub fn open_states(
 /// Each present row consumes one bare byte vector from state.bare, in
 /// physical path order. Absences consume no bytes. Verify every hash and
 /// reject trailing bytes before handing the ordered rows to the VM.
+/// The VM charges a read before reporting a malformed or mismatched
+/// original. A missing or damaged witness remains a local refusal.
 pub fn open_current_group(
     journal: &mut Journal,
     host: &mut State,

@@ -420,7 +420,7 @@ pub fn open_states(
     if !resolved {
         return false;
     }
-    let bound = bind_group(&mut journal, &mut host, &tags, &book);
+    let bound = bind_group(&mut journal, &mut host, &tags, &book, false);
     if !bound {
         journal.slot_count = 0;
     }
@@ -514,6 +514,7 @@ fn bind_group(
     host: &mut State,
     tags: &[u8; 8],
     book: &ledger_originals::Book,
+    current: bool,
 ) -> bool {
     let count = journal.slot_count;
     if count < 2 || count > 8 {
@@ -555,7 +556,13 @@ fn bind_group(
         };
         i += 1;
     }
-    let bound = baseline_host::bind_states(&mut host, journal.scope, &rows, used);
+    let bound = if current {
+        let opened = baseline_host::bind_current_states(&mut host, journal.scope, &rows, used);
+        opened
+    } else {
+        let opened = baseline_host::bind_states(&mut host, journal.scope, &rows, used);
+        opened
+    };
     if !bound {
         journal.refusal = Refusal::Invariant;
         return false;
@@ -641,7 +648,7 @@ pub fn open_current_group(
     if at != used {
         return false;
     }
-    let bound = bind_group(&mut journal, &mut host, &tags, &book);
+    let bound = bind_group(&mut journal, &mut host, &tags, &book, true);
     bound
 }
 

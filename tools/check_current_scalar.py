@@ -32,10 +32,11 @@ class Call:
     closing_balance: bool | None = None
     fault_pc: int | None = None
     closing_literal: int | None = None
+    closing_group: bool = False
 
     @property
     def publishes_record(self):
-        return self.closing_balance is not None or self.closing_literal is not None
+        return self.closing_group or self.closing_balance is not None or self.closing_literal is not None
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,7 @@ class Scenario:
     typed_args: tuple[str, ...] = ()
     state_type: str = "bool"
     state_names: tuple[bytes, ...] = ()
+    group_seed: tuple[bytes, ...] = ()
 
     @property
     def deletes_group(self):
@@ -104,7 +106,7 @@ class Scenario:
             if (self.state_names or self.state_type != "bool" or self.typed_args == ("no-result",)
                     or self.typed_args and self.typed_args[0].startswith("math-")):
                 origin["example_revision"] = "07ff34887b687532ae64c630db077c4823a82166"
-            if self.typed_args in (("pointer",), ("argument",)):
+            if self.typed_args in (("pointer",), ("argument",)) or (self.state_names and len(self.typed_args) == 1):
                 origin["example_revision"] = "f97cf37652abd98d451e055c7d511a0d0398dd47"
             if self.state_probe == "present":
                 origin["driver_patch"] = "tools/current_state_seed.patch"
@@ -126,7 +128,7 @@ class Scenario:
             *(f"fresh-height-{h}/{name}" for h in self.expected
               for name in (*calls.PROPOSAL, *calls.REFERENCE) if name != "opening.nrt"),
             *(f"{call.name}.record" for call in self.invocations if self.record is not None and self.typed_args != ("argument",)),
-            *(("state.bare",) if self.state_probe == "present" or self.seeded_writer or self.deletes_group else ()),
+            *(("state.bare",) if self.state_probe == "present" or self.seeded_writer or self.deletes_group or self.group_seed else ()),
             *(("schema.nrt",) if self.schema is not None else ()),
             *(f"fresh-height-3/{name}.{ext}" for name in self.denied for ext in ("nrt", "txt", "hash")),
             *(f"fresh-height-{h}/closing-state.bare" for h, call in enumerate(self.invocations, 3)
@@ -330,7 +332,7 @@ def group_originals(root, files, scenario):
         keys = [value_hash(state_path(files, scenario, n)).hex() for n in sorted(names)]
         return b"".join((folder / f"{prefix}-{key}.bare").read_bytes() for key in keys)
 
-    if scenario.deletes_group:
+    if scenario.deletes_group or scenario.group_seed:
         files["state.bare"] = collect(root, "1.state", scenario.state_names)
     for h, call in enumerate(scenario.invocations, 3):
         if call.publishes_record:
@@ -341,8 +343,8 @@ def group_originals(root, files, scenario):
 
 def group_inputs(files, cases, scenario):
     """Reconstruct the Rust group's KRV1 bytes and World claims independently."""
-    mode, argument = scenario.typed_args
-    limit = int(argument) if mode in ("items", "items-get") else 4096
+    mode, *arguments = scenario.typed_args
+    limit = int(arguments[0]) if mode in ("items", "items-get") else 4096
     names = scenario.state_names
     table = "world.smart_contract_state"
     keys = {name: value_hash(state_path(files, scenario, name)).hex() for name in names}
@@ -350,6 +352,8 @@ def group_inputs(files, cases, scenario):
         raise AssertionError("duplicate physical key in group")
     values = ({name: balance_record(i == 0) for i, name in enumerate(names)}
               if scenario.deletes_group else {})
+    if scenario.group_seed:
+        values = dict(zip(names, scenario.group_seed, strict=True))
 
     def packed():
         return b"".join(values[k] for k in sorted(values))
@@ -378,7 +382,7 @@ def group_inputs(files, cases, scenario):
             if call.decision == 1:
                 if scenario.deletes_group:
                     values = {name: values[name] for name in names[1::2]}
-                else:
+                elif mode != "multi-fee-read":
                     values = {name: balance_record(h == 3) for name in names}
             if values:
                 original = files[f"fresh-height-{h}/closing-state.bare"]

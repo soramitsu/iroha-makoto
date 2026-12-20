@@ -114,7 +114,7 @@ do
 done
 ```
 
-The [numeric failures](../tools/check_current_state_math.py) exercise every numeric tag besides division by zero, covered above, and three pointer faults. The [grouped writers](../tools/check_current_state_group.py) share an output limit between physical keys. Use `07ff34887b` for the original math and group probes. The two wrong-type pointer fixtures use Iroha `f97cf37652`. This exporter rejects an unsupported scalar for arithmetic, divide or pointer before it can emit an unrelated successful write. The captures use the same cached core and applied-root check described above.
+The [numeric failures](../tools/check_current_state_math.py) exercise every numeric tag besides division by zero, covered above, and three pointer faults. The [grouped writers](../tools/check_current_state_group.py) share an output limit between physical keys. Use `07ff34887b` for the original math and group probes. The [group fault histories](../tools/check_current_state_group_fault.py) check two-key rollback, a read of the reserved fee key and the difference between an authenticated malformed value and corrupt evidence. The two populated openings have identical genesis proposals and different signed execution results. These histories and the two wrong-type pointer fixtures use Iroha `f97cf37652`. This exporter rejects an unsupported scalar for arithmetic, divide or pointer before it can emit an unrelated successful write. The captures use the same cached core and applied-root check described above.
 
 Use `--oracle "$EXAMPLE" --regenerate` in place of `--recorded` for fresh histories. For each item limit and populated group also append `--genesis-anchor` to the corresponding Rust command in a separate directory. Check `genesis.sha256`, `header_hash.hex` and `result.hex` against the independent pins in [the certified replay](../tools/check_current_certified.py). HAS and GET share a genesis at the same limit.
 
@@ -127,6 +127,10 @@ done
 for mode in items-1 items-2 items-get-1 items-get-2 multi-slots-3 \
             multi-slots-8 multi-delete-2 multi-delete-8; do
     python3 -B tools/check_current_state_group.py --recorded --case "$mode" --peer "$peer" || exit 1
+done
+for mode in multi-hints multi-hints-gas multi-cycle multi-contract-abort \
+            multi-fee-read multi-foreign-get multi-malformed-open; do
+    python3 -B tools/check_current_state_group_fault.py --recorded --case "$mode" --peer "$peer" || exit 1
 done
 ```
 

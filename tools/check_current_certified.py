@@ -45,6 +45,14 @@ PINS = {
 }
 # Each output byte or item limit is signed into a distinct genesis.
 OUTPUT_PINS = {
+    "state-group-multi-foreign-get": (
+        "aacee6abfbd0852c60f1bb709167f3111b548f1e1e2b85df8465335c88a91bcd",
+        "61c0e5b36037eaff5521909ba8d047cc3c08c26e5035a87fe7499feac9ac6fa9",
+        "f3b8ae7751c7d53ef80ef4b9c53a038e7e8b884330c26d0582279489f466f160"),
+    "state-group-multi-malformed-open": (
+        "aacee6abfbd0852c60f1bb709167f3111b548f1e1e2b85df8465335c88a91bcd",
+        "61c0e5b36037eaff5521909ba8d047cc3c08c26e5035a87fe7499feac9ac6fa9",
+        "406a62ee8686e026a33e881d565903988896422523faa53a0dbe522f09c20623"),
     "state-group-items-1": (
         "87ea53439ef6264aa6eb9b1ed5f6e9085bc2785aff78d04d8565d34c8363ca8f",
         "e68e354e350435ab746f2f1befabab16d69ebe06997f96fa22ce1a08e407d809",

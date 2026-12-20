@@ -26,7 +26,7 @@ def group(label, digest, first, second):
         b"balance", *(f"slot{i}".encode() for i in reversed(range(1, count))))
     limited = mode.startswith("items") and number == "1"
     calls = tuple(scalar.Call(f"call-{index}", 0, 200_000, gas, 183 if limited else 1,
-                              None if limited else index == 0 and mode != "multi-delete")
+                              closing_group=not limited)
                   for index, gas in enumerate((first, second)))
     return scenario(f"group-{label}", image_hash=digest, state_names=names, typed_args=(mode, number),
                     invocations=calls, fault_pc=76, fault_kind="output-items" if limited else None)

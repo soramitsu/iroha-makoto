@@ -136,7 +136,7 @@ def execution_row(verdict, fee, files, *, fault_pc=36, numeric_tag=None, fault_k
             reason = u32(11) + compact(u32(1 if fault_kind == "invalid-address" else 4))
         elif fault_kind is not None:
             reason = u32({"decode": 5, "assertion": 12, "cycle": 13,
-                          "output-items": 25, "output-bytes": 26}[fault_kind])
+                          "norito": 23, "output-items": 25, "output-bytes": 26}[fault_kind])
         elif verdict == 183:
             if numeric_tag is None or not 1 <= numeric_tag <= 13:
                 raise AssertionError("missing or invalid NumericFaultV1 discriminant")
