@@ -582,7 +582,9 @@ With an output directory the peer publishes `ordinary-state.nrt` as one complete
 
 The [eight-process Rust comparison](../../../iroha/tests/interop/makoto/README.md#live-four-to-seven-to-four-sync) starts from a four-seat genesis, follows seven seats from height 129 and returns to four at height 193. It compares each of the 192 native P2P receipts with independently verified Rust Kura and replays the history offline. The [later-checkpoint rotation test](../../../iroha/tests/interop/makoto/check_late_rotation.py) verifies the same archive from checkpoints immediately before and at both committee handoffs.
 
-The fixture tests in `../iroha/tests/interop/makoto/check_peer.py` also feed deterministic wire messages to the byte-stream verifier. The older `sync.py` and Rust transport example support those adapter-based comparisons.
+The fixture tests in `../iroha/tests/interop/makoto/check_peer.py` feed deterministic wire messages to the byte-stream verifier via `sync.py` and the Rust transport example. The trusted checkpoint selects the certificate encoding on every exchange, including offline restart. With no `wire_profile`, the original one-byte roster count follows the five layout words. With `"wire_profile": 2`, the adapter inserts `00 02` before that count to select counted BLS signatures. Zero cannot be a committee size. Both the adapter and worker refuse unknown profiles. The profile is local to the bootstrap stream and leaves peer messages and stored records unchanged.
+
+Run `python3 bins/iroha3_peer/tests/check_sync.py --binary "$PEER"` from the repository root for an offline check. It uses the signed H2 certificate and manifest in `fixtures/native-finality`, changes only the signature wrapper for the historical case, checks that each profile requests rows, and verifies rejection of swapped encodings before any rows are requested.
 
 ### Reconstructing the genesis World
 

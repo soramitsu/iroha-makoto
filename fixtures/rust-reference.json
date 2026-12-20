@@ -2,6 +2,7 @@
   "revision": "a1fce15b3107a013076970f0cba0b91b6e4fe681",
   "files": {
     "Cargo.lock": "a8231b754810f34889b44f8dc9772d44934f01e65ce4b7facc5a07cfb71eb086",
+    "crates/iroha_core/examples/makoto_peer/original_rows.rs": "371b663e21758821a55d9cdbda78ecc0e57d9caa2fe2d8af0da7f0cdc6e8b9ca",
     "crates/iroha_core/examples/makoto_world_support/separate_assets.rs": "33cb13d0363e379be92e3622555bb8e7ee13381ca38b24a4f89fdbbbef219c17",
     "crates/iroha_core/src/gas.rs": "7ed949220a14994cfbe56de4c577fd284d124785ed2023a0f653e5c731580f29",
     "crates/iroha_core/src/kura.rs": "8e216cbbd0469420a248d621aac1411d5642d364b88d5f1ab18a9e4711cda3da",

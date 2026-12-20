@@ -50,6 +50,14 @@ class Checkpoint:
         self.tip = Tip(uint(data["height"], 64), fixed(data["block_hash"], 32),
                        fixed(data["execution_result"], 32))
         self.instance = fixed(data["instance"], 32)
+        # No valid historical committee is empty. Escape its one-byte count
+        # with zero and an explicit profile only for versioned checkpoints.
+        profile = b""
+        if "wire_profile" in data:
+            version = uint(data["wire_profile"], 8)
+            if version != 2:
+                raise ValueError(f"unsupported checkpoint wire profile {version}")
+            profile = bytes((0, version))
         self.periods = []
         previous = self.tip.height
         for period in data["epochs"]:
@@ -63,7 +71,8 @@ class Checkpoint:
             if (len(roster) not in range(4, 32, 3) or ordered != sorted(set(ordered))):
                 raise ValueError("expected an ordered global committee of distinct BLS keys")
             context = struct.pack("<Q", uint(period["epoch"], 64)) + fixed(period["context"], 32)
-            suffix = struct.pack("<5IB", *layout, len(roster)) + b"".join(k + p for k, p in roster)
+            suffix = (struct.pack("<5I", *layout) + profile + bytes([len(roster)])
+                      + b"".join(k + p for k, p in roster))
             self.periods.append((first, last, context, suffix))
         if not self.periods:
             raise ValueError("checkpoint must supply a historical authority interval")

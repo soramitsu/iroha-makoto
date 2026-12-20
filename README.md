@@ -70,10 +70,13 @@ The checked peer executable is `target/check/bins/iroha3_peer/target/debug/iroha
 
 For the current offline comparison, follow [Current Rust conformance](docs/CONFORMANCE.md).
 
+For a current three-block capture, run `python3 -B tools/check_first_release_replay.py --rust-model-lib "$RUST_MODEL_RLIB"` with the matching Rust model and a manifest that contains `observer_checkpoint`. The checker compares the genesis receipt, both successors, restart and the accepted prefix of each damaged history.
+
 For the historical three-block comparison, use the fixtures, observer checkpoint and BLS-enabled Rust data model from Iroha revision `f852713cfd6939f2358b1f01ffc2a8550804ef40` in the sibling `../iroha` checkout. The check compares both successor receipts and the last accepted height for incomplete and out-of-order histories.
 
 ```sh
-python3 tools/check_first_release_replay.py --rust-model-lib "$RUST_MODEL_RLIB"
+python3 tools/check_first_release_replay.py --rust-model-lib "$RUST_MODEL_RLIB" \
+    --checkpoint ../iroha/tests/interop/makoto/observer_checkpoint.json
 ```
 
 The checks that compare the node with running Rust validators are in the Rust repository. Run them from a sibling `iroha` checkout as described in `../iroha/tests/interop/makoto/README.md`.

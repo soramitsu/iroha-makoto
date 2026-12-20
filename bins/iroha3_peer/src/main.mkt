@@ -391,12 +391,27 @@ fn bootstrap() -> Option<Anchor>
         };
         i += 1;
     }
-    let n = match number(1) {
+    // An unversioned checkpoint starts the roster with its nonzero seat count.
+    // A zero introduces an explicit wire profile before the actual count.
+    let mut n = match number(1) {
         Some(v) => v as usize,
         None => {
             return None;
         }
     };
+    let current_wire = n == 0;
+    if current_wire {
+        let profile = number(1);
+        if profile != Some(2) {
+            return None;
+        }
+        n = match number(1) {
+            Some(v) => v as usize,
+            None => {
+                return None;
+            }
+        };
+    }
     if !sumeragi::global_size(n) {
         return None;
     }
@@ -444,7 +459,7 @@ fn bootstrap() -> Option<Anchor>
         }
     };
     Some(Anchor {
-        current_wire: false,
+        current_wire: current_wire,
         admitted: admitted,
         last_height: u64::MAX,
         context: expected,

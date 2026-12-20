@@ -35,17 +35,38 @@ def build_verifier(model_lib, output, rust_workspace, source=TOOLS / "first_rele
     )
 
 
+def read_checkpoint(manifest, explicit):
+    """Use the capture's own checkpoint, or an explicit one for an old archive."""
+    if "observer_checkpoint" in manifest:
+        anchor = manifest["observer_checkpoint"]
+        if explicit is not None and anchor != json.loads(explicit.read_bytes()):
+            raise ValueError("explicit checkpoint differs from the history manifest")
+    elif explicit is not None:
+        anchor = json.loads(explicit.read_bytes())
+    else:
+        raise ValueError("history has no observer checkpoint. Recapture with current Rust "
+                         "or supply --checkpoint for a matching historical archive.")
+    genesis = manifest["blocks"][0]["block_hash"].lower()
+    if type(anchor["height"]) is not int or anchor["height"] != 1 or anchor["block_hash"].lower() != genesis:
+        raise ValueError("checkpoint and first-release history have different genesis pins")
+    if "observer_checkpoint" in manifest or "wire_profile" in anchor:
+        if (type(anchor.get("wire_profile")) is not int or anchor["wire_profile"] != 2
+                or anchor.get("genesis_hash") != genesis
+                or anchor.get("chain_id_hex") != manifest["chain_id"].encode().hex()):
+            raise ValueError("checkpoint profile, chain or genesis differs from the capture")
+    return anchor
+
+
 def compare(args, work):
     fixture = args.fixture.resolve(strict=True)
     manifest = json.loads((fixture / "manifest.json").read_bytes())
     entries = manifest["blocks"]
     if [row["height"] for row in entries] != [1, 2, 3]:
         raise ValueError("expected the three-block first-release history")
-    trusted = args.checkpoint.resolve(strict=True)
-    anchor = json.loads(trusted.read_bytes())
-    if anchor["height"] != 1 or anchor["block_hash"].lower() != entries[0]["block_hash"].lower():
-        raise ValueError("checkpoint and first-release history have different genesis pins. "
-                         "Use both files from Rust f852713cfd and its matching model build.")
+    anchor = read_checkpoint(manifest, args.checkpoint)
+    trusted = work / "observer.json"
+    trusted.write_text(json.dumps(anchor))
+    genesis_receipt = (1, anchor["block_hash"].lower(), anchor["execution_result"].lower())
     originals = {}
     for entry in entries:
         wire = (fixture / entry["file"]).read_bytes()
@@ -57,7 +78,7 @@ def compare(args, work):
 
     verifier = work / "rust-verify"
     build_verifier(args.rust_model_lib.resolve(strict=True), verifier, fixture)
-    oracle = [verifier, work, manifest["chain_id"], entries[0]["block_hash"], "3"]
+    oracle = [verifier, work, manifest["chain_id"], entries[0]["block_hash"], "3", "--include-genesis"]
     binary = args.peer.resolve(strict=True)
     peer = [binary, "replay-wire", trusted, work, "3"]
     environment = {**os.environ, "PATH": ""}
@@ -71,6 +92,9 @@ def compare(args, work):
             raise AssertionError(f"{case}: Rust and Makoto exit codes {codes}\n{rust.stderr}{makoto.stderr}")
         rows = [(int(h), block, execution) for h, block, execution in
                 (line.split() for line in rust.stdout.splitlines())]
+        if not rows or rows[0] != genesis_receipt:
+            raise AssertionError(f"{case}: observer genesis differs from the Rust receipt")
+        rows = rows[1:]
         heights = [h for h, _, _ in rows]
         if native_receipts(makoto.stdout) != rows or heights != list(range(2, reject_at or 4)):
             raise AssertionError(f"{case}: receipt prefixes differ\n{rust.stdout}{makoto.stdout}")
@@ -116,6 +140,6 @@ if __name__ == "__main__":
     parser.add_argument("--rust-model-lib", required=True, type=Path)
     parser.add_argument("--peer", type=Path, default=TOOLS.parent / "target/check/bins/iroha3_peer/target/debug/iroha3_peer")
     parser.add_argument("--fixture", type=Path, default=IROHA / "fixtures/core/first_release_history")
-    parser.add_argument("--checkpoint", type=Path, default=IROHA / "tests/interop/makoto/observer_checkpoint.json")
+    parser.add_argument("--checkpoint", type=Path, help="standalone checkpoint for a historical archive")
     with tempfile.TemporaryDirectory(prefix="makoto-first-release-") as tmp:
         compare(parser.parse_args(), Path(tmp))
