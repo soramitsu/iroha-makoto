@@ -68,22 +68,32 @@ def fast_frame(name, payload):
     return reframe(b"NRT0\0\0" + schema + b"\0", payload, flags=2)
 
 
-def burn_effect(receipt, incarnation, balance, supply, fee, ordinal=0):
-    """Encode the isolated fee burn, including both authorization digests."""
-    payer, asset, quantity = receipt[5][5:], receipt[6], receipt[9]
-    authority = calls.iroha_hash(b"iroha:fastpq:v1:authority|" + payer)
+def supply_effect(signer, payer, asset, incarnation, balance, supply, delta, ordinal=0):
+    """Mint or burn against a physical holding, with the distinct signing subject."""
+    if not delta or min(balance + delta, supply + delta) < 0:
+        raise AssertionError("invalid ledger supply transition")
+    quantity = outputs.amount(abs(delta))
+    authority = calls.iroha_hash(b"iroha:fastpq:v1:authority|" + signer)
     name = (b"(alloc::string::String, bool, alloc::string::String, alloc::vec::Vec<u8>, "
             b"iroha_data_model::account::model::AccountId, iroha_data_model::asset::id::model::AssetId, "
             b"iroha_primitives::numeric::Quantity)")
     schema = hashlib.sha256(b"norito:v1:type-name\0" + name).digest()[:16]
     holder = compact(payer, asset, u32(0))
-    payload = compact(compact(b"iroha:fastpq:supply-authorization:v1"), b"\0",
-                      compact(b"ordinary-burn"), u64(0), payer, holder, quantity)
+    purpose = b"ordinary-mint" if delta > 0 else b"ordinary-burn"
+    payload = compact(compact(b"iroha:fastpq:supply-authorization:v1"), bytes([delta > 0]),
+                      compact(purpose), u64(0), signer, holder, quantity)
     binding = calls.iroha_hash(reframe(b"NRT0\0\0" + schema + b"\0", payload, flags=2))
     account = compact(compact(asset, incarnation), payer, u32(0))
-    amounts = (balance, balance - fee, supply, supply - fee)
-    burn = compact(account, quantity, *(outputs.amount(n) for n in amounts))
-    return compact(u32(ordinal), authority, binding, u32(2) + compact(burn))
+    amounts = (balance, balance + delta, supply, supply + delta)
+    operation = compact(account, quantity, *(outputs.amount(n) for n in amounts))
+    return compact(u32(ordinal), authority, binding, u32(1 if delta > 0 else 2) + compact(operation))
+
+
+def burn_effect(receipt, incarnation, balance, supply, fee, ordinal=0):
+    payer, asset, quantity = receipt[5][5:], receipt[6], receipt[9]
+    if quantity != outputs.amount(fee):
+        raise AssertionError("fee burn and receipt disagree")
+    return supply_effect(payer, payer, asset, incarnation, balance, supply, -fee, ordinal)
 
 
 def fast_manifest(manifest, files, originals, incarnation, amx, observations, transfer=None):
@@ -113,7 +123,8 @@ def fast_manifest(manifest, files, originals, incarnation, amx, observations, tr
             if count != 1 or manifest["decisions"] != [1]:
                 raise AssertionError("unexpected successful transfer journal")
             journal.extend(transfer.effects)
-            balance -= transfer.quantity
+            balance += transfer.balance_delta
+            supply += transfer.supply_delta
         fee = int(charge)
         journal.append(burn_effect(receipt, incarnation, balance, supply, fee, len(journal)))
         balance -= fee

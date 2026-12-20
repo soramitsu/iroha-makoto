@@ -72,7 +72,10 @@ python3 -B tools/check_current_review.py --case block-argument-write --recorded 
 python3 -B tools/check_current_review.py --case batch-argument-write --recorded --peer "$peer"
 python3 -B tools/check_current_review.py --case batch-argument-many --recorded --peer "$peer"
 for mode in ledger-transfer ledger-transfer-ds ledger-transfer-denied ledger-transfer-fail ledger-transfer-items ledger-transfer-bytes \
-        ledger-transfer-return ledger-pair ledger-pair-bytes ledger-overdraw ledger-repeat ledger-short; do
+        ledger-transfer-return ledger-pair ledger-pair-bytes ledger-overdraw ledger-repeat ledger-short \
+        ledger-mint ledger-burn ledger-mint-denied ledger-burn-denied ledger-mint-bytes ledger-burn-bytes \
+        ledger-mint-pair ledger-burn-pair ledger-mint-pair-bytes ledger-burn-pair-bytes ledger-burn-short ledger-burn-overdraw \
+        ledger-burn-read ledger-burn-wrong-grant ledger-mint-wrong-grant ledger-transfer-wrong-grant; do
     python3 -B tools/check_current_ledger.py --case "$mode" --recorded --peer "$peer"
 done
 python3 -B tools/check_current_mixed.py --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"

@@ -1,4 +1,3 @@
-use transfer_input::Completion;
 use payload::Layout;
 
 use contract_binding::BoolAccess;
@@ -1098,10 +1097,7 @@ pub fn append_current_block(
     if count == 0 || count > verdicts.len() || count != transfer_input::payment_count(&measured) {
         return None;
     }
-    let call = measured.completion == Completion::Invocation
-        || measured.completion == Completion::TransferDenied
-        || measured.completion == Completion::TransferOverdrawn
-        || measured.completion == Completion::TransferFeeShort;
+    let call = transfer_input::invocation_completion(measured.completion);
     if (state.active || count > 1)
         && (!call || !transfer_input::payments_match(&measured, &verdicts, count)) {
         return None;

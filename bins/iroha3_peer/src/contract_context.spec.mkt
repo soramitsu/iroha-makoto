@@ -152,6 +152,13 @@ pub struct CurrentExecution {
 /// and State while retaining the paid Math::NotEnoughQuantity rejection.
 /// A fee shortfall after the final credit also restores the original
 /// record. A paid rollback must republish the unchanged opening bytes.
+/// The same boundary admits up to 32 MINT_ASSET or 32 BURN_ASSET calls
+/// on the signer's Global fee holding. Require CanMintAssetToAccount
+/// or CanBurnAsset respectively. Missing authority returns the matching
+/// NotPermitted outcome after a valid Unit return. A direct grant for
+/// another operation on this same holding cannot authorize a debit or
+/// issuance. Verify the complete original and the absence of roles before
+/// reporting a paid denial. Unknown permission types defer.
 /// Other unproved authorizations and multiple transfer-bearing calls defer.
 pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractTransfer>;
 
@@ -240,8 +247,11 @@ pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractT
 /// default 4,000,000 when absent, zero or another JSON type. Invalid
 /// parameter framing and noncanonical JSON cannot supply an override.
 /// An owner may first authorize the immutable deployed subject by
-/// a single native Grant of CanTransferAsset for its exact Global
-/// holding. Such an entry has its own signed limit, event and burn.
+/// a single native Grant of CanTransferAsset, CanMintAssetToAccount
+/// or CanBurnAsset for the exact Global holding. Such an entry has its own
+/// signed limit, event and burn. During guest execution a balance query
+/// sees this transaction's opening, even after a queued supply change.
+/// Iroha 8bdcfffc2c, ledger-burn-read, H4 and H5.
 pub fn measure_current(
     grant: &mut contract_grant::Rows,
     handlers: &mut transfer_effects::HandlerEvents,
@@ -288,7 +298,7 @@ pub fn measure_deployment(
     image: &mut [u8],
 ) -> Option<CurrentExecution>;
 
-/// One authority-signed native CanTransferAsset grant to the first
+/// One authority-signed native asset permission grant to the first
 /// deployed subject. Charge the direct instruction and its measured
 /// 96 gas. The authenticated controller already exists after deployment.
 pub fn measure_grant(

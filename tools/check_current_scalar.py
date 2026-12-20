@@ -471,7 +471,9 @@ def state_inputs(files, cases, scenario):
     if scenario.state_names:
         return group_inputs(files, cases, scenario)
     limits = {"output-short": 226, "output-exact": 227, "output-above": 228,
-              "ledger-transfer-bytes": 531, "ledger-pair-bytes": 836}
+              "ledger-transfer-bytes": 531, "ledger-pair-bytes": 836,
+              "ledger-mint-bytes": 467, "ledger-burn-bytes": 467,
+              "ledger-mint-pair-bytes": 708, "ledger-burn-pair-bytes": 708}
     key = b"pkdeploy_verified_lane_relay_shadow" if scenario.state_probe == "reserved" else b"balance"
     if scenario.typed_args == ("native",):
         key = b"multisig"

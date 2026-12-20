@@ -234,7 +234,10 @@ pub fn no_events() -> HandlerEvents;
 /// Queued transfers require a successful single measured invocation
 /// and its authenticated contract delegation. Run the ordinary asset
 /// handler and emit events per instruction before the single fee burn.
-/// Never charge the metered instructions twice.
+/// Never charge the metered instructions twice. A queue of up to 32 mints or
+/// burns may also precede the fee. For a mint, require an unlimited
+/// definition owned by the grantor. Keep its supply change separate from
+/// the fee and emit the supply and holding events in instruction order.
 pub fn apply_current_world(
     movement: Option<fastpq_source::ContractTransfer>,
     measured: Option<transfer_input::MeasuredCall>,

@@ -1,7 +1,8 @@
-/// One new direct CanTransferAsset for the protocol subject of the
-/// signer's first Universal deployment. Rust 7365a1a9c3, typed bool
-/// ledger-transfer and ledger-transfer-ds, H3. Neither the World original
-/// nor its event can come from an input sidecar.
+/// One exact CanTransferAsset, CanMintAssetToAccount or CanBurnAsset
+/// for the protocol subject of the signer's first Universal deployment.
+/// See H3 of Iroha 7365a1a9c3 (ledger-transfer, ledger-transfer-ds) and
+/// 8bdcfffc2c (ledger-mint, ledger-burn). Derive both the World original
+/// and its event from the signed grant.
 #[derive(Copy)]
 pub struct Rows {
     key: [u8; 32],
@@ -13,7 +14,8 @@ pub struct Rows {
 pub fn empty() -> Rows;
 
 /// The caller authenticates the signed grant with current_transfer_grant,
-/// including the exact I105 payer, Global holding and fee asset. Require
+/// including the exact I105 payer, Global holding and fee asset. A mint
+/// grant must also pass the definition owner check during settlement. Require
 /// the authenticated chain, current deployer and controller, the derived
 /// contract account and registration, and proven absence of a prior set.
 /// Stage the first permission and append its PermissionAdded leaf before

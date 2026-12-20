@@ -163,8 +163,12 @@ def execution_row(verdict, fee, files, *, index=0, fault_pc=36, numeric_tag=None
         text = b"insufficient fee custody balance"
         error = u32(2) + compact(u32(10) + compact(compact(text)))
         decision = b"\1" + compact(u32(2) + compact(error))
-    elif verdict == 142:
-        text = b"Can't transfer asset: source asset owner must sign the transaction"
+    elif verdict in (137, 138, 142):
+        text = {
+            137: b"Can't mint an asset without owning its definition or an exact mint permission",
+            138: b"authority cannot burn this resource",
+            142: b"Can't transfer asset: source asset owner must sign the transaction",
+        }[verdict]
         decision = b"\1" + compact(u32(2) + compact(u32(0) + compact(compact(text))))
     elif verdict == 181:
         text = b"authority is not permitted to manage contract alias `state_probe::universal`"

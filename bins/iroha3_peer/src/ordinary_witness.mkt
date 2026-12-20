@@ -178,9 +178,6 @@ pub fn current(
             return None;
         }
     };
-    if quantity::checked_sub(facts.supply_before, facts.supply_after) != Some(amount) {
-        return None;
-    }
     let source = fastpq_source::Entry {
         network: network,
         height: height,
@@ -188,6 +185,8 @@ pub fn current(
         input: input,
     };
     let mut d7 = [0u8; 1024];
+    // The frame checks each supply delta in order. A contract mint or
+    // burn changes the total before the payer's direct fee burn.
     let written = fastpq_source::current_call_frame(
         movement,
         &proposal,

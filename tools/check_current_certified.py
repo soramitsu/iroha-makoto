@@ -43,8 +43,20 @@ PINS = {
                "3b08fc18c689d71304843cbdb9d3c33b7fd3b8b7af0dddc6ffd16f092626992f",
                "69b01b85b9910652e497b99119cfb7713d06fc46ade41a345216a90112eace96"),
 }
-# Each output byte or item limit is signed into a distinct genesis.
+# Output limits and asset definition ownership are signed into genesis.
 OUTPUT_PINS = {
+    "ledger-mint": (
+        "6cb372a723baa21953ca5b30b886c7b8d36751a4034ee99c0654b25b8b6f72bb",
+        "55068baa559efe1e43d1ffce22358519585b32b38f4d5019178b218efbfdadb3",
+        "f3cf89cbb400d4a18175cbdc7fd90f845317d6aa1854ddbead27bedec295ad10"),
+    "ledger-mint-bytes": (
+        "95f159e4e82f06b8dee7290b90bad6ca16bf4a2c119b9d5e1a1be6f051f4b5f5",
+        "3e7d4dbdce2ca1e65b8dd89a59dce5b6532cc38de563666cbfd8c65a3e4898ad",
+        "327a5c8d3bdea12c46fd941b1def5cf242a8279556ef01deb5e9330251101a1c"),
+    "ledger-mint-pair-bytes": (
+        "4bc3ac69a0e261ae624895e04fcd3cd826c0b40e82b4ae6bcebc9195c87b3b5a",
+        "4148057f193057314b617cd234a78ca0af8ecb4a334190e61d6bf51e70c391db",
+        "e37259b096d94d8fd04fe1b2b957091f30d1efb422e7e436e98e6a6eecd203fe"),
     "ledger-pair-bytes": (
         "a0ddb673e548472c59f6537b7e8bb551e952787aff23c675e02a5a63ae0797d6",
         "b6d0444f1aab5bc97a66d5057ab95aab9797e40649938477138ef17aae2db19d",
@@ -189,7 +201,11 @@ def certified_history(peer, verifier, directory, guest, cases, saved, originals,
     # HAS, GET and atomic batches use the same signed item limit.
     policy = guest.replace("state-group-items-get-", "state-group-items-")
     policy = policy.replace("state-batch-items-", "state-group-items-")
-    if guest == "ledger-transfer-items":
+    if guest == "ledger-mint-pair":
+        policy = "ledger-mint"
+    elif guest in ("ledger-burn-bytes", "ledger-burn-pair-bytes"):
+        policy = guest.replace("-burn-", "-mint-")
+    elif guest == "ledger-transfer-items":
         policy = "state-group-items-1"
     digest, network, initial = OUTPUT_PINS.get(policy, PINS[anchor])
     if guest == "state-present":

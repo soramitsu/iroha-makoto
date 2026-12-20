@@ -18,8 +18,9 @@ pub fn complete(
 
 /// One current deployment or call. The Rust scalar writer has no witness
 /// reads and the same five witness writes as the reader. The quantity
-/// journal includes any authorized transfer before the retained burn.
-/// Derive its amount from the charged holding and cross-check the supply.
+/// journal includes authorized transfers, mint or burn before the retained
+/// fee burn. Derive the fee from the charged holding and check total supply
+/// across the business operation and the fee in execution order.
 /// Verify the lane configuration, fee incarnation, roles and four ordinary
 /// protocol records against the actual local closing World. The caller
 /// supplies the measured transaction identity and authenticated parameters.

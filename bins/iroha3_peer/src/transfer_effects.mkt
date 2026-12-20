@@ -1,3 +1,4 @@
+use fastpq_source::MovementKind;
 use transfer_input::Completion;
 use resource_lifecycle::ResourceKind;
 use grant_history::GrantKind;
@@ -1515,20 +1516,41 @@ fn queue_result(
                 return None;
             }
         };
-        if q.scale > scale {
-            return None;
-        }
-        if !quantity::at_most(q, held) {
-            return Some(Completion::TransferOverdrawn);
-        }
-        let step = match asset_balance::transfer(source, destination, q, same, scale) {
-            Some(v) => v,
-            None => {
+        if effect.kind == MovementKind::Transfer {
+            if q.scale > scale {
                 return None;
             }
-        };
-        source = if step.source_present { Some(step.source) } else { None };
-        destination = Some(step.destination);
+            if !quantity::at_most(q, held) {
+                return Some(Completion::TransferOverdrawn);
+            }
+            let step = match asset_balance::transfer(source, destination, q, same, scale) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            source = if step.source_present { Some(step.source) } else { None };
+            destination = Some(step.destination);
+        } else {
+            if !same {
+                return None;
+            }
+            let mint = effect.kind == MovementKind::Mint;
+            if !mint && !quantity::at_most(q, held) {
+                return Some(Completion::TransferFeeShort);
+            }
+            if q.scale > scale {
+                return None;
+            }
+            source = if mint {
+                quantity::checked_add(held, q)
+            } else {
+                quantity::checked_sub(held, q)
+            };
+            if source == None {
+                return None;
+            }
+        }
         i += 1;
     }
     let available = match source {
@@ -1582,6 +1604,31 @@ pub fn transfer_settlement(
         fee,
         &effect,
     )
+}
+
+#[test]
+fn supply_queues_reserve_one_fee_against_the_final_holding() {
+    let mut effect = fastpq_source::empty_transfers();
+    effect.kind = MovementKind::Burn;
+    let a = fastpq_source::push_transfer(&mut effect, quantity::from_u64(30));
+    let b = fastpq_source::push_transfer(&mut effect, quantity::from_u64(17));
+    let fee = quantity::from_u64(10);
+    let exact = Some(quantity::from_u64(57));
+    let short = Some(quantity::from_u64(56));
+    let low = Some(quantity::from_u64(46));
+    let done = queue_result(exact, exact, true, 0, fee, &effect);
+    let missed = queue_result(short, short, true, 0, fee, &effect);
+    let failed = queue_result(low, low, true, 0, fee, &effect);
+    effect.kind = MovementKind::Mint;
+    let wrong = queue_result(low, short, false, 0, fee, &effect);
+    let minted = queue_result(low, low, true, 0, quantity::from_u64(93), &effect);
+    assert a
+        && b
+        && done == Some(Completion::Invocation)
+        && missed == Some(Completion::TransferFeeShort)
+        && failed == missed
+        && wrong == None
+        && minted == done;
 }
 
 #[test]
@@ -2167,6 +2214,12 @@ fn apply_block(
             }
         };
         let shared = ledger.definition == ledger.fees.asset;
+        if transfer_input::grants_mint(&batch)
+            && (!current || !shared || definition_owner(&ledger) != Some(batch.authority)) {
+            // Only the owner of the authenticated definition can grant
+            // a subject permission to mint into this exact account.
+            return None;
+        }
         if (selected_signers || current) && account(&ledger, batch.authority) == None {
             return None;
         }
@@ -2272,6 +2325,18 @@ fn apply_block(
                 if effect.count == 0 || effect.count > 32 {
                     return None;
                 }
+                let operation = match effect.kind {
+                    MovementKind::Mint => Kind::Mint,
+                    MovementKind::Burn => Kind::Burn,
+                    MovementKind::Transfer => Kind::Transfer,
+                };
+                if operation != Kind::Transfer
+                    && (effect.recipient != batch.authority
+                        || (operation == Kind::Mint
+                            && (definition_owner(&ledger) != Some(batch.authority)
+                                || ledger.terms.budget != 0))) {
+                    return None;
+                }
                 let mut position = 0usize;
                 while position < effect.count
                     decreases effect.count - position
@@ -2283,7 +2348,7 @@ fn apply_block(
                         }
                     };
                     let leg = asset_amount_isi::Instruction {
-                        kind: Kind::Transfer,
+                        kind: operation,
                         asset: transfer_input::Bucket {
                             holder: batch.authority,
                             definition: ledger.definition,

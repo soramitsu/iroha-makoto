@@ -1,3 +1,5 @@
+use fastpq_source::MovementKind;
+use transfer_input::AssetGrant;
 use c10_run::StateTrap;
 use transfer_input::Completion;
 use contract_effects::Refusal;
@@ -3819,7 +3821,8 @@ pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractT
     if execution.has_transfer { Some(execution.transfer) } else { None }
 }
 
-fn transfer_grant(
+fn ledger_grant(
+    operation: AssetGrant,
     subject: [u8; 58],
     chain: u16,
     payer: [u8; 32],
@@ -3869,6 +3872,7 @@ fn transfer_grant(
         return None;
     }
     let mut authorized = false;
+    let mut known = true;
     while left > 0
         decreases left
     {
@@ -3876,11 +3880,58 @@ fn transfer_grant(
         if !set.ok {
             return None;
         }
-        authorized = authorized
-            || transfer_input::transfer_token(&raw, row, chain, payer, definition);
+        if !authorized {
+            authorized = transfer_input::ledger_token(
+                &raw,
+                row,
+                chain,
+                payer,
+                definition,
+                operation,
+            );
+            if !authorized && known {
+                // A valid grant for another operation on this same holding
+                // cannot authorize this call. Broader permission types defer.
+                known = transfer_input::ledger_token(
+                    &raw,
+                    row,
+                    chain,
+                    payer,
+                    definition,
+                    AssetGrant::Transfer,
+                )
+                    || transfer_input::ledger_token(
+                        &raw,
+                        row,
+                        chain,
+                        payer,
+                        definition,
+                        AssetGrant::Mint,
+                    )
+                    || transfer_input::ledger_token(
+                        &raw,
+                        row,
+                        chain,
+                        payer,
+                        definition,
+                        AssetGrant::Burn,
+                    );
+            }
+        }
         left -= 1;
     }
-    if done(&set) && authorized { Some(true) } else { None }
+    if !done(&set) {
+        return None;
+    }
+    if authorized {
+        return Some(true);
+    }
+    // The first claim now authenticates the supplied direct set. The
+    // second still requires an empty role table before a paid denial.
+    if known && empty && world_snapshot::verify(&world, size, schema, root, &claims, 2) {
+        return Some(false);
+    }
+    None
 }
 
 pub fn measure_current(
@@ -4435,8 +4486,24 @@ pub fn measure_current(
                 }
             };
             if transfers && fault.kind == Trap::Clear {
-                let sent = c10_run::transfer_count(&machine);
-                let recipient = c10_run::transfer_recipient(&machine);
+                let mut sent = c10_run::transfer_count(&machine);
+                let mut recipient = c10_run::transfer_recipient(&machine);
+                let supply = c10_run::supply_count(&machine);
+                let mut operation = AssetGrant::Transfer;
+                if supply != 0 {
+                    if sent != 0 || recipient != None {
+                        return None;
+                    }
+                    if c10_run::supply_mint(&machine) {
+                        operation = AssetGrant::Mint;
+                        effect.kind = MovementKind::Mint;
+                    } else {
+                        operation = AssetGrant::Burn;
+                        effect.kind = MovementKind::Burn;
+                    }
+                    recipient = account_commitment::single_id(0, &current.authority, 0, 32);
+                    sent = supply;
+                }
                 if sent > 32 || (sent == 0) != (recipient == None) {
                     return None;
                 }
@@ -4466,7 +4533,8 @@ pub fn measure_current(
                         if encoded != Some(58) {
                             return None;
                         }
-                        let grant = transfer_grant(
+                        let grant = ledger_grant(
+                            operation,
                             effect.subject,
                             chain,
                             current.authority,
@@ -4481,7 +4549,11 @@ pub fn measure_current(
                             return None;
                         }
                         if grant == Some(false) {
-                            settlement = Completion::TransferDenied;
+                            settlement = match operation {
+                                AssetGrant::Transfer => Completion::TransferDenied,
+                                AssetGrant::Mint => Completion::MintDenied,
+                                AssetGrant::Burn => Completion::BurnDenied,
+                            };
                         } else {
                             let mut target = [0u8; 58];
                             let n = account_commitment::write(&mut target, 0, Layout::Compact, &id);
@@ -4503,7 +4575,12 @@ pub fn measure_current(
                             while at < sent
                                 decreases sent - at
                             {
-                                let q = match c10_run::transfer_at(&machine, at) {
+                                let amount = if supply != 0 {
+                                    c10_run::supply_at(&machine, at)
+                                } else {
+                                    c10_run::transfer_at(&machine, at)
+                                };
+                                let q = match amount {
                                     Some(v) => v,
                                     None => {
                                         return None;

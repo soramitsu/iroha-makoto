@@ -1,3 +1,4 @@
+use fastpq_source::MovementKind;
 use payload::Span;
 use contract_effects::Refusal;
 
@@ -1264,26 +1265,30 @@ fn execute(
                     Some(call) => {
                         match contract_context::movement(&call) {
                             Some(effect) => {
-                                let facts = match retained {
-                                    Some(v) => v,
-                                    None => {
-                                        return 19;
-                                    }
-                                };
-                                let packed = transfer_transcripts::current(
-                                    meter.source,
-                                    call.owner,
-                                    ledger.definition,
-                                    effect,
-                                    facts,
-                                    &mut transcripts,
-                                );
-                                n = match packed {
-                                    Some(v) => v,
-                                    None => {
-                                        return 19;
-                                    }
-                                };
+                                // A supply change contributes to FASTPQ but
+                                // never creates a transfer transcript.
+                                if effect.kind == MovementKind::Transfer {
+                                    let facts = match retained {
+                                        Some(v) => v,
+                                        None => {
+                                            return 19;
+                                        }
+                                    };
+                                    let packed = transfer_transcripts::current(
+                                        meter.source,
+                                        call.owner,
+                                        ledger.definition,
+                                        effect,
+                                        facts,
+                                        &mut transcripts,
+                                    );
+                                    n = match packed {
+                                        Some(v) => v,
+                                        None => {
+                                            return 19;
+                                        }
+                                    };
+                                }
                             }
                             None => {}
                         }

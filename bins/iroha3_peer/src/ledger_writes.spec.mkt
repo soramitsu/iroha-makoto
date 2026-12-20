@@ -84,9 +84,11 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool;
 /// the net balance and definition changes of one Global instruction batch.
 /// The caller supplies the independently trusted root and original typed inputs.
 /// For an admitted C10 deployment or call, retain the physical holding
-/// and total supply on both sides of direct fee settlement. The business
-/// steps in this profile leave both quantities unchanged. Repeated
-/// direct-owner calls retain the aggregate opening and ending quantities
+/// and total supply on both sides of direct fee settlement. A transfer
+/// conserves supply. Reopen the payer's balance after every delegated
+/// mint or burn in order before deriving the fee effect. Failed calls
+/// have no business movements. Repeated direct-owner calls retain
+/// the aggregate opening and ending quantities
 /// for FASTPQ, with the signed measurements in proposal order. Apply the
 /// net authenticated State rows once after settlement. A failed transaction
 /// preserves the preceding successful writes and pays its own fee.

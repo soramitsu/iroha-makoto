@@ -1,3 +1,4 @@
+use fastpq_source::MovementKind;
 use transfer_input::Completion;
 fn no_metadata(current: bool, claims: &mut [u8], at: usize, id: [u8; 16], key: [u8; 32]) -> bool {
     let mut row = [0u8; 96];
@@ -416,11 +417,8 @@ pub fn derive_current(
     retained: &mut Option<fastpq_source::Facts>,
 ) -> Option<usize> {
     let deployer = match execution {
-        Some(v) => if v.measured.completion == Completion::Invocation
-            || v.measured.completion == Completion::TransferGranted
-            || v.measured.completion == Completion::TransferDenied
-            || v.measured.completion == Completion::TransferOverdrawn
-            || v.measured.completion == Completion::TransferFeeShort {
+        Some(v) => if transfer_input::invocation_completion(v.measured.completion)
+            || v.measured.completion == Completion::TransferGranted {
             Some(v.owner)
         } else {
             None
@@ -542,7 +540,35 @@ pub fn derive_current(
                             if effect.count == 0 || effect.count > 32 {
                                 return None;
                             }
-                            if j == i {
+                            if effect.kind != MovementKind::Transfer {
+                                if i != j {
+                                    return None;
+                                }
+                                // Every supply instruction changes the fee opening.
+                                let mut k = 0usize;
+                                while k < effect.count
+                                    decreases effect.count - k
+                                {
+                                    let q = match fastpq_source::transfer_amount(&effect, k) {
+                                        Some(v) => v,
+                                        None => {
+                                            return None;
+                                        }
+                                    };
+                                    let interim = if effect.kind == MovementKind::Mint {
+                                        quantity::checked_add(facts.fee_before, q)
+                                    } else {
+                                        quantity::checked_sub(facts.fee_before, q)
+                                    };
+                                    facts.fee_before = match interim {
+                                        Some(v) => v,
+                                        None => {
+                                            return None;
+                                        }
+                                    };
+                                    k += 1;
+                                }
+                            } else if j == i {
                                 let q = match fastpq_source::transfer_amount(
                                     &effect,
                                     effect.count - 1,
