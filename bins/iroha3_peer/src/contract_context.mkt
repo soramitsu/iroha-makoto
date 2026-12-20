@@ -3836,12 +3836,15 @@ pub fn measure_current(
         return None;
     }
     if has_record {
-        let mut record = [0u8; 89];
+        let mut record = [0u8; 246];
         let copied_record = wire_archive::copy_span(&proposal, tx.arguments, &mut record);
-        if copied_record != Some(89) {
-            return None;
-        }
-        let prepared = c10_run::prepare(&mut executable, &image, &record, 89, effective);
+        let length = match copied_record {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let prepared = c10_run::prepare(&mut executable, &image, &record, length, effective);
         if !prepared {
             return None;
         }
@@ -3856,7 +3859,9 @@ pub fn measure_current(
         1000000,
     );
     let mut fault = transfer_input::no_fault();
-    if !c10_run::returned_unit(&machine) && c10_run::returned_bool(&machine) == None {
+    if !c10_run::returned_unit(&machine)
+        && c10_run::returned_bool(&machine) == None
+        && c10_run::returned_int(&machine) == None {
         let pc = match c10_run::exhausted_at(&machine) {
             Some(v) => v,
             None => {

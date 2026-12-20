@@ -102,7 +102,7 @@ def damaged(wire):
     yield "availability signature", block.wire()
 
 
-def certified_history(peer, verifier, directory, guest, cases, saved, originals, evidence):
+def certified_history(peer, verifier, directory, guest, cases, saved, originals, evidence, *, heights=None):
     directory.mkdir()
     anchor = "denied" if guest == "denied" else "unit"
     digest, network, initial = PINS[anchor]
@@ -115,7 +115,8 @@ def certified_history(peer, verifier, directory, guest, cases, saved, originals,
     (directory / "1.wire").write_bytes(cases[guest][2][1]["parent.wire"])
     run([peer, "genesis-anchor-current", signed, digest, initial, directory, CHAIN, ISSUER])
     checkpoint = directory / "checkpoint.json"
-    heights = outputs.HEIGHTS[guest]
+    if heights is None:
+        heights = outputs.HEIGHTS[guest]
     rows = [(1, network, initial)]
     accepted = {}
     for height in heights:
@@ -167,7 +168,7 @@ def certified_history(peer, verifier, directory, guest, cases, saved, originals,
     return accepted
 
 
-def check(peer, work, row, evidence, histories):
+def check(peer, work, row, evidence, histories, *, other_wire=None):
     label, manifest, *_ = row
     guest = label.split("/")[0]
     height = manifest["height"]
@@ -194,8 +195,10 @@ def check(peer, work, row, evidence, histories):
         reject(cause, changed)
     # Both H2 proposals certify against exactly the same parent. A valid QC
     # for the other proposal must never authorize publication of this World.
-    other = "bool" if guest == "unit" else "unit"
-    reject("different certified block", histories[f"{other}/{height}"][1])
+    if other_wire is None:
+        other = "bool" if guest == "unit" else "unit"
+        other_wire = histories[f"{other}/{height}"][1]
+    reject("different certified block", other_wire)
     wrong = work / label / "wrong.json"
     for key in ("execution_result", "wire_profile", "block_hash", "iroha_block_hash"):
         if height == 2 and key in ("block_hash", "iroha_block_hash"):

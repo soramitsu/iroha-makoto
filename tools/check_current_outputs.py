@@ -118,13 +118,13 @@ def receipt(manifest, opening, signed, intent, gas):
                    u32(0) + compact(body[1]), asset, b"\0", b"\0", amount(fee), u32(0), schedule)
 
 
-def execution_row(verdict, fee, files):
+def execution_row(verdict, fee, files, *, fault_pc=36):
     if verdict == 1:
         decision = b"\0" + compact(u64(0))
     elif verdict == 180:
-        # Rust reports Entrypoint(0), Execute at byte offset 36.
+        # The signed Unit and Int calls fault at different instruction offsets.
         _, code = fields(files["artifact.bare"], 0, len(files["artifact.bare"]), 2)
-        site = compact(code, u32(1) + compact(u32(0)), u32(1) + compact(u64(36)))
+        site = compact(code, u32(1) + compact(u32(0)), u32(1) + compact(u64(fault_pc)))
         fault = u32(4) + compact(compact(u32(0), site))
         decision = b"\1" + compact(u32(2) + compact(fault))
     elif verdict == 181:
@@ -137,7 +137,7 @@ def execution_row(verdict, fee, files):
     return u32(0) + compact(compact(u32(0), result, u64(0)))
 
 
-def verify(manifest, files, evidence):
+def verify(manifest, files, evidence, *, fault_pc=36):
     """Reconstruct the receipt, row, two one-leaf roots and complete executed block."""
     raw = files["block.nrt"]
     block, proposal, header = calls.block_parts(raw)
@@ -149,7 +149,7 @@ def verify(manifest, files, evidence):
     signed = fields(envelope, 0, len(envelope), 4)
     intent = calls.iroha_hash(u32(0) + compact(signed[1]))
     fee = receipt(manifest, opening, signed, intent, int(files["gas-0.txt"]))
-    output = execution_row(manifest["decisions"][0], fee, files)
+    output = execution_row(manifest["decisions"][0], fee, files, fault_pc=fault_pc)
     if (proposal[1][:8] != u64(1) or entry[:4] != u32(0) or block[2] != b"\0"
             or header[0] != u64(height) or entry != evidence["input-0.bare"]
             or fee != evidence["receipt-0.bare"] or output != evidence["output-0.bare"]

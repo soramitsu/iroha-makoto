@@ -129,7 +129,7 @@ pub fn deployment(
 pub fn artifact_gate() -> u8
     uses io;
 
-/// A verified public Unit or Bool call or a first Universal deployment.
+/// A verified public Unit, Boolean or Int call or a first Universal deployment.
 /// The measurement binds the signed transaction, paid work and outcome.
 #[derive(Copy)]
 pub struct CurrentExecution {
@@ -139,7 +139,7 @@ pub struct CurrentExecution {
 }
 
 /// Require a public Kotoage with no host effects. The argument record is
-/// mandatory exactly for a one-Bool entry. Bind its schema and gas allowance
+/// mandatory exactly for a one-parameter entry. Bind its type, schema and gas allowance
 /// before the guest runs. An invalid record is an admission failure.
 /// Replay the sole signed transaction. Check the manifest, artifact key,
 /// contract instance and subject binding against the trusted predecessor.
