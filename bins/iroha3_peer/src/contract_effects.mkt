@@ -14,7 +14,7 @@ pub fn no_current_state() -> CurrentState {
         active: false,
         key: [0u8; 32],
         prior: [0u8; 32],
-        value: [0u8; 16512],
+        value: [0u8; 32896],
         size: 0,
         group: false,
         changes: 0,
@@ -30,7 +30,7 @@ fn empty_slot() -> Slot {
         key: [0u8; 32],
         prior: [0u8; 32],
         touched: false,
-        value: [0u8; 1032],
+        value: [0u8; 2056],
         size: 0,
     }
 }
@@ -308,7 +308,20 @@ pub fn bind(journal: &mut Journal, prior: [u8; 32]) {
 }
 
 pub fn pack(record: &[u8], n: usize, out: &mut [u8]) -> Option<usize> {
-    if n == 0 || n > record.len() || n > 1024 {
+    if n > 1024 {
+        return None;
+    }
+    let copied = pack_value(&record, n, &mut out);
+    copied
+}
+
+fn pack_value(record: &[u8], n: usize, out: &mut [u8]) -> Option<usize>
+    ensures match result {
+        Some(end) => n > 0 && n <= record.len() && n <= 2048 && end as int == n as int + 8,
+        None => true,
+    }
+{
+    if n == 0 || n > record.len() || n > state_record::GROUP_BYTES {
         return None;
     }
     let length = payload::write_word(&mut out, 0, 8, n as u64);
@@ -461,7 +474,7 @@ pub fn open_states(
     if !resolved || journal.slot_count > 8 {
         return false;
     }
-    let bound = bind_group(&mut journal, &mut host, &tags, &book, false);
+    let bound = bind_group(&mut journal, &mut host, &tags, &book);
     if !bound {
         journal.slot_count = 0;
     }
@@ -576,15 +589,14 @@ fn bind_group(
     host: &mut State,
     tags: &[u8; 16],
     book: &ledger_originals::Book,
-    current: bool,
 ) -> bool {
     let count = journal.slot_count;
-    if count < 2 || count > state_slots::SLOTS {
+    if count < 2 || count > 8 {
         return false;
     }
 
-    // Shared name buffer plus sixteen 7-byte headers and 1,024-byte records.
-    let mut rows = [0u8; 32880];
+    // Historical groups have at most eight 1,024-byte records.
+    let mut rows = [0u8; 24632];
     let mut used = 0usize;
     let mut i = 0usize;
     while i < count
@@ -619,13 +631,7 @@ fn bind_group(
         };
         i += 1;
     }
-    let bound = if current {
-        let opened = baseline_host::bind_current_states(&mut host, journal.scope, &rows, used);
-        opened
-    } else {
-        let opened = baseline_host::bind_states(&mut host, journal.scope, &rows, used);
-        opened
-    };
+    let bound = baseline_host::bind_states(&mut host, journal.scope, &rows, used);
     if !bound {
         journal.refusal = Refusal::Invariant;
         return false;
@@ -660,7 +666,6 @@ pub fn open_current_group(
     if !resolved {
         return false;
     }
-    let mut book = ledger_originals::empty();
     let count = journal.slot_count;
     let mut i = 0usize;
     let mut at = 0usize;
@@ -691,12 +696,15 @@ pub fn open_current_group(
                     return false;
                 }
             };
-            if length == 0 || length > 1024 || length > (used - at - 8) as u64 {
+            if length == 0
+                || length > state_record::GROUP_BYTES as u64
+                || length > (used - at - 8) as u64 {
                 return false;
             }
             let span = Span { start: at, end: at + 8 + length as usize };
-            let kept = ledger_originals::set(&mut book, slot.key, 5, &raw, span);
-            if !kept {
+            // Authenticate the full bare vector, including the length,
+            // before copying its original into this physical slot.
+            if world_snapshot::value_hash(&raw, span.start, span.end) != Some(slot.prior) {
                 return false;
             }
             let copied = world_snapshot::append_span(&mut slot.value, 0, &raw, span);
@@ -712,7 +720,7 @@ pub fn open_current_group(
     if at != used {
         return false;
     }
-    let bound = bind_group(&mut journal, &mut host, &tags, &book, true);
+    let bound = bind_current_slots(&journal, &mut host);
     bound
 }
 
@@ -725,9 +733,19 @@ pub fn advance_current_group(journal: &mut Journal, completed: &State, next: &mu
     if !captured {
         return false;
     }
-    // These are the just-validated VM outputs or the authenticated
-    // originals. A packed value has an eight-byte byte-vector length.
-    let mut rows = [0u8; 32880];
+    install_limits(&journal, &mut next);
+    let bound = bind_current_slots(&journal, &mut next);
+    bound
+}
+
+fn bind_current_slots(journal: &Journal, host: &mut State) -> bool {
+    let n = journal.slot_count;
+    if n < 2 || n > state_slots::SLOTS {
+        return false;
+    }
+    // Shared name storage plus sixteen 7-byte headers and KRV1 frames.
+    // Remove each World Vec length when binding the VM's opening.
+    let mut rows = [0u8; 49264];
     let mut at = 0usize;
     let mut i = 0usize;
     while i < n
@@ -752,8 +770,7 @@ pub fn advance_current_group(journal: &mut Journal, completed: &State, next: &mu
         };
         i += 1;
     }
-    install_limits(&journal, &mut next);
-    let bound = baseline_host::bind_current_states(&mut next, journal.scope, &rows, at);
+    let bound = baseline_host::bind_current_states(&mut host, journal.scope, &rows, at);
     bound
 }
 
@@ -834,7 +851,7 @@ fn capture_slots(journal: &mut Journal, host: &State) -> bool {
     while i < count
         decreases count - i
     {
-        let mut value = [0u8; 1024];
+        let mut value = [0u8; 2048];
         let publication = baseline_host::write_general(&host, i, &mut value);
         let changed = baseline_host::general_changed(&host, i);
         match publication.written {
@@ -865,7 +882,7 @@ fn capture_slots(journal: &mut Journal, host: &State) -> bool {
                     return false;
                 }
                 let mut slot = read_slot(&journal, i);
-                let copied = pack(&value, publication.size, &mut slot.value);
+                let copied = pack_value(&value, publication.size, &mut slot.value);
                 slot.size = match copied {
                     Some(v) => v,
                     None => {
@@ -1220,7 +1237,7 @@ pub fn rollback(block: &mut Journal, fault: transfer_input::CallFault) -> bool {
     {
         let mut slot = read_slot(&block, i);
         slot.touched = false;
-        slot.value = [0u8; 1032];
+        slot.value = [0u8; 2056];
         slot.size = 0;
         write_slot(&mut block, i, slot);
         i += 1;

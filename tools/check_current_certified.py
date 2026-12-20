@@ -45,6 +45,10 @@ PINS = {
 }
 # Each output byte or item limit is signed into a distinct genesis.
 OUTPUT_PINS = {
+    "state-group-multi-large-open": (
+        "aacee6abfbd0852c60f1bb709167f3111b548f1e1e2b85df8465335c88a91bcd",
+        "61c0e5b36037eaff5521909ba8d047cc3c08c26e5035a87fe7499feac9ac6fa9",
+        "a1b50c1dbfa465d9d64c2b1a4c2666f248d00c8ea17748d0fb0fdb78e5e80802"),
     "state-group-multi-foreign-get": (
         "aacee6abfbd0852c60f1bb709167f3111b548f1e1e2b85df8465335c88a91bcd",
         "61c0e5b36037eaff5521909ba8d047cc3c08c26e5035a87fe7499feac9ac6fa9",
@@ -152,6 +156,10 @@ def certified_history(peer, verifier, directory, guest, cases, saved, originals,
         # The same signed genesis opens over a populated test World.
         # Rust's H1 carrier authenticates a distinct genesis result.
         initial = "bb60ec714747afedca2759a57addf5714e9d739c4303312596e4c1cb695ca870"
+    if guest in ("state-range-scan", "state-range-count", "state-range-full-page",
+                 "state-range-scan-gas", "state-range-exact"):
+        # Both Boolean keys and the lexical neighbour balance_extra.
+        initial = "d95378219533ecad9db2a578ce120e0b303f175d0875ebce3b63a7a407253054"
     if guest in ("state-count-remove", "state-count-remove-gas"):
         # A populated balance, an unrelated key and a lexical neighbour.
         initial = "723f4b3a4f1f5bb9bdccf23ae432fac97f5a0ae05996f491c7966f84418d7f32"

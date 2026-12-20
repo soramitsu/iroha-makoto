@@ -139,11 +139,21 @@ done
 for mode in batch-items-1 batch-items-2 batch-fail; do
     python3 -B tools/check_current_state_batch.py --recorded --case "$mode" --peer "$peer" || exit 1
 done
+for mode in count empty full-page scan exact scan-gas zero-limit bad-limit bad-cursor wrong-scope; do
+    python3 -B tools/check_current_state_range.py --recorded --case "$mode" --peer "$peer" || exit 1
+done
+for mode in multi-large-open multi-large-set; do
+    python3 -B tools/check_current_state_large.py --recorded --case "$mode" --peer "$peer" || exit 1
+done
 ```
 
 The [paired-record](../tools/check_current_state_group_record.py) and [Boolean-key map](../tools/check_current_state_map.py) comparisons use `--contract-typed TYPE multi-slots 2` and `--contract-typed TYPE map-write` from Rust `f97cf37652`. They reuse the signed guest literals to reconstruct all eight scalar record types. The check includes both physical keys even when their values have identical hashes. The map also tests a changed key and an extra supplied original.
 
 Rust `9eee2b778e` extends `multi-slots` through 16. The [batch comparison](../tools/check_current_state_batch.py) uses that same exporter with `--contract-typed bool batch-items N` for N equal to one or two, and `--contract-typed bool batch-fail`. Regenerate the paired Bool and items-get archives first. Their signed height-three blocks supply different proposals extending the same deployments. The first batch hits its one-item cap at the first invocation’s second SET. A two-item cap lets each invocation write twice. All three captures use one signed source and one receipt per batch.
+
+The [range cases](../tools/check_current_state_range.py) use Rust `f97cf37652` with `--contract-typed bool`. For a fresh export select each case in the loop above and replace `--recorded` with `--regenerate --oracle "$EXAMPLE"`. The populated genesis contains both canonical Boolean keys plus a lexical neighbour. The checker removes each position separately from the inventory. The five short-budget calls followed by the separate exact-boundary case check the reservation and actual charge independently.
+
+The [large records](../tools/check_current_state_large.py) use `--contract-typed bytes multi-large-open` and `multi-large-set` at Iroha `20cf7f37cf`. The previous exporter asserted that only the first empty slot used the large literal. Both slots take that literal. The corrected driver reproduced 154 files including all signed bytes from the interrupted run. It completed both applied-root fields and emitted the missing original. The read-only case reproduced all 223 files, including the two different initial records. As with the earlier typed runs, this comparison used the cached core and verified signed successors.
 
 The [Unit input comparison](../tools/check_current_review.py) uses `--contract-typed bool argument` at Iroha `f97cf37652`. Regenerate with `--oracle "$EXAMPLE" --regenerate`. The first capture used the same single-process driver and cached core described above with the transaction builder from that revision. It signs contract address, code hash, entrypoint and payload. The checker derives both the metadata and the canonical entrypoint record from the expected Boolean. Omitting the metadata changes the signed proposal and fails this comparison.
 

@@ -4068,6 +4068,28 @@ pub fn measure_current(
         }
         None => {}
     }
+    match c10_run::map_reader(&image, &executable) {
+        Some(slot) => {
+            let installed = baseline_host::set_contract_address(&mut machine.host, &literal);
+            if !installed {
+                return None;
+            }
+            let scope = iroha_hash::hash_bytes(&literal);
+            let opened = contract_inventory::bind_current_range(
+                &mut machine.host,
+                scope,
+                &image,
+                slot,
+                &keys,
+                keys_size,
+                true,
+            );
+            if !opened {
+                return None;
+            }
+        }
+        None => {}
+    }
     match c10_run::state_slot(&executable) {
         Some(slot) => {
             let tag = match c10_run::state_tag(&image, &executable) {
@@ -4103,6 +4125,7 @@ pub fn measure_current(
                     slot,
                     &keys,
                     keys_size,
+                    false,
                 );
             }
         }

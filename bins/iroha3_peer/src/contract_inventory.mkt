@@ -271,6 +271,7 @@ pub fn bind_current_range(
     slot: Span,
     keys: &[u8],
     used: usize,
+    map: bool,
 ) -> bool {
     if slot.start >= slot.end || slot.end > image.len() || used > keys.len() {
         return false;
@@ -339,5 +340,9 @@ pub fn bind_current_range(
     if !compact_record::done(&r) {
         return false;
     }
-    baseline_host::bind_scalar_prefix(&mut host, scope, &label, width, &rows, at)
+    if map {
+        baseline_host::bind_bool_map(&mut host, scope, &label, width, &rows, at)
+    } else {
+        baseline_host::bind_scalar_prefix(&mut host, scope, &label, width, &rows, at)
+    }
 }

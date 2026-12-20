@@ -72,6 +72,10 @@ class Scenario:
         return self.typed_args[:1] == ("multi-delete",)
 
     @property
+    def range_reader(self):
+        return self.state_probe is not None and self.state_probe.startswith("range-")
+
+    @property
     def live_group(self):
         if self.deletes_group:
             return self.state_names[1::2]
@@ -118,11 +122,13 @@ class Scenario:
             if (self.state_names or self.state_type != "bool" or self.typed_args == ("no-result",)
                     or self.typed_args and self.typed_args[0].startswith("math-")):
                 origin["example_revision"] = "07ff34887b687532ae64c630db077c4823a82166"
-            if self.typed_args in (("pointer",), ("argument",)) or (
+            if self.range_reader or self.typed_args in (("pointer",), ("argument",)) or (
                     self.state_names and (len(self.typed_args) == 1 or self.typed_args == ("multi-slots", "2"))):
                 origin["example_revision"] = "f97cf37652abd98d451e055c7d511a0d0398dd47"
             if self.batch_size is not None or self.typed_args == ("multi-slots", "16"):
                 origin["example_revision"] = "9eee2b778e34f47ce60db730c8b54b89cbbad286"
+            if self.typed_args in (("multi-large-open",), ("multi-large-set",)):
+                origin["example_revision"] = "20cf7f37cf84a1252cc6403c632d307101bcd761"
             if self.state_probe == "present":
                 origin["driver_patch"] = "tools/current_state_seed.patch"
             if self.state_probe == "output-short":
@@ -318,6 +324,15 @@ def balance_record(value):
     return vector(reframe(header, vector(payload), flags=0))
 
 
+def bytes_record(value):
+    """Frame a single KRV1 Bytes atom with its canonical Blob envelope."""
+    header = bytes.fromhex("4e52543000001874b9c5a52de43e37b44335a3c97d3b00")
+    schema = bytes.fromhex("14d29de3b44bd455ecd8213a3bb51f0d3cbfce00f32c60eb81de626667c0aae5")
+    blob = b"\0\6\1" + len(value).to_bytes(4, "big") + value + calls.iroha_hash(value)
+    payload = b"KRV1" + schema + b"\1\0\2" + u32(len(blob)) + blob
+    return vector(reframe(header, vector(payload), flags=0))
+
+
 def state_path(files, scenario, name):
     target, _, _, _ = deployment.deployment_inputs(files, files["signing.nrt"], guest=scenario.guest)
     address, = fields(target, 0, len(target), 1)
@@ -389,7 +404,7 @@ def group_inputs(files, cases, scenario):
         if fields(contracts, 0, len(contracts), 5)[3:] != [u64(limit), u64(8 << 20)]:
             raise AssertionError("wrong output limits for group")
         before = verify_world(inputs["opening.nrt"])
-        if h > 2:
+        if h > 2 and not scenario.range_reader:
             if values:
                 inputs["state.bare"] = packed()
             call = scenario.invocations[h - 3]
@@ -398,8 +413,10 @@ def group_inputs(files, cases, scenario):
                     values = {name: values[name] for name in scenario.live_group}
                 elif call.closing_literal is not None:
                     literal = state_literal(files[f"{scenario.guest}.to"], call.closing_literal)
+                    if mode == "multi-large-set" and literal != bytes_record(b"*" * 1024):
+                        raise AssertionError("unexpected large insertion literal")
                     values = {name: literal for name in scenario.live_group}
-                elif mode != "multi-fee-read":
+                elif mode not in ("multi-fee-read", "multi-large-open"):
                     values = {name: balance_record(h == 3) for name in names}
             if values:
                 original = files[f"fresh-height-{h}/closing-state.bare"]
@@ -469,6 +486,16 @@ def state_refusals(files, scenario, cases, refuse):
             inventory = cases[height][1]["contract-keys.bare"]
             count = int.from_bytes(inventory[:8], "little")
             names = fields(inventory, 8, len(inventory), count)
+            if scenario.range_reader and scenario.group_seed:
+                # Each map position and the lexical neighbour participate
+                # in the authenticated range. None can be omitted.
+                for name in scenario.state_names:
+                    original = state_path(files, scenario, name)
+                    if original not in names:
+                        raise AssertionError("missing signed map key")
+                    rows = [key for key in names if key != original]
+                    refuse("missing map position", source_height=height,
+                           changes={"contract-keys.bare": u64(len(rows)) + compact(*rows)})
             if scenario.seeded_writer:
                 # Keep the exact balance, dropping only a lexical neighbour.
                 near = state_path(files, scenario, b"balance_extra")
@@ -635,6 +662,10 @@ def check(peer, verifier, files, work, scenario):
             if sibling["fresh-height-3/parent.wire"] != inputs["parent.wire"]:
                 raise AssertionError("single call and batch do not share the same deployment")
             other = sibling["fresh-height-4/parent.wire"]
+        elif h > 5:
+            # A signed predecessor has a valid certificate for a different
+            # proposal. The long scan-gas history extends past the controls.
+            other = cases[h][1]["parent.wire"]
         elif h == 5:
             # The Unit history ends at four. Use a fifth block signed
             # for a different C10 proposal as this negative control.

@@ -30,11 +30,7 @@ HINTS = "464f8ff63277c11a8f25a2045e3ce598dac6cf35679e7c17cf5ef38462f74803"
 READ = "08af6b5ff5249760daad656a57607e35a30395d2a4f65a1669da81a5e63d756a"
 # Canonical Bytes("old") from the first bytes-write publication. It is
 # well formed, but the deployed slot declares Bool.
-FOREIGN = vector(bytes.fromhex(
-    "4e52543000001874b9c5a52de43e37b44335a3c97d3b005d000000000000008470a75cd900764d00"
-    "55000000000000004b52563114d29de3b44bd455ecd8213a3bb51f0d3cbfce00f32c60eb81de6266"
-    "67c0aae50100022a000000000601000000036f6c6467ee49075d01235b22a5a6eac6405fe5ef124e"
-    "f714a4d92e845b039d8c9652cf"))
+FOREIGN = scalar.bytes_record(b"old")
 
 SCENARIOS = {
     "multi-hints": group("multi-hints", HINTS,

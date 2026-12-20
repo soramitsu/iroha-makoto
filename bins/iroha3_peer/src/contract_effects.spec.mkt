@@ -3,7 +3,8 @@ use baseline_host::State;
 
 /// The final state of an authenticated C10 writer. A group carries up to
 /// sixteen claims, and concatenates the present bare originals in ascending
-/// physical path order. For the single-slot representation,
+/// physical path order. Each grouped record can occupy 2,048 bytes plus
+/// its eight-byte bare length. For the single-slot representation,
 /// key is the World hash of the bare physical StatePath, prior the parent
 /// value hash or zero for absence. A present value includes its eight-byte
 /// Vec length. Only a missing row has size zero. Faults carry the original.
@@ -16,7 +17,7 @@ pub struct CurrentState {
     changes: usize,
     before: [u8; 1536],
     after: [u8; 1536],
-    pub value: [u8; 16512],
+    pub value: [u8; 32896],
     pub size: usize,
 }
 
@@ -45,7 +46,7 @@ struct Slot {
     key: [u8; 32],
     prior: [u8; 32],
     touched: bool,
-    value: [u8; 1032],
+    value: [u8; 2056],
     size: usize,
 }
 
@@ -182,6 +183,10 @@ pub fn open_states(
 /// Each present row consumes one bare byte vector from state.bare, in
 /// physical path order. Absences consume no bytes. Verify every hash and
 /// reject trailing bytes before handing the ordered rows to the VM.
+/// Hash the complete length-prefixed vector against its opening claim
+/// and keep the authenticated bytes directly with the slot. Sixteen
+/// maximum-size originals occupy 32,896 bytes, exceeding the historical
+/// ledger_originals book even without its record headers.
 /// The VM charges a read before reporting a malformed or mismatched
 /// original. A missing or damaged witness remains a local refusal.
 pub fn open_current_group(

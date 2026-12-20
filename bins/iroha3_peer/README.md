@@ -82,7 +82,9 @@ Use `--result` in place of `--outputs` to include the parent, post-execution and
 
 For a group of two to sixteen scalar declarations or one Boolean-key map, supply `state.bare` as the concatenated bare byte vectors of present records in ascending physical path order. Skip absent keys. The peer derives this ordering and presence from the signed interface and authenticated World. It checks the exact extent and hash of every supplied record. A single item and byte allowance covers all changes. The output uses the same ordering and can be reused in the next call. A missing or changed original stops local replay. When the World authenticates a malformed nonempty value or a different record type, GET charges for the read and traps at its instruction. The original bytes survive rollback. A contract abort with an undeclared descriptor produces NoritoInvalid.
 
-For a Boolean-key map the peer derives both paths from the declared name and the hex encoding of each complete key record. The writer supports each of the eight scalar value types. With one populated key, supply only that key’s original.
+For a Boolean-key map the peer derives both paths from the declared name and the hex encoding of each complete key record. The writer supports each of the eight scalar value types. With one populated key, supply only that key’s original. A current group can hold 2,048 bytes in each framed value. The single-key limit is 1,024 bytes.
+
+A read-only Boolean map can also use COUNT and SCAN. Both consume the authenticated physical key inventory. SCAN verifies the cursor scope and accepts a page size from one to 64. A scan can require more available gas than the final fee reflects. The exact-boundary example reserves 86,959 gas and consumes 3,833.
 
 A signed atomic batch can repeat the same argument-free grouped writer. Each invocation sees the previous writes and gets fresh output limits. All invocations draw from one signed gas cap. A paid fault stops the batch and restores its opening, including writes from earlier successful invocations. The transaction has one receipt.
 

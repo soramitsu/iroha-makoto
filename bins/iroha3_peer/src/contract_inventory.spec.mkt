@@ -27,7 +27,8 @@ pub fn registration(
 ) -> bool
     uses io;
 
-/// Bind the complete physical prefix of a deployed scalar from the ordered
+/// Bind the complete physical prefix of a deployed scalar or Boolean-key
+/// map from the ordered
 /// vector authenticated by supply_custody::verify_current. Keep same-prefix
 /// neighbours as well as descendants. The host filters live descendants
 /// when counting and includes all examined positions in its gas charge.
@@ -38,4 +39,5 @@ pub fn bind_current_range(
     slot: payload::Span,
     keys: &[u8],
     used: usize,
+    map: bool,
 ) -> bool;
