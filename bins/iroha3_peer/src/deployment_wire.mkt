@@ -117,6 +117,14 @@ pub fn signing(data: &[u8], manifest: Span, out: &mut [u8]) -> Option<usize> {
     size
 }
 pub fn selector(data: &[u8], manifest: Span) -> Option<Span> {
+    entry_selector(&data, manifest, false)
+}
+
+pub fn transaction_selector(data: &[u8], manifest: Span) -> Option<Span> {
+    entry_selector(&data, manifest, true)
+}
+
+fn entry_selector(data: &[u8], manifest: Span, transactional: bool) -> Option<Span> {
     let mut r = reader(&data, manifest);
     let mut i: usize = 0;
     while i < 8
@@ -146,6 +154,12 @@ pub fn selector(data: &[u8], manifest: Span) -> Option<Span> {
     }
     let mut row = reader(&data, entry);
     let text = field(&data, &mut row);
+    if transactional {
+        let kind = field(&data, &mut row);
+        if !row.ok || compact_record::word(&data, kind, 4) != Some(0u64) {
+            return None;
+        }
+    }
     let name = match payload::read_string(&data, text.start, text.end, Layout::Compact) {
         Some(v) => v,
         None => {
@@ -1175,19 +1189,19 @@ pub fn recorded(key: [u8; 32], world: &[u8], size: usize, root: [u8; 32]) -> boo
     stored && world_snapshot::verify(&world, size, asset_rows::current_schema(), root, &claim, 1)
 }
 
-fn exact_grant(data: &[u8], alias: Span, permissions: &[u8], size: usize) -> bool {
+fn exact_grant(data: &[u8], alias: Span, permissions: &[u8], size: usize) -> Option<bool> {
     let mut grant = [0u8; 512];
     let encoded = alias_permission(&data, alias, &mut grant);
     let n = match encoded {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
     let mut r = reader(&permissions, all(size));
     let total = count(&permissions, &mut r);
     if !r.ok || total == 0 || total > size {
-        return false;
+        return None;
     }
     let mut found = false;
     let mut i: usize = 0;
@@ -1196,7 +1210,7 @@ fn exact_grant(data: &[u8], alias: Span, permissions: &[u8], size: usize) -> boo
     {
         let row = field(&permissions, &mut r);
         if !r.ok {
-            return false;
+            return None;
         }
         if row.end - row.start == n - 40 {
             let mut j = 40usize;
@@ -1211,7 +1225,15 @@ fn exact_grant(data: &[u8], alias: Span, permissions: &[u8], size: usize) -> boo
         }
         i += 1;
     }
-    found && done(&r)
+    if !done(&r) {
+        return None;
+    }
+    if found {
+        return Some(true);
+    }
+    // A broader token might apply. Only prove denial if there is no such
+    // token in the entire authenticated permission set.
+    if no_alias_token(&permissions, all(size)) { Some(false) } else { None }
 }
 
 pub fn current_address(network: [u8; 32], key: [u8; 32]) -> Option<[u8; 60]> {
@@ -1236,10 +1258,15 @@ pub fn current_registration(
     root: [u8; 32],
     rows: &mut CurrentRows,
 ) -> bool {
-    if !unrestricted(&parameters, params)
-        || !exact_grant(&data, item.alias, &permissions, granted) {
+    if !unrestricted(&parameters, params) {
         return false;
     }
+    let authorized = match exact_grant(&data, item.alias, &permissions, granted) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
     let owner = match owner_hash(key) {
         Some(v) => v,
         None => {
@@ -1287,7 +1314,7 @@ pub fn current_registration(
     let instances = b"world.contract_instances";
     let aliases = b"world.contract_alias_bindings";
     let grants = b"world.account_permissions";
-    let mut guards = [0u8; 576];
+    let mut guards = [0u8; 672];
     let a = world_snapshot::table_count(&mut guards, 0, &code, 0);
     let b = world_snapshot::table_count(&mut guards, 1, &manifests, 0);
     let c = world_snapshot::table_count(&mut guards, 2, &subjects, 0);
@@ -1295,6 +1322,15 @@ pub fn current_registration(
     let e = world_snapshot::table_count(&mut guards, 4, &aliases, 0);
     let granted_hash = world_snapshot::value_hash(&permissions, 0, granted);
     let f = world_snapshot::claim(&mut guards, 5, &grants, owner, granted_hash);
+    let mut checks = 6usize;
+    if !authorized {
+        let roles = b"world.account_roles";
+        let empty = world_snapshot::table_count(&mut guards, checks, &roles, 0);
+        if !empty {
+            return false;
+        }
+        checks += 1;
+    }
     let schema = asset_rows::current_schema();
     if !a
         || !b
@@ -1303,7 +1339,7 @@ pub fn current_registration(
         || !e
         || !f
         || granted_hash == None
-        || !world_snapshot::verify(&world, used, schema, root, &guards, 6) {
+        || !world_snapshot::verify(&world, used, schema, root, &guards, checks) {
         return false;
     }
     let mut before = [0u8; 768];
@@ -1371,29 +1407,70 @@ pub fn current_registration(
         && p7
         && world_snapshot::verify(&world, used, schema, root, &before, 8);
     if ok {
-        rows = CurrentRows { before: before, after: after };
+        rows = CurrentRows { before: before, after: after, authorized: authorized };
     }
     ok
 }
 
-pub fn append_current(rows: &CurrentRows, at: usize, before: &mut [u8], after: &mut [u8]) -> bool {
-    if before.len() / 96 < 8
-        || after.len() / 96 < 8
-        || at > before.len() / 96 - 8
-        || at > after.len() / 96 - 8 {
-        return false;
+pub fn append_current(
+    rows: &CurrentRows,
+    verdict: u8,
+    at: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+) -> Option<usize> {
+    // The controller is charged and committed outside the reversible
+    // instruction overlay. It is the eighth and last staged change.
+    let first = if rows.authorized && verdict == decision_code::APPLIED {
+        0usize
+    } else if !rows.authorized && verdict == decision_code::DEPLOYMENT_ALIAS_DENIED {
+        7usize
+    } else {
+        return None;
+    };
+    let count = 8 - first;
+    if before.len() / 96 < count
+        || after.len() / 96 < count
+        || at > before.len() / 96 - count
+        || at > after.len() / 96 - count {
+        return None;
     }
     let mut i: usize = 0;
-    while i < rows.before.len()
-        decreases rows.before.len() - i
+    while i < count * 96
+        decreases count * 96 - i
     {
-        before[at * 96 + i] = rows.before[i];
-        after[at * 96 + i] = rows.after[i];
+        before[at * 96 + i] = rows.before[first * 96 + i];
+        after[at * 96 + i] = rows.after[first * 96 + i];
         i += 1;
     }
-    true
+    Some(at + count)
 }
 
 pub fn empty_rows() -> CurrentRows {
-    CurrentRows { before: [0u8; 768], after: [0u8; 768] }
+    CurrentRows { before: [0u8; 768], after: [0u8; 768], authorized: false }
+}
+
+#[test]
+fn deployment_denial_retains_only_the_controller_after_fee_rows() {
+    let mut rows = empty_rows();
+    rows.before[0] = 8;
+    rows.after[0] = 9;
+    rows.before[672] = 11;
+    rows.after[672] = 12;
+    let mut before = [21u8; 960];
+    let mut after = [22u8; 960];
+    let applied = decision_code::APPLIED;
+    let denied = decision_code::DEPLOYMENT_ALIAS_DENIED;
+    let wrong = append_current(&rows, applied, 2, &mut before, &mut after);
+    assert wrong == None && before[192] == 21 && after[192] == 22;
+    let one = append_current(&rows, denied, 2, &mut before, &mut after);
+    assert one == Some(3usize) && before[192] == 11 && after[192] == 12;
+    assert before[191] == 21 && after[288] == 22;
+    rows.authorized = true;
+    let short = append_current(&rows, applied, 3, &mut before, &mut after);
+    let mismatch = append_current(&rows, denied, 2, &mut before, &mut after);
+    assert short == None && mismatch == None && before[192] == 11 && after[288] == 22;
+    let all_rows = append_current(&rows, applied, 2, &mut before, &mut after);
+    assert all_rows == Some(10usize) && before[192] == 8 && after[192] == 9;
+    assert before[864] == 11 && after[864] == 12;
 }

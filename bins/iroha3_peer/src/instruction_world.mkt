@@ -1034,19 +1034,19 @@ fn execute(
             }
         };
         if deploying {
-            if verdict[0] != 1 {
-                return 19;
-            }
             let registered = deployment_wire::append_current(
                 &registration,
+                verdict[0],
                 changed,
                 &mut prior_changes,
                 &mut next_changes,
             );
-            if !registered {
-                return 19;
-            }
-            changed += 8;
+            changed = match registered {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
         }
         if contract {
             let tick = ordinary_events::time_event(

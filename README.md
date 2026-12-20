@@ -4,7 +4,7 @@ An independent implementation of the Hyperledger Iroha 3 node, written in [Makot
 
 ## Current state
 
-The current Rust comparison is pinned to [`a1fce15b31`](fixtures/rust-reference.json). The Makoto peer can derive an observer checkpoint from signed genesis, verify the current account commitments, authority witnesses and BLS commit certificates, and restart from a later checkpoint. For one signed Global asset batch the peer authenticates the opening World and computes the closing snapshot, instruction outcome and handler event root. The peer also runs public C10 images and signed Unit and Boolean entries. It deploys a signed Unit contract from genesis and meters subsequent calls. The three-height replay reproduces the complete World and event root through a successful call and paid gas exhaustion. The shadow follower checks the current Kura history. The [regeneration guide](docs/CONFORMANCE.md) covers the Rust reference build and the offline tests.
+The current Rust comparison is pinned to [`a1fce15b31`](fixtures/rust-reference.json). The Makoto peer can derive an observer checkpoint from signed genesis, verify the current account commitments, authority witnesses and BLS commit certificates, and restart from a later checkpoint. For one signed Global asset batch the peer authenticates the opening World and computes the closing snapshot, instruction outcome and handler event root. The peer also runs public C10 images and signed Unit and Boolean entries. It deploys signed Unit and Boolean contracts from genesis and meters subsequent calls. The three-height replays reproduce the complete World and event root for success, paid gas exhaustion and signed Boolean arguments. A separate deployment replay verifies rollback when the owner lacks the alias grant. The shadow follower checks the current Kura history. The [regeneration guide](docs/CONFORMANCE.md) covers the Rust reference build and the offline tests.
 
 Earlier network trials demonstrated nonvoting observation, five consecutive ordinary rounds with four installed seats, fallback leadership and a restart with a Rust observer. Those trials used the historical wire and runtime profiles. Requalifying the validator on the current profile requires the remaining ledger host calls, general transaction execution and continuous consensus. Torii service is also outstanding.
 
@@ -57,10 +57,10 @@ Run the complete check before committing. It stages the selected commits under `
 ```sh
 tools/check.sh --revision blake2=557f16a --revision blst=0122778 --revision curve25519_dalek=7b12d7a \
     --revision iroha_core=72a6617 --revision iroha_crypto=77c213a \
-    --revision iroha_data_model=e3a165e --revision iroha_executor_data_model=871b738 \
+    --revision iroha_data_model=2e974bd --revision iroha_executor_data_model=871b738 \
     --revision iroha_genesis=cc89852 --revision iroha_model_base=d809d44 \
     --revision iroha_p2p=42a8b8b --revision iroha_primitives=a72b58a \
-    --revision iroha_sumeragi=4b26968 --revision ivm=b0aa735 \
+    --revision iroha_sumeragi=4b26968 --revision ivm=81c5ce5 \
     --revision ivm_abi=d5c5d9c --revision ivm_artifact_admission=320dfe8
 ```
 

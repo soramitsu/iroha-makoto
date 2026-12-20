@@ -77,6 +77,7 @@ pub fn current_deployer(claims: &mut [u8], at: usize, key: [u8; 32]) -> bool;
 /// are the deployer's nonce, its first controller record, a protocol account,
 /// code, manifest, lifecycle binding, instance and alias.
 pub struct CurrentRows {
+    pub authorized: bool,
     before: [u8; 768],
     after: [u8; 768],
 }
@@ -87,7 +88,8 @@ pub fn current_address(network: [u8; 32], key: [u8; 32]) -> Option<[u8; 60]>;
 pub fn recorded(key: [u8; 32], world: &[u8], size: usize, root: [u8; 32]) -> bool;
 /// The caller checks the signed transaction, address, protocol subject, image
 /// and signer. Require a predecessor with no deployments and an exact direct
-/// alias grant. The fee projection authenticates parameters and the executor.
+/// alias grant, or prove the absence of alias tokens and role assignments.
+/// The fee projection authenticates parameters and the executor.
 pub fn current_registration(
     data: &[u8],
     item: Deployment,
@@ -103,5 +105,18 @@ pub fn current_registration(
     root: [u8; 32],
     rows: &mut CurrentRows,
 ) -> bool;
-/// Append all eight checked changes only after fee settlement succeeds.
-pub fn append_current(rows: &CurrentRows, at: usize, before: &mut [u8], after: &mut [u8]) -> bool;
+/// After fee settlement append all eight changes for a successful deployment.
+/// A signed alias denial retains just the controller outside the transaction
+/// overlay. Refuse any other verdict. Return the first unused row.
+pub fn append_current(
+    rows: &CurrentRows,
+    verdict: u8,
+    at: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+) -> Option<usize>;
+
+/// Rust executor.rs resolves a View for a query or nested call only. For a
+/// top-level public transaction require Kotoage, then verify the original
+/// manifest, selector, authorization and signature with C10 admission.
+pub fn transaction_selector(data: &[u8], manifest: Span) -> Option<Span>;

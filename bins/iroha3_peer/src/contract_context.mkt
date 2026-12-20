@@ -3797,7 +3797,16 @@ pub fn measure_current(
     if signer.key != tx.authority {
         return None;
     }
-    let executable = match c10_run::unit(
+    let declared = match deployment_wire::transaction_selector(&raw, Span { start: 0, end: nm }) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !equal_range(&raw, declared, &proposal, tx.selector) {
+        return None;
+    }
+    let mut executable = match c10_run::public_call(
         &image,
         ni,
         &frame,
@@ -3820,6 +3829,23 @@ pub fn measure_current(
             return None;
         }
     };
+    // The VM's schema, not the signed argument's variant tag, determines
+    // whether a record is mandatory. Admission failures incur no charge.
+    let has_record = tx.arguments.start < tx.arguments.end;
+    if c10_run::needs_record(executable) != has_record {
+        return None;
+    }
+    if has_record {
+        let mut record = [0u8; 89];
+        let copied_record = wire_archive::copy_span(&proposal, tx.arguments, &mut record);
+        if copied_record != Some(89) {
+            return None;
+        }
+        let prepared = c10_run::prepare(&mut executable, &image, &record, 89, effective);
+        if !prepared {
+            return None;
+        }
+    }
     let mut machine = c10_run::start(executable, effective, 0, &initial);
     let mut published = [0u8; 32768];
     let stopped = c10_run::run(
@@ -3830,7 +3856,7 @@ pub fn measure_current(
         1000000,
     );
     let mut fault = transfer_input::no_fault();
-    if !c10_run::returned_unit(&machine) {
+    if !c10_run::returned_unit(&machine) && c10_run::returned_bool(&machine) == None {
         let pc = match c10_run::exhausted_at(&machine) {
             Some(v) => v,
             None => {
@@ -3891,7 +3917,7 @@ fn block_gas_ceiling_is_reloaded_before_each_contract() {
     assert malformed == None && truncated == None;
 }
 
-fn registered_unit(
+fn registered_callable(
     data: &[u8],
     item: transfer_input::Deployment,
     authority: [u8; 32],
@@ -3934,7 +3960,7 @@ fn registered_unit(
     if signer.key != authority {
         return false;
     }
-    let name = match deployment_wire::selector(&data, item.manifest) {
+    let name = match deployment_wire::transaction_selector(&data, item.manifest) {
         Some(v) => v,
         None => {
             return false;
@@ -3955,7 +3981,17 @@ fn registered_unit(
             return false;
         }
     };
-    c10_run::unit(&image, ni, &frame, size, &signer.key, &signer.signature, &hash, &selector, n)
+    c10_run::public_call(
+        &image,
+        ni,
+        &frame,
+        size,
+        &signer.key,
+        &signer.signature,
+        &hash,
+        &selector,
+        n,
+    )
         != None
 }
 
@@ -4019,7 +4055,7 @@ pub fn measure_deployment(
         }
     };
     let authority = batch.authority;
-    let bound = registered_unit(&data, item, authority, cap, &mut raw, &mut image);
+    let bound = registered_callable(&data, item, authority, cap, &mut raw, &mut image);
     if !bound {
         return None;
     }
@@ -4073,22 +4109,26 @@ pub fn measure_deployment(
     if !staged {
         return None;
     }
-    let emitted = ordinary_events::current_deployment(
-        &mut handlers.tree,
-        &data,
-        item,
-        authority,
-        subject,
-    );
-    let leaves = match emitted {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    handlers.count = 4;
     let mut measured = transfer_input::measured_invocation(source, gas, transfer_input::no_fault());
-    measured.completion = Completion::Deployed;
-    measured.events = leaves;
+    if rows.authorized {
+        let emitted = ordinary_events::current_deployment(
+            &mut handlers.tree,
+            &data,
+            item,
+            authority,
+            subject,
+        );
+        let leaves = match emitted {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        handlers.count = 4;
+        measured.completion = Completion::Deployed;
+        measured.events = leaves;
+    } else {
+        measured.completion = Completion::AliasDenied;
+    }
     Some(CurrentExecution { measured: measured, owner: authority, gas: gas })
 }

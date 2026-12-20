@@ -32,6 +32,8 @@ python3 -B tools/check_log_replay.py --recorded --peer "$peer"
 python3 -B tools/check_current_world.py --recorded --peer "$peer"
 python3 -B tools/check_current_deployment.py --recorded --sequential --peer "$peer"
 python3 -B tools/check_current_contract.py --recorded --peer "$peer"
+python3 -B tools/check_current_bool.py --recorded --peer "$peer"
+python3 -B tools/check_current_denied.py --recorded --peer "$peer"
 python3 -B tools/c10/compare.py --peer "$peer"
 python3 -B tools/c10/compare.py --peer "$peer" --values
 python3 -B tools/c10/compare.py --peer "$peer" --host
@@ -51,6 +53,8 @@ The [World comparison](../tools/check_current_world.py) passes only the eight op
 The [deployment comparison](../tools/check_current_deployment.py) starts with the genesis World, a signed transaction and its permission and fee originals. It compares all eleven World changes and seven events, then replays heights 3 and 4 from Makoto's published snapshots. Deployment costs 576 instruction gas and 143 gas for the first controller record. With the base fee and three instruction fees, Rust charges 724 units.
 
 The [deployed contract comparison](../tools/check_current_contract.py) replays a signed Unit call and a paid out-of-gas call against the Rust single-process chain. It checks both complete World snapshots, ordered fee and Time events, gas and verdicts. A separate signed fee cap covers the actual charge but fails Rust's admission quote. The script documents how to regenerate the evidence with the test-only [driver patch](../tools/current_contract.patch). This check does not start validators.
+
+The [Boolean deployment and calls](../tools/check_current_bool.py) bind both Boolean values to the signed schema. Four signed refusals cover missing arguments, the wrong schema or atom and one gas less than the required preparation bound. The [denied deployment](../tools/check_current_denied.py) retains the first controller record and fee, rolls back the contract, and advances the schedule. Use the same patched example for all four comparisons.
 
 The [C10 execution suites](../tools/c10/README.md) compare whole-program admission, terminal state, gas, cycles and registers, including protected Unit and Boolean result words. Their Rust adapters also check every public standalone syscall number against the pinned profile. The signed fixtures require the specified admission-library revision.
 

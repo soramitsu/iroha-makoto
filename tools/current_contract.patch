@@ -1,24 +1,161 @@
 --- a/crates/iroha_core/examples/makoto_world_support/contract_state.rs
 +++ b/crates/iroha_core/examples/makoto_world_support/contract_state.rs
-@@ -72,5 +72,15 @@
+@@ -72,5 +72,18 @@
      }
  }
 +fn unit_image() -> Option<std::ffi::OsString> {
-+    if env::args().nth(2).as_deref() == Some("--contract-state") {
++    if missing_grant() || env::args().nth(2).as_deref() == Some("--contract-state") {
 +        env::var_os("C10_SIGNED_IMAGE")
 +    } else {
 +        None
 +    }
 +}
  fn artifact(pointer: bool) -> Result<Vec<u8>> {
++    if let Some(path) = bool_image() {
++        return Ok(fs::read(path)?);
++    }
 +    if let Some(path) = unit_image() {
 +        return Ok(fs::read(path)?);
 +    }
      use iroha_data_model::smart_contract::{entrypoint::*, manifest::*};
      let mut descriptor = ivm::EmbeddedContractInterfaceV1 {
-@@ -210,4 +220,111 @@
+@@ -210,4 +223,245 @@
      Ok(code)
  }
++fn bool_image() -> Option<std::ffi::OsString> {
++    if env::args().nth(2).as_deref() == Some("--contract-state") {
++        env::var_os("C10_BOOL_IMAGE")
++    } else {
++        None
++    }
++}
++fn boolean_calls(
++    chain: &mut CertifiedTestChain,
++    keys: &[KeyPair; 2],
++    asset: &AssetDefinitionId,
++    output: &Path,
++    address: ContractAddress,
++    hash: Hash,
++) -> Result<()> {
++    use iroha_data_model::transaction::executable::ContractArgumentRecord;
++    use ivm_abi::entrypoint::{
++        EntrypointArgumentRecordV1, EntrypointValueAtomV1, entrypoint_argument_schema_hash_v1,
++    };
++    let image = artifact(false)?;
++    let parsed = ivm::ProgramMetadata::parse_for_profile(&image, ivm::IvmProfileId::C10_ABI_V1)
++        .map_err(|e| format!("{e:?}"))?;
++    let cntr = parsed.contract_interface.ok_or("missing interface")?;
++    let descriptor = &cntr.entrypoints[0];
++    let schema = descriptor
++        .argument_schema
++        .as_ref()
++        .ok_or("missing Bool schema")?;
++    let schema_hash = entrypoint_argument_schema_hash_v1(&norito::encode_canonical(schema)?);
++    let call = |name: &str, value: bool| -> Result<Executable> {
++        let mut record = EntrypointArgumentRecordV1 {
++            schema_hash,
++            atoms: vec![EntrypointValueAtomV1::Bool(value)],
++        };
++        match name {
++            "wrong-schema" => record.schema_hash[0] ^= 1,
++            "wrong-atom" => record.atoms[0] = EntrypointValueAtomV1::Tag(value),
++            _ => {}
++        }
++        let arguments = if name == "missing-record" {
++            None
++        } else {
++            let bytes = norito::encode_canonical(&record)?;
++            fs::write(output.join(format!("{name}.record")), &bytes)?;
++            Some(ContractArgumentRecord::try_new(bytes)?)
++        };
++        Ok(Executable::ContractCall(ContractInvocation {
++            contract_address: address.clone(),
++            expected_code_hash: hash,
++            entrypoint: descriptor.name.clone(),
++            arguments,
++        }))
++    };
++    let signer = &keys[0];
++    let fresh = output.join("fresh-height-3");
++    fs::create_dir_all(&fresh)?;
++    let created = chain
++        .committed(chain.height())
++        .block()
++        .header()
++        .creation_time()
++        + Duration::from_millis(1);
++    for (name, gas) in [
++        ("missing-record", 1000),
++        ("wrong-schema", 1000),
++        ("wrong-atom", 1000),
++        ("short-cap", 293),
++    ] {
++        let mut tx = TransactionBuilder::new(
++            chain.network_id(),
++            AccountId::new(signer.public_key().clone()),
++            FeePaymentIntent::authority(
++                vec![FeeChargeLimit {
++                    kind: FeeChargeKind::Nexus,
++                    asset_definition_id: asset.clone(),
++                    max_amount: 100_000_u32.into(),
++                }],
++                NonZeroU64::new(gas),
++            ),
++        )
++        .with_executable(call(name, true)?);
++        tx.set_creation_time(created);
++        tx.set_ttl(Duration::from_secs(60));
++        let signed = tx.sign(signer.private_key());
++        signed.verify_signature()?;
++        let candidate = chain.proposal(None, vec![signed]);
++        fs::write(
++            fresh.join(format!("{name}.nrt")),
++            payload::encode(&candidate)?,
++        )?;
++        fs::write(
++            fresh.join(format!("{name}.hash")),
++            candidate.external_entrypoints_slice()[0].hash().as_ref(),
++        )?;
++        let mut pending = chain.begin_proposal(candidate, Default::default())?;
++        let decision = pending.inspect(|p| {
++            let block = p.block.as_ref();
++            let (_, row) = block.network_execution_output_at(0).expect("H3 output");
++            let result = row.result();
++            assert!(result.nexus_fee_receipt().is_none());
++            format!("{:?} receipt=None", result.as_ref())
++        })?;
++        drop(pending);
++        let expected = match name {
++            "missing-record" => "parameterized entrypoint requires an argument record",
++            "short-cap" => "invalid contract argument record: out of gas",
++            _ => "invalid contract argument record: instruction decode error",
++        };
++        assert_eq!(
++            decision,
++            format!("Err(Baseline(Validation(NotPermitted({expected:?})))) receipt=None")
++        );
++        fs::write(fresh.join(format!("{name}.txt")), decision)?;
++    }
++    for (height, value, gas) in [(3, true, 1000), (4, false, 294)] {
++        capture_executables(
++            chain,
++            keys,
++            asset,
++            asset,
++            [(
++                signer,
++                call(&value.to_string(), value)?,
++                NonZeroU64::new(gas),
++            )]
++            .into_iter(),
++            &[1],
++            &output.join(format!("fresh-height-{height}")),
++            Round::Fresh,
++            100_000,
++        )?;
++    }
++    Ok(())
++}
 +// Compare two signed sibling proposals on the same certified opening.
 +// Discard both before certifying the successful H3.
 +fn unit_controls(
@@ -128,28 +265,36 @@
 +}
  pub(super) fn cases(
      chain: &mut CertifiedTestChain,
-@@ -359,4 +476,7 @@
-         return writes::execute(chain, keys, id, output, call, &address);
+@@ -347,4 +601,7 @@
+         }
      }
++    if bool_image().is_some() {
++        return boolean_calls(chain, keys, id, output, address, hash);
++    }
+     let call = Executable::ContractCall(ContractInvocation {
+         contract_address: address.clone(),
+@@ -358,4 +615,7 @@
+     if writes::selected() {
+         return writes::execute(chain, keys, id, output, call, &address);
++    }
 +    if unit_image().is_some() {
 +        unit_controls(chain, &keys[0], id, &call, &output.join("fresh-height-3"))?;
-+    }
+     }
      capture_executables(
-         chain,
-@@ -375,4 +495,5 @@
+@@ -375,4 +635,5 @@
          100_000,
      )?;
 +    let short = if unit_image().is_some() { 35 } else { 100 };
      capture_executables(
          chain,
-@@ -380,5 +501,5 @@
+@@ -380,5 +641,5 @@
          id,
          id,
 -        [(&keys[0], call, NonZeroU64::new(100))].into_iter(),
 +        [(&keys[0], call, NonZeroU64::new(short))].into_iter(),
          &[180],
          &output.join("fresh-height-4"),
-@@ -412,5 +533,7 @@
+@@ -412,5 +673,7 @@
          IvmFaultKindV1::OutOfGas
      };
 -    let pc_offset = if writes::reserved() {

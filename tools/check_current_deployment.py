@@ -37,7 +37,7 @@ INPUTS = (*PROPOSAL, "permissions.bare")
 FILES = ("unit.ko", "unit.to", *INPUTS, *REFERENCE)
 
 
-def load_rust(root, bindings=UNIT):
+def opening_files(root):
     files = {name: (root / name).read_bytes() for name in (*PROPOSAL, *REFERENCE)}
     _, proposal, _ = block_parts(files["block.nrt"])
     actor = transaction_body(proposal)[1]
@@ -46,12 +46,17 @@ def load_rust(root, bindings=UNIT):
     if len(matches) != 1:
         raise AssertionError("expected one genesis permission set for the deploying authority")
     files["permissions.bare"] = matches[0].with_suffix(".bare").read_bytes()
+    return files
+
+
+def load_rust(root, bindings=UNIT):
+    files = opening_files(root)
     files["unit.ko"] = SOURCE
     files["unit.to"] = unit_image(bindings)
     return files
 
 
-def verify(files, *, source=SOURCE, image_hash=IMAGE_HASH):
+def verify_parent(files):
     manifest = json.loads(files["manifest.json"])
     _, _, genesis = block_parts(files["parent.wire"])
     _, proposal, header = block_parts(files["block.nrt"])
@@ -65,12 +70,17 @@ def verify(files, *, source=SOURCE, image_hash=IMAGE_HASH):
             or header[7] != manifest["block_time_ms"].to_bytes(8, "little")
             or manifest["parent_time_ms"] >= manifest["block_time_ms"]):
         raise AssertionError("deployment does not extend the original genesis")
-    image = files["unit.to"]
+    return manifest, body
+
+
+def verify(files, *, guest="unit", source=SOURCE, image_hash=IMAGE_HASH):
+    manifest, body = verify_parent(files)
+    image = files[f"{guest}.to"]
     artifact = compact(compact(bytes(8)), iroha_hash(CODE_DOMAIN + image))
-    if (files["unit.ko"] != source or hashlib.sha256(image).hexdigest() != image_hash
+    if (files[f"{guest}.ko"] != source or hashlib.sha256(image).hexdigest() != image_hash
             or body[3].count(len(image).to_bytes(8, "little") + image) != 1
             or body[3].count(artifact) != 2 or files["permissions.bare"].count(b"state_probe") != 1):
-        raise AssertionError("unexpected Unit deployment, artifact ID or alias permission")
+        raise AssertionError("unexpected deployment, artifact ID or alias permission")
     # Three instructions, 719 gas and the two-unit base charge.
     if (files["gas-0.txt"] != b"719" or manifest["fees"] != ["724"] or manifest["decisions"] != [1]
             or manifest["applied_root"] != manifest["closing_root"] or manifest["event_count"] != 7
@@ -104,7 +114,7 @@ def derive_binding(address, owner, code):
     return compact(subject, lifecycle)
 
 
-def deployment_inputs(files, signing):
+def deployment_inputs(files, signing, *, guest="unit"):
     """Recover the code and manifest from the signed sequence, without deployment witnesses."""
     _, proposal, _ = block_parts(files["block.nrt"])
     body = transaction_body(proposal)
@@ -117,7 +127,7 @@ def deployment_inputs(files, signing):
     key, manifest = unpack_instruction(b, b"RegisterSmartContractCode", 2)
     nonce, target, digest, alias, expiry, previous = unpack_instruction(c, b"CommitContractDeployment", 6)
     address, = fields(target, 0, len(target), 1)
-    if (byte_vector(code) != files["unit.to"] or iroha_hash(CODE_DOMAIN + byte_vector(code)) != digest
+    if (byte_vector(code) != files[f"{guest}.to"] or iroha_hash(CODE_DOMAIN + byte_vector(code)) != digest
             or artifact != compact(compact(bytes(8)), digest) or key != artifact or nonce != bytes(8)
             or len(address) != 60 or alias != compact(b"state_probe::universal")
             or expiry != b"\0" or previous != b"\0"):
@@ -141,9 +151,9 @@ def deployment_inputs(files, signing):
     }
 
 
-def follow(peer, work, files, cases, expected, arguments):
+def follow(peer, work, files, cases, expected, arguments, *, guest="unit"):
     """Chain the published Worlds, checking application header ancestry before each call."""
-    target, code, owner, derived = deployment_inputs(files, cases[3][1]["signing.nrt"])
+    target, code, owner, derived = deployment_inputs(files, cases[3][1]["signing.nrt"], guest=guest)
     prior = json.loads(files["manifest.json"])
     previous = files
     for height in (3, 4):
@@ -173,8 +183,8 @@ def follow(peer, work, files, cases, expected, arguments):
     print("Matched the linked calls at heights 3 and 4 using both preceding Makoto publications.")
 
 
-def check(peer, files, work):
-    manifest = verify(files)
+def check(peer, files, work, *, guest="unit", source=SOURCE, image_hash=IMAGE_HASH):
+    manifest = verify(files, guest=guest, source=source, image_hash=image_hash)
     compare_call(peer, work, MODE, manifest, files, INPUTS, 719)
     refuse = refusal_checks(peer, work, {2: (manifest, files)}, MODE, 2)
     refuse("wrong height", height=3)

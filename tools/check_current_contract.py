@@ -123,19 +123,19 @@ def altered_parent(wire, index):
     return wire[:1] + reframe(wire[1:], compact(*block))
 
 
-def deployment_hash(originals):
-    image = originals["unit.to"]
+def deployment_hash(originals, *, guest="unit", source=SOURCE, image_hash=IMAGE_HASH):
+    image = originals[f"{guest}.to"]
     code = iroha_hash(CODE_DOMAIN + image)
     raw = originals["manifest.bare"]
     manifest = fields(raw, 0, len(raw), 15)
     signing = originals["signing.nrt"]
-    if (originals["unit.ko"] != SOURCE or hashlib.sha256(image).hexdigest() != IMAGE_HASH
+    if (originals[f"{guest}.ko"] != source or hashlib.sha256(image).hexdigest() != image_hash
             or originals["code.bare"] != len(image).to_bytes(8, "little") + image
             or originals["artifact.bare"] != compact(compact(bytes(8)), code)
             or originals["subject-binding.bare"].count(code) != 2
             or manifest[1] != b"\x01" + compact(code)
             or reframe(signing, compact(*manifest[:-1])) != signing):
-        raise AssertionError("deployment does not match the compiled Universal Unit guest")
+        raise AssertionError("deployment does not match the compiled Universal guest")
     return code
 
 
@@ -167,10 +167,10 @@ def load_rust(root, bindings=UNIT):
     return originals
 
 
-def pack(originals, names=None):
+def pack(originals, names=None, *, origin=ORIGIN):
     names = tuple(paths()) if names is None else names
     hashes = {name: hashlib.sha256(originals[name]).hexdigest() for name in names}
-    manifest = json.dumps({**ORIGIN, "files": hashes}, indent=2, sort_keys=True) + "\n"
+    manifest = json.dumps({**origin, "files": hashes}, indent=2, sort_keys=True) + "\n"
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as archive:
         archive.writestr(zipfile.ZipInfo("origin.json"), manifest, zipfile.ZIP_DEFLATED)
@@ -179,16 +179,16 @@ def pack(originals, names=None):
     return output.getvalue()
 
 
-def unpack(data, names=None):
+def unpack(data, names=None, *, origin=ORIGIN):
     # Never extract paths named by the archive or accept extra reference files.
     names = tuple(paths()) if names is None else names
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         if (archive.namelist() != ["origin.json", *names]
                 or sum(item.file_size for item in archive.infolist()) > 2 << 20):
             raise ValueError("unexpected contract archive contents")
-        origin = json.loads(archive.read("origin.json"))
-        digests = origin.pop("files")
-        if origin != ORIGIN or set(digests) != set(names):
+        recorded = json.loads(archive.read("origin.json"))
+        digests = recorded.pop("files")
+        if recorded != origin or set(digests) != set(names):
             raise ValueError("unexpected contract fixture source")
         originals = {name: archive.read(name) for name in names}
     for name, content in originals.items():
@@ -197,11 +197,11 @@ def unpack(data, names=None):
     return originals
 
 
-def captures(originals):
-    code = deployment_hash(originals)
+def captures(originals, expected=EXPECTED, *, guest="unit", source=SOURCE, image_hash=IMAGE_HASH):
+    code = deployment_hash(originals, guest=guest, source=source, image_hash=image_hash)
     cases = {}
     previous = None
-    for height, (gas, decision) in EXPECTED.items():
+    for height, (gas, decision) in expected.items():
         files = {name: originals[f"fresh-height-{height}/{name}"] for name in (*PROPOSAL, *REFERENCE)}
         manifest = json.loads(files["manifest.json"])
         _, prior_proposal, parent = block_parts(files["parent.wire"])
@@ -281,7 +281,7 @@ def compare_call(peer, work, mode, manifest, files, names, gas):
 
 
 def refusal_checks(peer, work, cases, mode, default_height):
-    fresh = work / "refused"
+    fresh = work / f"refused-{default_height}"
     fresh.mkdir()
 
     def refuse(label, *, source_height=default_height, mode=mode, changes=None, expected=(19,), **overrides):
@@ -340,12 +340,7 @@ def check_first_word(peer, work, case, wire):
         raise AssertionError("first-word publication is malformed or reuses an unrelated World")
 
 
-def check(peer, cases, work, low_cap, first_word):
-    if hashlib.sha256(low_cap).hexdigest() != LOW_CAP_HASH or hashlib.sha256(first_word).hexdigest() != FIRST_WORD_HASH:
-        raise AssertionError("alternate proposal differs from the signed Rust input")
-    for height, (manifest, files) in cases.items():
-        compare_call(peer, work, MODE, manifest, files, (*PROPOSAL, *DEPLOYMENT), EXPECTED[height][0])
-    check_first_word(peer, work, cases[3], first_word)
+def call_refusals(peer, cases, work):
     refuse = refusal_checks(peer, work, cases, MODE, 3)
     _, files = cases[3]
     refuse("instruction profile", mode="execute-instructions-current", expected=(18, 19))
@@ -361,7 +356,6 @@ def check(peer, cases, work, low_cap, first_word):
     _, code = fields(files["artifact.bare"], 0, len(files["artifact.bare"]), 2)
     foreign = compact(compact((1).to_bytes(8, "little")), code)
     refuse("non-Universal artifact", changes={"artifact.bare": foreign})
-    refuse("signed fee cap below admission quote", changes={"block.nrt": low_cap})
     for name in ("block.nrt", "opening.nrt", "parent.wire", "consensus-schedule.bare",
                  "opening.json", "fee-holdings.json", "definition.bare", "fee-definition.bare"):
         refuse(f"stale {name}", source_height=4, changes={name: files[name]})
@@ -379,6 +373,17 @@ def check(peer, cases, work, low_cap, first_word):
                    changes={"parent.wire": altered})
         for label, damaged in damaged_transactions(source["block.nrt"]):
             refuse(label, source_height=height, changes={"block.nrt": damaged})
+    return refuse
+
+
+def check(peer, cases, work, low_cap, first_word):
+    if hashlib.sha256(low_cap).hexdigest() != LOW_CAP_HASH or hashlib.sha256(first_word).hexdigest() != FIRST_WORD_HASH:
+        raise AssertionError("alternate proposal differs from the signed Rust input")
+    for height, (manifest, files) in cases.items():
+        compare_call(peer, work, MODE, manifest, files, (*PROPOSAL, *DEPLOYMENT), EXPECTED[height][0])
+    check_first_word(peer, work, cases[3], first_word)
+    refuse = call_refusals(peer, cases, work)
+    refuse("signed fee cap below admission quote", changes={"block.nrt": low_cap})
     print("Matched three Rust Unit gas charges, outcomes and event roots, plus both certified Worlds. "
           f"Refused {refuse.count} cases and both repeat publications.")
 
@@ -386,13 +391,13 @@ def check(peer, cases, work, low_cap, first_word):
 def parse_args(description, *, deployment=False):
     parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--peer", type=Path, default=ROOT / "bins/iroha3_peer/target/debug/iroha3_peer")
-    parser.add_argument("--bindings", type=Path, help="Unit admission corpus (.bin or .bin.gz)")
+    parser.add_argument("--bindings", type=Path, help="admission corpus (.bin or .bin.gz)")
     if deployment:
         parser.add_argument("--sequential", action="store_true",
                             help="feed the published deployment World through both signed calls")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--recorded", action="store_true", help="replay the saved Rust archive")
-    source.add_argument("--fixtures", type=Path, help="top-level --contract-state exporter output")
+    source.add_argument("--fixtures", type=Path, help="top-level exporter output")
     source.add_argument("--oracle", type=Path, help="patched Rust makoto_certified_world_execution")
     parser.add_argument("--regenerate", action="store_true", help="replace the archive only after validation")
     args = parser.parse_args()
@@ -401,15 +406,19 @@ def parse_args(description, *, deployment=False):
     return args
 
 
-def export(args, work):
+def export(args, work, *, mode="--contract-state", bool_image=None):
     if args.fixtures:
         return args.fixtures
     fixtures = work / "rust"
     fixtures.mkdir()
-    image = work / "unit.to"
-    image.write_bytes(unit_image(args.bindings or UNIT))
-    subprocess.run([args.oracle.resolve(strict=True), fixtures, "--contract-state"],
-                   env={**os.environ, "C10_SIGNED_IMAGE": str(image)}, check=True, timeout=1200)
+    env = os.environ.copy()
+    env.pop("C10_SIGNED_IMAGE", None)
+    env.pop("C10_BOOL_IMAGE", None)
+    image = work / ("unit.to" if bool_image is None else "bool.to")
+    image.write_bytes(unit_image(args.bindings or UNIT) if bool_image is None else bool_image)
+    env["C10_SIGNED_IMAGE" if bool_image is None else "C10_BOOL_IMAGE"] = str(image)
+    subprocess.run([args.oracle.resolve(strict=True), fixtures, mode],
+                   env=env, check=True, timeout=1200)
     return fixtures
 
 

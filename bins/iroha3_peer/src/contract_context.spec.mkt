@@ -129,8 +129,8 @@ pub fn deployment(
 pub fn artifact_gate() -> u8
     uses io;
 
-/// A verified public, no-argument Unit call on a current Universal deployment.
-/// Only this module constructs it after a full execution or a paid Execute trap.
+/// A verified public Unit or Bool call or a first Universal deployment.
+/// The measurement binds the signed transaction, paid work and outcome.
 #[derive(Copy)]
 pub struct CurrentExecution {
     pub measured: transfer_input::MeasuredCall,
@@ -138,6 +138,9 @@ pub struct CurrentExecution {
     pub gas: u64,
 }
 
+/// Require a public Kotoage with no host effects. The argument record is
+/// mandatory exactly for a one-Bool entry. Bind its schema and gas allowance
+/// before the guest runs. An invalid record is an admission failure.
 /// Replay the sole signed transaction. Check the manifest, artifact key,
 /// contract instance and subject binding against the trusted predecessor.
 /// The caller also authenticates the deployer's nonce and fee originals and
@@ -162,11 +165,12 @@ pub fn measure_current(
 ) -> Option<CurrentExecution>
     uses io;
 
-/// Authenticate the first current Universal deployment, a signed C10 Unit
-/// entry registered by its Ed25519 owner. The signed instructions supply
+/// Authenticate the first current Universal deployment, a signed public C10
+/// Unit or Bool entry registered by its Ed25519 owner. The signed instructions supply
 /// all executable, provenance and binding material. Include the initial
-/// controller write and return four event leaves before fee settlement.
-/// Publish the eight registry and account rows only on a paid success.
+/// controller write. Success emits four event leaves before fee settlement.
+/// A proved alias denial emits no deployment events and retains only the
+/// initial controller write, direct fee effects and schedule advance.
 pub fn measure_deployment(
     data: &[u8],
     used: usize,
