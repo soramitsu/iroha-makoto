@@ -199,3 +199,12 @@ pub fn select_currency(
 /// Compact only after deriving World rows in the opening account order.
 pub fn close_accounts(ledger: &mut Ledger, registry: &account_changes::Overlay) -> bool
     uses io;
+
+/// Offline projection of a single current authority-paid native batch. The
+/// supplied key owns the entire integral Global supply and can issue without
+/// a cap. The caller supplies the opening amount and the direct burn rates.
+/// Verify the current witness, typed instructions and exact fee receipt before
+/// reporting the independently computed outcome and closing supply. Never
+/// write State or accept this projection as evidence of a World root.
+pub fn current_command(proposal: &mut [u8]) -> u8
+    uses io;

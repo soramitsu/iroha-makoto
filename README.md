@@ -57,7 +57,7 @@ Run the complete check before committing. It stages the selected commits under `
 ```sh
 tools/check.sh --revision blake2=557f16a --revision blst=0122778 --revision curve25519_dalek=7b12d7a \
     --revision iroha_core=6b591ad --revision iroha_crypto=77c213a \
-    --revision iroha_data_model=777cecc --revision iroha_executor_data_model=871b738 \
+    --revision iroha_data_model=1efe312 --revision iroha_executor_data_model=871b738 \
     --revision iroha_genesis=cc89852 --revision iroha_model_base=d809d44 \
     --revision iroha_p2p=42a8b8b --revision iroha_primitives=a72b58a \
     --revision iroha_sumeragi=4b26968 --revision ivm=48cafe5 \

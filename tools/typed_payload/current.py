@@ -23,16 +23,11 @@ import schema
 import wire
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from rust_reference import check_pin  # noqa: E402
+
 FIXTURES = HERE.parents[1] / "fixtures"
 OUT = FIXTURES / "typed_payload"
-
-
-def check_pin(rust):
-    pin = json.loads((FIXTURES / "rust-reference.json").read_text())
-    for path, expected in pin["files"].items():
-        if hashlib.sha256((rust / path).read_bytes()).hexdigest() != expected:
-            raise ValueError(f"{path} differs from Rust {pin['revision']}")
-    return pin["revision"]
 
 
 def literal_fields(evidence, candidates):
@@ -251,7 +246,7 @@ def main():
     parser.add_argument("--scan-fields", action="store_true", help="Repeat Rust literal byte-field scan")
     args = parser.parse_args()
     rust = args.rust.resolve(strict=True)
-    revision = check_pin(rust)
+    revision = check_pin(rust, model_comparison=args.check)
     with tempfile.TemporaryDirectory(prefix="typed-payload-") as temp:
         work = Path(temp)
         evidence = work / "evidence"

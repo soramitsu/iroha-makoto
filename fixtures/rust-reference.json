@@ -3,9 +3,14 @@
   "files": {
     "Cargo.lock": "a8231b754810f34889b44f8dc9772d44934f01e65ce4b7facc5a07cfb71eb086",
     "crates/iroha_core/examples/makoto_world_support/separate_assets.rs": "33cb13d0363e379be92e3622555bb8e7ee13381ca38b24a4f89fdbbbef219c17",
+    "crates/iroha_core/src/gas.rs": "7ed949220a14994cfbe56de4c577fd284d124785ed2023a0f653e5c731580f29",
     "crates/iroha_core/src/kura.rs": "8e216cbbd0469420a248d621aac1411d5642d364b88d5f1ab18a9e4711cda3da",
+    "crates/iroha_core/src/smartcontracts/isi/asset.rs": "04a8aceee325153c16592f713a02305cefe9b434434ad27adcf4d519755aa981",
+    "crates/iroha_core/src/smartcontracts/isi/mod.rs": "951ccad6a23451bd00542dac7a0b6631a43fffe45e4f96b618250e5c86cef3fe",
+    "crates/iroha_core/src/smartcontracts/isi/world.rs": "dc9c360eb0b590cbb54104682f424f56f5ffadb92a118d4e5eb9c9646ede4965",
     "crates/iroha_data_model/src/account/commitment.rs": "26e59f3da2793fc8a1734c7efa933e28589449bd0aa46392b427616003cc6708",
     "crates/iroha_data_model/src/block/consensus.rs": "0a081d3cbb5a27da41fdb414cd9b643bf4ca8e2a6fc6844700db1da1e78023d1",
+    "crates/iroha_data_model/src/block/nexus_fee_receipt.rs": "37663b48b622212940c7c8a466d6cff7c5d12190073c7c8395c212611b9dfffb",
     "crates/iroha_data_model/src/events/data/filters.rs": "f61395ee353d702d49723f8be3297309b834db740ac069028215dab7e650f38d",
     "crates/iroha_data_model/src/events/mod.rs": "8ff4f1ca3423d4304bd80e5a5c7010bfc2fcf3f3c8dbd7e46f63ecafe7eb25c9",
     "crates/iroha_data_model/src/events/pipeline.rs": "ae67dcc63fc1780658db2b7a3d65948fa9e2be42fa0d6b797c54b403c36527ec",
@@ -37,5 +42,12 @@
     "rust-toolchain.toml": "5a7b7b624394e3ece3fb4c9e0391aa400eeebf7a7a1efd18e74c5b68b71cd65e",
     "specs/account_id_commitment.md": "e9785c9c1caecaa715b7232bc4df621e0f876d555365c6c011fefb5cb42178c0",
     "specs/ivm_header.md": "3fb340ecde5d1a4455fb29355137e36a2145fbf131ee49701e1776239e833f39"
+  },
+  "model_comparison": {
+    "revision": "5d90ffc3d337d4cdddf14d258e8f7bf04776ca39",
+    "changed_files": {
+      "Cargo.lock": "9775f3ccc169f6df2fade7cd1eb54e117f7d623146b23f63a6e268860cb28fe9",
+      "crates/iroha_core/src/kura.rs": "26dde6735e9f6448f511ac4371ad6e9621131838b7253c5244150c9845d4acc2"
+    }
   }
 }

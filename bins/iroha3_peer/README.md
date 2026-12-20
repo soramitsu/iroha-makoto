@@ -20,6 +20,19 @@ This derives the validator roster, epoch and layout from authenticated genesis. 
 
 For a current archive, `"$peer" network-decisions current-checkpoint/checkpoint.json "$ARCHIVE" 4` reports the certified outcomes through height 4. Each line is `decision HEIGHT INPUT_INDEX OUTPUT_INDEX APPLIED`, with zero-based indices and a final 1 for applied or 0 for rejected. The two indices can differ when a governance casting clock starts the block. Each reported block must contain at least one external input and contiguous ordinary or C10 network rows without fees or additional effects. Unsupported rows stop the report before that block. This reads certified outcomes without executing the transactions.
 
+## Calculate current supply effects
+
+For a sole Ed25519 issuer holding the entire supply of an uncapped Global asset, the peer can execute one signed native batch from a resultless proposal. It accepts ordinary Log messages and Mint and Burn of that issuer's own holding. The operator supplies the opening balance and the four governed fee rates, all in whole units.
+
+```sh
+"$peer" supply-effects-current "$PROPOSAL" "$RECEIPT" "$NETWORK_ID" "$OWNER_KEY" \
+    "$ASSET_ID" "$OPENING" "$BASE" "$PER_BYTE" "$PER_INSTRUCTION" "$PER_GAS"
+```
+
+Use hex for the 32-byte network ID, 32-byte Ed25519 public key and 16-byte asset definition ID. The receipt file contains a bare compact Nexus direct burn receipt. For a zero-cost schedule supply an empty file. The peer checks the fee against the original input, height, payer, gas and billable bytes, including the bare authority witness. A failed batch rolls back its business effects and still pays the applicable fee.
+
+Success prints `supply-effects HEIGHT DECISION KIND CLOSING`. The [local decision codes](../../libraries/iroha_data_model/src/decision_code.spec.mkt) include 1 for applied, 130 for insufficient fee custody balance and 145 for zero mint. Kinds 2, 3, 4 and 5 mean mint, burn, mixed and log. The peer checks that the closing balance equals the remaining supply. An invalid or unsupported input produces no line. This offline calculation does not authenticate the opening against a parent World or publish State. The [Rust comparison](../../tools/check_log_replay.py) includes a worked example for each outcome.
+
 The service, voting and local execution comparisons below use the historical profile. General C10 execution and validator qualification remain open.
 
 ## Start the round service

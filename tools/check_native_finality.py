@@ -15,11 +15,11 @@ import tempfile
 
 from bench_replay import native_receipts
 from check_first_release_replay import IROHA, TOOLS, build_verifier
+from rust_reference import PIN, check_pin
 from tamper_replay import Block, byte_vector, compact, fields, reframe, vector
 
 FIXTURES = TOOLS.parent / "fixtures"
 OUT = FIXTURES / "native-finality"
-PIN = FIXTURES / "rust-reference.json"
 LAST = 4
 # Independent Ed25519 issuer pin for Rust's deterministic native-finality test chain.
 ISSUER = "fa4834147f6e690c3693eff61336046403cd8ae2a14f31b3c407358569239565"
@@ -37,14 +37,6 @@ def run(command, expected=0):
 def rust_rows(command, code=0):
     return [(int(h), block, result) for h, block, result in
             (line.split() for line in run(command, code).splitlines())]
-
-
-def check_pin(root):
-    pin = json.loads(PIN.read_bytes())
-    for path, digest in pin["files"].items():
-        if hashlib.sha256((root / path).read_bytes()).hexdigest() != digest:
-            raise ValueError(f"{path} differs from Rust {pin['revision']}")
-    return pin["revision"]
 
 
 def recorded():
@@ -255,7 +247,7 @@ def main():
             compare(peer, work, checkpoint, hashes, None, rows)
             return
         rust = args.rust.resolve(strict=True)
-        revision = check_pin(rust)
+        revision = check_pin(rust, model_comparison=not args.regenerate)
         model = args.rust_model_lib.resolve(strict=True)
         generator, verifier = work / "generate", work / "verify"
         build_verifier(model, generator, rust, TOOLS / "native_finality_fixture.rs")
@@ -266,8 +258,15 @@ def main():
             if args.regenerate:
                 OUT.mkdir(parents=True, exist_ok=True)
                 (OUT / name).write_bytes(original)
-            elif (OUT / name).read_bytes() != original:
-                raise AssertionError(f"stale {OUT / name}")
+            else:
+                if name == "manifest.json":
+                    # Compare every generated field except the producer revision,
+                    # which must continue to identify the original fixture build.
+                    manifest = json.loads(original)
+                    manifest["rust_revision"] = json.loads(PIN.read_bytes())["revision"]
+                    original = (json.dumps(manifest, indent=2) + "\n").encode()
+                if (OUT / name).read_bytes() != original:
+                    raise AssertionError(f"stale {OUT / name}")
 
 
 if __name__ == "__main__":

@@ -104,7 +104,7 @@ def main():
             mixed = (MIXED / "2.wire").read_bytes()
         else:
             rust = args.rust.resolve(strict=True)
-            check_pin(rust)
+            check_pin(rust, model_comparison=not args.regenerate)
             oracle = work / "verify"
             build_verifier(args.rust_model_lib.resolve(strict=True), oracle, rust, decisions=True)
             mixed = mixed_input(rust, wires[1])

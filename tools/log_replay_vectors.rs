@@ -58,6 +58,7 @@ fn execute_signed_instructions(
     asset: &AssetId,
     transaction: &SignedTransaction,
     projected_kind: u8,
+    charged: u64,
 ) -> Result<(u8, u64), Box<dyn Error>> {
     // Run each signed entry in its own block overlay with one funded account.
     // The native handlers own ledger effects. This fixture supplies the authority
@@ -91,6 +92,13 @@ fn execute_signed_instructions(
         drop(batch);
     }
 
+    // Fee settlement survives a failed instruction overlay. Execute the debit
+    // with the Rust handler before reading both the balance and supply.
+    if projected_kind != 0 {
+        let mut fees = block.try_transaction()?;
+        Burn::asset_quantity(Quantity::from(charged), asset.clone()).execute(signer, &mut fees)?;
+        fees.apply();
+    }
     let held = &block
         .world()
         .assets()
@@ -114,6 +122,8 @@ fn execute_signed_instructions(
             .downcast_ref::<Log>()
             .is_some_and(|log| log.msg.starts_with(ASSESSMENT_MARKER_PREFIX))
     });
+    // These labels are Makoto decision_code values, never Rust wire tags.
+    // 255 means the projection must defer this whole batch.
     let outcome = match (projected_kind, &execution) {
         (0, Err(InstructionExecutionError::InvariantViolation(reason)))
             if reserved_log && &**reason == "Validation failed" =>
@@ -121,7 +131,7 @@ fn execute_signed_instructions(
             255
         }
         (0, Ok(())) if !reserved_log => 255,
-        (4 | 5, Ok(())) if !reserved_log => 1,
+        (2..=5, Ok(())) if !reserved_log => 1,
         (4, Err(InstructionExecutionError::InvariantViolation(reason)))
             if &**reason == "insufficient fee custody balance" =>
         {
@@ -130,7 +140,7 @@ fn execute_signed_instructions(
         (4, Err(InstructionExecutionError::InvariantViolation(reason)))
             if &**reason == "asset mint amount must be non-zero" =>
         {
-            131
+            145 // MINT_ZERO, distinct from ACCOUNT_REPEATED (131)
         }
         _ => return Err(format!("unexpected Rust instruction result {execution:?}").into()),
     };
@@ -158,6 +168,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         |n: u64| InstructionBox::from(Burn::asset_quantity(Quantity::from(n), asset.clone()));
     let cases = [
         ("log_only", vec![log(Level::TRACE, "")], 5),
+        ("mint", vec![mint(14)], 2),
+        ("burn", vec![burn(20)], 3),
+        ("per_byte", vec![log(Level::INFO, "bill my witness")], 5),
         ("utf8", vec![log(Level::ERROR, "été 日本")], 5),
         (
             "all_logs",
@@ -250,10 +263,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         transaction.set_ttl(Duration::from_secs(60));
         let transaction = transaction.sign(key.private_key());
         transaction.verify_signature()?;
+        let old_length = norito::canonical_frame_len(transaction.payload())? as u64;
+        let payload_bytes = iroha_data_model::transaction::fee_metered_bytes(&transaction)? as u64;
+        assert!(payload_bytes > old_length);
+        let per_byte = u64::from(name == "per_byte");
+        let charge = gas + count as u64 + per_byte * payload_bytes;
         let header = BlockHeader::new(2.try_into()?, Some(genesis), None, 2000, 0);
         let (outcome, native_closing) =
-            execute_signed_instructions(&state, header, &asset, &transaction, kind)?;
-        let payload_bytes = norito::canonical_frame_len(transaction.payload())? as u64;
+            execute_signed_instructions(&state, header, &asset, &transaction, kind, charge)?;
         let mut builder = BlockBuilder::new(header);
         builder.push_transaction(transaction);
         let proposal = builder.build(BlockSignatures::default());
@@ -271,14 +288,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             fee_asset_id: definition.clone(),
             program_revision: None,
             lease_id: None,
-            fee_amount: Quantity::from(gas + count as u64),
+            fee_amount: Quantity::from(charge),
             settlement: NexusFeeSettlementV1::Burn,
             schedule: NexusFeeScheduleInputs {
                 tx_bytes_len: payload_bytes,
                 instruction_count: count as u64,
                 gas_used: gas,
                 base_fee: Quantity::zero(),
-                per_byte_fee: Quantity::zero(),
+                per_byte_fee: Quantity::from(per_byte),
                 per_instruction_fee: Quantity::one(),
                 per_gas_unit_fee: Quantity::one(),
             },
@@ -287,7 +304,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let fee =
             norito::codec::encode_bare_with_layout(&receipt, norito::core::WireLayout::Compact)?;
         let mut wrong = receipt.clone();
-        wrong.fee_amount = Quantity::from(gas + count as u64 + 1);
+        wrong.fee_amount = Quantity::from(charge + 1);
         assert!(wrong.validate_for_network_input(original, 2).is_err());
         let wrong_charge =
             norito::codec::encode_bare_with_layout(&wrong, norito::core::WireLayout::Compact)?;
@@ -295,24 +312,29 @@ fn main() -> Result<(), Box<dyn Error>> {
         wrong.schedule.gas_used += 1;
         let wrong_gas =
             norito::codec::encode_bare_with_layout(&wrong, norito::core::WireLayout::Compact)?;
-        // Makoto defers the whole projection at 255. For covered rows deduct the
-        // independently generated receipt from the post-execution Rust balance.
-        let balance = if outcome == 255 {
-            native_closing
-        } else {
-            native_closing
-                .checked_sub(gas + count as u64)
-                .ok_or("fixture cannot cover receipt")?
-        };
+        let mut short = receipt.clone();
+        short.schedule.tx_bytes_len = old_length;
+        short.fee_amount = Quantity::from(charge - per_byte * (payload_bytes - old_length));
+        assert!(short.validate_for_network_input(original, 2).is_err());
+        let wrong_length =
+            norito::codec::encode_bare_with_layout(&short, norito::core::WireLayout::Compact)?;
+        let mut foreign = receipt.clone();
+        let other = KeyPair::from_seed(vec![43; 32], Algorithm::Ed25519);
+        foreign.debit_source = FeeDebitSource::Account(AccountId::new(other.public_key().clone()));
+        assert!(foreign.validate_for_network_input(original, 2).is_err());
+        let wrong_payer =
+            norito::codec::encode_bare_with_layout(&foreign, norito::core::WireLayout::Compact)?;
         println!(
-            "{name} {outcome} {kind} {count} {gas} {balance} {} {} {} {} {} {} {}",
+            "{name} {outcome} {kind} {count} {gas} {native_closing} {} {} {} {} {} {} {} {} {}",
             hex(network.as_bytes()),
             hex(key.public_key().to_bytes().1),
             hex(&uuid),
             hex(&wire),
             hex(&fee),
             hex(&wrong_charge),
-            hex(&wrong_gas)
+            hex(&wrong_gas),
+            hex(&wrong_length),
+            hex(&wrong_payer)
         );
     }
     Ok(())

@@ -890,6 +890,7 @@ fn transaction(
     state: &mut Holdings,
     supply: &mut Quantity,
     complete_assets: bool,
+    current: bool,
     registry: &mut account_changes::Overlay,
     invocation: &mut Option<execution_journal::Invocation>,
     creation_bits: &mut [u8],
@@ -944,7 +945,12 @@ fn transaction(
         };
         let mut tag = 5u8;
         let mut price = 0u64;
-        match asset_amount_isi::decode(&data, wrapped) {
+        let asset = if current {
+            asset_amount_isi::decode_current(&data, wrapped, batch.authority)
+        } else {
+            asset_amount_isi::decode(&data, wrapped)
+        };
+        match asset {
             Some(leg) => {
                 if account_changes::deleted(&registrations, leg.asset.holder) != Some(false)
                     || (leg.kind == Kind::Transfer
@@ -1057,7 +1063,14 @@ fn transaction(
                     rejected_instruction.index = (batch.count - batch.remaining) as u32;
                 }
             }
-            None => {
+            None => if current {
+                price = match asset_amount_isi::ordinary_log_gas(&data, wrapped) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+            } else {
                 match resource_lifecycle::account(&data, wrapped) {
                     Some(op) => {
                         tag = 6;
@@ -1256,7 +1269,7 @@ fn transaction(
                         },
                     },
                 }
-            }
+            },
         }
         gas = match ordinary_results::add_gas(gas, price) {
             Some(n) => n,
@@ -1292,6 +1305,7 @@ fn transaction(
 }
 
 fn apply(
+    current: bool,
     ledger: &mut Ledger,
     data: &[u8],
     used: usize,
@@ -1322,6 +1336,7 @@ fn apply(
         &mut kinds,
         &mut unused,
         false,
+        current,
         &mut no_capture,
         &mut no_tape,
         &mut groups,
@@ -1368,6 +1383,7 @@ pub fn apply_selected(
         &mut kinds,
         &mut created,
         true,
+        false,
         &mut capture,
         &mut tape,
         &mut groups,
@@ -1402,6 +1418,7 @@ fn apply_block(
     kinds: &mut [u8],
     created: &mut [u8],
     selected_signers: bool,
+    current: bool,
     capture: &mut Option<execution_journal::Capture>,
     tape: &mut [u8],
     groups: &mut transfer_transcripts::Groups,
@@ -1458,14 +1475,19 @@ fn apply_block(
                 return None;
             }
         };
-        let mut batch = match transfer_input::open_measured(&data, envelope, network, measured) {
+        let opened = if current {
+            transfer_input::open_current(&data, envelope, network)
+        } else {
+            transfer_input::open_measured(&data, envelope, network, measured)
+        };
+        let mut batch = match opened {
             Some(b) => b,
             None => {
                 return None;
             }
         };
         let shared = ledger.definition == ledger.fees.asset;
-        if selected_signers && account(&ledger, batch.authority) == None {
+        if (selected_signers || current) && account(&ledger, batch.authority) == None {
             return None;
         }
         let input = batch;
@@ -1519,6 +1541,7 @@ fn apply_block(
                     &mut staged,
                     &mut total,
                     selected_signers,
+                    current,
                     &mut registrations,
                     &mut invocation,
                     &mut created,
@@ -2085,7 +2108,7 @@ fn checked_block(
     uses io
 {
     let mut next: Ledger = ledger;
-    let projected = apply(&mut next, &proposal, used, network, &mut local, &mut kinds);
+    let projected = apply(false, &mut next, &proposal, used, network, &mut local, &mut kinds);
     let n = match projected {
         Some(n) => n,
         None => {
@@ -2225,7 +2248,15 @@ fn opening_distinguishes_absence_and_checks_parent_fields()
     let invalid = [0u8; 41];
     let mut verdicts = [0u8; 1];
     let mut kinds = [0u8; 1];
-    let outcome = apply(&mut ledger, &invalid, invalid.len(), [1u8; 32], &mut verdicts, &mut kinds);
+    let outcome = apply(
+        false,
+        &mut ledger,
+        &invalid,
+        invalid.len(),
+        [1u8; 32],
+        &mut verdicts,
+        &mut kinds,
+    );
     assert outcome == None && ledger.holdings == earlier;
     let cut = opening(&data, data.len() - 1);
     assert cut == None;
@@ -3349,4 +3380,167 @@ pub fn close_accounts(ledger: &mut Ledger, registry: &account_changes::Overlay) 
     }
     ledger.accounts = kept;
     kept > 0
+}
+
+fn integral_arg(index: usize) -> Option<Quantity>
+    uses io
+{
+    let mut digits = [0u8; 155];
+    let n = os_arg(index, &mut digits);
+    if n <= 0 || n > 155 {
+        return None;
+    }
+    match quantity::parse_decimal(&digits, 0, n as usize) {
+        Some(v) => if v.scale == 0 { Some(v) } else { None },
+        None => None,
+    }
+}
+
+// Only the caller's independent opening selects the key, currency and rates.
+// The proposal and receipt cannot supply any of these policy inputs.
+fn current_opening() -> Option<Ledger>
+    uses io
+{
+    let mut extra = [0u8; 1];
+    let mut asset_hex = [0u8; 32];
+    let mut id = [0u8; 16];
+    let tail = os_arg(12, &mut extra);
+    let size = os_arg(6, &mut asset_hex);
+    let decoded = hex::decode(&asset_hex, &mut id);
+    if tail != -2 || size != 32 || decoded != None || !transfer_input::valid_definition(id) {
+        return None;
+    }
+    let key = match evidence_io::hash_arg(5) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let opening = match integral_arg(7) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut ledger = empty();
+    ledger.fees.asset = id;
+    ledger.fees.base = match integral_arg(8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    ledger.fees.per_byte = match integral_arg(9) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    ledger.fees.per_instruction = match integral_arg(10) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    ledger.fees.per_gas = match integral_arg(11) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    ledger.definition = id;
+    ledger.accounts = 1;
+    ledger.terms.owner = key;
+    ledger.terms.owner_known = true;
+    ledger.terms.budget = 0;
+    ledger.terms.unscoped = true;
+    ledger.terms.issuer_subjects.required = false;
+    ledger.fee_terms = ledger.terms;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        ledger.keys[i] = key[i];
+        i += 1;
+    }
+    store(&mut ledger.holdings, 0, opening != quantity::zero(), opening);
+    ledger.fee_holdings = ledger.holdings;
+    ledger.fee_supply = opening;
+    ledger.selected_supply = opening;
+    Some(ledger)
+}
+
+pub fn current_command(proposal: &mut [u8]) -> u8 {
+    let network = match evidence_io::hash_arg(4) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let mut ledger = match current_opening() {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let block_file = evidence_io::file_arg(2, 0, &mut proposal);
+    let used = match block_file {
+        Some(v) => v,
+        None => {
+            return 18;
+        }
+    };
+    let mut receipt = [0u8; 16384];
+    let charge_file = evidence_io::file_arg(3, 0, &mut receipt);
+    let length = match charge_file {
+        Some(v) => v,
+        None => {
+            return 18;
+        }
+    };
+    let block = match transfer_input::ordinary_fields(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return 18;
+        }
+    };
+    let mut seq = compact_record::reader(&proposal, block.entries);
+    let count = compact_record::count(&proposal, &mut seq);
+    let entry = compact_record::field(&proposal, &mut seq);
+    if count != 1 || !compact_record::done(&seq) {
+        return 18;
+    }
+    let charge = if length == 0 { None } else { Some(Span { start: 0, end: length }) };
+    let checked = fee_receipt::governed_current(
+        &receipt,
+        charge,
+        &proposal,
+        entry,
+        network,
+        block.height,
+        ledger.fees,
+    );
+    if !checked {
+        return 19;
+    }
+    let mut verdicts = [0u8; 1];
+    let mut kinds = [0u8; 1];
+    let projected = apply(true, &mut ledger, &proposal, used, network, &mut verdicts, &mut kinds);
+    let closing = amount_at(&ledger.holdings, 0);
+    if projected != Some(1usize)
+        || closing != ledger.selected_supply
+        || ledger.selected_supply != ledger.fee_supply
+        || ledger.fee_holdings != ledger.holdings {
+        return 18;
+    }
+    print_str("supply-effects ");
+    print_uint(block.height);
+    print_str(" ");
+    print_uint(verdicts[0] as u64);
+    print_str(" ");
+    print_uint(kinds[0] as u64);
+    print_str(" ");
+    let printed = print_quantity(Some(closing));
+    println();
+    if printed { 0u8 } else { 18u8 }
 }

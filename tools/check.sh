@@ -57,6 +57,7 @@ done
 step "replay current Rust fixtures"
 python3 -B tools/check_native_finality.py --recorded --peer "$stage/bins/iroha3_peer/target/debug/iroha3_peer"
 python3 -B tools/check_network_decisions.py --recorded --peer "$stage/bins/iroha3_peer/target/debug/iroha3_peer"
+python3 -B tools/check_log_replay.py --recorded --peer "$stage/bins/iroha3_peer/target/debug/iroha3_peer"
 python3 -B tools/check_native_shadow.py --shadow "$stage/bins/iroha3_shadow/target/debug/iroha3_shadow"
 
 step "test --native iroha3_peer"

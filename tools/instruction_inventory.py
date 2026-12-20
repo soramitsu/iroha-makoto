@@ -274,6 +274,10 @@ def render(rust, historical=None):
         f"{modes['strict']} registrations require a typed frame. The other {modes['tolerant']} "
         "allow an opaque carrier. The [differential check](../tools/typed_payload/README.md) "
         "tests decoding and authentication. It establishes no ordinary execution result.", "",
+        "The [current supply projection](../tools/check_log_replay.py) independently executes "
+        "signed Log, Mint and Burn batches for one Ed25519 issuer holding the full Global "
+        "supply. It checks the Nexus fee receipt and computes rollback and fee burn. "
+        "The operator supplies the opening values. A complete current World comparison is pending.", "",
         f"The [historical decoder](../tools/typed_payload/evidence/instructions.tsv) has "
         f"{len(legacy)} entries. The table below reports historical coverage for the ordinary "
         f"validator. {counts['Earlier comparison']} IDs have earlier execution comparisons, "

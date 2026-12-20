@@ -13,10 +13,13 @@ peer=target/check/bins/iroha3_peer/target/debug/iroha3_peer
 shadow=target/check/bins/iroha3_shadow/target/debug/iroha3_shadow
 python3 -B tools/check_native_finality.py --recorded --peer "$peer"
 python3 -B tools/check_network_decisions.py --recorded --peer "$peer"
+python3 -B tools/check_log_replay.py --recorded --peer "$peer"
 python3 -B tools/check_native_shadow.py --shadow "$shadow"
 ```
 
 The first check builds an observer checkpoint from authenticated genesis, compares its roster and epoch with Rust, then checks three successor receipts, checkpoint export and restart. It exercises invalid genesis signatures and witnesses, transaction damage, invalid certificate encodings, changed signatures, truncation and order. For a fault at height 3 the last receipt must be height 2. The network decision check compares each network input with its own output position and outcome. In the [mixed C10 block](../fixtures/native-finality/c10-mixed/decisions.json) a governance row precedes the transaction rows. Rust verifies the individual input and output membership proofs. Makoto reads the whole certified block and checks the ordered source indices. Both refuse four altered histories.
+
+The [supply comparison](../tools/check_log_replay.py) starts each case with 1,000 units held by the sole issuer. Rust runs the signed instructions in a transaction overlay and burns the fee in a second overlay, including after rejection. Makoto authenticates the proposal and charge and derives the outcome and closing balance. The charge includes one unit per instruction and gas unit. One case also charges one unit per byte. The comparison covers zero mint and a failed burn after a provisional mint. Two reserved retail messages and a domain registration are outside this projection. Each of the ten supported batches is also checked against a missing receipt and four mutations affecting the charge, gas, metered length or payer.
 
 The final check feeds the shadow each durable marker from Rust’s Kura writer with the later bytes already in the store. The follower must report just the published tip. It separately checks three damaged transactions and use of the wrong profile.
 
@@ -57,18 +60,26 @@ python3 -B libraries/ivm_abi/conformance/compare.py --kamotsu "$k" \
     --ivm-abi-rlib "$target"/debug/deps/libivm_abi-*.rlib
 ```
 
-For a fresh Kura publication, supply the matching full `iroha_core` library with its Cargo dependencies and fingerprints. This is the heavier Rust node build. Use a separate target so its feature set does not change the model build above.
+### Check the later Rust model
+
+The [reference manifest](../fixtures/rust-reference.json) also records a comparison at `5d90ffc3d3`. To reproduce it, repeat the archive and model build with `revision=5d90ffc3d337d4cdddf14d258e8f7bf04776ca39` and a fresh `work` directory. Run the commands above for `check_native_finality.py`, `check_network_decisions.py` and `typed_payload/current.py --check --scan-fields`. The comparison checks all 41 source digests as a set. It permits the two recorded changes to Cargo.lock and Kura together. Fixture generation and the core comparisons still require the original source profile.
+
+### Rebuild the Rust core
+
+For fresh supply execution and Kura publication, supply the matching full `iroha_core` library with its Cargo dependencies and fingerprints. This is the heavier Rust node build. Use the original `a1fce15b31` archive and a separate target so its feature set does not change the model build above.
 
 ```sh
 (cd "$rust" && RUSTC_WRAPPER= CARGO_TARGET_DIR="$work/core" CARGO_INCREMENTAL=0 \
-    CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -j 4 -p iroha_core)
+    CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -j 4 -p iroha_core --features iroha-core-tests)
+python3 -B tools/check_log_replay.py --rust "$rust" --peer "$peer" \
+    --rust-core-lib "$work"/core/debug/deps/libiroha_core-*.rlib
 python3 -B tools/check_native_shadow.py --rust "$rust" --shadow "$shadow" \
     --rust-core-lib "$work"/core/debug/deps/libiroha_core-*.rlib
 ```
 
 ## Regenerate the fixtures
 
-1. Add `--regenerate` to the Rust-backed `check_native_finality.py`, `check_network_decisions.py` and `check_native_shadow.py` commands in that order. They compare the newly generated data with the Makoto binaries before writing it. The Kura fixtures retain the index, hash journal and four markers. They share the numbered block wires with the finality check.
+1. Add `--regenerate` to the Rust-backed `check_native_finality.py`, `check_network_decisions.py`, `check_log_replay.py` and `check_native_shadow.py` commands in that order. They compare the newly generated data with the Makoto binaries before writing it. The Kura fixtures retain the index, hash journal and four markers. They share the numbered block wires with the finality check.
 2. Follow the [transaction schema instructions](../tools/typed_payload/README.md) to regenerate the type table, templates and verdicts. Rebuild the checker after any table change. Run the inventory command without `--check` to update the [coverage report](INSTRUCTIONS.md).
 3. The independent [IVM ABI](../libraries/ivm_abi/README.md), [literal admission](../libraries/ivm_artifact_admission/README.md) and [scalar execution](../libraries/ivm/README.md) repositories own their fixture streams. Each comparison accepts `--write-fixture` with its Rust inputs. These commands run the saved comparisons without Rust.
 
