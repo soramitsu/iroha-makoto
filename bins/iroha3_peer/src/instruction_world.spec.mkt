@@ -22,6 +22,8 @@ pub enum Phase {
 /// the original Global fee receipt, Network output, input and output roots
 /// and pre-certificate executed block derived from this execution. Validate
 /// the receipt and assemble the entire block before World publication.
+/// With --result also authenticate genesis-amx.bare and asset-incarnation.bare.
+/// Report the three witness roots and final consensus digest before certification.
 /// Scheduled advances the native consensus window. Block additionally authenticates the
 /// prior header time and membership, computes transaction events and stages a resumable local cut.
 pub fn run(height: u64, phase: Phase) -> u8

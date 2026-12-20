@@ -72,6 +72,8 @@ The output adds `contract-gas 0 GAS` before the verdict. Both a successful call 
 
 With an output directory, append `--outputs` to either C10 command to report the fee receipt, Network execution output, input and output roots, and executed block before certification. Byte strings start with their length followed by decimal bytes. Roots contain 32 decimal bytes after the height. The peer checks the fee against the signed transaction and measured work, verifies the input root and assembles the block before publishing the World. [Compare the Rust executions](../../tools/check_current_outputs.py)
 
+Use `--result` in place of `--outputs` to include the parent, post-execution and ordinary write witness roots and the final consensus result. Supply the original `genesis-amx.bare` and `asset-incarnation.bare` as well. The peer checks the lane against the authenticated parameters and the fee asset incarnation against the World. It constructs the complete effect record, state witness and result preimage locally. The command requires a single currency, a retained direct burn and an empty role table. [Check the Rust results](../../tools/check_current_result.py)
+
 ## Execute a C10 program
 
 These local workers run public programs on a fresh VM. They do not vote, change the World or accept an authenticated ledger invocation.

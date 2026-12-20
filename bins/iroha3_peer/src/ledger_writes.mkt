@@ -417,6 +417,7 @@ pub fn derive_current(
     created: &mut [u8],
     verdicts: &mut [u8; 1],
     events: &mut transfer_effects::HandlerEvents,
+    retained: &mut Option<fastpq_source::Facts>,
 ) -> Option<usize> {
     let deployer = match execution {
         Some(v) => if v.measured.completion == Completion::Invocation {
@@ -474,6 +475,44 @@ pub fn derive_current(
         &mut before,
         &mut after,
     );
+    if projected_count == None {
+        return None;
+    }
+    retained = None;
+    match execution {
+        Some(call) => {
+            let mut i: usize = 0;
+            while i < parent.accounts
+                decreases parent.accounts - i
+            {
+                if transfer_effects::key_at(&parent, i) == call.owner {
+                    let zero = quantity::zero();
+                    let first = match transfer_effects::fee_balance(&parent, i) {
+                        Some(q) => q,
+                        None => zero,
+                    };
+                    let last = match transfer_effects::fee_balance(&next, i) {
+                        Some(q) => q,
+                        None => zero,
+                    };
+                    retained = Some(fastpq_source::Facts {
+                        source_before: zero,
+                        source_after: zero,
+                        destination_before: zero,
+                        destination_after: zero,
+                        fee_before: first,
+                        fee_after: last,
+                        supply_before: transfer_effects::total(&parent, true),
+                        supply_after: transfer_effects::total(&next, true),
+                    });
+                    return projected_count;
+                }
+                i += 1;
+            }
+            return None;
+        }
+        None => {}
+    }
     projected_count
 }
 

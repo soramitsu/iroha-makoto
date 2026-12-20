@@ -197,7 +197,8 @@ def line(kind, index, data, sized=True):
     return " ".join([*prefix, *map(str, data)])
 
 
-def check(peer, work, label, manifest, files, evidence, execution):
+def check(peer, work, label, manifest, files, evidence, execution, *, extra_inputs=None,
+          result_lines=(), option_args=()):
     height = manifest["height"]
     deploy = height == 2
     names = deployment.INPUTS if deploy else (*calls.PROPOSAL, *calls.DEPLOYMENT)
@@ -207,10 +208,13 @@ def check(peer, work, label, manifest, files, evidence, execution):
     store.mkdir()
     for name in names:
         (inputs / name).write_bytes(files[name])
+    for name, data in (extra_inputs or {}).items():
+        (inputs / name).write_bytes(data)
 
     def run(output):
+        options = option_args or ("--result" if result_lines else "--outputs",)
         command = [peer, mode, inputs, manifest["network_id"], manifest["opening_root"],
-                   manifest["parent_iroha_hash"], str(height), output, "--outputs"]
+                   manifest["parent_iroha_hash"], str(height), output, *options]
         return subprocess.run(command, cwd=inputs, env={**os.environ, "PATH": ""},
                               capture_output=True, text=True, timeout=300)
 
@@ -222,6 +226,7 @@ def check(peer, work, label, manifest, files, evidence, execution):
         line("input-root", height, bytes.fromhex(execution["input_root"]), False),
         line("output-root", height, bytes.fromhex(execution["output_root"]), False),
         line("executed-wire", height, evidence["executed.wire"]),
+        *result_lines,
     ]
     if result.returncode or len(lines) != 4 + len(expected):
         raise AssertionError(f"{label}: exit {result.returncode}, {len(lines)} lines, {result.stderr!r}")
@@ -255,11 +260,26 @@ def check(peer, work, label, manifest, files, evidence, execution):
         result = run(rejected)
         if result.returncode != 19 or result.stdout or any(rejected.iterdir()):
             raise AssertionError(f"{label}: altered {field} produced outputs or exit {result.returncode}")
+    (inputs / "block.nrt").write_bytes(files["block.nrt"])
+    for name, data in (extra_inputs or {}).items():
+        path = inputs / name
+        path.unlink()
+        missing = run(rejected)
+        if missing.returncode != 12 or missing.stdout or any(rejected.iterdir()):
+            raise AssertionError(f"{label}: missing {name} produced outputs or exit {missing.returncode}")
+        path.write_bytes(data[:-1] + bytes([data[-1] ^ 2]))
+        altered = run(rejected)
+        if altered.returncode != 19 or altered.stdout or any(rejected.iterdir()):
+            raise AssertionError(f"{label}: altered {name} produced outputs or exit {altered.returncode}")
+        path.write_bytes(data)
 
 
-def parse_args():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def parse_args(description=__doc__, *, certified=False):
+    parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--peer", type=Path, default=calls.ROOT / "bins/iroha3_peer/target/debug/iroha3_peer")
+    if certified:
+        parser.add_argument("--rust-verifier", type=Path,
+                            help="Rust first_release_receipts.rs finality verifier for the certified histories")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--recorded", action="store_true", help="compare to the recorded Rust originals")
     source.add_argument("--oracle", type=Path, help="patched Rust makoto_certified_world_execution")
@@ -268,7 +288,7 @@ def parse_args():
     parser.add_argument("--denied-fixtures", type=Path, help="Unit --contract-no-grant directory")
     parser.add_argument("--unit-bindings", type=Path, help="check or use this Unit admission corpus")
     parser.add_argument("--bool-bindings", type=Path, help="check or use this Boolean admission corpus")
-    parser.add_argument("--regenerate", action="store_true", help="replace outputs.zip after comparison")
+    parser.add_argument("--regenerate", action="store_true", help="replace the archive after comparison")
     args = parser.parse_args()
     if not (bool(args.unit_fixtures) == bool(args.bool_fixtures) == bool(args.denied_fixtures)):
         parser.error("supply all three fixture directories together")
@@ -295,14 +315,19 @@ def unpack(data):
     return calls.unpack(data, FILES, origin=ORIGIN)
 
 
-def main():
-    args = parse_args()
-    peer = args.peer.resolve(strict=True)
+def checked_cases(args):
     cases = recorded_cases()
     if args.unit_bindings and calls.unit_image(args.unit_bindings) != cases["unit"][2][1]["unit.to"]:
         raise AssertionError("staged Unit binding differs from the recorded image")
     if args.bool_bindings and boolean.bool_image(args.bool_bindings) != cases["bool"][2][1]["bool.to"]:
         raise AssertionError("staged Boolean binding differs from the recorded image")
+    return cases
+
+
+def main():
+    args = parse_args()
+    peer = args.peer.resolve(strict=True)
+    cases = checked_cases(args)
     with tempfile.TemporaryDirectory(prefix="makoto-current-outputs-") as tmp:
         work = Path(tmp)
         originals = unpack(BUNDLE.read_bytes()) if args.recorded else load_rust(export(args, work), cases)

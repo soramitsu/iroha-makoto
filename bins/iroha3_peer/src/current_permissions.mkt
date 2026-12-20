@@ -1,0 +1,67 @@
+pub fn permission_root(world: &[u8], used: usize, root: [u8; 32]) -> Option<[u8; 32]> {
+    let roles = b"world.roles";
+    let mut claim = [0u8; 96];
+    let empty = world_snapshot::table_count(&mut claim, 0, &roles, 0);
+    if !empty
+        || !world_snapshot::verify(&world, used, asset_rows::current_schema(), root, &claim, 1) {
+        return None;
+    }
+    // Rust prepaid_permission_table_seal returns zero for zero tuples.
+    Some([0u8; 32])
+}
+
+#[test]
+fn direct_grants_do_not_supply_role_tokens() {
+    let direct = b"world.account_permissions";
+    let roles = b"world.roles";
+    let mut names = [0u8; 386];
+    let mut rows = [0u8; 192];
+    let grant = world_snapshot::source_row(
+        &mut names,
+        &mut rows,
+        0,
+        &direct,
+        direct.len(),
+        Some([3u8; 32]),
+        [5u8; 32],
+    );
+    let role = world_snapshot::source_row(
+        &mut names,
+        &mut rows,
+        1,
+        &roles,
+        roles.len(),
+        Some([7u8; 32]),
+        [9u8; 32],
+    );
+    assert grant && role;
+    let mut order = [0u8; 16];
+    let mut work = [0u8; 512];
+    let mut world = [0u8; 512];
+    let mut root = [0u8; 32];
+    let mut n: usize = 1;
+    while n <= 2
+        decreases 3 - n
+    {
+        let made = world_snapshot::construct(
+            asset_rows::current_schema(),
+            &names,
+            &rows,
+            n,
+            &mut order,
+            &mut work,
+            &mut world,
+            &mut root,
+        );
+        let size = match made {
+            Some(v) => v,
+            None => 0,
+        };
+        assert size > 0;
+        let observed = permission_root(&world, size, root);
+        let expected: Option<[u8; 32]> = if n == 1 { Some([0u8; 32]) } else { None };
+        let other = permission_root(&world, size, [0u8; 32]);
+        assert observed == expected && other == None;
+        n += 1;
+    }
+}

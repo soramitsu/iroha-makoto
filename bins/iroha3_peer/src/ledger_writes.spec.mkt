@@ -81,6 +81,9 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool;
 /// absence, original balances, fees, executor and ordinary custody. Derive
 /// the net balance and definition changes of one Global instruction batch.
 /// The caller supplies the independently trusted root and original typed inputs.
+/// For an admitted C10 deployment or call, retain the physical holding
+/// and total supply on both sides of direct fee settlement. The business
+/// steps in this profile leave both quantities unchanged.
 pub fn derive_current(
     execution: Option<contract_context::CurrentExecution>,
     parent: &Ledger,
@@ -103,5 +106,6 @@ pub fn derive_current(
     created: &mut [u8],
     verdicts: &mut [u8; 1],
     events: &mut transfer_effects::HandlerEvents,
+    retained: &mut Option<fastpq_source::Facts>,
 ) -> Option<usize>
     uses io;

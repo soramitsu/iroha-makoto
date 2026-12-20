@@ -482,6 +482,7 @@ enum Purpose {
     Author,
     Report,
     Outputs,
+    Commitment,
     Authorize,
     Local,
     CollectPrepare,
@@ -1036,6 +1037,7 @@ fn execute(
         let mut prior_changes = [0u8; 24768];
         let mut next_changes = [0u8; 24768];
         let mut verdict = [0u8; 1];
+        let mut retained: Option<fastpq_source::Facts> = None;
         let projected = ledger_writes::derive_current(
             execution,
             &ledger,
@@ -1058,6 +1060,7 @@ fn execute(
             &mut creation_bits,
             &mut verdict,
             &mut handlers,
+            &mut retained,
         );
         let mut changed = match projected {
             Some(v) => v,
@@ -1080,6 +1083,7 @@ fn execute(
                 }
             };
         }
+        let mut scheduled_size: usize = 0;
         if contract {
             let tick = ordinary_events::time_event(
                 &mut handlers.tree,
@@ -1111,17 +1115,21 @@ fn execute(
                 &mut next_changes,
                 changed,
             );
-            if advanced == None {
-                return 19;
-            }
+            scheduled_size = match advanced {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
         }
-        let named = ledger_writes::field_names(&prior_changes, changed, &mut next_schedule);
+        // Preserve the freshly encoded schedule until the result has bound it.
+        let named = ledger_writes::field_names(&prior_changes, changed, &mut hashes);
         if !named {
             return 19;
         }
         if contract {
             let path = b"world.consensus_schedule";
-            let appended = world_snapshot::field_name(&mut next_schedule, changed, &path);
+            let appended = world_snapshot::field_name(&mut hashes, changed, &path);
             if !appended {
                 return 19;
             }
@@ -1136,7 +1144,7 @@ fn execute(
             &prior_changes,
             &next_changes,
             changed,
-            &next_schedule,
+            &hashes,
             &mut bank,
             &mut successor,
             &mut closing,
@@ -1155,7 +1163,10 @@ fn execute(
         // settlement. Reopen the nested receipt independently before publishing.
         let mut wire = [0u8; 1024];
         let mut report: Option<ordinary_executed_block::CurrentBlock> = None;
-        if purpose == Purpose::Outputs {
+        let mut witness: Option<ordinary_witness::Cut> = None;
+        let mut commitment = [0u8; 32];
+        let mut commitment_size: usize = 0;
+        if purpose == Purpose::Outputs || purpose == Purpose::Commitment {
             let meter = match measured {
                 Some(v) => v,
                 None => {
@@ -1176,12 +1187,114 @@ fn execute(
                 &mut wire,
                 &mut executed_wire,
             );
-            report = match built {
-                Some(v) => Some(v),
+            let block = match built {
+                Some(v) => v,
                 None => {
                     return 19;
                 }
             };
+            report = Some(block);
+            if purpose == Purpose::Commitment {
+                let facts = match retained {
+                    Some(v) => v,
+                    None => {
+                        return 19;
+                    }
+                };
+                let payer = match execution {
+                    Some(v) => v.owner,
+                    None => {
+                        return 19;
+                    }
+                };
+                let events = match event_commitment {
+                    Some(v) => v,
+                    None => {
+                        return 19;
+                    }
+                };
+                let amx_size = original(Part::GenesisAmx, cached, &bank, &mut amx);
+                let id_name = b"asset-incarnation.bare";
+                let mut original_id = [0u8; 34];
+                let id_size = input(&id_name, &mut original_id);
+                if amx_size == 0 || id_size == 0 {
+                    return 12;
+                }
+                if id_size != 33 || original_id[0] != 32 || ledger.definition != ledger.fees.asset {
+                    return 19;
+                }
+                let mut inc = [0u8; 32];
+                let mut j: usize = 0;
+                while j < 32
+                    decreases 32 - j
+                {
+                    inc[j] = original_id[1 + j];
+                    j += 1;
+                }
+                let mut lane = [0u8; 512];
+                let mut siblings = [0u8; 8192];
+                let closed = ordinary_witness::current(
+                    &proposal,
+                    used,
+                    network,
+                    height,
+                    identity.creation_time_ms,
+                    &successor,
+                    size,
+                    closing,
+                    &parameters,
+                    parameters_size,
+                    &amx,
+                    amx_size,
+                    ledger.fees.asset,
+                    inc,
+                    payer,
+                    facts,
+                    block.row.input_hash,
+                    &mut lane,
+                    &mut siblings,
+                );
+                let cut = match closed {
+                    Some(v) => v,
+                    None => {
+                        return 19;
+                    }
+                };
+                witness = Some(cut);
+                let sealed = ordinary_result_commitment::write(
+                    &proposal,
+                    used,
+                    network,
+                    height,
+                    &successor,
+                    size,
+                    asset_rows::current_schema(),
+                    expected_world,
+                    closing,
+                    &next_schedule,
+                    scheduled_size,
+                    cut.roots,
+                    &lane,
+                    cut.lane_size,
+                    &siblings,
+                    events,
+                    handlers.count,
+                    block.row.input_root,
+                    block.row.output_root,
+                    1,
+                    &executed_wire,
+                    block.size,
+                    &mut bank,
+                    &mut parent_wire,
+                    &mut commitment,
+                );
+                commitment_size = match sealed {
+                    Some(v) => v,
+                    None => {
+                        return 19;
+                    }
+                };
+            }
         }
         if export {
             let name = b"instruction-world.nrt";
@@ -1216,6 +1329,25 @@ fn execute(
                 print_uint(height);
                 print_str(" ");
                 print_original(&executed_wire, Span { start: 0, end: block.size });
+            }
+            None => {}
+        }
+        match witness {
+            Some(cut) => {
+                print_str("witness-parent ");
+                print_uint(height);
+                print_digest(cut.roots.parent);
+                print_str("witness-post ");
+                print_uint(height);
+                print_digest(cut.roots.post);
+                print_str("witness-writes ");
+                print_uint(height);
+                print_digest(cut.roots.writes);
+                print_str("consensus-result ");
+                print_uint(height);
+                print_str(" ");
+                print_uint(commitment_size as u64);
+                print_digest(commitment);
             }
             None => {}
         }
@@ -2715,7 +2847,12 @@ pub fn run(height: u64, phase: Phase) -> u8 {
         && arg8 == flag.len() as i64
         && path_size > 0
         && operator_json::same(&path, Span { start: 0, end: flag.len() }, &flag);
-    let extra = if outputs { -2i64 } else { arg8 };
+    let commit = b"--result";
+    let commitment = (phase == Phase::CurrentContract || phase == Phase::CurrentDeployment)
+        && arg8 == commit.len() as i64
+        && path_size > 0
+        && operator_json::same(&path, Span { start: 0, end: commit.len() }, &commit);
+    let extra = if outputs || commitment { -2i64 } else { arg8 };
     let pin_arg = os_arg(9, &mut path);
     let end = os_arg(10, &mut path);
     if end != -2
@@ -2768,7 +2905,13 @@ pub fn run(height: u64, phase: Phase) -> u8 {
         extra > 0,
         pin,
         None,
-        if outputs { Purpose::Outputs } else { Purpose::Report },
+        if commitment {
+            Purpose::Commitment
+        } else if outputs {
+            Purpose::Outputs
+        } else {
+            Purpose::Report
+        },
         None,
         0,
         &mut owner,

@@ -66,6 +66,7 @@ python3 -B tools/check_current_contract.py --recorded --peer "$peer" --bindings 
 python3 -B tools/check_current_bool.py --recorded --peer "$peer" --bindings "$bindings/bool-a1fce15b31.bin.gz"
 python3 -B tools/check_current_denied.py --recorded --peer "$peer" --bindings "$bindings/unit-a1fce15b31.bin.gz"
 python3 -B tools/check_current_outputs.py --recorded --peer "$peer" --unit-bindings "$bindings/unit-a1fce15b31.bin.gz" --bool-bindings "$bindings/bool-a1fce15b31.bin.gz"
+python3 -B tools/check_current_result.py --recorded --peer "$peer" --unit-bindings "$bindings/unit-a1fce15b31.bin.gz" --bool-bindings "$bindings/bool-a1fce15b31.bin.gz"
 python3 -B tools/check_native_sync.py --peer "$peer"
 python3 -B bins/iroha3_peer/tests/check_sync.py --binary "$peer"
 step "compare C10 guest execution with Rust"

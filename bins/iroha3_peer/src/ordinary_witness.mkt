@@ -113,3 +113,99 @@ pub fn complete(
         lane_size: lane_size,
     })
 }
+
+pub fn current(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+    world: &[u8],
+    world_size: usize,
+    root: [u8; 32],
+    params: &[u8],
+    params_size: usize,
+    amx: &[u8],
+    amx_size: usize,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    facts: fastpq_source::Facts,
+    input: [u8; 32],
+    lane: &mut [u8],
+    siblings: &mut [u8],
+) -> Option<Cut> {
+    let configured = match root_fee_policy::nexus_amx(&params, params_size) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let route = match genesis_route::primary(&amx, amx_size, configured) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !fastpq_source::verify_current_incarnation(&world, world_size, root, asset, incarnation) {
+        return None;
+    }
+    let permissions = match current_permissions::permission_root(&world, world_size, root) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let state = match witness_records::open_current(
+        &world,
+        world_size,
+        root,
+        &params,
+        params_size,
+        network,
+        height,
+        time,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let amount = match quantity::checked_sub(facts.fee_before, facts.fee_after) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if quantity::checked_sub(facts.supply_before, facts.supply_after) != Some(amount) {
+        return None;
+    }
+    let source = fastpq_source::Entry {
+        network: network,
+        height: height,
+        lane_incarnation: route,
+        input: input,
+    };
+    let mut d7 = [0u8; 1024];
+    let written = fastpq_source::current_fee_frame(
+        &proposal,
+        used,
+        source,
+        asset,
+        incarnation,
+        payer,
+        amount,
+        facts,
+        time,
+        permissions,
+        &mut d7,
+    );
+    let size = match written {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let cut = complete(state, &d7, size, &mut lane, &mut siblings);
+    cut
+}

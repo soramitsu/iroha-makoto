@@ -14,3 +14,31 @@ pub fn complete(
     lane: &mut [u8],
     siblings: &mut [u8],
 ) -> Option<Cut>;
+
+/// One current deployment or call with no contract KV accesses. The entire
+/// quantity journal consists of the direct burn retained after the call.
+/// Derive its amount from the charged holding and cross-check the supply.
+/// Verify the lane configuration, fee incarnation, roles and four ordinary
+/// protocol records against the actual local closing World. The caller
+/// supplies the measured transaction identity and authenticated parameters.
+pub fn current(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+    world: &[u8],
+    world_size: usize,
+    root: [u8; 32],
+    params: &[u8],
+    params_size: usize,
+    amx: &[u8],
+    amx_size: usize,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    facts: fastpq_source::Facts,
+    input: [u8; 32],
+    lane: &mut [u8],
+    siblings: &mut [u8],
+) -> Option<Cut>;
