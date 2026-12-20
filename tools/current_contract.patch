@@ -19,7 +19,7 @@
 +    }
      use iroha_data_model::smart_contract::{entrypoint::*, manifest::*};
      let mut descriptor = ivm::EmbeddedContractInterfaceV1 {
-@@ -210,4 +223,276 @@
+@@ -210,4 +223,298 @@
      Ok(code)
  }
 +#[derive(Clone, Copy, PartialEq, Eq)]
@@ -62,7 +62,12 @@
 +        .argument_schema
 +        .as_ref()
 +        .ok_or("missing scalar schema")?;
-+    let schema_hash = entrypoint_argument_schema_hash_v1(&norito::encode_canonical(schema)?);
++    let schema_bytes = norito::encode_canonical(schema)?;
++    let schema_hash = entrypoint_argument_schema_hash_v1(&schema_bytes);
++    let pair = kind == Scalar::Boolean && schema.fields.len() == 2;
++    if pair {
++        fs::write(output.join("schema.nrt"), &schema_bytes)?;
++    }
 +    let call = |name: &str, value: bool| -> Result<Executable> {
 +        let atom = match kind {
 +            Scalar::Boolean => EntrypointValueAtomV1::Bool(value),
@@ -78,11 +83,19 @@
 +        };
 +        let mut record = EntrypointArgumentRecordV1 {
 +            schema_hash,
-+            atoms: vec![atom],
++            // Distinct values distinguish the first argument from the second.
++            atoms: if pair {
++                vec![EntrypointValueAtomV1::Bool(!value), atom]
++            } else {
++                vec![atom]
++            },
 +        };
 +        match name {
 +            "wrong-schema" => record.schema_hash[0] ^= 1,
 +            "wrong-atom" => record.atoms[0] = EntrypointValueAtomV1::Tag(value),
++            "wrong-second" => record.atoms[1] = EntrypointValueAtomV1::Tag(value),
++            "no-second" => record.atoms.truncate(1),
++            "extra-atom" => record.atoms.push(EntrypointValueAtomV1::Bool(true)),
 +            _ => {}
 +        }
 +        let arguments = if name == "missing-record" {
@@ -108,18 +121,27 @@
 +        .header()
 +        .creation_time()
 +        + Duration::from_millis(1);
-+    // The minimum preparation allowances for these two schemas and records
-+    // are 294 and 484. A signed allowance one below the bound produces no receipt.
++    // A signed allowance one below preparation produces no receipt.
++    // Two Bool values require 32 + schema + twice the record + two words.
 +    let minimum = match kind {
++        Scalar::Boolean if pair => 32 + schema_bytes.len() as u64 + 2 * 96 + 16,
 +        Scalar::Boolean => 294,
 +        Scalar::Integer => 484,
 +    };
-+    for (name, gas) in [
++    let mut controls = vec![
 +        ("missing-record", 1000),
 +        ("wrong-schema", 1000),
 +        ("wrong-atom", 1000),
 +        ("short-cap", minimum - 1),
-+    ] {
++    ];
++    if pair {
++        controls.extend([
++            ("wrong-second", 1000),
++            ("no-second", 1000),
++            ("extra-atom", 1000),
++        ]);
++    }
++    for (name, gas) in controls {
 +        let mut tx = TransactionBuilder::new(
 +            chain.network_id(),
 +            AccountId::new(signer.public_key().clone()),
@@ -168,7 +190,7 @@
 +    }
 +    // The signed -1 Int call has one less gas than successful completion.
 +    let calls = match kind {
-+        Scalar::Boolean => [("true", 1000, 1), ("false", 294, 1)],
++        Scalar::Boolean => [("true", 1000, 1), ("false", minimum, 1)],
 +        Scalar::Integer => [("one", 1000, 1), ("minus", 632, 180)],
 +    };
 +    for (i, (name, gas, verdict)) in calls.into_iter().enumerate() {
@@ -296,7 +318,7 @@
 +}
  pub(super) fn cases(
      chain: &mut CertifiedTestChain,
-@@ -347,4 +632,7 @@
+@@ -347,4 +654,7 @@
          }
      }
 +    if let Some((kind, _)) = scalar_image() {
@@ -304,7 +326,7 @@
 +    }
      let call = Executable::ContractCall(ContractInvocation {
          contract_address: address.clone(),
-@@ -358,4 +646,7 @@
+@@ -358,4 +668,7 @@
      if writes::selected() {
          return writes::execute(chain, keys, id, output, call, &address);
 +    }
@@ -312,20 +334,20 @@
 +        unit_controls(chain, &keys[0], id, &call, &output.join("fresh-height-3"))?;
      }
      capture_executables(
-@@ -375,4 +666,5 @@
+@@ -375,4 +688,5 @@
          100_000,
      )?;
 +    let short = if unit_image().is_some() { 35 } else { 100 };
      capture_executables(
          chain,
-@@ -380,5 +672,5 @@
+@@ -380,5 +694,5 @@
          id,
          id,
 -        [(&keys[0], call, NonZeroU64::new(100))].into_iter(),
 +        [(&keys[0], call, NonZeroU64::new(short))].into_iter(),
          &[180],
          &output.join("fresh-height-4"),
-@@ -412,5 +704,9 @@
+@@ -412,5 +726,9 @@
          IvmFaultKindV1::OutOfGas
      };
 -    let pc_offset = if writes::reserved() {

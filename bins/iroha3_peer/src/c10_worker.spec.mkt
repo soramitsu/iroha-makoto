@@ -21,7 +21,7 @@ pub enum Entry {
 /// Read unit.to, unit.manifest and unit.signature from DIR. Only a verified
 /// guest completion reports a returned word. Refuse bad bindings before output.
 /// Bool calls use the bool prefix and require bool.record exactly when
-/// the signed interface declares a Boolean argument. Int uses the int
+/// the signed interface declares one to sixteen Boolean arguments. Int uses the int
 /// prefix and requires int.record. Print the result pointer followed by
 /// the eight little-endian u64 limbs of the signed integer. Without a
 /// completed result the count, pointer and all eight limbs are zero.

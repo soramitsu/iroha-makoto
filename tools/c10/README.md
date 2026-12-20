@@ -9,6 +9,7 @@ python3 -B tools/c10/compare.py --peer "$peer" --values
 python3 -B tools/c10/compare.py --peer "$peer" --host
 python3 -B tools/c10/unit.py --peer "$peer"
 python3 -B tools/c10/bool_call.py --peer "$peer"
+python3 -B tools/c10/multi_bool.py --peer "$peer"
 python3 -B tools/c10/int_call.py --peer "$peer"
 ```
 
@@ -39,9 +40,25 @@ python3 -B tools/c10/compare.py --ivm-rlib "$deps"/libivm-*.rlib --values --writ
 python3 -B tools/c10/compare.py --ivm-rlib "$deps"/libivm-*.rlib --host --write-fixture
 python3 -B tools/c10/unit.py "$@" --write-fixture
 python3 -B tools/c10/bool_call.py "$@" --ivm-abi-rlib "$deps"/libivm_abi-*.rlib --write-fixture
+python3 -B tools/c10/multi_bool.py "$@" --ivm-abi-rlib "$deps"/libivm_abi-*.rlib --write-fixture
 ```
 
-Omit `--write-fixture` to compare a Rust build against the recorded rows. After regeneration, replay all six suites with the peer. Review changes to the signed bindings in the admission repository separately from the execution observations here.
+Omit `--write-fixture` to compare a Rust build against the recorded rows. After regeneration, replay all seven suites with the peer. Review changes to the signed bindings in the admission repository separately from the execution observations here.
+
+### Multiple signed Boolean arguments
+
+`multi_bool.py` uses the same `run-c10-bool` command and manifest checks as
+`bool_call.py`. Its signed admission bindings cover two through sixteen
+parameters, the current local limit. Each parameter occupies one read-only
+little-endian word in declaration order. The protected result table follows
+the last argument. The Rust adapter generates the schema-bound record,
+including reordered input values and malformed variants.
+
+The suite compares the first, middle and final argument, two different
+parameter names, a view and short-circuit Boolean expressions. Gas controls
+separate refusal before preparation from a paid fault after entry.
+The original single-argument and constant suite keeps its own bindings and
+transcript.
 
 ### Signed Int identity
 

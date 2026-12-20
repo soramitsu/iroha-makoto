@@ -1,0 +1,292 @@
+"""Common Rust evidence and peer checks for signed scalar deployments and calls."""
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import tempfile
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+import check_current_certified as certified
+import check_current_contract as calls
+import check_current_deployment as deployment
+import check_current_outputs as outputs
+import check_current_result as result
+from check_current_outputs import u32, u64
+from tamper_replay import Block, compact, reframe, vector
+
+HEIGHTS = (2, 3, 4)
+OBSERVATIONS = (*outputs.EVIDENCE, result.INCARNATION, "witness.nrt", *result.FASTPQ)
+
+
+@dataclass(frozen=True)
+class Call:
+    name: str
+    value: int
+    limit: int
+    gas: int
+    decision: int
+
+
+@dataclass(frozen=True)
+class Scenario:
+    guest: str
+    bundle: Path
+    environment: str
+    source: bytes
+    image_hash: str
+    invocations: tuple[Call, Call]
+    minimum: int
+    denied: dict[str, str]
+    record: Callable[[int, str | None], bytes]
+    fault_pc: int = 36
+    schema: bytes | None = None
+
+    @property
+    def profile(self):
+        return dict(guest=self.guest, source=self.source, image_hash=self.image_hash)
+
+    @property
+    def expected(self):
+        return {h: (call.gas, call.decision) for h, call in enumerate(self.invocations, 3)}
+
+    @property
+    def origin(self):
+        origin = {**calls.ORIGIN, "binding": self.guest, "binding_index": 0, "chain": certified.CHAIN,
+                  "issuer": certified.ISSUER, "image": self.environment}
+        origin["binding_revision"] = origin.pop("unit_revision")
+        return origin
+
+    @property
+    def files(self):
+        # Store each full World and certified carrier once, after checking
+        # the following Rust opening and parent are byte-for-byte identical.
+        return (
+            f"{self.guest}.ko", f"{self.guest}.to", *deployment.INPUTS, *calls.REFERENCE, *calls.DEPLOYMENT,
+            *(f"fresh-height-{h}/{name}" for h in self.expected
+              for name in (*calls.PROPOSAL, *calls.REFERENCE) if name != "opening.nrt"),
+            *(f"{call.name}.record" for call in self.invocations),
+            *(("schema.nrt",) if self.schema is not None else ()),
+            *(f"fresh-height-3/{name}.{ext}" for name in self.denied for ext in ("nrt", "txt", "hash")),
+            result.AMX, "genesis.wire", "4.wire",
+            *(f"{self.guest}/{h}/{name}" for h in HEIGHTS for name in OBSERVATIONS),
+        )
+
+    def unpack(self, data):
+        return calls.unpack(data, self.files, origin=self.origin)
+
+
+def schema(names, leaf):
+    """Construct the nominal scalar schema in declaration order."""
+    header = bytes.fromhex("4e5254300000c87966a4103ad5d1ce81ead2de65b1ed00")
+    node = u32(5) + compact(u32(leaf))
+    fields = [compact(compact(name), compact(u64(1) + compact(node))) for name in names]
+    return reframe(header, compact(u64(len(fields)) + compact(*fields)), flags=2)
+
+
+def record(schema_frame, atoms, variant):
+    header = bytes.fromhex("4e525430000087eabd05a0dae4719e421ca815f3444900")
+    digest = bytearray(calls.iroha_hash(b"KOTODAMA_ENTRYPOINT_ARGUMENT_SCHEMA_V1\0" + schema_frame))
+    if variant == "wrong-schema":
+        digest[0] ^= 1
+    return reframe(header, compact(bytes(digest), u64(len(atoms)) + compact(*atoms)), flags=2)
+
+
+def export(args, work, program, scenario):
+    if args.fixtures:
+        return args.fixtures
+    folder = work / "rust"
+    folder.mkdir()
+    source = work / f"{scenario.guest}.to"
+    source.write_bytes(program)
+    env = os.environ.copy()
+    for key in ("C10_SIGNED_IMAGE", "C10_BOOL_IMAGE", "C10_INT_IMAGE"):
+        env.pop(key, None)
+    env[scenario.environment] = str(source)
+    subprocess.run([args.oracle.resolve(strict=True), folder, "--contract-state"],
+                   check=True, env=env, timeout=1200)
+    return folder
+
+
+def load_rust(root, program, scenario):
+    files = {**deployment.opening_files(root), f"{scenario.guest}.ko": scenario.source,
+             f"{scenario.guest}.to": program}
+    for name in calls.DEPLOYMENT:
+        files[name] = (root / f"2.{name}").read_bytes()
+    for name in (result.AMX, "genesis.wire"):
+        files[name] = (root / name).read_bytes()
+    prior = None
+    for h in HEIGHTS:
+        folder = root if h == 2 else root / f"fresh-height-{h}"
+        if prior is not None:
+            if ((prior / "closing.nrt").read_bytes() != (folder / "opening.nrt").read_bytes()
+                    or (prior / f"{h - 1}.wire").read_bytes() != (folder / "parent.wire").read_bytes()
+                    or (folder / "genesis.wire").read_bytes() != files["genesis.wire"]):
+                raise AssertionError(f"discontinuous Rust history before height {h}")
+        # Some Rust builds export the applied root from the next committed
+        # header, others include the full post-publication snapshot as well.
+        applied = folder / "applied.nrt"
+        if applied.exists() and applied.read_bytes() != (folder / "closing.nrt").read_bytes():
+            raise AssertionError(f"Rust publication changed the World at height {h}")
+        for name in OBSERVATIONS:
+            files[f"{scenario.guest}/{h}/{name}"] = (folder / name).read_bytes()
+        prior = folder
+    files["4.wire"] = (prior / "4.wire").read_bytes()
+    for name in scenario.files:
+        if name not in files:
+            files[name] = (root / name).read_bytes()
+    # The optional dev-tools publication diff is diagnostic. Preserve the
+    # authenticated applied root and all execution observations.
+    for name in ("manifest.json", "fresh-height-3/manifest.json", "fresh-height-4/manifest.json"):
+        manifest = json.loads(files[name])
+        if manifest.pop("publication_changes", []):
+            raise AssertionError(f"unexpected post-execution change in {name}")
+        files[name] = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+    return files
+
+
+def arguments(files, cases, scenario):
+    if scenario.schema is not None and files["schema.nrt"] != scenario.schema:
+        raise AssertionError("Rust schema differs from the declared parameters")
+    args = {}
+    for height, call in enumerate(scenario.invocations, 3):
+        _, proposal, _ = calls.block_parts(cases[height][1]["block.nrt"])
+        body = calls.transaction_body(proposal)
+        wire = files[f"{call.name}.record"]
+        if (wire != scenario.record(call.value, None) or body[7:] != [bytes(8), b"\0"]
+                or not body[6].endswith(b"\1\x08" + u64(call.limit))):
+            raise AssertionError(f"wrong signed {scenario.guest} record or gas limit at height {height}")
+        args[height] = b"\1" + compact(vector(wire))
+    return args
+
+
+def rejected(files, cases, scenario):
+    """Require signed Rust siblings to change only the stated argument or budget."""
+    target, code, _, _ = deployment.deployment_inputs(files, files["signing.nrt"], guest=scenario.guest)
+    _, baseline, header = calls.block_parts(cases[3][1]["block.nrt"])
+    for name, digest in scenario.denied.items():
+        prefix = f"fresh-height-3/{name}"
+        wire, tx_hash, verdict = (files[f"{prefix}.{ext}"] for ext in ("nrt", "hash", "txt"))
+        _, proposal, candidate = calls.block_parts(wire)
+        expected = calls.transaction_body(baseline)
+        if name == "short-cap":
+            expected[6] = expected[6][:-8] + u64(scenario.minimum - 1)
+            reason = "invalid contract argument record: out of gas"
+        else:
+            if name == "missing-record":
+                args = b"\0"
+                reason = "parameterized entrypoint requires an argument record"
+            else:
+                args = b"\1" + compact(vector(scenario.record(scenario.invocations[0].value, name)))
+                reason = "invalid contract argument record: instruction decode error"
+            expected[3] = u32(1) + compact(compact(target, code, compact(b"run"), args))
+        outcome = f'Err(Baseline(Validation(NotPermitted("{reason}")))) receipt=None'
+        if (hashlib.sha256(wire).hexdigest() != digest or verdict.decode().strip() != outcome
+                or len(tx_hash) != 32 or proposal[7].count(tx_hash) != 1
+                or calls.transaction_body(proposal) != expected
+                or any(candidate[i] != header[i] for i in range(len(header)) if i not in (2, 10))):
+            raise AssertionError(f"{name} does not match the signed Rust refusal")
+        yield name, wire
+
+
+def validate(files, scenario):
+    # Store each complete World once. Fresh import verifies the exact chain
+    # before discarding the duplicate opening bytes.
+    originals = {**files, "fresh-height-3/opening.nrt": files["closing.nrt"],
+                 "fresh-height-4/opening.nrt": files["fresh-height-3/closing.nrt"]}
+    cases = {2: (deployment.verify(originals, **scenario.profile), originals),
+             **calls.captures(originals, scenario.expected, **scenario.profile)}
+    rows = []
+    previous = None
+    evidence = dict(files)
+    for h in HEIGHTS:
+        label = f"{scenario.guest}/{h}"
+        manifest, inputs = cases[h]
+        raw = {name: files[f"{label}/{name}"] for name in outputs.EVIDENCE}
+        tip, execution = outputs.verify(manifest, inputs, raw, fault_pc=scenario.fault_pc)
+        opening = json.loads(inputs["opening.json"])
+        if previous and previous != (opening["parent_hash"], opening["parent_result"]):
+            raise AssertionError(f"wrong certified predecessor at height {h}")
+        previous = tip, manifest["result"]
+        wire = files["4.wire"] if h == 4 else cases[h + 1][1]["parent.wire"]
+        evidence[f"{label}/preimage.bin"] = Block(wire).preimage
+        row = label, manifest, inputs, raw, execution
+        result.controls(row, evidence)
+        rows.append(row)
+    return cases, rows, evidence
+
+
+def check(peer, verifier, files, work, scenario):
+    cases, rows, evidence = validate(files, scenario)
+    args = arguments(files, cases, scenario)
+    negatives = list(rejected(files, cases, scenario))
+    # Exercise the ordinary execution command without any finality carrier.
+    deployment.check(peer, files, work, **scenario.profile)
+    deployment.follow(peer, work, files, cases, scenario.expected, args, guest=scenario.guest)
+    refuse = calls.call_refusals(peer, {h: cases[h] for h in scenario.expected}, work)
+    for name, wire in negatives:
+        refuse(name, changes={"block.nrt": wire})
+
+    # Independently verify the carrier chain and obtain each preceding
+    # checkpoint via observer replay. Another valid history on the same
+    # genesis supplies a real, signed wrong-proposal control.
+    saved = {"unit/genesis.wire": files["genesis.wire"], f"{scenario.guest}/4.wire": files["4.wire"]}
+    histories = certified.certified_history(peer, verifier, work / "chain", scenario.guest,
+                                            {scenario.guest: cases}, saved, files, evidence, heights=HEIGHTS)
+    unit = calls.unpack(calls.BUNDLE.read_bytes())
+    alternate = certified.unpack(certified.BUNDLE.read_bytes())
+    previous = None
+    for row in rows:
+        label, manifest, inputs, raw, execution = row
+        h = manifest["height"]
+        if previous is not None:
+            opening = previous.read_bytes()
+            if opening != inputs["opening.nrt"]:
+                raise AssertionError(f"{label} does not extend the certified Makoto publication")
+            row = label, manifest, {**inputs, "opening.nrt": opening}, raw, execution
+        other = alternate["unit/4.wire"] if h == 4 else unit[f"fresh-height-{h + 1}/parent.wire"]
+        certified.check(peer, work, row, evidence, histories, other_wire=other)
+        previous = work / label / "published/instruction-world.nrt"
+    print(f"Matched {scenario.guest} deployment and both calls at heights 2–4, including signed "
+          f"carriers, complete Worlds, receipts and results. Refused {refuse.count} altered calls "
+          f"including {len(negatives)} signed Rust siblings.")
+
+
+def run(description, scenario, binding_path, image):
+    parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--peer", type=Path, default=calls.ROOT / "bins/iroha3_peer/target/debug/iroha3_peer")
+    parser.add_argument("--rust-verifier", type=Path, help="first_release_receipts Rust verifier")
+    parser.add_argument("--bindings", type=Path, default=binding_path, help="signed admission corpus")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--recorded", action="store_true", help="use the recorded signed Rust export")
+    source.add_argument("--fixtures", type=Path, help="fresh Rust export directory")
+    source.add_argument("--oracle", type=Path, help="patched Rust makoto_certified_world_execution")
+    parser.add_argument("--regenerate", action="store_true", help="record a successful fresh comparison")
+    args = parser.parse_args()
+    if args.recorded and args.regenerate:
+        parser.error("--regenerate requires --fixtures or --oracle")
+    program = image(args.bindings)
+    peer = args.peer.resolve(strict=True)
+    verifier = args.rust_verifier.resolve(strict=True) if args.rust_verifier else None
+    with tempfile.TemporaryDirectory(prefix=f"makoto-current-{scenario.guest}-") as tmp:
+        work = Path(tmp)
+        if args.recorded:
+            files = scenario.unpack(scenario.bundle.read_bytes())
+            if files[f"{scenario.guest}.to"] != program:
+                raise AssertionError("signed binding differs from the deployed image")
+        else:
+            files = load_rust(export(args, work, program, scenario), program, scenario)
+        check(peer, verifier, files, work, scenario)
+        if args.regenerate:
+            data = calls.pack(files, scenario.files, origin=scenario.origin)
+            if scenario.unpack(data) != files:
+                raise AssertionError("archive did not round-trip")
+            with tempfile.TemporaryDirectory(dir=scenario.bundle.parent) as staging:
+                target = Path(staging) / scenario.bundle.name
+                target.write_bytes(data)
+                target.replace(scenario.bundle)
+        elif not args.recorded and scenario.unpack(scenario.bundle.read_bytes()) != files:
+            raise AssertionError("recorded scalar evidence differs from Rust")

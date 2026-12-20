@@ -15,6 +15,7 @@ use std::{
     sync::Arc,
 };
 
+#[path = "state.rs"]
 mod state;
 
 struct Input(PreparedArgumentRecord);
@@ -49,7 +50,7 @@ fn field<'a>(input: &mut &'a [u8]) -> &'a [u8] {
 
 // Send the original canonical or mutated bytes with each transcript row so
 // replay on the peer uses the exact record that the Rust host prepared.
-fn record(schema: &EntrypointArgumentSchemaV1, variant: u8) -> Vec<u8> {
+fn record(schema: &EntrypointArgumentSchemaV1, [variant]: [u8; 1]) -> Vec<u8> {
     let schema_bytes = norito::encode_canonical(schema).unwrap();
     let mut args = EntrypointArgumentRecordV1 {
         schema_hash: entrypoint_argument_schema_hash_v1(&schema_bytes),
@@ -80,9 +81,15 @@ fn record(schema: &EntrypointArgumentSchemaV1, variant: u8) -> Vec<u8> {
     bytes
 }
 
-fn execute(input: &mut &[u8], out: &mut impl Write) -> io::Result<()> {
+type Record<const N: usize> = fn(&EntrypointArgumentSchemaV1, [u8; N]) -> Vec<u8>;
+
+fn execute<const N: usize>(
+    input: &mut &[u8],
+    out: &mut impl Write,
+    encode: Record<N>,
+) -> io::Result<()> {
     let gas = u64::from_le_bytes(fixed(input));
-    let [variant] = fixed(input);
+    let parameters = fixed::<N>(input);
     let image = field(input);
     let payload = field(input);
     let signer = fixed::<32>(input);
@@ -121,7 +128,7 @@ fn execute(input: &mut &[u8], out: &mut impl Write) -> io::Result<()> {
         return writeln!(out, "- 1");
     }
     let plan = if let Some(schema) = descriptor.argument_schema.as_ref() {
-        let bytes = record(schema, variant);
+        let bytes = encode(schema, parameters);
         for b in &bytes {
             write!(out, "{b:02x}")?;
         }
@@ -132,7 +139,7 @@ fn execute(input: &mut &[u8], out: &mut impl Write) -> io::Result<()> {
             Err(e) => panic!("argument preparation deferred: {e:?}"),
         }
     } else {
-        assert_eq!(variant, 0);
+        assert_eq!(parameters, [0; N]);
         write!(out, "- ")?;
         None
     };
@@ -164,13 +171,19 @@ fn execute(input: &mut &[u8], out: &mut impl Write) -> io::Result<()> {
         writeln!(out, " 0 0")
     }
 }
-fn main() -> io::Result<()> {
+/// Share manifest authentication, argument charging and protected-result
+/// inspection between the single and multiple Boolean argument fixtures.
+pub fn run<const N: usize>(encode: Record<N>) -> io::Result<()> {
     let mut stream = Vec::new();
     io::stdin().read_to_end(&mut stream)?;
     let mut input = stream.as_slice();
     let mut out = io::BufWriter::new(io::stdout().lock());
     while !input.is_empty() {
-        execute(&mut input, &mut out)?;
+        execute(&mut input, &mut out, encode)?;
     }
     out.flush()
+}
+
+fn main() -> io::Result<()> {
+    run(record)
 }

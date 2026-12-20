@@ -32,7 +32,9 @@ class Case:
         return pack("<QB", self.gas, self.variant) + self.binding.raw
 
 
-def bindings(path):
+def bindings(path, *, multi=False):
+    accept, refuse = (b"\x09", b"\x0a") if multi else (b"\5", b"\6")
+    minimum, maximum = (2, 16) if multi else (0, 1)
     data = path.read_bytes()
     if path.suffix == ".gz":
         data = gzip.decompress(data)
@@ -48,7 +50,7 @@ def bindings(path):
         return take(unpack("<I", take(4))[0])
 
     while (tag := take(1)) != b"\0":
-        if tag not in (b"\5", b"\6"):
+        if tag not in (accept, refuse):
             raise SystemExit(f"unknown Boolean admission tag {tag!r}")
         start = source.tell()
         image, manifest = field(), field()
@@ -56,11 +58,11 @@ def bindings(path):
         entry = field().decode()
         raw = data[start:source.tell()]
         count = 0
-        if tag == b"\5":
+        if tag == accept:
             _, _, _, count, boolean = unpack("<IIIIB", take(17))
-            if count > 1 or boolean != 1:
+            if not minimum <= count <= maximum or boolean != 1:
                 raise SystemExit("unsupported public Boolean signature")
-        yield Binding(tag == b"\5", image, manifest, signer, signature, registered, entry, raw), count
+        yield Binding(tag == accept, image, manifest, signer, signature, registered, entry, raw), count
     if source.read(1):
         raise SystemExit("trailing data in signed Boolean cases")
 
@@ -95,10 +97,10 @@ def programs(path):
     return cases
 
 
-def rust_results(libraries, frames):
+def rust_results(libraries, frames, adapter="bool_call"):
     with tempfile.TemporaryDirectory() as tmp:
-        oracle = Path(tmp) / "bool_call"
-        build = ["rustc", "--edition=2024", "-C", "strip=debuginfo", HERE / "bool_call.rs", "-o", oracle]
+        oracle = Path(tmp) / adapter
+        build = ["rustc", "--edition=2024", "-C", "strip=debuginfo", HERE / f"{adapter}.rs", "-o", oracle]
         for name, library in zip(CRATES, libraries):
             path = library.resolve(strict=True)
             build.extend(["-L", f"dependency={path.parent}", "--extern", f"{name}={path}"])
@@ -115,11 +117,11 @@ def rust_results(libraries, frames):
     return records, rows
 
 
-def recorded(frames):
+def recorded(frames, fixture=FIXTURE):
     # Each transcript input binds the signed admission and gas to the actual
     # canonical or malformed Norito bytes supplied to both implementations.
     records, rows = {}, {}
-    with gzip.open(FIXTURE) as source:
+    with gzip.open(fixture) as source:
         if source.readline() != TITLE:
             raise SystemExit("wrong C10 Boolean fixture revision")
         for name, frame in frames.items():
@@ -148,7 +150,12 @@ def check_reference(cases, records, rows):
             raise SystemExit(f"{label} unexpected charge {1_000_000 - row[2]}")
 
 
-def replay(peer, cases, records, expected):
+CONTROLS = ("bool/identity-1-294", "bool/renamed-1-295", "bool/const-1-36")
+
+
+def replay(peer, cases, records, expected, controls=CONTROLS):
+    primary, renamed, other = controls
+
     def invoke(name, args, code):
         result = subprocess.run([peer, "run-c10-bool", *args], capture_output=True, timeout=30)
         if result.returncode != code or (code and result.stdout):
@@ -179,7 +186,7 @@ def replay(peer, cases, records, expected):
         actual = {name: invoke(name, install(name), 19 if expected[name] == (1,) else 0)
                   for name in cases}
         compare("Makoto Boolean", expected, actual, COLUMNS)
-        args = install("bool/identity-1-294")
+        args = install(primary)
         for suffix in ["to", "manifest", "signature", "record"]:
             path = directory / f"bool.{suffix}"
             data = path.read_bytes()
@@ -190,12 +197,12 @@ def replay(peer, cases, records, expected):
             path.write_bytes(data + b"\0")
             invoke(f"extra byte in {suffix}", args, 19)
             path.write_bytes(data)
-        (directory / "bool.record").write_bytes(records["bool/renamed-1-295"])
+        (directory / "bool.record").write_bytes(records[renamed])
         invoke("wrong parameter name", args, 19)
-        args = install("bool/const-1-36")
-        (directory / "bool.record").write_bytes(records["bool/identity-1-294"])
+        args = install(other)
+        (directory / "bool.record").write_bytes(records[primary])
         invoke("unexpected record", args, 19)
-        args = install("bool/const-1-36")
+        args = install(other)
         invoke("missing argument", args[:-1], 64)
         invoke("extra argument", args + ["extra"], 64)
         for index, invalid in ((2, "-1"), (2, str(1 << 64)), (3, "zz" * 32), (4, "00")):
@@ -204,10 +211,10 @@ def replay(peer, cases, records, expected):
             invoke(f"invalid argument {index}", changed, 64)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def run_suite(description, *, title, binding_path, fixture, adapter, build_cases, check_cases, controls):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--peer", type=Path, help="path to iroha3_peer (run-c10-bool)")
-    parser.add_argument("--bindings", type=Path, default=BINDINGS)
+    parser.add_argument("--bindings", type=Path, default=binding_path)
     parser.add_argument("--write-fixture", action="store_true")
     for name in CRATES:
         parser.add_argument(f"--{name.replace('_', '-')}-rlib", type=Path)
@@ -217,29 +224,34 @@ def main():
         parser.error("supply all five rlibs from the same Rust build")
     if not args.peer and not all(libraries):
         parser.error("specify --peer or the Rust libraries")
-    cases = programs(args.bindings)
+    cases = build_cases(args.bindings)
     frames = {name: case.frame() for name, case in cases.items()}
     if args.write_fixture:
-        records, expected = rust_results(libraries, frames)
+        records, expected = rust_results(libraries, frames, adapter)
     else:
-        records, expected = recorded(frames)
+        records, expected = recorded(frames, fixture)
         if all(libraries):
-            generated, rust = rust_results(libraries, frames)
+            generated, rust = rust_results(libraries, frames, adapter)
             if generated != records:
                 raise SystemExit("Rust generated different public argument records")
             compare("Rust Boolean", expected, rust, COLUMNS)
-    check_reference(cases, records, expected)
+    check_cases(cases, records, expected)
     if args.peer:
-        replay(args.peer.resolve(strict=True), cases, records, expected)
+        replay(args.peer.resolve(strict=True), cases, records, expected, controls)
     if args.write_fixture:
         inputs = {name: sha256(frame).digest() + records[name] for name, frame in frames.items()}
-        record(FIXTURE, inputs, expected)
-        if recorded(frames) != (records, expected):
+        record(fixture, inputs, expected)
+        if recorded(frames, fixture) != (records, expected):
             raise SystemExit("Boolean fixture round trip failed")
     totals = Counter(row[0] for row in expected.values())
-    print(f"C10 Bool {REVISION[:10]} {len(cases)} cases, {totals[0]} completed, "
+    print(f"C10 {title} {REVISION[:10]} {len(cases)} cases, {totals[0]} completed, "
           f"{totals[1]} refused, {len(cases) - totals[0] - totals[1]} trapped"
           + (", 20 peer input checks" if args.peer else " (Rust IVM)"))
+
+
+def main():
+    run_suite(__doc__, title="Bool", binding_path=BINDINGS, fixture=FIXTURE, adapter="bool_call",
+              build_cases=programs, check_cases=check_reference, controls=CONTROLS)
 
 
 if __name__ == "__main__":
