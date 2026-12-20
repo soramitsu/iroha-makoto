@@ -45,6 +45,10 @@ PINS = {
 }
 # Output limits and asset definition ownership are signed into genesis.
 OUTPUT_PINS = {
+    "ledger-cross": (
+        "7b923c11907a82321d6aecd624ac2d2b2952abc82647d7a7b0987acb1e7c29e1",
+        "cab24f9dbc7bd3aab218a7c4e2ea9efeba615068c6de43051bff9ee42364ed4b",
+        "b9caf2646bfd2cb27cf3f3e8dcb47372a80fbb02c58fe67ab036ccad971f0ed0"),
     "ledger-routes-create": (
         "ba02c1f3449877b893821b0c93eb2531c35bb34e1b20bcf02fd15375568e0a14",
         "51c05b92d60c37899815b04bdd981615d8468d7d007002b5b62abe1e681b9847",
@@ -217,7 +221,9 @@ def certified_history(peer, verifier, directory, guest, cases, saved, originals,
     # HAS, GET and atomic batches use the same signed item limit.
     policy = guest.replace("state-group-items-get-", "state-group-items-")
     policy = policy.replace("state-batch-items-", "state-group-items-")
-    if guest.startswith("ledger-routes-create"):
+    if guest.startswith("ledger-cross"):
+        policy = "ledger-cross"
+    elif guest.startswith("ledger-routes-create"):
         policy = "ledger-routes-create"
     elif guest.startswith(("ledger-routes", "ledger-recipients")):
         policy = "ledger-routes"

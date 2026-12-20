@@ -1,4 +1,4 @@
-/// One to three distinct CanTransferAsset, CanMintAssetToAccount and
+/// One to seven distinct CanTransferAsset, CanMintAssetToAccount and
 /// CanBurnAsset grants to the signer's first Universal contract subject.
 /// Rust 7365a1a9c3 and 8bdcfffc2c cover singletons. In ledger-mixed and
 /// ledger-other, H3 grants mint, burn, transfer in that order. The World
@@ -6,10 +6,13 @@
 /// leaves follow signed instruction order. Rust 1623ab7852 ledger-routes
 /// grants two transfers to the same subject. Preserve both original
 /// payloads in the permission set even though their names coincide.
+/// Rust ledger-cross H3 repeats each class for a second definition.
+/// Sort each distinct scope in the set and keep signed order for events.
+/// Rust ledger-cross-fee adds one burn for the separate fee holding.
 #[derive(Copy)]
 pub struct Rows {
     key: [u8; 32],
-    value: [u8; 1024],
+    value: [u8; 2048],
     size: usize,
 }
 

@@ -25,6 +25,8 @@ pub enum Phase {
 /// and additional-definition.bare together. Match the parent and all
 /// registered accounts in order. The result and certified phases require
 /// its own additional-asset-incarnation.bare under the successor World.
+/// Keep the additional definition original until all mints and burns
+/// have settled. A refusal retains both original business definitions.
 /// CurrentDeployment handles first Universal public registration, including
 /// a paid alias denial with rollback of every provisional registration row.
 /// An optional --outputs after OUTPUT_DIR on either contract phase prints

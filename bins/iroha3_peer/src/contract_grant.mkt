@@ -3,7 +3,7 @@ use payload::Layout;
 use payload::Span;
 
 pub fn empty() -> Rows {
-    Rows { key: [0u8; 32], value: [0u8; 1024], size: 0 }
+    Rows { key: [0u8; 32], value: [0u8; 2048], size: 0 }
 }
 
 fn address_key(address: &[u8; 60]) -> Option<[u8; 32]> {
@@ -178,7 +178,7 @@ pub fn stage(
         return false;
     }
     let count = current.batch.count;
-    if count == 0 || count > 3 || transfer_input::grant_token_at(&current.grant, count) != None {
+    if count == 0 || count > 7 || transfer_input::grant_token_at(&current.grant, count) != None {
         return false;
     }
     // The empty BTreeSet encodes its count as an eight-byte zero.

@@ -30,6 +30,8 @@ fn empty() -> Ledger {
         fee_terms: unavailable_terms(),
         additional_definition: [0u8; 16],
         additional_terms: unavailable_terms(),
+        additional_supply: zero,
+        additional_claim: [0u8; 96],
         additional_holdings: Holdings {
             present: [false; 128],
             magnitudes: [0u8; 8192],
@@ -117,6 +119,10 @@ pub fn budget(ledger: &Ledger, fees: bool) -> u64 {
     } else {
         ledger.terms.budget
     }
+}
+
+pub fn additional_budget(ledger: &Ledger) -> u64 {
+    ledger.additional_terms.budget
 }
 
 pub fn total(ledger: &Ledger, fees: bool) -> Quantity {
@@ -1688,6 +1694,8 @@ fn supply_queues_reserve_one_fee_against_the_final_holding() {
         burn: true,
         secondary_burn: false,
         additional_transfer: false,
+        additional_mint: false,
+        additional_burn: false,
         transfer: true,
         complete: true,
     };
@@ -1733,6 +1741,8 @@ fn a_later_debit_opens_the_prior_credit_or_the_reduced_balance() {
         burn: true,
         secondary_burn: false,
         additional_transfer: false,
+        additional_mint: false,
+        additional_burn: false,
         transfer: true,
         complete: true,
     };
@@ -1811,6 +1821,8 @@ fn explicit_fee_currency_burn_precedes_the_automatic_charge() {
         burn: false,
         secondary_burn: true,
         additional_transfer: false,
+        additional_mint: false,
+        additional_burn: false,
         transfer: true,
         complete: true,
     };
@@ -1859,6 +1871,8 @@ fn mint_funds_the_next_transfer_and_the_last_burn_requires_its_own_right() {
         burn: true,
         secondary_burn: false,
         additional_transfer: false,
+        additional_mint: false,
+        additional_burn: false,
         transfer: true,
         complete: true,
     };
@@ -2145,7 +2159,7 @@ fn admission_reserves_the_full_gas_limit_before_actual_settlement() {
 
 pub fn admits_grant(ledger: &Ledger, batch: Batch) -> bool {
     batch.count > 0
-        && batch.count <= 3
+        && batch.count <= 7
         && batch.fee_asset == ledger.fees.asset
         && affordable(
             &ledger,
@@ -2460,6 +2474,12 @@ fn apply_block(
             || (secondary_grant != None && (shared || secondary_grant != Some(ledger.fees.asset))) {
             return None;
         }
+        if transfer_input::grants_additional_mint(&batch)
+            && (!current
+                || other_grant == None
+                || owner_of(&ledger.additional_terms) != Some(batch.authority)) {
+            return None;
+        }
         if transfer_input::grants_mint(&batch)
             && (!current || definition_owner(&ledger) != Some(batch.authority)) {
             // Only the owner of the authenticated definition can grant
@@ -2472,6 +2492,7 @@ fn apply_block(
         let input = batch;
         let before = staged;
         let prior_additional = ledger.additional_holdings;
+        let prior_extra_supply = ledger.additional_supply;
         let prior_budget = ledger.terms.budget;
         let prior_fee_budget = ledger.fee_terms.budget;
         let initial_total = total;
@@ -2586,11 +2607,6 @@ fn apply_block(
                         MovementKind::Burn => Kind::Burn,
                         MovementKind::Transfer => Kind::Transfer,
                     };
-                    if operation == Kind::Mint
-                        && (definition_owner(&ledger) != Some(batch.authority)
-                            || ledger.terms.budget != 0) {
-                        return None;
-                    }
                     let value = match fastpq_source::transfer_amount(&effect, position) {
                         Some(v) => v,
                         None => {
@@ -2603,12 +2619,12 @@ fn apply_block(
                     }
                     let additional = fastpq_source::route_additional(&effect, position);
                     if additional
-                        && (operation != Kind::Transfer
+                        && (secondary
                             || ledger.additional_definition == [0u8; 16]
                             || ledger.additional_definition != effect.additional_asset) {
                         return None;
                     }
-                    let target = if fastpq_source::routed(&effect) {
+                    let target = if operation == Kind::Transfer && fastpq_source::routed(&effect) {
                         match fastpq_source::route_recipient(&effect, position) {
                             Some(v) => v,
                             None => {
@@ -2644,6 +2660,10 @@ fn apply_block(
                     } else {
                         ledger.terms
                     };
+                    if operation == Kind::Mint
+                        && (owner_of(&profile) != Some(batch.authority) || profile.budget != 0) {
+                        return None;
+                    }
                     let mut amounts = if additional {
                         ledger.additional_holdings
                     } else if secondary {
@@ -2652,7 +2672,7 @@ fn apply_block(
                         staged
                     };
                     let mut supply = if additional {
-                        quantity::zero()
+                        ledger.additional_supply
                     } else if secondary {
                         ledger.fee_supply
                     } else {
@@ -2679,6 +2699,7 @@ fn apply_block(
                     }
                     if additional {
                         ledger.additional_holdings = amounts;
+                        ledger.additional_supply = supply;
                     } else if secondary {
                         ledger.fee_holdings = amounts;
                         ledger.fee_supply = supply;
@@ -2773,6 +2794,7 @@ fn apply_block(
                     // The original admission balance covers the fee. Drop every provisional currency and account write.
                     registrations = prior_registrations;
                     ledger.additional_holdings = prior_additional;
+                    ledger.additional_supply = prior_extra_supply;
                     ledger.terms.budget = prior_budget;
                     ledger.fee_terms.budget = prior_fee_budget;
                     funds = if shared { before } else { fee_holdings };
@@ -4780,6 +4802,12 @@ pub fn bind_additional(
     ) {
         return false;
     }
+    let valid_owner = resolve_current_owner(&ledger, &definition, size, id, true, &mut other.terms);
+    if !valid_owner {
+        return false;
+    }
+    ledger.additional_supply = other.selected_supply;
+    ledger.additional_claim = other.definition_claim;
     ledger.additional_definition = id;
     ledger.additional_terms = other.terms;
     ledger.additional_holdings = other.holdings;
@@ -4840,32 +4868,55 @@ pub fn routed_settlement(
     };
     let mut primary = ledger.holdings;
     let mut other = ledger.additional_holdings;
+    let mut fee_holdings = ledger.fee_holdings;
+    let mut fee_supply = ledger.fee_supply;
+    effect.primary_supply_before = ledger.selected_supply;
+    effect.primary_supply_after = ledger.selected_supply;
+    effect.additional_supply_before = ledger.additional_supply;
+    effect.additional_supply_after = ledger.additional_supply;
     let mut i = 0usize;
     while i < count
         decreases count - i
     {
-        if c10_run::movement_kind(&machine, i) != 0x2c {
-            return None;
-        }
-        let target = match route_target(&ledger, &machine, i) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-        let to = match account(&ledger, target) {
-            Some(v) => v,
-            None => {
+        let kind = match c10_run::movement_kind(&machine, i) {
+            0x22 => Kind::Mint,
+            0x23 => Kind::Burn,
+            0x2c => Kind::Transfer,
+            _ => {
                 return None;
             }
         };
         let extra = c10_run::movement_additional(&machine, i);
-        if extra && ledger.additional_definition == [0u8; 16] {
+        let secondary = c10_run::movement_secondary(&machine, i);
+        if (secondary
+            && (extra
+                || kind != Kind::Burn
+                || ledger.definition == ledger.fees.asset
+                || !ledger.fee_terms.unscoped
+                || ledger.fee_terms.issuer_subjects.required))
+            || (extra && ledger.additional_definition == [0u8; 16]) {
             return None;
         }
-        let permitted = if extra { rights.additional_transfer } else { rights.transfer };
-        if !permitted {
-            return if rights.complete { Some(Completion::TransferDenied) } else { None };
+        let allowed = match kind {
+            Kind::Mint => if extra { rights.additional_mint } else { rights.mint },
+            Kind::Burn => if secondary {
+                rights.secondary_burn
+            } else if extra {
+                rights.additional_burn
+            } else {
+                rights.burn
+            },
+            Kind::Transfer => if extra { rights.additional_transfer } else { rights.transfer },
+        };
+        if !allowed {
+            if !rights.complete {
+                return None;
+            }
+            return match kind {
+                Kind::Mint => Some(Completion::MintDenied),
+                Kind::Burn => Some(Completion::BurnDenied),
+                Kind::Transfer => Some(Completion::TransferDenied),
+            };
         }
         let q = match c10_run::movement_at(&machine, i) {
             Some(v) => v,
@@ -4873,46 +4924,137 @@ pub fn routed_settlement(
                 return None;
             }
         };
-        let scale = if extra { ledger.additional_terms.max_scale } else { ledger.terms.max_scale };
-        if q.scale > scale {
+        let mut profile = if secondary {
+            ledger.fee_terms
+        } else if extra {
+            ledger.additional_terms
+        } else {
+            ledger.terms
+        };
+        if q.scale > profile.max_scale {
             return None;
         }
-        let mut amounts = if extra { other } else { primary };
-        let debit = match balance(&amounts, payer) {
-            Some(v) => v,
-            None => {
-                return Some(Completion::TransferMissing);
-            }
+        let mut amounts = if secondary { fee_holdings } else if extra { other } else { primary };
+        let mut supply = if secondary {
+            fee_supply
+        } else if extra {
+            effect.additional_supply_after
+        } else {
+            effect.primary_supply_after
         };
-        if !quantity::at_most(q, debit) {
-            return Some(Completion::TransferOverdrawn);
-        }
-        let credit = balance(&amounts, to);
-        let step = match asset_balance::transfer(Some(debit), credit, q, payer == to, scale) {
-            Some(v) => v,
-            None => {
+        if kind == Kind::Transfer {
+            let target = match route_target(&ledger, &machine, i) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let to = match account(&ledger, target) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let debit = match balance(&amounts, payer) {
+                Some(v) => v,
+                None => {
+                    return Some(Completion::TransferMissing);
+                }
+            };
+            if !quantity::at_most(q, debit) {
+                return Some(Completion::TransferOverdrawn);
+            }
+            let credit = balance(&amounts, to);
+            let step = match asset_balance::transfer(
+                Some(debit),
+                credit,
+                q,
+                payer == to,
+                profile.max_scale,
+            ) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let recorded = fastpq_source::push_route(
+                &mut effect,
+                q,
+                target,
+                extra,
+                debit,
+                amount_at(&amounts, to),
+            );
+            if !recorded {
                 return None;
             }
-        };
-        let recorded = fastpq_source::push_route(
-            &mut effect,
-            q,
-            target,
-            extra,
-            debit,
-            amount_at(&amounts, to),
-        );
-        if !recorded {
-            return None;
+            if payer != to {
+                store(&mut amounts, payer, step.source_present, step.source);
+            }
+            store(&mut amounts, to, true, step.destination);
+        } else {
+            if kind == Kind::Mint && profile.budget != 0 {
+                return None;
+            }
+            let before = amount_at(&amounts, payer);
+            let initial = supply;
+            let id = if secondary {
+                ledger.fees.asset
+            } else if extra {
+                ledger.additional_definition
+            } else {
+                ledger.definition
+            };
+            let leg = asset_amount_isi::Instruction {
+                kind: kind,
+                asset: transfer_input::Bucket { holder: owner, definition: id },
+                recipient: owner,
+                amount: q,
+            };
+            let changed = change_supply(&mut profile, leg, payer, &mut amounts, &mut supply);
+            if changed == Some(decision_code::FEE_CUSTODY_SHORT) {
+                return Some(Completion::TransferFeeShort);
+            }
+            if changed != Some(1) {
+                return None;
+            }
+            let operation = if kind == Kind::Mint {
+                MovementKind::Mint
+            } else {
+                MovementKind::Burn
+            };
+            let recorded = if secondary {
+                let stored_fee = fastpq_source::push_route_fee_burn(
+                    &mut effect,
+                    q,
+                    before,
+                    initial,
+                );
+                stored_fee
+            } else {
+                let stored_supply = fastpq_source::push_route_supply(
+                    &mut effect,
+                    operation,
+                    q,
+                    extra,
+                    before,
+                    initial,
+                );
+                stored_supply
+            };
+            if !recorded {
+                return None;
+            }
         }
-        if payer != to {
-            store(&mut amounts, payer, step.source_present, step.source);
-        }
-        store(&mut amounts, to, true, step.destination);
-        if extra {
+        if secondary {
+            fee_supply = supply;
+            fee_holdings = amounts;
+        } else if extra {
             effect.additional_asset = ledger.additional_definition;
+            effect.additional_supply_after = supply;
             other = amounts;
         } else {
+            effect.primary_supply_after = supply;
             primary = amounts;
         }
         i += 1;
@@ -4926,7 +5068,7 @@ pub fn routed_settlement(
     let available = if ledger.definition == ledger.fees.asset {
         amount_at(&primary, payer)
     } else {
-        amount_at(&ledger.fee_holdings, payer)
+        amount_at(&fee_holdings, payer)
     };
     if quantity::at_most(fee, available) {
         Some(Completion::Invocation)

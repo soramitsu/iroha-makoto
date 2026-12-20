@@ -129,7 +129,7 @@ def asset_ids(files):
 
 def additional_inputs(label, height, files):
     """Only the routed two-asset guests select a third definition after deployment."""
-    routed = height >= 3 and label.startswith("ledger-routes")
+    routed = height >= 3 and label.startswith(("ledger-routes", "ledger-cross"))
     if any((name in files) != routed for name in ADDITIONAL_INPUTS):
         raise AssertionError(f"{label}: missing or unexpected additional asset inputs")
     return ADDITIONAL_INPUTS if routed else ()
@@ -180,7 +180,7 @@ def receipt(manifest, fee_asset, signed, intent, gas, index=0):
     if body[3][:4] == u32(0):
         instructions, = fields(body[3], 4, len(body[3]), 1)
         count = int.from_bytes(instructions[:8], "little")
-        if not 1 <= count <= 3 or (height == 2 and count != 3):
+        if not 1 <= count <= 7 or (height == 2 and count != 3):
             raise AssertionError("unexpected instruction count")
         items = fields(instructions, 8, len(instructions), count)
         if height != 2 and (gas != 96 * count or any(

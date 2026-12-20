@@ -284,24 +284,49 @@ fn balance_writes(
 fn write_definition(
     parent: &Ledger,
     next: &Ledger,
-    fees: bool,
+    bucket: BalanceBucket,
     original: &[u8],
     used: usize,
     before: &mut [u8],
     after: &mut [u8],
     at: usize,
 ) -> Option<usize> {
-    let id = if fees { parent.fees.asset } else { parent.definition };
-    let initial = transfer_effects::total(&parent, fees);
-    let total = transfer_effects::total(&next, fees);
-    let row = transfer_effects::definition_row(&parent, fees);
+    let fees = bucket == BalanceBucket::Fees;
+    let extra = bucket == BalanceBucket::Additional;
+    let id = if extra {
+        parent.additional_definition
+    } else if fees {
+        parent.fees.asset
+    } else {
+        parent.definition
+    };
+    let initial = if extra {
+        parent.additional_supply
+    } else {
+        transfer_effects::total(&parent, fees)
+    };
+    let total = if extra { next.additional_supply } else { transfer_effects::total(&next, fees) };
+    let row = if extra {
+        parent.additional_claim
+    } else {
+        transfer_effects::definition_row(&parent, fees)
+    };
     let mut checked = [0u8; 96];
     let rebuilt = fee_supply::claim_total(&mut checked, 0, &original, used, id, initial);
     if fee_supply::opening(&original, used, id) != Some(initial) || !rebuilt || checked != row {
         return None;
     }
-    let budget = transfer_effects::budget(&next, fees);
-    if total == initial && budget == transfer_effects::budget(&parent, fees) {
+    let budget = if extra {
+        transfer_effects::additional_budget(&next)
+    } else {
+        transfer_effects::budget(&next, fees)
+    };
+    let old_budget = if extra {
+        transfer_effects::additional_budget(&parent)
+    } else {
+        transfer_effects::budget(&parent, fees)
+    };
+    if total == initial && budget == old_budget {
         return Some(at);
     }
     let mut successor = [0u8; 16384];
@@ -355,7 +380,7 @@ fn asset_writes(
     let final_count = write_definition(
         &parent,
         &next,
-        fees,
+        bucket,
         &original,
         used,
         &mut before,
@@ -436,6 +461,8 @@ pub fn derive_current(
     definition_size: usize,
     fee_definition: &[u8],
     fee_size: usize,
+    additional_definition: &[u8],
+    additional_size: usize,
     before: &mut [u8],
     after: &mut [u8],
     created: &mut [u8],
@@ -513,8 +540,24 @@ pub fn derive_current(
             &mut after,
             count,
         );
-        match added {
-            Some(n) => n,
+        let n = match added {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let updated = write_definition(
+            &parent,
+            &next,
+            BalanceBucket::Additional,
+            &additional_definition,
+            additional_size,
+            &mut before,
+            &mut after,
+            n,
+        );
+        match updated {
+            Some(v) => v,
             None => {
                 return None;
             }
@@ -617,18 +660,25 @@ pub fn derive_current(
                                             return None;
                                         }
                                     };
-                                    let updated = match movement_type {
-                                        MovementKind::Mint => quantity::checked_add(current, q),
-                                        MovementKind::Burn => quantity::checked_sub(current, q),
-                                        MovementKind::Transfer => if (routes
-                                            && (fastpq_source::route_additional(&effect, k)
-                                                || fastpq_source::route_recipient(&effect, k)
-                                                    == Some(call.owner)))
-                                            || (!routes && i == j) {
-                                            Some(current)
-                                        } else {
-                                            quantity::checked_sub(current, q)
-                                        },
+                                    let extra = routes
+                                        && fastpq_source::route_additional(&effect, k);
+                                    let updated = if extra {
+                                        // Neither a supply change nor a transfer of the
+                                        // other asset affects this fee holding.
+                                        Some(current)
+                                    } else {
+                                        match movement_type {
+                                            MovementKind::Mint => quantity::checked_add(current, q),
+                                            MovementKind::Burn => quantity::checked_sub(current, q),
+                                            MovementKind::Transfer => if (routes
+                                                && fastpq_source::route_recipient(&effect, k)
+                                                    == Some(call.owner))
+                                                || (!routes && i == j) {
+                                                Some(current)
+                                            } else {
+                                                quantity::checked_sub(current, q)
+                                            },
+                                        }
                                     };
                                     current = match updated {
                                         Some(v) => v,
@@ -675,6 +725,15 @@ pub fn derive_current(
                                 };
                             }
                             if routes {
+                                if effect.primary_supply_before
+                                    != transfer_effects::total(&parent, false)
+                                    || (parent.definition != parent.fees.asset
+                                        && effect.primary_supply_after
+                                            != transfer_effects::total(&next, false))
+                                    || effect.additional_supply_before != parent.additional_supply
+                                    || effect.additional_supply_after != next.additional_supply {
+                                    return None;
+                                }
                                 // Each routed leg has its own physical opening and recipient.
                                 retained = Some(facts);
                                 return changed;

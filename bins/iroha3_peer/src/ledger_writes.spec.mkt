@@ -95,6 +95,10 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool;
 /// In ledger-routes, select each physical row by definition and account.
 /// Repeated credits to one row have one net World change. No change to
 /// business supply is emitted for a transfer, including a full debit.
+/// Rust ledger-cross modifies both business supplies. Authenticate each
+/// original under its own definition and compare the projected totals to
+/// the independently replayed effects. If mint and burn cancel, retain
+/// their events and ordinals without rewriting the unchanged definition.
 /// Keep the signed measurements in proposal order and apply the net
 /// authenticated State rows once after settlement. A failed transaction
 /// preserves the preceding successful writes and pays its own fee.
@@ -111,6 +115,8 @@ pub fn derive_current(
     definition_size: usize,
     fee_definition: &[u8],
     fee_size: usize,
+    additional_definition: &[u8],
+    additional_size: usize,
     before: &mut [u8],
     after: &mut [u8],
     created: &mut [u8],

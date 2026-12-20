@@ -41,6 +41,8 @@ pub fn current(
 
 /// Replay all business movements on the selected Global definition.
 /// Check the complete queue before encoding any transfer prefix.
+/// In ledger-cross, validate both supplies before emitting any transcript.
+/// Skip mint and burn positions while preserving transfer order.
 /// For routed transfers use the selected Global definition and physical
 /// recipient of each leg for both the witness delta and the Poseidon input.
 /// Repeated recipients produce distinct transcripts in execution order.

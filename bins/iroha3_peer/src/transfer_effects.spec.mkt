@@ -26,9 +26,11 @@ pub struct Ledger {
     pub definition: [u8; 16],
     terms: AssetTerms,
     fee_terms: AssetTerms,
-    /// Zero means no separate transfer-only business definition is selected.
+    /// Zero means no additional Global business definition is selected.
     pub additional_definition: [u8; 16],
     additional_terms: AssetTerms,
+    pub additional_supply: Quantity,
+    pub additional_claim: [u8; 96],
     additional_holdings: Holdings,
     pub chain_discriminant: u32,
     definition_claim: [u8; 96],
@@ -65,6 +67,8 @@ pub fn selected_balance(ledger: &Ledger, index: usize) -> Option<Quantity>;
 pub fn fee_balance(ledger: &Ledger, index: usize) -> Option<Quantity>;
 /// Return the current definition's canonical issuance word.
 pub fn budget(ledger: &Ledger, fees: bool) -> u64;
+/// Issuance word of the authenticated additional business definition.
+pub fn additional_budget(ledger: &Ledger) -> u64;
 
 /// Read the current supply of the selected or fee definition.
 pub fn total(ledger: &Ledger, fees: bool) -> Quantity;
@@ -307,7 +311,7 @@ pub fn current_fee_reader(
 /// previously absent single-key controller record. Verify its absence separately.
 pub fn admits_deployment(ledger: &Ledger, batch: transfer_input::Batch) -> bool;
 
-/// The native transaction charges for each of one to three signed grants
+/// The native transaction charges for each of one to seven signed grants
 /// and their full gas quote before publishing permissions or fee changes.
 pub fn admits_grant(ledger: &Ledger, batch: transfer_input::Batch) -> bool;
 
@@ -321,6 +325,8 @@ pub struct GrantSet {
     /// A burn scoped to the separate fee holding. Never implied by burn.
     pub secondary_burn: bool,
     pub additional_transfer: bool,
+    pub additional_mint: bool,
+    pub additional_burn: bool,
     pub transfer: bool,
     pub complete: bool,
 }
@@ -345,7 +351,7 @@ pub fn transfer_settlement(
     rights: GrantSet,
 ) -> Option<transfer_input::Completion>;
 
-/// Add one Global transfer currency under the same parent and account
+/// Add one Global business currency under the same parent and account
 /// ordering. Authenticate its definition and balance rows. World projection
 /// also proves absence of metadata on each selected physical holding.
 /// A distinct business definition cannot alias either selected bucket.
@@ -362,7 +368,14 @@ pub fn bind_additional(
 
 pub fn additional_balance(ledger: &Ledger, index: usize) -> Option<Quantity>;
 
-/// Rust ledger-routes and ledger-recipients. Each committed transfer
+/// Rust ledger-cross, ledger-routes and ledger-recipients. Apply mint,
+/// burn and transfer instructions in guest order, maintaining separate
+/// payer, recipient and issued quantities for both definitions. Grants
+/// cover one operation on one definition. Rust ledger-cross-fee debits
+/// the independently authorized fee holding before the direct fee.
+/// A shortfall restores both business holdings and the fee holding and
+/// retains only the automatic charge. Only an authorized mint may
+/// reopen a deleted source. Each committed transfer
 /// observes this currency's provisional payer and destination holdings.
 /// Check its exact scope before the debit. A later refusal drops all legs.
 /// Only consume the recorded prefix for Completion::Invocation. A missing

@@ -19,6 +19,7 @@ import check_current_deployment as deployment
 import check_current_outputs as outputs
 import check_current_result as result
 import check_current_scalar as scalar
+import current_cross
 import current_routes
 from current_routes import ROUTES, TransferLeg
 from check_current_context import ACCOUNT, ASSET, check_literals, frame, quantity_frame
@@ -27,6 +28,8 @@ from check_current_outputs import amount, u32, u64
 from tamper_replay import Block, compact, fields, reframe, vector
 
 
+BURN_ROUTE_REVISION = "791eaf88cd68d74c2b66ac703781625882fbd17b"
+CROSS_REVISION = "aa32bfdebfe86bf30bf6778cefb75b977e90b04f"
 REVISION = "10f26b14a44110c22fb6f56fb9376b37d0ab6510"
 SUPPLY_REVISION = "8bdcfffc2cb081915429bf62f357229eb7a6dd7d"
 MIXED_REVISION = "ade996001d9c83255681899d9514b9a8a168dc52"
@@ -162,12 +165,16 @@ class Ledger(scalar.Scenario):
         return self.guest.startswith("ledger-routes-create")
 
     @property
+    def cross(self):
+        return self.guest in current_cross.STEPS
+
+    @property
     def multi(self):
-        return bool(self.routes)
+        return self.cross or bool(self.routes)
 
     @property
     def additional(self):
-        return any(asset for asset, _, _ in self.routes)
+        return self.cross or any(asset for asset, _, _ in self.routes)
 
     @property
     def has_grant(self):
@@ -200,6 +207,8 @@ class Ledger(scalar.Scenario):
 
     @property
     def grant_operations(self):
+        if self.cross:
+            return tuple(kind for kind, _ in current_cross.grants(self.guest))
         if not self.has_grant:
             return ()
         if self.additional and not self.guest.endswith("-denied"):
@@ -212,6 +221,8 @@ class Ledger(scalar.Scenario):
 
     @property
     def grant_pins(self):
+        if self.cross:
+            return current_cross.GRANT_PINS[current_cross.grants(self.guest)]
         if self.creates_holding:
             # Same two permissions, signed against the reduced genesis supply.
             return ROUTE_GRANTS[2][0], "d1ddd2ee2df90fa7ec3f43481ff8e13af4ffccb04030e82c519d4a9dd432ff91"
@@ -232,6 +243,8 @@ class Ledger(scalar.Scenario):
 
     @property
     def quantities(self):
+        if self.cross:
+            return tuple(q for _, _, _, q in current_cross.STEPS[self.guest])
         if self.multi:
             return tuple(amount for _, _, amount in self.routes)
         if self.mixed:
@@ -263,8 +276,10 @@ def scenario(name, image=IMAGE, *, failure=None, gas=828, pc=112, reason=None):
     extended = name in ("ledger-routes-additional", "ledger-routes-self", "ledger-routes-drain", "ledger-routes-missing")
     dual = name.startswith("ledger-dual")
     mixed = dual or name.startswith(("ledger-mixed", "ledger-other"))
-    if name in ROUTES or mixed and failure != 183:
-        if name in ROUTES:
+    if name in current_cross.STEPS or name in ROUTES or mixed and failure != 183:
+        if name in current_cross.STEPS:
+            grant_gas = 96 * len(current_cross.grants(name))
+        elif name in ROUTES:
             grant_gas = 192 if name.startswith("ledger-routes") and failure != 142 else 96
         else:
             gas = 1143
@@ -274,7 +289,8 @@ def scenario(name, image=IMAGE, *, failure=None, gas=828, pc=112, reason=None):
             invocations += (scalar.Call("rollback", 0, 200000, gas, failure),)
         else:
             rollback = {"ledger-other-funded": 0, "ledger-dual-short": 130, "ledger-routes-repeat": 0,
-                        "ledger-routes-drain": 144}
+                        "ledger-routes-drain": 144, "ledger-cross-funded": 0,
+                        "ledger-cross-fee-short": 130}
             repeat = name in rollback
             invocations += (scalar.Call("insert", 0, 200000, gas, 1, True),
                             scalar.Call("rollback" if repeat else "replace", 0, 200000, gas + 88,
@@ -297,13 +313,50 @@ def scenario(name, image=IMAGE, *, failure=None, gas=828, pc=112, reason=None):
     return Ledger(name, calls.BUNDLE.with_name(f"{name}.zip"), None, None, image,
                   invocations, 0, {}, None, fault_pc=pc, fault_kind=reason,
                   state_probe=name, typed_args=(name,),
-                  exporter_revision=(CREATION_REVISION if name.startswith("ledger-routes-create")
+                  exporter_revision=(BURN_ROUTE_REVISION if name.startswith("ledger-cross-fee")
+                                     or name in ("ledger-cross-recredit", "ledger-cross-depleted")
+                                     else CROSS_REVISION if name in current_cross.STEPS
+                                     else CREATION_REVISION if name.startswith("ledger-routes-create")
                                      else DEPLETION_REVISION if extended else ROUTE_REVISION if name in ROUTES
                                      else DUAL_REVISION if dual else MIXED_REVISION if mixed
                                      else SUPPLY_REVISION if supply else REVISION))
 
 
 SCENARIOS = {case.guest: case for case in (
+    scenario("ledger-cross", "db8c946d2db417f21daf914761233687faf805324f44c6012d0569a90969554e",
+             gas=2029),
+    scenario("ledger-cross-reverse", "8c2578528da5add88f396ddfddda6c15e7438a795a0415306de086efc5f981e5",
+             gas=1839),
+    scenario("ledger-cross-primary", "6088aeccb8b45e515c89f3d4df0390bee1638e419bc80d08c19649e8000c2052",
+             gas=1333),
+    scenario("ledger-cross-mint-denied", "db8c946d2db417f21daf914761233687faf805324f44c6012d0569a90969554e",
+             gas=2029, failure=137),
+    scenario("ledger-cross-burn-denied", "db8c946d2db417f21daf914761233687faf805324f44c6012d0569a90969554e",
+             gas=2029, failure=138),
+    scenario("ledger-cross-transfer-denied", "db8c946d2db417f21daf914761233687faf805324f44c6012d0569a90969554e",
+             gas=2029, failure=142),
+    scenario("ledger-cross-overdraw", "043a5e41a327bb202f85d5505bc1c570e4ec3e479dd8ecb82bb22e90a5e9d867",
+             gas=1649, failure=0),
+    scenario("ledger-cross-funded", "6466a17352e777a94007066daedac1e1e7022dd7d5297580552216f3079c7ee3",
+             gas=1649),
+    scenario("ledger-cross-short", "900b5a4e9bb2aa7c4c511175bfa998d089facb589e6bcb8f82925532cc6d28cc",
+             gas=1649, failure=130),
+    scenario("ledger-cross-net", "b6f6b062300057ea764a9a812050b14660cc6db45b4046c86dd22db11cac1010",
+             gas=1839),
+    scenario("ledger-cross-reopen", "e5bc538d6e8a9e4ee4f3fe9faee063bf771ba517db3dfee0b9bdce5698abb860",
+             gas=1491),
+    scenario("ledger-cross-recredit", "90f9b3cfa86823a3f66e530d5cf69bf3f663035e98f304a578b6a39a25bec411",
+             gas=2029),
+    scenario("ledger-cross-depleted", "6f5a20739b4df5d7518ea459e4b24c7bf6174eaa67e63ffd0cc455d143091efb",
+             gas=1681, failure=144),
+    scenario("ledger-cross-fee", "97302e9c52d0a15081e621c3626668c3ab40812c7c5101e4283f59253fe4c2a4",
+             gas=2155),
+    scenario("ledger-cross-fee-denied", "97302e9c52d0a15081e621c3626668c3ab40812c7c5101e4283f59253fe4c2a4",
+             gas=2155, failure=138),
+    scenario("ledger-cross-fee-short", "49251649824be5a898c73715c48eb38ff5e35c150977e5e2efcce4b095c1e2c4",
+             gas=2155),
+    scenario("ledger-cross-fee-primary", "d102f3d6a4721a6e2d70147327cf0c282d9b3ae011c0dee2b2781e6d7ea5a0ab",
+             gas=1491),
     scenario("ledger-transfer"),
     scenario("ledger-dual-denied", DUAL, failure=138),
     scenario("ledger-dual-reverse", DUAL_REVERSE),
@@ -398,12 +451,20 @@ class LedgerEffects:
     secondary_burn: int = 0
 
 
-def transfer_journal(intent, subject, legs, balance_delta, offset=0):
+def transfer_journal(intent, subject, legs, balance_delta, offset=0, *, changes=None, supply_delta=0, secondary_burn=0):
     """Encode the ordered effects and the single transcript group for this transaction."""
     authority = calls.iroha_hash(b"iroha:fastpq:v1:authority|" + subject)
     effects, transcripts = [], []
     empty = compact(bytes(32), bytes(32), u64(0), u64(0))
-    for index, leg in enumerate(legs, start=offset):
+    changes = dict(changes or {})
+
+    def append_changes():
+        while offset + len(effects) in changes:
+            effects.append(changes.pop(offset + len(effects)))
+
+    for leg in legs:
+        append_changes()
+        index = offset + len(effects)
         q, debit, credit = leg.quantity, leg.debit, leg.credit
         if not 0 < q <= debit:
             raise AssertionError("invalid successful debit")
@@ -416,8 +477,12 @@ def transfer_journal(intent, subject, legs, balance_delta, offset=0):
         delta = compact(*leg.owners, leg.asset, *amounts, empty, empty)
         digest = b"\1" + compact(bytes.fromhex(leg.poseidon))
         transcripts.append(compact(intent, u64(1) + compact(delta), authority, digest))
+    append_changes()
+    if changes:
+        raise AssertionError("non-contiguous supply effect ordinals")
     entry = compact(intent, u64(len(transcripts)) + compact(*transcripts))
-    return LedgerEffects(balance_delta, 0, tuple(effects), u64(1) + entry, u64(1) + compact(entry))
+    return LedgerEffects(balance_delta, supply_delta, tuple(effects), u64(1) + entry, u64(1) + compact(entry),
+                         secondary_burn)
 
 
 def transfer(intent, subject, asset, incarnation, owners, balances, quantities, poseidon, *, offset=0):
@@ -528,7 +593,16 @@ def grant(files, subject, proposal, case):
     # World stores a sorted set. Both events and the signed transaction
     # preserve instruction order, which differs for a mint before a burn.
     tokens = fields(permissions, 8, len(permissions), count)
-    if case.multi:
+    if case.cross:
+        scopes = [(GRANTS[kind][0], asset) for kind, asset in current_cross.grants(case.guest)]
+        by_scope = dict(zip(sorted(scopes), tokens, strict=True))
+        ordered = tuple(by_scope[key] for key in scopes)
+        for (_, asset), token in zip(scopes, ordered, strict=True):
+            expected = (b"4duzSgjwqUaRgefhy4TQdnpTCMkF", b"4hAC2zJjJ4tYEMd8horLmLxRfxh9",
+                        b"6TEAJqbb8oEPmLncoNiMRbLEK6tw")[asset]
+            if expected not in token:
+                raise AssertionError("mixed permission has wrong definition")
+    elif case.multi:
         # Both tokens have the same class. Their two canonical payloads
         # order by asset ID here, which also matches the signed grant order.
         for token, asset in zip(tokens, (b"4duzSgjwqUaRgefhy4TQdnpTCMkF", b"4hAC2zJjJ4tYEMd8horLmLxRfxh9")):
@@ -564,7 +638,7 @@ def ordered_movements(operation, movement):
 
 
 def check_events(raw, manifest, holders, supply, movement, permission, subject, operation,
-                 *, fee_holders, fee_supply, dual, routed_case=None):
+                 *, fee_holders, fee_supply, dual, routed_case=None, cross_steps=()):
     def event(category, variant, *values):
         payload = u32(category) + compact(u32(variant) + compact(compact(*values)))
         return u32(2) + compact(compact(compact(payload)))
@@ -578,7 +652,12 @@ def check_events(raw, manifest, holders, supply, movement, permission, subject, 
     expected = []
     asset = fields(holders[0], 0, len(holders[0]), 3)[1]
     fee_asset = fields(fee_holders[0], 0, len(fee_holders[0]), 3)[1]
-    if routed_case is not None:
+    if cross_steps:
+        owners = [fields(key, 0, len(key), 3)[0] for key in holders]
+        expected.extend(current_cross.events(event, owners, cross_steps, fee_asset))
+        fee_supply -= sum(step.quantity for step in cross_steps if step.asset == 2)
+        movement = ()
+    elif routed_case is not None:
         pairs = current_routes.event_pairs(holders, routed_case, h, movement)
     for index, (kind, q) in enumerate(ordered_movements(operation, movement)):
         if dual and kind == "burn":
@@ -617,7 +696,7 @@ def check_events(raw, manifest, holders, supply, movement, permission, subject, 
 
 
 def check_custody(manifest, inputs, holders, balances, movement, subject, case,
-                  *, fee_holders, fee_balances):
+                  *, fee_holders, fee_balances, replayed=None, originals=None):
     """Check each holding and definition, fee burn and grants in both World snapshots."""
     h = manifest["height"]
     asset = fields(holders[0], 0, len(holders[0]), 3)[1]
@@ -648,6 +727,8 @@ def check_custody(manifest, inputs, holders, balances, movement, subject, case,
             closing[1] += q
     # A shared holding pays the fee from the post-instruction balance.
     fee = int(manifest["fees"][0])
+    if case.cross and not same_asset:
+        fee_closing = list(replayed.after[2])
     if fee > fee_closing[0]:
         raise AssertionError(f"height {h}: insufficient fee balance")
     fee_closing[0] -= fee
@@ -661,12 +742,13 @@ def check_custody(manifest, inputs, holders, balances, movement, subject, case,
         if old != new:
             changes.append({"field": table, "key": key, "before": old, "after": new})
 
-    def check_asset(raw, keys, before, after):
+    def check_asset(raw, keys, before, after, *, owned=False):
         definition = fields(raw, 0, len(raw), 13)
         if (definition[11] != amount(sum(before))
                 or [compact(owner, definition[0], u32(0)) for owner in owners] != keys):
             raise AssertionError(f"height {h}: wrong holdings or definition supply")
-        if h == 3 and keys == holders and "mint" in case.grant_operations and definition[10] != owners[0]:
+        mint_grant = h == 3 and keys == holders and "mint" in case.grant_operations
+        if (owned or mint_grant) and definition[10] != owners[0]:
             raise AssertionError("mint grantor does not own this definition")
         changed = compact(*definition[:11], amount(sum(after)), definition[12])
         check_row("world.asset_definitions", definition[0], value_hash(raw).hex(), value_hash(changed).hex())
@@ -676,11 +758,18 @@ def check_custody(manifest, inputs, holders, balances, movement, subject, case,
     original = case.grant_digest
     check_row("world.account_permissions", subject, original if h >= 4 else None,
               original if h >= 3 else None)
-    if case.multi:
+    if case.cross:
+        current_cross.custody(inputs, owners, h, replayed, check_asset, originals)
+        if h > 2:
+            if balances != replayed.before[0] or asset != current_routes.PRIMARY:
+                raise AssertionError("wrong primary business opening")
+            closing = replayed.after[0]
+    elif case.multi:
         projected = current_routes.custody(case, manifest, inputs, owners, balances, movement, check_row)
         if h > 2:
             closing = projected
-    check_asset(inputs["definition.bare"], holders, balances, closing)
+    if not case.cross or h == 2:
+        check_asset(inputs["definition.bare"], holders, balances, closing)
     if not same_asset:
         check_asset(inputs["fee-definition.bare"], fee_holders, fee_balances, fee_closing)
     tables = {"world.assets", "world.asset_definitions", "world.account_permissions"}
@@ -713,6 +802,8 @@ def validate(files, case):
         literals.insert(2, (1, frame(ACCOUNT, owners[2])))
         if case.additional:
             literals.insert(4, (2, frame(ASSET, current_routes.ADDITIONAL, flags=2)))
+        if case.guest.startswith("ledger-cross-fee"):
+            literals.insert(5, (2, frame(ASSET, fee_asset, flags=2)))
     if not case.mixed and case.operation != "transfer":
         del literals[1]
     if case.dual:
@@ -731,6 +822,7 @@ def validate(files, case):
     if case.multi:
         fee_balances.append(50)
         balances.append(50)
+    business = [balances, [250, 80, 40]]
     for h, (manifest, inputs) in cases.items():
         label = f"{case.guest}/{h}"
         _, proposal, _ = calls.block_parts(inputs["block.nrt"])
@@ -769,10 +861,17 @@ def validate(files, case):
         if case.guest in ("ledger-short", "ledger-burn-short") and h == 4 and not (0 <= balances[0] - sum(case.quantities) < int(manifest["fees"][0])):
             raise AssertionError("the debit should succeed before the fee fails")
         journal = None
+        replayed = current_cross.replay(case.guest, manifest, business, fee_balances) if case.cross else None
         if movement:
             intent = calls.iroha_hash(u32(0) + compact(compact(*body)))
             incarnation = files[f"{label}/{result.INCARNATION}"]
-            if case.multi:
+            if case.cross:
+                before, after, steps = replayed.before, replayed.after, replayed.steps
+                legs, changes = current_cross.journal(label, subject, owners, files, steps, fee_asset)
+                journal = transfer_journal(intent, subject, legs, after[0][0] - before[0][0], changes=changes,
+                                           supply_delta=sum(after[0]) - sum(before[0]),
+                                           secondary_burn=before[2][0] - after[2][0])
+            elif case.multi:
                 legs, delta = current_routes.transfers(case, h, owners, balances, files)
                 journal = transfer_journal(intent, subject, legs, delta)
             elif case.operation == "transfer":
@@ -808,16 +907,22 @@ def validate(files, case):
         before = fee_balances if h == 2 else balances
         check_events(files[f"{label}/events.nrt"], manifest, active, sum(before), movement, permission, subject,
                      case.operation, fee_holders=fee_holders, fee_supply=sum(fee_balances), dual=case.dual,
-                     routed_case=case if case.multi and movement else None)
+                     routed_case=case if case.routes and movement else None,
+                     cross_steps=replayed.steps if case.cross else ())
         after, fee_balances = check_custody(
             manifest, inputs, active, before, movement, subject, case,
-            fee_holders=fee_holders, fee_balances=fee_balances)
+            fee_holders=fee_holders, fee_balances=fee_balances, replayed=replayed, originals=cases[3][1])
         if h > 2 or not case.separate:
             balances = after
+        if case.cross:
+            business = replayed.after[:2]
         raw = {name: files[f"{label}/{name}"] for name in outputs.output_files(1)}
         missing = None
         if manifest["decisions"] == [144]:
-            missing = current_routes.missing_holding(case, h, owner)
+            if case.cross:
+                missing = compact(owner, replayed.missing, u32(0))
+            else:
+                missing = current_routes.missing_holding(case, h, owner)
         tip, execution = outputs.verify(manifest, inputs, raw, fault_pc=case.fault_pc, missing_holding=missing,
                                         fault_kind=case.fault_kind, transcripts=journal.executed if journal else u64(0))
         opening = json.loads(inputs["opening.json"])
@@ -863,16 +968,28 @@ def ledger_refusals(peer, work, case, cases, refuse):
         inputs = cases[h][1]
         if case.additional:
             additional_refusals(refuse, inputs, h)
+        if case.cross and h == 5:
+            prior = cases[4][1]
+            key = "additional-definition.bare"
+            if inputs[key] != prior[key]:
+                refuse("stale second supply", source_height=h, changes={key: prior[key]})
+            key = "additional-opening.json"
+            opening = json.loads(inputs[key])
+            previous = json.loads(prior[key])
+            if opening["accounts"] != previous["accounts"]:
+                opening["accounts"] = previous["accounts"]
+                refuse("stale second balances", source_height=h,
+                       changes={key: json.dumps(opening, separators=(",", ":")).encode()})
         if h >= 4:
             value = inputs[PERMISSIONS]
             target = b"4duzS" if case.separate else b"6TEAJ"
             changes = [("missing", None), ("empty", u64(0)), ("truncated", value[:-1]),
                        ("wrong asset", value.replace(target, b"7TEAJ"))]
-            if case.dual and not case.guest.endswith("-denied"):
+            if (case.dual or case.cross) and b"6TEAJ" in value:
                 changes.append(("wrong burn scope", value.replace(b"6TEAJ", b"7TEAJ")))
-            if case.multi and len(case.grant_operations) == 2:
-                changes.append(("wrong second transfer scope", value.replace(b"4hAC2", b"7TEAJ")))
-            if case.mixed or case.multi and len(case.grant_operations) == 2:
+            if case.multi and b"4hAC2" in value:
+                changes.append(("wrong second asset scope", value.replace(b"4hAC2", b"7TEAJ")))
+            if case.mixed or case.multi and len(case.grant_operations) > 1:
                 tokens = fields(value, 8, len(value), len(case.grant_operations))
                 changes.extend((("missing right", u64(len(tokens) - 1) + compact(*tokens[1:])),
                                 ("unsorted rights", value[:8] + compact(*reversed(tokens)))))
@@ -1012,4 +1129,4 @@ def check(peer, verifier, files, work, case):
 
 
 if __name__ == "__main__":
-    scalar.run(__doc__, next(iter(SCENARIOS.values())), scenarios=SCENARIOS, checker=check)
+    scalar.run(__doc__, SCENARIOS["ledger-transfer"], scenarios=SCENARIOS, checker=check)

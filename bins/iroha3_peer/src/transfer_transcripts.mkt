@@ -251,65 +251,76 @@ pub fn current_assets(
     while i < effect.count
         decreases effect.count - i
     {
-        if i == 0 || routes {
-            let recipient = if routes {
-                match fastpq_source::route_recipient(&effect, i) {
+        // valid_routes already checked supply continuity. Only transfers
+        // contribute a transcript to the signed transaction group.
+        if !routes || fastpq_source::movement_kind(&effect, i) == Some(MovementKind::Transfer) {
+            if i == 0 || routes {
+                let recipient = if routes {
+                    match fastpq_source::route_recipient(&effect, i) {
+                        Some(v) => v,
+                        None => {
+                            return None;
+                        }
+                    }
+                } else {
+                    effect.recipient
+                };
+                let selected = if fastpq_source::route_additional(&effect, i) {
+                    effect.additional_asset
+                } else {
+                    definition
+                };
+                let target = match account_commitment::single_id(0, &recipient, 0, 32) {
                     Some(v) => v,
                     None => {
                         return None;
                     }
+                };
+                let b = account_commitment::write(&mut to, 0, Layout::Compact, &target);
+                let c = payload::write_array(&mut asset, 0, Layout::Compact, &selected);
+                if b != Some(58) || c != Some(32) {
+                    return None;
                 }
+            }
+            let next = if routes {
+                let applied = fastpq_source::route_step(&effect, payer, i, &mut leg);
+                applied
             } else {
-                effect.recipient
+                let applied = fastpq_source::movement_step(
+                    &effect,
+                    payer,
+                    i,
+                    facts,
+                    shared,
+                    &mut leg,
+                );
+                applied
             };
-            let selected = if fastpq_source::route_additional(&effect, i) {
-                effect.additional_asset
-            } else {
-                definition
-            };
-            let target = match account_commitment::single_id(0, &recipient, 0, 32) {
+            let q = match next {
                 Some(v) => v,
                 None => {
                     return None;
                 }
             };
-            let b = account_commitment::write(&mut to, 0, Layout::Compact, &target);
-            let c = payload::write_array(&mut asset, 0, Layout::Compact, &selected);
-            if b != Some(58) || c != Some(32) {
-                return None;
-            }
-        }
-        let next = if routes {
-            let applied = fastpq_source::route_step(&effect, payer, i, &mut leg);
-            applied
-        } else {
-            let applied = fastpq_source::movement_step(&effect, payer, i, facts, shared, &mut leg);
-            applied
-        };
-        let q = match next {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-        if fastpq_source::movement_kind(&effect, i) == Some(MovementKind::Transfer) {
-            let recorded = encode(
-                &mut groups,
-                &mut slots,
-                0,
-                batch_hash,
-                owner,
-                &from,
-                &to,
-                &asset,
-                q,
-                leg.source_before,
-                leg.source_after,
-                leg.destination_before,
-                leg.destination_after,
-            );
-            if !recorded {
-                return None;
+            if fastpq_source::movement_kind(&effect, i) == Some(MovementKind::Transfer) {
+                let recorded = encode(
+                    &mut groups,
+                    &mut slots,
+                    0,
+                    batch_hash,
+                    owner,
+                    &from,
+                    &to,
+                    &asset,
+                    q,
+                    leg.source_before,
+                    leg.source_after,
+                    leg.destination_before,
+                    leg.destination_after,
+                );
+                if !recorded {
+                    return None;
+                }
             }
         }
         i += 1;

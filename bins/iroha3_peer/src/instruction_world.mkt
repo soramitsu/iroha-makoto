@@ -933,11 +933,16 @@ fn execute(
     let deploying = phase == Phase::CurrentDeployment;
     let contract = deploying || phase == Phase::CurrentContract;
     let current = contract || phase == Phase::CurrentInstructions;
+    // Keep the authenticated original through settlement. Issuance changes
+    // rewrite only its supply field, even when both business assets change.
+    let mut additional_row = [0u8; 16384];
+    let mut additional_size = 0usize;
     if contract && !deploying {
         let other_opening = b"additional-opening.json";
         let n = input(&other_opening, &mut parent_wire);
         let other_row = b"additional-definition.bare";
-        let d = input(&other_row, &mut executed_wire);
+        let d = input(&other_row, &mut additional_row);
+        additional_size = d;
         if (n == 0) != (d == 0) {
             return 12;
         }
@@ -946,7 +951,7 @@ fn execute(
                 &mut ledger,
                 &parent_wire,
                 n,
-                &executed_wire,
+                &additional_row,
                 d,
                 &world,
                 world_size,
@@ -1140,6 +1145,8 @@ fn execute(
             definition_size,
             &fee_definition,
             fee_size,
+            &additional_row,
+            additional_size,
             &mut prior_changes,
             &mut next_changes,
             &mut creation_bits,
@@ -1639,7 +1646,7 @@ fn execute(
             };
             let published = if granting {
                 let original = b"subject-permissions.bare";
-                let mut value = [0u8; 1024];
+                let mut value = [0u8; 2048];
                 let written = contract_grant::original(&grant, &mut value);
                 let n = match written {
                     Some(v) => v,

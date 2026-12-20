@@ -1,0 +1,298 @@
+"""Independent replay of C10 supply and transfer queues on two business assets."""
+
+from dataclasses import dataclass
+from typing import NamedTuple
+import json
+
+import check_current_result as result
+from check_current_outputs import additional_asset, amount, u32
+from current_routes import PRIMARY, ADDITIONAL, TransferLeg
+from tamper_replay import compact
+
+
+# Operation, definition, account index and quantity in guest order. A supply
+# change affects the signer. A transfer names its recipient (including self).
+MAIN = (
+    ("mint", 0, 0, 30), ("transfer", 0, 1, 17), ("mint", 1, 0, 43), ("transfer", 1, 2, 19),
+    ("burn", 0, 0, 9), ("transfer", 0, 2, 11), ("transfer", 1, 1, 5), ("burn", 1, 0, 7),
+)
+FUNDED = (("mint", 0, 0, 21), ("transfer", 0, 2, 13), ("mint", 1, 0, 30), ("burn", 0, 0, 8))
+FEE_STEPS = (
+    ("mint", 0, 0, 30), ("transfer", 0, 1, 17), ("burn", 2, 0, 3),
+    ("mint", 1, 0, 43), ("transfer", 1, 2, 19), ("burn", 0, 0, 9), ("transfer", 0, 2, 11),
+)
+STEPS = {
+    "ledger-cross-fee": (*FEE_STEPS, ("burn", 2, 0, 13), ("burn", 1, 0, 7)),
+    "ledger-cross-fee-denied": (*FEE_STEPS, ("burn", 2, 0, 13), ("burn", 1, 0, 7)),
+    "ledger-cross-fee-short": (*FEE_STEPS, ("burn", 2, 0, 497500), ("burn", 1, 0, 7)),
+    "ledger-cross-fee-primary": (
+        ("transfer", 0, 1, 17), ("mint", 0, 0, 30), ("burn", 2, 0, 3),
+        ("transfer", 0, 2, 11), ("burn", 0, 0, 9),
+    ),
+    "ledger-cross": MAIN,
+    "ledger-cross-mint-denied": MAIN,
+    "ledger-cross-burn-denied": MAIN,
+    "ledger-cross-transfer-denied": MAIN,
+    "ledger-cross-primary": tuple(op for op in MAIN if op[1] == 0),
+    "ledger-cross-reverse": (
+        ("burn", 1, 0, 7), ("transfer", 0, 2, 11), ("mint", 1, 0, 43), ("transfer", 1, 1, 19),
+        ("burn", 0, 0, 9), ("mint", 0, 0, 30), ("transfer", 1, 2, 17),
+    ),
+    "ledger-cross-net": (
+        ("mint", 0, 0, 30), ("burn", 1, 0, 7), ("transfer", 0, 2, 11), ("transfer", 1, 0, 9),
+        ("mint", 1, 0, 7), ("burn", 0, 0, 30), ("transfer", 1, 1, 17),
+    ),
+    "ledger-cross-recredit": (
+        ("transfer", 1, 1, 17), ("mint", 0, 0, 30), ("transfer", 0, 2, 11),
+        ("burn", 1, 0, 233), ("mint", 1, 0, 255), ("burn", 0, 0, 9),
+        ("transfer", 1, 1, 5), ("transfer", 0, 2, 7),
+    ),
+    "ledger-cross-depleted": (
+        ("mint", 0, 0, 30), ("transfer", 0, 2, 11), ("transfer", 1, 1, 17),
+        ("burn", 1, 0, 233), ("burn", 0, 0, 9), ("transfer", 1, 2, 1),
+    ),
+    "ledger-cross-reopen": (
+        ("transfer", 1, 1, 250), ("mint", 0, 0, 30), ("mint", 1, 0, 250),
+        ("transfer", 0, 2, 11), ("burn", 0, 0, 9),
+    ),
+    "ledger-cross-funded": (*FUNDED, ("transfer", 1, 1, 267), ("burn", 1, 0, 9)),
+    "ledger-cross-overdraw": (*FUNDED, ("transfer", 1, 1, 281), ("burn", 1, 0, 9)),
+    "ledger-cross-short": (*FUNDED, ("transfer", 1, 1, 267), ("burn", 1, 0, 14)),
+}
+DENIED = {"mint": 137, "burn": 138, "transfer": 142}
+ASSETS = PRIMARY, ADDITIONAL
+
+
+def grants(name):
+    business = tuple((kind, asset) for asset in (0, 1) for kind in DENIED
+                     if not asset or name not in ("ledger-cross-primary", f"ledger-cross-{kind}-denied"))
+    if name == "ledger-cross-fee-primary":
+        return (("burn", 2), *business[:3])
+    if name in ("ledger-cross-fee", "ledger-cross-fee-short"):
+        return (*business, ("burn", 2))
+    return business
+
+
+@dataclass(frozen=True)
+class Step:
+    kind: str
+    asset: int
+    to: int
+    quantity: int
+    balance: int
+    supply: int
+    credit: int
+
+
+class Outcome(NamedTuple):
+    before: list[list[int]]
+    after: list[list[int]]
+    steps: tuple[Step, ...]
+    missing: bytes | None = None
+
+
+def replay(name, manifest, business, fees):
+    """Keep each provisional holding through the automatic fee check."""
+    before = [*business, fees]
+    height = manifest["height"]
+    if height < 4:
+        return Outcome(before, before, ())
+    after = [row.copy() for row in before]
+    steps = []
+    verdict = 1
+    missing = None
+    for kind, asset, to, q in STEPS[name]:
+        row = after[asset]
+        balance, supply = row[0], sum(row)
+        if (kind, asset) not in grants(name):
+            verdict = DENIED[kind]
+            break
+        if kind == "transfer" and balance == 0:
+            verdict = 144
+            missing = ASSETS[asset]
+            break
+        if kind != "mint" and q > balance:
+            verdict = 130 if kind == "burn" else 0
+            break
+        row[0] += q if kind == "mint" else -q
+        steps.append(Step(kind, asset, to, q, balance, supply, row[to]))
+        if kind == "transfer":
+            row[to] += q
+    fee = int(manifest["fees"][0])
+    if verdict == 1 and after[2][0] < fee:
+        verdict = 130
+    if manifest["decisions"] != [verdict]:
+        raise AssertionError(f"{name}/{height}: wrong mixed queue verdict, expected {verdict}")
+    if verdict == 1:
+        return Outcome(before, after, tuple(steps))
+    return Outcome(before, before, (), missing)
+
+
+def custody(inputs, owners, height, replayed, check_asset, originals):
+    before, after = replayed.before, replayed.after
+    if height > 2:
+        opening = json.loads(inputs["additional-opening.json"])
+        if (additional_asset(inputs) != ADDITIONAL or opening["max_scale"] != 28
+                or [row["balance"] for row in opening["accounts"]] != list(map(str, before[1]))):
+            raise AssertionError("wrong second business definition or opening balances")
+    # Deployment exposes the fee definition only. Its unchanged business
+    # rows must already bind the two originals supplied for the grant.
+    for index, key in enumerate(("definition.bare", "additional-definition.bare")):
+        holders = [compact(owner, ASSETS[index], u32(0)) for owner in owners]
+        raw = (inputs if height > 2 else originals)[key]
+        check_asset(raw, holders, before[index], after[index], owned=True)
+
+
+def events(event, owners, steps, fee_asset):
+    for step in steps:
+        asset, q = (*ASSETS, fee_asset)[step.asset], step.quantity
+        source, target = (compact(owners[i], asset, u32(0)) for i in (0, step.to))
+        if step.kind == "transfer":
+            if not step.credit and step.to:
+                yield event(3, 0, target, amount(0))
+            yield event(3, 3, source, amount(q))
+            yield event(3, 2, target, amount(q))
+            yield event(3, 4, source, target, amount(q))
+        else:
+            mint = step.kind == "mint"
+            if mint and not step.balance:
+                yield event(3, 0, source, amount(0))
+            yield event(4, 6, asset, amount(step.supply + (q if mint else -q)))
+            yield event(3, 2 if mint else 3, source, amount(q))
+
+
+def journal(label, subject, owners, files, steps, fee_asset):
+    """Supply changes take effect ordinals but no transfer transcript slots."""
+    legs, changes = [], {}
+    digests = iter(POSEIDON[label])
+    for i, step in enumerate(steps):
+        asset = (*ASSETS, fee_asset)[step.asset]
+        key = (result.INCARNATION, result.ADDITIONAL_INCARNATION, result.FEE_INCARNATION)[step.asset]
+        epoch = files[f"{label}/{key}"]
+        if step.kind == "transfer":
+            legs.append(TransferLeg(asset, epoch, (owners[0], owners[step.to]), step.quantity,
+                                    step.balance, step.credit, next(digests)))
+        else:
+            delta = step.quantity if step.kind == "mint" else -step.quantity
+            changes[i] = result.supply_effect(subject, owners[0], asset, epoch, step.balance, step.supply, delta, i)
+    if next(digests, None) is not None:
+        raise AssertionError("unexpected extra transfer transcript")
+    return legs, changes
+
+
+# Rust permission-set hash and signed grant entry SHA-256 by scope.
+GRANT_PINS = {
+    grants("ledger-cross"): (
+        "635ffdae910f7333ee1313f68269650dd387e826b42f3165d3c3f1448d9cc355",
+        "765b30b18bfa43c9b41ebec23aeedcefe342426c5b2851888475ec865ba96586"),
+    grants("ledger-cross-primary"): (
+        "00f716417dcd40f8a68ce078d0c991ee2b6e607c2c4def29b2f0b9b2a554ff05",
+        "63cc296a7a6542e02eaee5bb17260ad8055c60d0cbb534d5c1ea0e30be6b4ef4"),
+    grants("ledger-cross-mint-denied"): (
+        "49f705bd9da37e59c0e8af243925ad9cebc1d082c5fbf129b75697f2b64edf51",
+        "843e8330e421ed56ae674469f39976764b4b20fbba0b8eeb870c4b47cc4dc2f1"),
+    grants("ledger-cross-burn-denied"): (
+        "81b8ff8fe2639e6e57c6fa2b90e2d23d827b1fb06d235789d00512fb50f7cee9",
+        "3598424d0e6fc228ba856e59098b03371766e290568db4e3058af07fd4734c6d"),
+    grants("ledger-cross-transfer-denied"): (
+        "6dfe110e2c3cfde530acf8f7f980032b97f2f4013dad644be28288612b5069ed",
+        "f77d73fc52dbfe38262d766ba1d78d5284d4b3c38c582415ebc2ca8e3a85e269"),
+    grants("ledger-cross-fee"): (
+        "83bdc676144cf78fa0f1a6e47630ed9c1d063b566d9a24e5321b9312377b626b",
+        "4b0d2f359f975afe25a9a555467f23071b8e8e2add93d82272eabdac7f47bdbc"),
+    grants("ledger-cross-fee-primary"): (
+        "18ee63918a4086ec5dc182f40d237a2629e4f18998dadbeae3fef908f78e4921",
+        "84f160c7278feb28997b47392d1b2aa3c9c2ad736e25a87b2baaca21a8a93b6b"),
+}
+
+
+# Only the transcript Poseidon observations come from the Rust witness.
+POSEIDON = {
+    "ledger-cross-fee-primary/5": (
+        "a3ac63e0331c7002d9abdecb0490573842d32b53d870d2321b7ea5f2950f0429",
+        "c05d08c5ecebd1ec98063691b8b6880ca75c0e42f85f3420a605c9fe9f1ac80b",
+    ),
+    "ledger-cross-fee-primary/4": (
+        "7f9b685032ad24be12ca5a068d990735f7fd90cd8e207ae1ab16b4c65fe78309",
+        "498cde325768748bfbbc58ba84cf0159d7a98cee8c4bf21d1f49594cf638de15",
+    ),
+    "ledger-cross-fee-short/4": (
+        "134b45a3d74605784c178ff2f09bf27b237fcae07e856da1d2368099c94ae719",
+        "b1ca2a73a2c368f59805a3aefbd5567832d6165b55f24d0f2ccbe4f43bbe7907",
+        "baab32e3924b8a97faa3d92191cf5f6e1acfeb1ca85e38aa2127a4f570e3e10f",
+    ),
+    "ledger-cross-fee/5": (
+        "2f669ba16ff7753b72e697ee6d149388349f22148879639e46404ee2fc40550d",
+        "190115fec596d72ea36cfc12389c23c0b5d84da8ebc4249811313fb16a7dfc1f",
+        "71eba909e02b1113c3ca70b76cde1e28bd0e8b801a8894857eb5b287a06d8421",
+    ),
+    "ledger-cross-fee/4": (
+        "d1eacece28395c5e7a1ad7b000cb14940daff3f56536544324b405131ccde209",
+        "20f577d5ced9b48b9587d69b4e985bcee381002949631ad10fc4166a18e06523",
+        "1a8df1f3be864a468cefc68b5423702d6e52a9ffb52294104d64b47acdae7511",
+    ),
+    "ledger-cross-recredit/5": (
+        "72012ce49162a739870ea959a836065848b0ad8fc1954cfe448a204b19456f29",
+        "4952954aa4344c10237994483d07b3896cf0d6c6e58e4ba506a82136c2cfc21f",
+        "58b955201b3252cea978107d8ccf24d6aee3cbed2f994be096b841dbffc85d29",
+        "311fd4c739fcabb33e3b769816e35ccde26bc920a8c41d1bc4c14b84d465480f",
+    ),
+    "ledger-cross-recredit/4": (
+        "a45317b3285ac34cc85eaa48faf2073b75f569794249ca52b039c50243c7530d",
+        "95722d8135a0793655b957046be7b987eb46f59238ffd75969f3cf9075934007",
+        "0636e94e3e4b6090b921c64c0b5fa73fa407bc849a3562451d540807e6296905",
+        "a5df1a3f58eb893c93f8c52258d36d0dacf25ef6733cfe8b9c6e5cdbfcc44911",
+    ),
+    "ledger-cross-reopen/5": (
+        "4257b50b7287ab843d1c18325b2c867f72825d30f27f2b6d5ed3d2045d34f501",
+        "ddb401f3607f2cad4b72ee1fbd118749bade58dbd2e5aad5f6366a80b7bb6f09",
+    ),
+    "ledger-cross-reopen/4": (
+        "47c101d6abece32d46a2f20a5b745cdb5ac7b5ff15fb15c9904c6011ee58191f",
+        "39e0c254a4e3830fc24c1b2cceae8017cf3bc30512ba8645ecb968883ca2aa01",
+    ),
+    "ledger-cross-net/5": (
+        "8c5e62c104c8ec272c7454b8efa5ba15dcae4ed27e56179413fa20dd12bd0d27",
+        "dfd657dc42debfc9eafdc09b16b0eba8b364f65af7674c0e65dd7b6e9160f22b",
+        "9285271bb591b52a22daf1f301ac538d48518366ea60de81188327ce0949e403",
+    ),
+    "ledger-cross-net/4": (
+        "61dbed3e161c5088f3f710b9680cfa382acc9d84d91a1d6afc66dac78e3dfb25",
+        "2f0731d45ca801dae34c5a569318cd1bde28423be9a995c35325631d1590ea29",
+        "153e5a86fe3e95743b5bc73cd5466014f6b0b4f3ecd20ac702d5f8f5f0840819",
+    ),
+    "ledger-cross-funded/4": (
+        "80b376e721f77b4f431addd8f910389c4776a5b744e5bb90cb4ae0b03d150f17",
+        "88c153dc412899155dd1bf44eb8a86e091cfee95199846b288be588b2fd84825",
+    ),
+    "ledger-cross-primary/5": (
+        "bc2be582404a74c9fc2999965addb5c5ee479185c2120175282937dfde6e850d",
+        "9d240b9b1b940c72e5aef021165aecd0799e04c801b4fd8ac83caf7dddc28e1b",
+    ),
+    "ledger-cross-primary/4": (
+        "ab9597366a754d7bfbf20d6d68392ba43bf762b9a027c903cdcd1a29a3108313",
+        "fdf90634908837ee2b2dbdb7f529f1d6c6f6b17fcdec22e688e607f7e66c4e1d",
+    ),
+    "ledger-cross-reverse/5": (
+        "4445b5b34b1a14cfa9f2961d5f2b10afe54bb6f4e11073f5542e32ee83055b0d",
+        "8c50554d56bc602a9b1051ba12b89ff3af5470e287aa31f3724fe0c5fcc34f27",
+        "6e188f425d7bb58e24598d2e8c3458b777c832cac4f8f97b6bf07b77cf29c50f",
+    ),
+    "ledger-cross-reverse/4": (
+        "6929102a856e6faa728f1117a784c4ac1e7b9b1fcc35c2f6e2b1b53361e62f13",
+        "4953291049a0e65169452581ebc3973bca0e5d8d02f3b6dce3865b71bda3a91d",
+        "ebbb9073b7e2a27bd003bb85b7a997c701d7a5f8f80204083b6686f09c9b3a07",
+    ),
+    "ledger-cross/5": (
+        "3cc2ee980ec0cefd3ae671f7d3d90f19a23377fb512bfd8c1b647bf8dccb0f2d",
+        "0a9a645d0679effef7196041d7da4bcd6cd1e3b10dc2a16651d8a33cbbbd122b",
+        "789298e4775b8b76b0650142ce8d3d545ce937958257b28fc920ca4d8b7fe805",
+        "a026376ca1dc66dede1c950f899eadf1babb961dfad93d9690b9a58eddaeee17",
+    ),
+    "ledger-cross/4": (
+        "7258488661390299692ab67266dc05f7d96caa492c9f2e11c841eebe59758825",
+        "c84e90d2818563ec20c3a8ff7a79ef38c1e7866211346a2fbb4cd5d7b4c66717",
+        "b671136c3a11c7a2c5956c5b069959fa29c2c65e67412234526357e04e856d0d",
+        "c666f6d51e6affa63784c7f0fa4410f655dceb0f4783c36ac48cb8cad4ddbf05",
+    ),
+}

@@ -82,7 +82,12 @@ for mode in ledger-transfer ledger-transfer-ds ledger-transfer-denied ledger-tra
         ledger-routes ledger-routes-one ledger-routes-reverse ledger-routes-denied \
         ledger-routes-overdraw ledger-routes-repeat ledger-recipients ledger-recipients-overdraw \
         ledger-routes-additional ledger-routes-self ledger-routes-drain ledger-routes-missing \
-        ledger-routes-create ledger-routes-create-rollback; do
+        ledger-routes-create ledger-routes-create-rollback \
+        ledger-cross ledger-cross-reverse ledger-cross-primary ledger-cross-net ledger-cross-reopen \
+        ledger-cross-mint-denied ledger-cross-burn-denied ledger-cross-transfer-denied \
+        ledger-cross-overdraw ledger-cross-funded ledger-cross-short \
+        ledger-cross-recredit ledger-cross-depleted ledger-cross-fee ledger-cross-fee-denied \
+        ledger-cross-fee-short ledger-cross-fee-primary; do
     python3 -B tools/check_current_ledger.py --case "$mode" --recorded --peer "$peer"
 done
 python3 -B tools/check_current_mixed.py --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
