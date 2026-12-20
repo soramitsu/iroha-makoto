@@ -129,8 +129,9 @@ pub fn deployment(
 pub fn artifact_gate() -> u8
     uses io;
 
-/// A verified public Unit, Boolean or Int call or a first Universal deployment.
-/// The measurement binds the signed transaction, paid work and outcome.
+/// Verified public calls or a first Universal deployment. The ordered payments
+/// bind each signed transaction to its gas and fault. Gas is the total debit.
+/// State records the final group relative to the original block opening.
 #[derive(Copy)]
 pub struct CurrentExecution {
     pub state: contract_effects::CurrentState,
@@ -143,7 +144,7 @@ pub struct CurrentExecution {
 /// identify this address, code and selector and contain the exact one
 /// Boolean field and value in the selected schema and signed record.
 /// A nonzero Unit result is a paid DecodeError at the return instruction.
-/// For two to eight declarations, authenticate
+/// For two to sixteen declarations, authenticate
 /// each original in physical path order, share the output meter and publish
 /// all closing originals atomically with the World. Arithmetic pointer
 /// failures retain the staged PointerAbiFaultV1 discriminant.
@@ -173,13 +174,21 @@ pub struct CurrentExecution {
 /// The argument record is mandatory exactly for a parameterized entry.
 /// Bind its type, schema and gas allowance
 /// before the guest runs. An invalid record is an admission failure.
-/// Replay one signed transaction. A batch of repeated, argument-free
+/// Replay up to 128 independently signed invocations of the same grouped
+/// writer by one owner. Other profiles use a single transaction. Check
+/// every signature, selector, address, code hash and independent fee cap.
+/// A batch of repeated, argument-free
 /// calls to a grouped writer uses the same authenticated program. Each
 /// invocation starts with the preceding records, fresh scratch and fresh
 /// output limits, drawing from the remaining transaction gas. A paid
 /// fault stops the batch and restores the original transaction opening.
 /// Rust executor.rs and the batch-items and batch-fail histories at
 /// 9eee2b778e charge one receipt for the sum of invocation debits.
+/// Separate transactions see earlier committed records and have fresh gas
+/// caps clamped to the remaining block allowance. A middle failure leaves
+/// the preceding transaction visible and pays its own receipt. Rust
+/// 9eee2b778e contract_typed block-calls and block-rollback observe these
+/// rules through an additional call in the next block.
 /// Check the manifest, artifact key,
 /// contract instance and subject binding against the trusted predecessor.
 /// The caller also authenticates the deployer's nonce and fee originals and

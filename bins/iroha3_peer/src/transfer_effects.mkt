@@ -1531,7 +1531,7 @@ pub fn apply_current_world(
     world_size: usize,
     root: [u8; 32],
     created: &mut [u8],
-    verdicts: &mut [u8; 1],
+    verdicts: &mut [u8; 128],
     events: &mut HandlerEvents,
 ) -> bool {
     if ledger.accounts == 0
@@ -1618,7 +1618,14 @@ pub fn apply_current_world(
     ) {
         return false;
     }
-    let mut kinds = [0u8; 1];
+    let entries = match measured {
+        Some(v) => transfer_input::payment_count(&v),
+        None => 1usize,
+    };
+    if entries == 0 || entries > verdicts.len() {
+        return false;
+    }
+    let mut kinds = [0u8; 128];
     let projected_count = project(
         measured,
         &mut events,
@@ -1632,7 +1639,7 @@ pub fn apply_current_world(
         &mut verdicts,
         &mut kinds,
     );
-    if projected_count != Some(1usize) {
+    if projected_count != Some(entries) {
         return false;
     }
     ledger = next;
@@ -1807,6 +1814,20 @@ fn apply_block(
         }
         ledger.fee_holdings = fee_holdings;
         ledger.fee_supply = fee_total;
+        if current && selected_signers && count.value > 1 {
+            // The preflight saw the parent. Check the signed allowance
+            // again, now that all earlier burns (even on rejection) are
+            // present in the same payer's physical holding.
+            let tx = match transfer_input::current_call(&data, envelope, network) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if !admits_call(&ledger, tx) {
+                return None;
+            }
+        }
         let mut pending = events;
         let outcome = match installation {
             Some(effect) => {

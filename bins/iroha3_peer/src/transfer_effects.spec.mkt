@@ -222,8 +222,12 @@ pub fn no_events() -> HandlerEvents;
 /// the current predecessor. Resolve both committed owners from the selected
 /// Ed25519 accounts for ordinary instructions. For a pure measured call the
 /// issuer may be outside the opening. Validate its commitment without granting
-/// authority. Apply one direct-authority Global batch, retaining its fee
-/// even on instruction rollback. The caller proves the account and custody rows
+/// authority. Apply one Global instruction batch or a sequence of
+/// measured invocations. For repeated direct-authority calls, check each
+/// signed maximum and full quote against the running payer holding.
+/// Burn the actual fee and emit ordered fee events even on rollback.
+/// A measurement covers exactly one source in signed proposal order
+/// (Rust 9eee2b778e, block-calls and block-rollback). The caller proves the account and custody rows
 /// and checks the signed transaction, proposal timing and governed limits first.
 /// Consume events only on success. Issuance that closes a mint budget requires
 /// an additional change event and is outside this scope.
@@ -241,7 +245,7 @@ pub fn apply_current_world(
     world_size: usize,
     root: [u8; 32],
     created: &mut [u8],
-    verdicts: &mut [u8; 1],
+    verdicts: &mut [u8; 128],
     events: &mut HandlerEvents,
 ) -> bool
     uses io;

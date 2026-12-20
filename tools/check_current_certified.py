@@ -113,7 +113,7 @@ def load_rust(roots, cases):
 
 
 def damaged(wire):
-    """Keep outer and nested checksums valid for all five substitutions."""
+    """Keep outer and nested checksums valid for each substitution."""
     yield next(calls.damaged_transactions(wire))
     block = Block(wire)
     body = block.preimage[221:]
@@ -129,14 +129,15 @@ def damaged(wire):
     yield "preimage", block.wire()
     block = Block(wire)
     # A changed receipt must fail independently of the signed input and QC.
-    entry = fields(block.proposal, 0, len(block.proposal), 8)[1]
-    signed, = fields(entry, 8, len(entry), 1)
-    tx, = fields(signed, 4, len(signed), 1)
-    source = calls.iroha_hash(outputs.u32(0) + compact(fields(tx, 0, len(tx), 4)[1]))
-    if block.result.count(source) != 1:
-        raise AssertionError("missing unique receipt source")
-    block.result = block.result.replace(source, bytes([source[0] ^ 1]) + source[1:])
-    yield "executed receipt", block.wire()
+    proposal = fields(block.proposal, 0, len(block.proposal), 8)
+    count = int.from_bytes(proposal[1][:8], "little")
+    original = block.result
+    for i, (_, tx) in enumerate(calls.signed_transactions(proposal, count)):
+        source = calls.iroha_hash(outputs.u32(0) + compact(tx[1]))
+        if original.count(source) != 1:
+            raise AssertionError("missing unique receipt source")
+        block.result = original.replace(source, bytes([source[0] ^ 1]) + source[1:])
+        yield f"executed receipt {i}", block.wire()
     block = Block(wire)
     block.qc = reframe(block.qc, block.qc[40:-1] + bytes([block.qc[-1] ^ 1]))
     yield "commit signature", block.wire()

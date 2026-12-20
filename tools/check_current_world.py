@@ -88,21 +88,35 @@ def damaged_transactions(wire):
     block = fields(wire, 41, len(wire), 4)
     payload = fields(block[1], 0, len(block[1]), 8)
     entries = payload[1]
-    entry, = fields(entries, 8, len(entries), 1)
-    envelope, = fields(entry, 4, len(entry), 1)
-    tx = fields(envelope, 0, len(envelope), 4)
-    body = fields(tx[1], 0, len(tx[1]), 9)
-    for name, index in (("signature", 0), ("authority", 1), ("witness", 3)):
-        target = body[1] if index == 1 else tx[index]
-        changed = target[:-1] + bytes([target[-1] ^ 1])
-        updated = list(tx)
-        if name == "authority":
-            updated[1] = compact(body[0], changed, *body[2:])
-        else:
-            updated[index] = changed
-        altered = entries[:8] + compact(entry[:4] + compact(compact(*updated)))
-        proposal = compact(payload[0], altered, *payload[2:])
-        yield name, wire[:1] + reframe(wire[1:], compact(block[0], proposal, *block[2:]))
+    count = int.from_bytes(entries[:8], "little")
+    rows = fields(entries, 8, len(entries), count)
+
+    def changed_block(altered):
+        proposal = compact(payload[0], len(altered).to_bytes(8, "little") + compact(*altered), *payload[2:])
+        return wire[:1] + reframe(wire[1:], compact(block[0], proposal, *block[2:]))
+
+    for i, entry in enumerate(rows):
+        envelope, = fields(entry, 4, len(entry), 1)
+        tx = fields(envelope, 0, len(envelope), 4)
+        body = fields(tx[1], 0, len(tx[1]), 9)
+        targets = [("signature", 0, None), ("authority", 1, 1), ("witness", 3, None)]
+        if count > 1:
+            targets.append(("gas limit", 1, 6))
+        for name, outer, inner in targets:
+            target = tx[outer] if inner is None else body[inner]
+            changed = target[:-1] + bytes([target[-1] ^ 1])
+            updated = list(tx)
+            if inner is not None:
+                changed = compact(*body[:inner], changed, *body[inner + 1:])
+            updated[outer] = changed
+            altered = list(rows)
+            altered[i] = entry[:4] + compact(compact(*updated))
+            yield f"{name} {i}", changed_block(altered)
+    if count > 1:
+        # Each retained envelope still has its original signature.
+        yield "reordered transactions", changed_block([*rows[:-2], rows[-1], rows[-2]])
+        yield "duplicate intent", changed_block([*rows[:-1], rows[0]])
+        yield "missing last transaction", changed_block(rows[:-1])
 
 
 def verify_case(name, files):

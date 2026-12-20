@@ -24,6 +24,19 @@ pub struct CurrentState {
 /// No writable scalar was bound for this invocation.
 pub fn no_current_state() -> CurrentState;
 
+/// Append the net block effect only after matching every settlement to its
+/// measured fault in order. Independent signatures retain earlier successful
+/// writes across a later rollback. The signed atomic Batch is one payment.
+pub fn append_current_block(
+    state: &CurrentState,
+    measured: &transfer_input::MeasuredCall,
+    verdicts: &[u8],
+    count: usize,
+    at: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+) -> Option<usize>;
+
 /// Append the final scalar change to the direct fee writes for an admitted
 /// invocation. Reject a different closing original on any paid fault.
 /// An unchanged cell has no claim, including a rolled-back provisional DEL.
@@ -203,21 +216,22 @@ pub fn open_current_group(
 ) -> bool
     uses io;
 
-/// After a protected success, carry all current records into a fresh
-/// invocation of the same entry without publishing them. Preserve the
-/// transaction opening separately until every item has succeeded. Rebuild
-/// the physical inventory in its original order with the same type tags.
-/// Gas is shared across the batch. Output limits start over for each call.
-pub fn advance_current_group(journal: &mut Journal, completed: &State, next: &mut State) -> bool;
-
-/// Capture changed claims and all closing originals from the same journal.
-/// The initial originals survive a paid failure, including a partial SET.
-pub fn close_current_group(
+/// Retain a completed invocation's writes. On a paid fault the owner must
+/// first restore the opening for the whole signed transaction. Require
+/// that the failed host has no publishable records.
+pub fn retain_current_item(
     journal: &mut Journal,
-    host: &State,
-    state: &mut CurrentState,
+    completed: &State,
     fault: transfer_input::CallFault,
 ) -> bool;
+
+/// Rebuild the same physical inventory and per-invocation output limits
+/// for the next invocation, including after a paid rollback.
+pub fn reopen_current_group(journal: &Journal, next: &mut State) -> bool;
+
+/// Project the final retained records relative to the block opening.
+/// Only an applied signed transaction may change the original claims.
+pub fn close_current_group(journal: &Journal, state: &mut CurrentState, committed: bool) -> bool;
 
 /// Capture the retained typed record after contract_run closes its protected frame.
 /// A failed call must expose the original value and no staged mutation.

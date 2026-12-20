@@ -411,7 +411,7 @@ pub fn derive_current(
     before: &mut [u8],
     after: &mut [u8],
     created: &mut [u8],
-    verdicts: &mut [u8; 1],
+    verdicts: &mut [u8; 128],
     events: &mut transfer_effects::HandlerEvents,
     retained: &mut Option<fastpq_source::Facts>,
 ) -> Option<usize> {
@@ -471,15 +471,12 @@ pub fn derive_current(
     retained = None;
     match execution {
         Some(call) => {
-            if call.state.active
-                && (call.measured.completion != Completion::Invocation
-                    || transfer_input::invocation_verdict(call.measured.fault)
-                        != Some(verdicts[0])) {
-                return None;
-            }
-            let changed = contract_effects::append_current(
+            let payments = transfer_input::payment_count(&call.measured);
+            let changed = contract_effects::append_current_block(
                 &call.state,
-                verdicts[0],
+                &call.measured,
+                &verdicts,
+                payments,
                 count,
                 &mut before,
                 &mut after,

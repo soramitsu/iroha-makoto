@@ -30,7 +30,13 @@ BUNDLE = calls.BUNDLE.with_name("result.zip")
 ORIGIN = {**outputs.ORIGIN, "outputs": "outputs.zip", "preimage": "Block({height}.wire).preimage"}
 AMX = "genesis-amx.bare"
 INCARNATION = "asset-incarnation.bare"
-FASTPQ = ("fastpq-entry-0.nrt", "fastpq-effects-0.nrt", "fastpq-statement-0.nrt")
+
+
+def fast_files(index):
+    return tuple(f"fastpq-{kind}-{index}.nrt" for kind in ("entry", "effects", "statement"))
+
+
+FASTPQ = fast_files(0)
 EVIDENCE = (INCARNATION, "witness.nrt", "preimage.bin", *FASTPQ)
 FILES = (AMX, *(f"{guest}/{height}/{name}" for guest, heights in outputs.HEIGHTS.items()
                 for height in heights for name in EVIDENCE))
@@ -62,45 +68,69 @@ def fast_frame(name, payload):
     return reframe(b"NRT0\0\0" + schema + b"\0", payload, flags=2)
 
 
-def fast_manifest(manifest, files, originals, incarnation, entry, effects, statement):
-    """Bind the single fee burn and role projection to the D7 witness value."""
-    context = compact(bytes.fromhex(manifest["network_id"]), u64(manifest["height"]))
-    receipt = fields(originals["receipt-0.bare"], 0, len(originals["receipt-0.bare"]), 12)
-    parts = fields(entry, 40, len(entry), 4)
-    if (parts[0] != receipt[1] or entry != fast_frame(b"SourceExecutionEntry", compact(*parts))
-            or any(name == "world.roles" for name, _ in world_rows(files["closing.nrt"]))):
-        raise AssertionError("unexpected FASTPQ source or nonempty role projection")
-    # Each public guest has one economic effect. The fee burn survives either
-    # rejection. No direct role assignments enter the empty permission root.
-    source, journal = fields(effects, 40, len(effects), 2)
-    effect, = fields(journal, 8, len(journal), 1)
-    index, _, _, kind = fields(effect, 0, len(effect), 4)
-    burn, = fields(kind, 4, len(kind), 1)
-    account = compact(compact(receipt[6], incarnation), receipt[5][5:], u32(0))
-    balances = [int(a["balance"]) for a in json.loads(files["opening.json"])["accounts"]]
-    fee = int(manifest["fees"][0])
-    amounts = (balances[0], balances[0] - fee, sum(balances), sum(balances) - fee)
-    if (effects != fast_frame(b"ExecutionEffects", compact(source, journal))
-            or source != compact(context, entry[40:]) or journal[:8] != u64(1)
-            or index != u32(0) or kind[:4] != u32(2)
-            or burn != compact(account, receipt[9], *(outputs.amount(n) for n in amounts))):
-        raise AssertionError("FASTPQ effect differs from the authenticated fee burn")
+def burn_effect(receipt, incarnation, balance, supply, fee):
+    """Encode the isolated fee burn, including both authorization digests."""
+    payer, asset, quantity = receipt[5][5:], receipt[6], receipt[9]
+    authority = calls.iroha_hash(b"iroha:fastpq:v1:authority|" + payer)
+    name = (b"(alloc::string::String, bool, alloc::string::String, alloc::vec::Vec<u8>, "
+            b"iroha_data_model::account::model::AccountId, iroha_data_model::asset::id::model::AssetId, "
+            b"iroha_primitives::numeric::Quantity)")
+    schema = hashlib.sha256(b"norito:v1:type-name\0" + name).digest()[:16]
+    holder = compact(payer, asset, u32(0))
+    payload = compact(compact(b"iroha:fastpq:supply-authorization:v1"), b"\0",
+                      compact(b"ordinary-burn"), u64(0), payer, holder, quantity)
+    binding = calls.iroha_hash(reframe(b"NRT0\0\0" + schema + b"\0", payload, flags=2))
+    account = compact(compact(asset, incarnation), payer, u32(0))
+    amounts = (balance, balance - fee, supply, supply - fee)
+    burn = compact(account, quantity, *(outputs.amount(n) for n in amounts))
+    return compact(u32(0), authority, binding, u32(2) + compact(burn))
+
+
+def fast_manifest(manifest, files, originals, incarnation, amx, observations):
+    """Rebuild every ordinary statement and its D7 manifest from signed inputs and fees."""
     digest = calls.iroha_hash
-    domain = b"fastpq:execution-effects:v1:"
-    value = digest(domain + b"effect|" + fast_frame(b"ExecutionEffect", effect))
-    chain = digest(domain + b"step|" + digest(domain + b"empty|") + u32(0) + value)
-    ctx = digest(domain + b"context|" + fast_frame(b"ExecutionEffectContext", source))
-    journal_hash = digest(domain + b"source|" + ctx + u32(1) + chain)
-    wire = b"\1" + originals["input-0.bare"]
-    wire_set = digest(b"iroha:axt:ordered-transaction-wire-set:v1\0" + u64(1) + u64(len(wire)) + wire)
-    leaf = compact(context, u32(0), u32(0), u32(1), *parts, journal_hash,
-                   u64(manifest["block_time_ms"] * 1_000_000), bytes(32), wire_set)
-    if statement != fast_frame(b"OrdinarySourceStatementLeaf", leaf):
-        raise AssertionError("FASTPQ statement, signed wire set or permission root differs")
-    entries = digest(b"iroha:fastpq:source-execution-entries:v1\0" + u32(1) + u32(len(entry)) + entry)
-    root = digest(b"iroha:merkle:leaf:v1\0" + digest(statement))
+    context = compact(bytes.fromhex(manifest["network_id"]), u64(manifest["height"]))
+    marker = b"nexus.lane_lifecycle.incarnation" + u64(32)
+    if amx.count(marker) != 1 or any(name == "world.roles" for name, _ in world_rows(files["closing.nrt"])):
+        raise AssertionError("unexpected lane incarnation or nonempty role projection")
+    lane = u32(1) + compact(compact(compact(u32(0)), amx.partition(marker)[2][:32]))
+    count = len(manifest["fees"])
+    wires = [b"\1" + originals[f"input-{i}.bare"] for i in range(count)]
+    wire_set = digest(b"iroha:axt:ordered-transaction-wire-set:v1\0" + u64(count)
+                      + b"".join(u64(len(wire)) + wire for wire in wires))
+    balances = [int(a["balance"]) for a in json.loads(files["opening.json"])["accounts"]]
+    balance, supply = balances[0], sum(balances)
+    entries, statements = [], []
+    for i, (charge, observed) in enumerate(zip(manifest["fees"], observations, strict=True)):
+        raw = originals[f"receipt-{i}.bare"]
+        receipt = fields(raw, 0, len(raw), 12)
+        parts = receipt[1], u32(0), lane, compact(u64(0))
+        entry = fast_frame(b"SourceExecutionEntry", compact(*parts))
+        source = compact(context, entry[40:])
+        # Each signed transaction pays even when its contract writes roll back.
+        # Source ordinals advance, while the single burn within each journal is zero.
+        fee = int(charge)
+        effect = burn_effect(receipt, incarnation, balance, supply, fee)
+        balance -= fee
+        supply -= fee
+        effects = fast_frame(b"ExecutionEffects", compact(source, u64(1) + compact(effect)))
+        domain = b"fastpq:execution-effects:v1:"
+        value = digest(domain + b"effect|" + fast_frame(b"ExecutionEffect", effect))
+        chain = digest(domain + b"step|" + digest(domain + b"empty|") + u32(0) + value)
+        ctx = digest(domain + b"context|" + fast_frame(b"ExecutionEffectContext", source))
+        journal_hash = digest(domain + b"source|" + ctx + u32(1) + chain)
+        leaf = compact(context, u32(i), u32(i), u32(1), *parts, journal_hash,
+                       u64(manifest["block_time_ms"] * 1_000_000), bytes(32), wire_set)
+        statement = fast_frame(b"OrdinarySourceStatementLeaf", leaf)
+        for name, expected, actual in zip(fast_files(i), (entry, effects, statement), observed, strict=True):
+            if expected != actual:
+                raise AssertionError(f"{name} differs from signed sources and fee burns")
+        entries.append(u32(len(entry)) + entry)
+        statements.append(digest(statement))
+    ordered = digest(b"iroha:fastpq:source-execution-entries:v1\0" + u32(count) + b"".join(entries))
+    root = outputs.merkle_root(statements)
     return fast_frame(b"OrdinarySourceStatementManifest",
-                      compact(context, u32(1), entries, u32(0), u32(1), root))
+                      compact(context, u32(count), ordered, u32(0), u32(count), root))
 
 
 def witnessed_root(wire, expected):
@@ -157,12 +187,13 @@ def verify_result(preimage, manifest, execution, witness, source):
         return b"\1" + compact(compact(bytes.fromhex(root), u64(count)))
 
     parent, post = calls.iroha_hash(b""), witnessed_root(witness, source)
+    count = len(manifest["decisions"])
     actual_height, projection, _, _, _ = fields(body, 40, len(body), 5)
     expected = compact(parent, post, post, bytes.fromhex(manifest["opening_root"]),
                        bytes.fromhex(manifest["closing_root"]),
                        commitment(manifest["event_root"], manifest["event_count"]),
                        u64(execution["executed_wire_len"]), bytes.fromhex(execution["executed_wire_hash"]),
-                       commitment(execution["input_root"], 1), commitment(execution["output_root"], 1))
+                       commitment(execution["input_root"], count), commitment(execution["output_root"], count))
     if (actual_height != u64(height) or projection != expected
             or execution["parent_state_root"] != parent.hex()
             or execution["post_state_root"] != post.hex()
@@ -185,8 +216,9 @@ def controls(row, evidence):
     label, manifest, files, execution_files, execution = row
     inputs = {AMX: evidence[AMX], INCARNATION: evidence[f"{label}/{INCARNATION}"]}
     verify_inputs(files, execution_files["receipt-0.bare"], inputs[AMX], inputs[INCARNATION])
-    source = fast_manifest(manifest, files, execution_files, inputs[INCARNATION],
-                           *(evidence[f"{label}/{name}"] for name in FASTPQ))
+    observations = [tuple(evidence[f"{label}/{name}"] for name in fast_files(i))
+                    for i in range(len(manifest["decisions"]))]
+    source = fast_manifest(manifest, files, execution_files, inputs[INCARNATION], inputs[AMX], observations)
     lines = verify_result(evidence[f"{label}/preimage.bin"], manifest, execution,
                           evidence[f"{label}/witness.nrt"], source)
     return inputs, lines

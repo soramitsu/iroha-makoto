@@ -1,0 +1,29 @@
+/// Current ordinary blocks with multiple signed calls from the same
+/// payer. The closing World authenticates the lane, fee incarnation,
+/// permissions and protocol records. Each original contributes one
+/// FastPQ source in signed order. Rollback removes all contract writes
+/// for the failed original and retains its fee. Recompute each direct
+/// burn under the active policy and require the chained holding and
+/// supply deltas to match the caller's actual aggregate settlement.
+pub fn close(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+    world: &[u8],
+    world_size: usize,
+    root: [u8; 32],
+    params: &[u8],
+    params_size: usize,
+    amx: &[u8],
+    amx_size: usize,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    facts: fastpq_source::Facts,
+    policy: fee_receipt::Schedule,
+    measured: transfer_input::MeasuredCall,
+    lane: &mut [u8],
+    siblings: &mut [u8],
+) -> Option<ordinary_witness::Cut>;

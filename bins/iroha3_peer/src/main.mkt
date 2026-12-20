@@ -62,6 +62,7 @@ mod account_authority;
 mod ledger_originals;
 mod application_window;
 mod ordinary_witness;
+mod current_call_witness;
 mod round_proposal;
 mod round_block;
 mod draft_proposal;

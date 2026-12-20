@@ -12,7 +12,7 @@ for the denied deployment. For existing exports, replace --oracle EXAMPLE with
 The signed proposals, deployment evidence and Worlds come from deployment.zip,
 contract.zip, bool.zip and denied.zip. outputs.zip stores the original Rust
 execution rows, wire blocks and headers. No output evidence is given to the
-peer. The checker reconstructs the one-transaction commitments and execution
+peer. The checker reconstructs the transaction commitments and execution
 wires and checks parent links without validating consensus certificates.
 """
 
@@ -104,13 +104,13 @@ def amount(n):
     return compact(u32(len(coefficient)) + coefficient, u32(0))
 
 
-def receipt(manifest, opening, signed, intent, gas):
+def receipt(manifest, opening, signed, intent, gas, index=0):
     height = manifest["height"]
     body = fields(signed[1], 0, len(signed[1]), 9)
     asset = compact(*(bytes([x]) for x in bytes.fromhex(opening["definition"])))
     count = 3 if height == 2 else 0
     fee = gas + count + 2
-    if manifest["fees"] != [str(fee)] or body[6].count(asset) != 1:
+    if manifest["fees"][index] != str(fee) or body[6].count(asset) != 1:
         raise AssertionError("unexpected Rust fee or signed fee asset")
     billed = len(signed[1]) + 40 + len(signed[3])
     schedule = compact(u64(billed), u64(count), u64(gas), amount(2), amount(0), amount(1), amount(1))
@@ -118,7 +118,7 @@ def receipt(manifest, opening, signed, intent, gas):
                    u32(0) + compact(body[1]), asset, b"\0", b"\0", amount(fee), u32(0), schedule)
 
 
-def execution_row(verdict, fee, files, *, fault_pc=36, numeric_tag=None, fault_kind=None):
+def execution_row(verdict, fee, files, *, index=0, fault_pc=36, numeric_tag=None, fault_kind=None):
     if fault_kind is not None and (verdict != 183 or numeric_tag is not None):
         raise AssertionError("inconsistent contract trap classification")
     if verdict == 1:
@@ -157,37 +157,59 @@ def execution_row(verdict, fee, files, *, fault_pc=36, numeric_tag=None, fault_k
     else:
         raise AssertionError(f"unexpected decision {verdict}")
     result = compact(decision, u64(0), b"\1" + compact(fee), u64(0))
-    return u32(0) + compact(compact(u32(0), result, u64(0)))
+    return u32(0) + compact(compact(u32(index), result, u64(0)))
+
+
+def output_files(count):
+    return (*EVIDENCE, *(f"{kind}-{i}.bare" for i in range(1, count)
+                        for kind in ("input", "receipt", "output")))
+
+
+def merkle_leaves(hashes):
+    return [calls.iroha_hash(b"iroha:merkle:leaf:v1\0" + digest) for digest in hashes]
+
+
+def merkle_root(hashes):
+    """Promote an unpaired rightmost node without hashing it again."""
+    nodes = merkle_leaves(hashes)
+    while len(nodes) > 1:
+        pairs = [calls.iroha_hash(b"iroha:merkle:internal:v1\0" + nodes[i] + nodes[i + 1])
+                 for i in range(0, len(nodes) - 1, 2)]
+        nodes = pairs + (nodes[-1:] if len(nodes) % 2 else [])
+    return nodes[0]
 
 
 def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None, fault_kind=None):
-    """Reconstruct the receipt, row, two one-leaf roots and complete executed block."""
+    """Reconstruct every receipt, output, both trees and the complete executed block."""
     raw = files["block.nrt"]
     block, proposal, header = calls.block_parts(raw)
     height = manifest["height"]
     opening = json.loads(files["opening.json"])
     tip = core_hash(evidence["core-header.nrt"], raw, opening, height)
-    entry, = fields(proposal[1], 8, len(proposal[1]), 1)
-    envelope, = fields(entry, 4, len(entry), 1)
-    signed = fields(envelope, 0, len(envelope), 4)
-    intent = calls.iroha_hash(u32(0) + compact(signed[1]))
-    fee = receipt(manifest, opening, signed, intent, int(files["gas-0.txt"]))
-    output = execution_row(manifest["decisions"][0], fee, files,
-                           fault_pc=fault_pc, numeric_tag=numeric_tag, fault_kind=fault_kind)
-    if (proposal[1][:8] != u64(1) or entry[:4] != u32(0) or block[2] != b"\0"
-            or header[0] != u64(height) or entry != evidence["input-0.bare"]
-            or fee != evidence["receipt-0.bare"] or output != evidence["output-0.bare"]
-            or ("output-0.bare" in files and files["output-0.bare"] != output)):
-        raise AssertionError("signed input, receipt or execution row differs from Rust")
+    count = len(manifest["decisions"])
+    if block[2] != b"\0" or header[0] != u64(height) or len(manifest["fees"]) != count:
+        raise AssertionError("unexpected height, result or fee count")
+    intents, rows = [], []
+    for i, (entry, signed) in enumerate(calls.signed_transactions(proposal, count)):
+        intent = calls.iroha_hash(u32(0) + compact(signed[1]))
+        fee = receipt(manifest, opening, signed, intent, int(files[f"gas-{i}.txt"]), i)
+        output = execution_row(manifest["decisions"][i], fee, files,
+                               index=i, fault_pc=fault_pc, numeric_tag=numeric_tag, fault_kind=fault_kind)
+        if (entry != evidence[f"input-{i}.bare"] or fee != evidence[f"receipt-{i}.bare"]
+                or output != evidence[f"output-{i}.bare"] or files.get(f"output-{i}.bare", output) != output):
+            raise AssertionError(f"transaction {i}: signed input, receipt or execution row differs from Rust")
+        intents.append(intent)
+        rows.append(output)
     execution = json.loads(evidence["execution.json"])
-    for direction, digest in (("input", intent), ("output", calls.iroha_hash(output))):
-        root = calls.iroha_hash(b"iroha:merkle:leaf:v1\0" + digest)
-        if (execution[direction + "_hashes"] != [digest.hex()]
+    hashes = [calls.iroha_hash(row) for row in rows]
+    for direction, digests in (("input", intents), ("output", hashes)):
+        root = merkle_root(digests)
+        if (execution[direction + "_hashes"] != [digest.hex() for digest in digests]
                 or execution[direction + "_root"] != root.hex()
                 or (direction == "input" and header[2] != b"\1" + compact(root))):
             raise AssertionError(f"wrong Rust {direction} commitment")
-    tree = b"\1\1" + compact(u64(1) + compact(bytes.fromhex(execution["output_root"])))
-    body = compact(u64(1) + compact(output), tree, u64(1), u64(0), u64(0),
+    tree = b"\1\1" + compact(u64(count) + compact(*merkle_leaves(hashes)))
+    body = compact(u64(count) + compact(*rows), tree, u64(count), u64(0), u64(0),
                    compact(u64(0), u64(0)), u64(0))
     block[2] = b"\1" + compact(body)
     executed = raw[:1] + reframe(raw[1:], compact(*block))
@@ -246,19 +268,21 @@ def check(peer, work, label, manifest, files, evidence, execution, *, extra_inpu
 
     result = run(store)
     lines = result.stdout.splitlines()
+    count = len(manifest["decisions"])
     expected = [
-        line("fee-receipt", 0, evidence["receipt-0.bare"]),
-        line("execution-output", 0, evidence["output-0.bare"]),
+        *(line(tag, i, evidence[f"{kind}-{i}.bare"]) for i in range(count)
+          for tag, kind in (("fee-receipt", "receipt"), ("execution-output", "output"))),
         line("input-root", height, bytes.fromhex(execution["input_root"]), False),
         line("output-root", height, bytes.fromhex(execution["output_root"]), False),
         line("executed-wire", height, evidence["executed.wire"]),
         *result_lines,
     ]
-    if result.returncode or len(lines) != 4 + len(expected):
+    offset = 2 * count + 2  # All gas rows, all decisions, World and event root.
+    if result.returncode or len(lines) != offset + len(expected):
         raise AssertionError(f"{label}: exit {result.returncode}, {len(lines)} lines, {result.stderr!r}")
-    result.stdout = "\n".join(lines[:4]) + "\n"
-    calls.compare(result, manifest, int(files["gas-0.txt"]))
-    for actual, reference in zip(lines[4:], expected, strict=True):
+    result.stdout = "\n".join(lines[:offset]) + "\n"
+    calls.compare(result, manifest, tuple(int(files[f"gas-{i}.txt"]) for i in range(count)))
+    for actual, reference in zip(lines[offset:], expected, strict=True):
         if actual != reference:
             left, right = actual.split(), reference.split()
             at = next((i for i, pair in enumerate(zip(left, right)) if pair[0] != pair[1]),

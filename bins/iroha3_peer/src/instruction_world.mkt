@@ -211,19 +211,35 @@ fn print_original(wire: &[u8], field: payload::Span)
     println();
 }
 
-fn report_output(height: u64, wire: &[u8], report: ordinary_results::CurrentResult)
+fn report_outputs(height: u64, wire: &[u8], block: &ordinary_executed_block::CurrentBlock)
     uses io
 {
-    print_str("fee-receipt 0 ");
-    print_original(&wire, report.receipt);
-    print_str("execution-output 0 ");
-    print_original(&wire, report.output);
+    let mut i = 0usize;
+    while i < block.count
+        decreases block.count - i
+    {
+        let report = match ordinary_executed_block::report_at(&block, i) {
+            Some(v) => v,
+            None => {
+                return;
+            }
+        };
+        print_str("fee-receipt ");
+        print_uint(i as u64);
+        print_str(" ");
+        print_original(&wire, report.receipt);
+        print_str("execution-output ");
+        print_uint(i as u64);
+        print_str(" ");
+        print_original(&wire, report.output);
+        i += 1;
+    }
     print_str("input-root ");
     print_uint(height);
-    print_digest(report.input_root);
+    print_digest(block.row.input_root);
     print_str("output-root ");
     print_uint(height);
-    print_digest(report.output_root);
+    print_digest(block.row.output_root);
 }
 
 // Append the native schedule singleton after all business writes. The root
@@ -949,7 +965,8 @@ fn execute(
         let mut registration = deployment_wire::empty_rows();
         let mut handlers = transfer_effects::no_events();
         let mut prior_time = 0u64;
-        let mut used_gas = 0u64;
+        let mut gas_rows = [0u64; 128];
+        let mut transactions = 1usize;
         let mut execution: Option<contract_context::CurrentExecution> = None;
         if contract {
             // A certified parent has a separate application header and consensus
@@ -1028,7 +1045,33 @@ fn execute(
                 }
             };
             execution = Some(charge);
-            used_gas = charge.gas;
+            transactions = transfer_input::payment_count(&charge.measured);
+            if transactions == 0
+                || transactions > gas_rows.len()
+                || (deploying && transactions != 1) {
+                return 19;
+            }
+            let mut index = 0usize;
+            let mut total = 0u64;
+            while index < transactions
+                decreases transactions - index
+            {
+                let payment = match transfer_input::payment_at(&charge.measured, index) {
+                    Some(v) => v,
+                    None => {
+                        return 19;
+                    }
+                };
+                if total > u64::MAX - payment.gas {
+                    return 19;
+                }
+                gas_rows[index] = payment.gas;
+                total += payment.gas;
+                index += 1;
+            }
+            if total != charge.gas {
+                return 19;
+            }
         } else if ledger.parent_hash != expected_hash {
             return 19;
         }
@@ -1053,7 +1096,7 @@ fn execute(
         // Up to 128 selected holdings, 128 fee holdings and two supply definitions.
         let mut prior_changes = [0u8; 24768];
         let mut next_changes = [0u8; 24768];
-        let mut verdict = [0u8; 1];
+        let mut verdict = [0u8; 128];
         let mut retained: Option<fastpq_source::Facts> = None;
         let projected = ledger_writes::derive_current(
             execution,
@@ -1174,7 +1217,9 @@ fn execute(
         }
         // Produce the original bytes from the same measurement and policy as
         // settlement. Reopen the nested receipt independently before publishing.
-        let mut wire = [0u8; 1024];
+        // Current execution seals the source census from the final fee
+        // facts directly. Use the otherwise idle historical journal tape
+        // for the per-transaction output and receipt spans until reporting.
         let mut report: Option<ordinary_executed_block::CurrentBlock> = None;
         let mut witness: Option<ordinary_witness::Cut> = None;
         let mut commitment = [0u8; 32];
@@ -1188,26 +1233,68 @@ fn execute(
                     return 19;
                 }
             };
-            let built = ordinary_executed_block::write_current(
-                &proposal,
-                used,
-                network,
-                height,
-                ledger.fees,
-                meter,
-                verdict[0],
-                &world,
-                world_size,
-                expected_world,
-                &mut wire,
-                &mut executed_wire,
-            );
+            let built = if transactions == 1 {
+                let mut row = [0u8; 1024];
+                let one = ordinary_executed_block::write_current(
+                    &proposal,
+                    used,
+                    network,
+                    height,
+                    ledger.fees,
+                    meter,
+                    verdict[0],
+                    &world,
+                    world_size,
+                    expected_world,
+                    &mut row,
+                    &mut executed_wire,
+                );
+                let copied = world_snapshot::append_span(
+                    &mut tape,
+                    0,
+                    &row,
+                    Span { start: 0, end: row.len() },
+                );
+                if copied != Some(1024usize) {
+                    return 19;
+                }
+                one
+            } else {
+                let many = ordinary_executed_block::write_current_many(
+                    &proposal,
+                    used,
+                    network,
+                    height,
+                    ledger.fees,
+                    meter,
+                    &verdict,
+                    &world,
+                    world_size,
+                    expected_world,
+                    &mut tape,
+                    &mut scratch_bytes(196608),
+                    &mut executed_wire,
+                );
+                many
+            };
             let block = match built {
                 Some(v) => v,
                 None => {
                     return 19;
                 }
             };
+            if block.count != transactions {
+                return 19;
+            }
+            let mut index = 0usize;
+            while index < transactions
+                decreases transactions - index
+            {
+                if ordinary_executed_block::report_at(&block, index) == None {
+                    return 19;
+                }
+                index += 1;
+            }
             report = Some(block);
             if purpose == Purpose::Commitment || certify {
                 let facts = match retained {
@@ -1248,27 +1335,54 @@ fn execute(
                 }
                 let mut lane = [0u8; 512];
                 let mut siblings = [0u8; 8192];
-                let closed = ordinary_witness::current(
-                    &proposal,
-                    used,
-                    network,
-                    height,
-                    identity.creation_time_ms,
-                    &successor,
-                    size,
-                    closing,
-                    &parameters,
-                    parameters_size,
-                    &amx,
-                    amx_size,
-                    ledger.fees.asset,
-                    inc,
-                    payer,
-                    facts,
-                    block.row.input_hash,
-                    &mut lane,
-                    &mut siblings,
-                );
+                let closed = if transactions == 1 {
+                    let resolved = ordinary_witness::current(
+                        &proposal,
+                        used,
+                        network,
+                        height,
+                        identity.creation_time_ms,
+                        &successor,
+                        size,
+                        closing,
+                        &parameters,
+                        parameters_size,
+                        &amx,
+                        amx_size,
+                        ledger.fees.asset,
+                        inc,
+                        payer,
+                        facts,
+                        block.row.input_hash,
+                        &mut lane,
+                        &mut siblings,
+                    );
+                    resolved
+                } else {
+                    let resolved = current_call_witness::close(
+                        &proposal,
+                        used,
+                        network,
+                        height,
+                        identity.creation_time_ms,
+                        &successor,
+                        size,
+                        closing,
+                        &parameters,
+                        parameters_size,
+                        &amx,
+                        amx_size,
+                        ledger.fees.asset,
+                        inc,
+                        payer,
+                        facts,
+                        ledger.fees,
+                        meter,
+                        &mut lane,
+                        &mut siblings,
+                    );
+                    resolved
+                };
                 let cut = match closed {
                     Some(v) => v,
                     None => {
@@ -1296,7 +1410,7 @@ fn execute(
                     handlers.count,
                     block.row.input_root,
                     block.row.output_root,
-                    1,
+                    transactions as u64,
                     &executed_wire,
                     block.size,
                     &mut bank,
@@ -1382,14 +1496,28 @@ fn execute(
                 return 12;
             }
         }
-        if contract {
-            print_str("contract-gas 0 ");
-            print_uint(used_gas);
+        let mut pos = 0usize;
+        while contract && pos < transactions
+            decreases transactions - pos
+        {
+            print_str("contract-gas ");
+            print_uint(pos as u64);
+            print_str(" ");
+            print_uint(gas_rows[pos]);
             println();
+            pos += 1;
         }
-        print_str("outcome 0 ");
-        print_uint(verdict[0] as u64);
-        println();
+        pos = 0;
+        while pos < transactions
+            decreases transactions - pos
+        {
+            print_str("outcome ");
+            print_uint(pos as u64);
+            print_str(" ");
+            print_uint(verdict[pos] as u64);
+            println();
+            pos += 1;
+        }
         print_str("instruction-world ");
         print_uint(height);
         print_digest(closing);
@@ -1403,7 +1531,7 @@ fn execute(
         }
         match report {
             Some(block) => {
-                report_output(height, &wire, block.row);
+                report_outputs(height, &tape, &block);
                 print_str("executed-wire ");
                 print_uint(height);
                 print_str(" ");

@@ -1,0 +1,230 @@
+pub fn close(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+    world: &[u8],
+    world_size: usize,
+    root: [u8; 32],
+    params: &[u8],
+    params_size: usize,
+    amx: &[u8],
+    amx_size: usize,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    facts: fastpq_source::Facts,
+    policy: fee_receipt::Schedule,
+    measured: transfer_input::MeasuredCall,
+    lane: &mut [u8],
+    siblings: &mut [u8],
+) -> Option<ordinary_witness::Cut> {
+    let configured = match root_fee_policy::nexus_amx(&params, params_size) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let route = match genesis_route::primary(&amx, amx_size, configured) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !fastpq_source::verify_current_incarnation(&world, world_size, root, asset, incarnation) {
+        return None;
+    }
+    let permissions = match current_permissions::permission_root(&world, world_size, root) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let state = match witness_records::open_current(
+        &world,
+        world_size,
+        root,
+        &params,
+        params_size,
+        network,
+        height,
+        time,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut d7 = [0u8; 1024];
+    let written = manifest(
+        &proposal,
+        used,
+        network,
+        height,
+        time,
+        route,
+        permissions,
+        asset,
+        incarnation,
+        payer,
+        facts,
+        policy,
+        measured,
+        &mut d7,
+    );
+    let size = match written {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let cut = ordinary_witness::complete(state, &d7, size, &mut lane, &mut siblings);
+    cut
+}
+
+// The closing projection is already available. Seal the ordered sources
+// immediately, without buffering an array of per-transaction journals.
+fn manifest(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+    route: [u8; 32],
+    permissions: [u8; 32],
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    facts: fastpq_source::Facts,
+    policy: fee_receipt::Schedule,
+    measured: transfer_input::MeasuredCall,
+    d7: &mut [u8],
+) -> Option<usize> {
+    if asset != policy.asset {
+        return None;
+    }
+    let fields = match transfer_input::ordinary_fields_current(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = compact_record::reader(&proposal, fields.entries);
+    let count = compact_record::count(&proposal, &mut r);
+    if !r.ok
+        || fields.height != height
+        || count < 2
+        || count > 128
+        || count != transfer_input::payment_count(&measured) {
+        return None;
+    }
+    let txs = match fastpq_source::current_wire_set(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut census = fastpq_source::census(network, height, count as u32);
+    let mut frame = [0u8; 1024];
+    let mut running = facts;
+    let mut i = 0usize;
+    while i < count
+        decreases count - i
+    {
+        let item = compact_record::field(&proposal, &mut r);
+        if !r.ok {
+            return None;
+        }
+        let envelope = match transfer_input::envelope(&proposal, item) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let meter = match transfer_input::payment_at(&measured, i) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let batch = match transfer_input::open_measured_current(
+            &proposal,
+            envelope,
+            network,
+            Some(meter),
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if batch.authority != payer
+            || batch.fee_asset != asset
+            || batch.contract_gas != meter.gas
+            || transfer_input::settled_verdict(batch) == None {
+            return None;
+        }
+        let amount = match fee_receipt::charge_metered(
+            policy,
+            batch.payload_bytes,
+            batch.count as u64,
+            batch.contract_gas,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if !quantity::at_most(amount, batch.fee_limit) {
+            return None;
+        }
+        running.fee_after = match quantity::checked_sub(running.fee_before, amount) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        running.supply_after = match quantity::checked_sub(running.supply_before, amount) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let source = fastpq_source::Entry {
+            network: network,
+            height: height,
+            lane_incarnation: route,
+            input: meter.source,
+        };
+        let mut journal = fastpq_source::begin(source);
+        if amount != quantity::zero() {
+            let recorded = fastpq_source::current_fee(
+                &mut journal,
+                asset,
+                incarnation,
+                payer,
+                amount,
+                running,
+                &mut frame,
+            );
+            if recorded == None {
+                return None;
+            }
+        }
+        let observed = fastpq_source::observe(&mut census, source, journal, time, permissions, txs);
+        if !observed {
+            return None;
+        }
+        running.fee_before = running.fee_after;
+        running.supply_before = running.supply_after;
+        i += 1;
+    }
+    if !compact_record::done(&r)
+        || running.fee_before != facts.fee_after
+        || running.supply_before != facts.supply_after {
+        return None;
+    }
+    let written = fastpq_source::close(census, &mut d7);
+    written
+}

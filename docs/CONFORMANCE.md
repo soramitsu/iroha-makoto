@@ -142,6 +142,9 @@ done
 for mode in count empty full-page scan exact scan-gas zero-limit bad-limit bad-cursor wrong-scope; do
     python3 -B tools/check_current_state_range.py --recorded --case "$mode" --peer "$peer" || exit 1
 done
+for mode in block-calls block-rollback; do
+    python3 -B tools/check_current_state_block.py --recorded --case "$mode" --peer "$peer" || exit 1
+done
 for mode in multi-large-open multi-large-set; do
     python3 -B tools/check_current_state_large.py --recorded --case "$mode" --peer "$peer" || exit 1
 done
@@ -150,6 +153,8 @@ done
 The [paired-record](../tools/check_current_state_group_record.py) and [Boolean-key map](../tools/check_current_state_map.py) comparisons use `--contract-typed TYPE multi-slots 2` and `--contract-typed TYPE map-write` from Rust `f97cf37652`. They reuse the signed guest literals to reconstruct all eight scalar record types. The check includes both physical keys even when their values have identical hashes. The map also tests a changed key and an extra supplied original.
 
 Rust `9eee2b778e` extends `multi-slots` through 16. The [batch comparison](../tools/check_current_state_batch.py) uses that same exporter with `--contract-typed bool batch-items N` for N equal to one or two, and `--contract-typed bool batch-fail`. Regenerate the paired Bool and items-get archives first. Their signed height-three blocks supply different proposals extending the same deployments. The first batch hits its one-item cap at the first invocation’s second SET. A two-item cap lets each invocation write twice. All three captures use one signed source and one receipt per batch.
+
+The [multi-transaction comparison](../tools/check_current_state_block.py) uses the same Rust revision and driver with `--contract-typed bool block-calls` and `--contract-typed bool block-rollback`. Regenerate the paired Bool archive first. It provides the separately signed sibling with a single transaction. Each height-three proposal has three separately signed calls. The middle call exhausts its gas at byte 68 or, after a provisional delete, byte 44. Both closing records must survive for the third call to replace them. Height four reopens the result. The checker reconstructs every receipt, the input and output trees, intermediate fee and supply changes, the FASTPQ statements and the complete block. Pass `--rust-verifier PATH` to check finality independently, including a separate change to each receipt. The initial runs used the cached core and signed-successor check described above.
 
 The [range cases](../tools/check_current_state_range.py) use Rust `f97cf37652` with `--contract-typed bool`. For a fresh export select each case in the loop above and replace `--recorded` with `--regenerate --oracle "$EXAMPLE"`. The populated genesis contains both canonical Boolean keys plus a lexical neighbour. The checker removes each position separately from the inventory. The five short-budget calls followed by the separate exact-boundary case check the reservation and actual charge independently.
 

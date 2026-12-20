@@ -3227,8 +3227,8 @@ fn code_cap(parameters: &[u8], used: usize) -> Option<u64> {
 }
 
 // Rust state.rs gas_limit_from_parameters reads the selected snapshot anew.
-// A sole external transaction without controller records gets the whole block
-// budget. Its admission quote still uses the original signed limit.
+// Read the parent block budget once. Signed limits remain intact for the
+// fee admission quote, even if execution has less gas left.
 fn execution_limit(parameters: &[u8], used: usize, signed: u64) -> Option<u64> {
     let name = b"ivm_gas_limit_per_block";
     let cap = match custom_limit(&parameters, used, &name, 4000000, true) {
@@ -3616,13 +3616,31 @@ fn current_envelope(data: &[u8], used: usize) -> Option<Span> {
 
 fn current_entry(
     data: &[u8],
-    used: usize,
+    entries: &mut compact_record::Reader,
     network: [u8; 32],
 ) -> Option<transfer_input::CurrentCall> {
-    match current_envelope(&data, used) {
+    let row = field(&data, &mut entries);
+    if !entries.ok {
+        return None;
+    }
+    match transfer_input::envelope(&data, row) {
         Some(v) => transfer_input::current_call(&data, v, network),
         None => None,
     }
+}
+
+fn same_current_writer(
+    data: &[u8],
+    first: transfer_input::CurrentCall,
+    next: transfer_input::CurrentCall,
+) -> bool {
+    first.authority == next.authority
+        && first.code == next.code
+        && equal_range(&data, first.address, &data, next.address)
+        && equal_range(&data, first.selector, &data, next.selector)
+        && first.arguments.start == first.arguments.end
+        && next.arguments.start == next.arguments.end
+        && next.review.start == next.review.end
 }
 
 // Open only the signed logical key, in the namespace of the deployed
@@ -3799,7 +3817,19 @@ pub fn measure_current(
     raw: &mut [u8],
     image: &mut [u8],
 ) -> Option<CurrentExecution> {
-    let tx = match current_entry(&proposal, used, network) {
+    let sequence = match transfer_input::entries_current(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut entries = reader(&proposal, sequence);
+    let count = compact_record::count(&proposal, &mut entries);
+    if !entries.ok || count == 0 || count > 128 {
+        return None;
+    }
+    let first = current_entry(&proposal, &mut entries, network);
+    let tx = match first {
         Some(v) => v,
         None => {
             return None;
@@ -3865,14 +3895,14 @@ pub fn measure_current(
     };
     let binding = b"subject-binding.bare";
     let loaded = evidence_io::read_named(2, 0, &binding, &mut raw);
-    let count = match loaded {
+    let binding_size = match loaded {
         Some(v) => v,
         None => {
             missing = true;
             return None;
         }
     };
-    if !direct_binding(true, call, &raw, count, &world, size, root) {
+    if !direct_binding(true, call, &raw, binding_size, &world, size, root) {
         return None;
     }
     let artifact = b"artifact.bare";
@@ -3984,12 +4014,13 @@ pub fn measure_current(
         }
     };
     let initial = [0u64; 32];
-    let effective = match execution_limit(&parameters, params_size, tx.gas) {
+    let ceiling = match execution_limit(&parameters, params_size, u64::MAX) {
         Some(v) => v,
         None => {
             return None;
         }
     };
+    let mut effective = if tx.gas < ceiling { tx.gas } else { ceiling };
     // The VM's schema, not the signed argument's variant tag, determines
     // whether a record is mandatory. Admission failures incur no charge.
     let has_record = tx.arguments.start < tx.arguments.end;
@@ -4131,54 +4162,114 @@ pub fn measure_current(
         }
         None => {}
     }
-    if tx.repetitions == 0 || (tx.repetitions > 1 && group == None) {
+    if (count > 1 || tx.repetitions > 1) && (group == None || has_record) {
         return None;
     }
-    // Keep the transaction opening while intermediate invocations change
-    // the journal. Only the final successful view reaches settlement.
-    let opening = limits;
-    let mut pending = tx.repetitions;
-    let mut fault = transfer_input::no_fault();
-    while pending > 0
-        decreases pending
+    let mut head: Option<transfer_input::MeasuredCall> = None;
+    let mut total = 0u64;
+    let mut index = 0usize;
+    let mut committed = false;
+    let mut current = tx;
+    while index < count
+        decreases count - index
     {
-        let outcome = execute_current_item(&image, &mut machine, tx.code);
-        fault = match outcome {
-            Some(v) => v,
-            None => {
+        if index != 0 {
+            let selected = current_entry(&proposal, &mut entries, network);
+            current = match selected {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if !same_current_writer(&proposal, tx, current)
+                || !transfer_effects::admits_call(&ledger, current)
+                || total > ceiling {
                 return None;
             }
-        };
-        pending -= 1;
-        if fault.kind != Trap::Clear {
-            limits = opening;
-            pending = 0;
-        } else if pending != 0 {
-            let mut next = c10_run::start(executable, machine.gas, 0, &initial);
-            let installed = baseline_host::set_contract_address(&mut next.host, &literal);
-            if !installed {
-                return None;
-            }
-            let advanced = contract_effects::advance_current_group(
-                &mut limits,
-                &machine.host,
-                &mut next.host,
-            );
-            if !advanced {
-                return None;
-            }
-            machine = next;
+            let remaining = ceiling - total;
+            effective = if current.gas < remaining { current.gas } else { remaining };
         }
+        if current.repetitions == 0 {
+            return None;
+        }
+        // Each independent signature starts from the preceding retained
+        // records. Its atomic items share this one rollback point.
+        let opening = limits;
+        let mut pending = current.repetitions;
+        let mut fault = transfer_input::no_fault();
+        while pending > 0
+            decreases pending
+        {
+            let first_item = pending == current.repetitions;
+            if index != 0 || !first_item {
+                let budget = if first_item { effective } else { machine.gas };
+                let mut next = c10_run::start(executable, budget, 0, &initial);
+                let installed = baseline_host::set_contract_address(&mut next.host, &literal);
+                if !installed {
+                    return None;
+                }
+                let advanced = contract_effects::reopen_current_group(&limits, &mut next.host);
+                if !advanced {
+                    return None;
+                }
+                machine = next;
+            }
+            let outcome = execute_current_item(&image, &mut machine, current.code);
+            fault = match outcome {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            pending -= 1;
+            if fault.kind != Trap::Clear {
+                limits = opening;
+                pending = 0;
+            }
+            if group != None {
+                let retained = contract_effects::retain_current_item(
+                    &mut limits,
+                    &machine.host,
+                    fault,
+                );
+                if !retained {
+                    return None;
+                }
+            }
+        }
+        if machine.gas > effective || total > ceiling || effective > ceiling - total {
+            return None;
+        }
+        let used_here = effective - machine.gas;
+        let row = transfer_input::measured_invocation(current.source, used_here, fault);
+        match head {
+            Some(v) => {
+                let mut prior = v;
+                let appended = transfer_input::append_payment(&mut prior, &row);
+                if !appended {
+                    return None;
+                }
+                head = Some(prior);
+            }
+            None => {
+                head = Some(row);
+            }
+        }
+        total += used_here;
+        committed = committed || fault.kind == Trap::Clear;
+        index += 1;
     }
-    // A writer exposes the final view only after the VM has completed
-    // return validation or rolled the journal back to the opening cell.
+    if !done(&entries) {
+        return None;
+    }
+    let measured = match head {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     if group != None {
-        let closed = contract_effects::close_current_group(
-            &mut limits,
-            &machine.host,
-            &mut state,
-            fault,
-        );
+        let closed = contract_effects::close_current_group(&limits, &mut state, committed);
         if !closed {
             return None;
         }
@@ -4199,13 +4290,7 @@ pub fn measure_current(
             }
         };
     }
-    let gas = effective - machine.gas;
-    Some(CurrentExecution {
-        state: state,
-        measured: transfer_input::measured_invocation(tx.source, gas, fault),
-        owner: tx.authority,
-        gas: gas,
-    })
+    Some(CurrentExecution { state: state, measured: measured, owner: tx.authority, gas: total })
 }
 
 // Rust State::try_block, using the canonical CustomParameter entries

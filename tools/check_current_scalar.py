@@ -19,16 +19,16 @@ from check_current_denied import value_hash, world_rows
 from check_current_outputs import u32, u64
 from tamper_replay import Block, byte_vector, compact, fields, reframe, vector
 
-OBSERVATIONS = (*outputs.EVIDENCE, result.INCARNATION, "witness.nrt", *result.FASTPQ)
-
 
 @dataclass(frozen=True)
 class Call:
     name: str
     value: int
-    limit: int
-    gas: int
-    decision: int
+    # Tuples describe separate signed transactions invoking the same entry
+    # point at one height. Closing values always describe the whole block.
+    limit: int | tuple[int, ...]
+    gas: int | tuple[int, ...]
+    decision: int | tuple[int, ...]
     closing_balance: bool | None = None
     fault_pc: int | None = None
     closing_literal: int | None = None
@@ -111,6 +111,14 @@ class Scenario:
     def expected(self):
         return {h: (call.gas, call.decision) for h, call in enumerate(self.invocations, 3)}
 
+    def count(self, height):
+        return 1 if height == 2 else len(calls.per_transaction(self.invocations[height - 3].gas))
+
+    def observations(self, height):
+        count = self.count(height)
+        return (*outputs.output_files(count), result.INCARNATION, "witness.nrt",
+                *(name for i in range(count) for name in result.fast_files(i)))
+
     @property
     def origin(self):
         if self.source is None:
@@ -125,7 +133,8 @@ class Scenario:
             if self.range_reader or self.typed_args in (("pointer",), ("argument",)) or (
                     self.state_names and (len(self.typed_args) == 1 or self.typed_args == ("multi-slots", "2"))):
                 origin["example_revision"] = "f97cf37652abd98d451e055c7d511a0d0398dd47"
-            if self.batch_size is not None or self.typed_args == ("multi-slots", "16"):
+            if (self.batch_size is not None or self.typed_args == ("multi-slots", "16")
+                    or any(self.count(h) > 1 for h in self.expected)):
                 origin["example_revision"] = "9eee2b778e34f47ce60db730c8b54b89cbbad286"
             if self.typed_args in (("multi-large-open",), ("multi-large-set",)):
                 origin["example_revision"] = "20cf7f37cf84a1252cc6403c632d307101bcd761"
@@ -148,6 +157,7 @@ class Scenario:
             f"{self.guest}.to", *deployment.INPUTS, *calls.REFERENCE, *calls.DEPLOYMENT,
             *(f"fresh-height-{h}/{name}" for h in self.expected
               for name in (*calls.PROPOSAL, *calls.REFERENCE) if name != "opening.nrt"),
+            *(f"fresh-height-{h}/gas-{i}.txt" for h in self.expected for i in range(1, self.count(h))),
             *(f"{call.name}.record" for call in self.invocations if self.record is not None and self.typed_args != ("argument",)),
             *(("state.bare",) if self.state_probe == "present" or self.seeded_writer or self.deletes_group or self.group_seed else ()),
             *(("schema.nrt",) if self.schema is not None else ()),
@@ -155,7 +165,7 @@ class Scenario:
             *(f"fresh-height-{h}/closing-state.bare" for h, call in enumerate(self.invocations, 3)
               if call.publishes_record),
             result.AMX, "genesis.wire", f"{self.heights[-1]}.wire",
-            *(f"{self.guest}/{h}/{name}" for h in self.heights for name in OBSERVATIONS),
+            *(f"{self.guest}/{h}/{name}" for h in self.heights for name in self.observations(h)),
         )
 
     def unpack(self, data):
@@ -226,7 +236,7 @@ def load_rust(root, program, scenario):
         applied = folder / "applied.nrt"
         if applied.exists() and applied.read_bytes() != (folder / "closing.nrt").read_bytes():
             raise AssertionError(f"Rust publication changed the World at height {h}")
-        for name in OBSERVATIONS:
+        for name in scenario.observations(h):
             files[f"{scenario.guest}/{h}/{name}"] = (folder / name).read_bytes()
         prior = folder
     tip = f"{scenario.heights[-1]}.wire"
@@ -244,6 +254,11 @@ def load_rust(root, program, scenario):
     for h in scenario.heights:
         name = "manifest.json" if h == 2 else f"fresh-height-{h}/manifest.json"
         manifest = json.loads(files[name])
+        next_root = root / f"{h}.applied"
+        if next_root.is_file():
+            applied = next_root.read_text().strip()
+            if applied != manifest["closing_root"] or applied != manifest.setdefault("applied_root", applied):
+                raise AssertionError(f"next Rust header disagrees with the closing World at height {h}")
         if manifest.pop("publication_changes", []):
             raise AssertionError(f"unexpected post-execution change in {name}")
         files[name] = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
@@ -271,11 +286,12 @@ def arguments(files, cases, scenario):
     args = {}
     for height, call in enumerate(scenario.invocations, 3):
         _, proposal, _ = calls.block_parts(cases[height][1]["block.nrt"])
-        body = calls.transaction_body(proposal)
+        bodies = calls.transaction_bodies(proposal, scenario.count(height))
         reviewed = scenario.typed_args == ("argument",)
         metadata = approval_metadata(files, scenario, call) if reviewed else bytes(8)
-        if body[7:] != [metadata, b"\0"] or not body[6].endswith(b"\1\x08" + u64(call.limit)):
-            raise AssertionError(f"wrong signed {scenario.guest} metadata or gas limit at height {height}")
+        for i, (body, limit) in enumerate(zip(bodies, calls.per_transaction(call.limit), strict=True)):
+            if body[7:] != [metadata, b"\0"] or not body[6].endswith(b"\1\x08" + u64(limit)):
+                raise AssertionError(f"wrong signed {scenario.guest} metadata or gas limit at {height}/{i}")
         if scenario.record is None:
             args[height] = b"\0"
         else:
@@ -408,7 +424,7 @@ def group_inputs(files, cases, scenario):
             if values:
                 inputs["state.bare"] = packed()
             call = scenario.invocations[h - 3]
-            if call.decision == 1:
+            if 1 in calls.per_transaction(call.decision):
                 if scenario.deletes_group:
                     values = {name: values[name] for name in scenario.live_group}
                 elif call.closing_literal is not None:
@@ -559,6 +575,33 @@ def damaged_batch(wire, count):
         yield label, wire[:1] + reframe(wire[1:], compact(block[0], altered, *block[2:]))
 
 
+def check_block_evidence(row, evidence, pc):
+    """Ensure a valid neighbouring observation cannot stand in for a paid rejection."""
+    label, manifest, inputs, raw, _ = row
+
+    def require_difference(kind, verify, *args, **options):
+        try:
+            verify(*args, **options)
+        except AssertionError:
+            return
+        raise AssertionError(f"{label} accepted {kind}")
+
+    require_difference("wrong middle fault PC", outputs.verify, manifest, inputs, raw, fault_pc=pc ^ 4)
+    decisions = [1] * len(manifest["decisions"])
+    require_difference("missing middle rejection", outputs.verify, {**manifest, "decisions": decisions},
+                       inputs, raw, fault_pc=pc)
+    count = len(decisions)
+    for i in range(count):
+        j = (i + 1) % count
+        for kind in ("input", "receipt", "output"):
+            key = f"{kind}-{i}.bare"
+            changed = {**raw, key: raw[f"{kind}-{j}.bare"]}
+            require_difference(key, outputs.verify, manifest, inputs, changed, fault_pc=pc)
+        for name, other in zip(result.fast_files(i), result.fast_files(j), strict=True):
+            changed = {**evidence, f"{label}/{name}": evidence[f"{label}/{other}"]}
+            require_difference(name, result.controls, row, changed)
+
+
 def validate(files, scenario):
     # Store each complete World once. Fresh import verifies the exact chain
     # before discarding the duplicate opening bytes.
@@ -576,7 +619,7 @@ def validate(files, scenario):
     for h in scenario.heights:
         label = f"{scenario.guest}/{h}"
         manifest, inputs = cases[h]
-        raw = {name: files[f"{label}/{name}"] for name in outputs.EVIDENCE}
+        raw = {name: files[f"{label}/{name}"] for name in outputs.output_files(scenario.count(h))}
         tag = scenario.numeric_tag if manifest["decisions"] == [183] else None
         kind = scenario.fault_kind if manifest["decisions"] == [183] else None
         site = scenario.invocations[h - 3].fault_pc if h > 2 else None
@@ -611,6 +654,8 @@ def validate(files, scenario):
         evidence[f"{label}/preimage.bin"] = Block(wire).preimage
         row = label, manifest, inputs, raw, execution
         result.controls(row, evidence)
+        if scenario.count(h) > 1:
+            check_block_evidence(row, evidence, pc)
         rows.append(row)
     return cases, rows, evidence
 
@@ -654,13 +699,19 @@ def check(peer, verifier, files, work, scenario):
                 raise AssertionError(f"{label} does not extend the certified Makoto publication")
             extended = deployment.from_publication(previous.parent, inputs, rows[h - 3][2])
             row = label, manifest, {**extended, "opening.nrt": opening}, raw, execution
+        if scenario.count(h) > 1:
+            # Check indexed publication in both standalone modes as well
+            # as with the current certificate and its trusted predecessor.
+            outputs.check(peer, work / "outputs", *row)
+            extra, lines = result.controls(row, evidence)
+            outputs.check(peer, work / "result", *row, extra_inputs=extra, result_lines=lines)
         if h == 3 and scenario.single_call is not None:
             # A valid QC for a single call with the same parent, image and
-            # output limits must never authorize an atomic batch.
+            # output limits must never authorize another signed proposal.
             single = scenario.single_call
             sibling = single.unpack(single.bundle.read_bytes())
             if sibling["fresh-height-3/parent.wire"] != inputs["parent.wire"]:
-                raise AssertionError("single call and batch do not share the same deployment")
+                raise AssertionError("signed proposals do not share the same deployment")
             other = sibling["fresh-height-4/parent.wire"]
         elif h > 5:
             # A signed predecessor has a valid certificate for a different

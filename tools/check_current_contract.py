@@ -95,14 +95,32 @@ def block_parts(wire):
     return block, proposal, header
 
 
-def transaction_body(proposal):
+def signed_transactions(proposal, count):
+    """Return the ordered signed envelopes, one per distinct external intent."""
     entries = proposal[1]
-    if int.from_bytes(entries[:8], "little") != 1:
-        raise ValueError("expected exactly one signed transaction")
-    entry, = fields(entries, 8, len(entries), 1)
-    envelope, = fields(entry, 4, len(entry), 1)
-    signed = fields(envelope, 0, len(envelope), 4)
-    return fields(signed[1], 0, len(signed[1]), 9)
+    if count < 1 or entries[:8] != count.to_bytes(8, "little"):
+        raise ValueError(f"expected exactly {count} signed transactions")
+    rows = []
+    for entry in fields(entries, 8, len(entries), count):
+        if entry[:4] != bytes(4):
+            raise ValueError("not an external transaction")
+        envelope, = fields(entry, 4, len(entry), 1)
+        rows.append((entry, fields(envelope, 0, len(envelope), 4)))
+    if len({signed[1] for _, signed in rows}) != count:
+        raise ValueError("duplicate signed intent")
+    return rows
+
+
+def transaction_bodies(proposal, count):
+    return [fields(signed[1], 0, len(signed[1]), 9) for _, signed in signed_transactions(proposal, count)]
+
+
+def transaction_body(proposal):
+    return transaction_bodies(proposal, 1)[0]
+
+
+def per_transaction(value):
+    return value if isinstance(value, tuple) else (value,)
 
 
 def application_hash(header):
@@ -203,11 +221,14 @@ def captures(originals, expected=EXPECTED, *, guest="unit", source=SOURCE, image
     cases = {}
     previous = None
     for height, (gas, decision) in expected.items():
-        files = {name: originals[f"fresh-height-{height}/{name}"] for name in (*PROPOSAL, *REFERENCE)}
+        charges = per_transaction(gas)
+        count = len(charges)
+        extra = tuple(f"gas-{i}.txt" for i in range(1, count))
+        files = {name: originals[f"fresh-height-{height}/{name}"] for name in (*PROPOSAL, *REFERENCE, *extra)}
         manifest = json.loads(files["manifest.json"])
         _, prior_proposal, parent = block_parts(files["parent.wire"])
         _, proposal, header = block_parts(files["block.nrt"])
-        body = transaction_body(proposal)
+        bodies = transaction_bodies(proposal, count)
         parent_hash = application_hash(parent)
         network = bytes.fromhex(manifest["network_id"])
         if (parent[0] != (height - 1).to_bytes(8, "little")
@@ -217,13 +238,14 @@ def captures(originals, expected=EXPECTED, *, guest="unit", source=SOURCE, image
                 or manifest["parent_time_ms"] >= manifest["block_time_ms"]
                 or parent_hash.hex() != manifest["parent_iroha_hash"]
                 or header[1] != b"\x01" + compact(parent_hash)
-                or len(network) != 32 or body[0] != bytes(4) + compact(network)
-                or body[3].count(code) != (batch_size or 1)):
+                or len(network) != 32 or any(body[0] != bytes(4) + compact(network)
+                                            or body[3].count(code) != (batch_size or 1) for body in bodies)):
             raise AssertionError(f"wrong parent, network or deployed code at height {height}")
-        if (manifest["height"] != height or manifest["decisions"] != [decision]
-                or files["gas-0.txt"] != str(gas).encode() or manifest["fees"] != [str(gas + 2)]
+        if (manifest["height"] != height or manifest["decisions"] != list(per_transaction(decision))
+                or len(manifest["decisions"]) != count or manifest["fees"] != [str(g + 2) for g in charges]
+                or any(files[f"gas-{i}.txt"] != str(g).encode() for i, g in enumerate(charges))
                 or manifest["closing_root"] != manifest["applied_root"]
-                or manifest["event_count"] != 3 or len(bytes.fromhex(manifest["event_root"])) != 32):
+                or manifest["event_count"] != 2 * count + 1 or len(bytes.fromhex(manifest["event_root"])) != 32):
             raise AssertionError(f"inconsistent Rust contract evidence at height {height}")
         if previous:
             prior, inputs, exported = previous
@@ -239,11 +261,11 @@ def captures(originals, expected=EXPECTED, *, guest="unit", source=SOURCE, image
 
 
 def compare(result, manifest, gas):
-    first, newline, remaining = result.stdout.partition("\n")
-    if result.returncode or not newline or first != f"contract-gas 0 {gas}":
+    prefix = "".join(f"contract-gas {i} {g}\n" for i, g in enumerate(per_transaction(gas)))
+    if result.returncode or not result.stdout.startswith(prefix):
         raise AssertionError(f"height {manifest['height']}, expected gas {gas}, "
                              f"exit {result.returncode}, output {result.stdout!r} {result.stderr!r}")
-    result.stdout = remaining
+    result.stdout = result.stdout[len(prefix):]
     verify_output(result, manifest, events=True)
 
 

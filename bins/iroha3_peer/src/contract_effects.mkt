@@ -1,3 +1,4 @@
+use transfer_input::Completion;
 use payload::Layout;
 
 use contract_binding::BoolAccess;
@@ -724,15 +725,22 @@ pub fn open_current_group(
     bound
 }
 
-pub fn advance_current_group(journal: &mut Journal, completed: &State, next: &mut State) -> bool {
+pub fn retain_current_item(
+    journal: &mut Journal,
+    completed: &State,
+    fault: transfer_input::CallFault,
+) -> bool {
     let n = journal.slot_count;
-    if n < 2 || n > state_slots::SLOTS || journal.fault.kind != Trap::Clear {
+    if n < 2 || n > state_slots::SLOTS || transfer_input::invocation_verdict(fault) == None {
         return false;
     }
+    journal.fault = fault;
     let captured = capture_slots(&mut journal, &completed);
-    if !captured {
-        return false;
-    }
+    journal.fault = transfer_input::no_fault();
+    captured
+}
+
+pub fn reopen_current_group(journal: &Journal, next: &mut State) -> bool {
     install_limits(&journal, &mut next);
     let bound = bind_current_slots(&journal, &mut next);
     bound
@@ -774,27 +782,14 @@ fn bind_current_slots(journal: &Journal, host: &mut State) -> bool {
     bound
 }
 
-pub fn close_current_group(
-    journal: &mut Journal,
-    host: &State,
-    state: &mut CurrentState,
-    fault: transfer_input::CallFault,
-) -> bool {
+pub fn close_current_group(journal: &Journal, state: &mut CurrentState, committed: bool) -> bool {
     let count = journal.slot_count;
     if !state.active || count < 2 || count > state_slots::SLOTS || state.group || state.size != 0 {
         return false;
     }
-    journal.fault = fault;
-    let captured = capture_slots(&mut journal, &host);
-    if !captured {
-        return false;
-    }
-    let verdict = match transfer_input::invocation_verdict(fault) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
+    // The final fault applies only to its transaction. Earlier successful
+    // transactions may have already changed the original block opening.
+    let verdict = if committed { 1u8 } else { 0u8 };
     let mut before = [0u8; 1536];
     let mut after = [0u8; 1536];
     let mut i = 0usize;
@@ -995,6 +990,40 @@ pub fn publish(
         return None;
     }
     Some(end)
+}
+
+pub fn append_current_block(
+    state: &CurrentState,
+    measured: &transfer_input::MeasuredCall,
+    verdicts: &[u8],
+    count: usize,
+    at: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+) -> Option<usize> {
+    if count == 0 || count > verdicts.len() || count != transfer_input::payment_count(&measured) {
+        return None;
+    }
+    if count > 1 && (!state.active || !state.group) {
+        return None;
+    }
+    if state.active
+        && (measured.completion != Completion::Invocation
+            || !transfer_input::payments_match(&measured, &verdicts, count)) {
+        return None;
+    }
+    let mut verdict = verdicts[0];
+    let mut i = 1usize;
+    while i < count
+        decreases count - i
+    {
+        if verdicts[i] == 1 {
+            verdict = 1;
+        }
+        i += 1;
+    }
+    let added = append_current(&state, verdict, at, &mut before, &mut after);
+    added
 }
 
 pub fn append_current(
@@ -1362,6 +1391,45 @@ fn a_later_call_composes_only_onto_the_last_published_value() {
         && cell.touched
         && cell.size == 0
         && kept.prior == [4u8; 32];
+}
+
+#[test]
+fn a_paid_fault_never_erases_writes_of_another_signature() {
+    let mut group = empty();
+    group.slot_count = 2;
+    let mut cell = empty_slot();
+    cell.key = [3u8; 32];
+    cell.size = 9;
+    cell.value[0] = 1;
+    cell.value[8] = 1;
+    cell.touched = true;
+    write_slot(&mut group, 0, cell);
+    let mut state = no_current_state();
+    state.active = true;
+    let closed = close_current_group(&group, &mut state, true);
+    assert closed && state.changes == 1;
+    let applied = transfer_input::measured_invocation([1u8; 32], 499, transfer_input::no_fault());
+    let mut fault = transfer_input::no_fault();
+    fault.kind = Trap::OutOfGas;
+    fault.code = [9u8; 32];
+    fault.position = FaultPosition::Execute;
+    fault.pc = 68;
+    let paid = transfer_input::measured_invocation([2u8; 32], 498, fault);
+    let mut first = applied;
+    let mut last = paid;
+    let ok1 = transfer_input::append_payment(&mut first, &paid);
+    let ok2 = transfer_input::append_payment(&mut last, &applied);
+    let mut before = [0u8; 96];
+    let mut after = [0u8; 96];
+    let forward = [1u8, 180];
+    let reverse = [180u8, 1];
+    let a = append_current_block(&state, &first, &forward, 2, 0, &mut before, &mut after);
+    let b = append_current_block(&state, &last, &reverse, 2, 0, &mut before, &mut after);
+    let mixed = append_current_block(&state, &first, &reverse, 2, 0, &mut before, &mut after);
+    let only = append_current_block(&state, &paid, &reverse, 1, 0, &mut before, &mut after);
+    let short = append_current_block(&state, &first, &forward, 1, 0, &mut before, &mut after);
+    assert ok1 && ok2 && a == Some(1) && b == Some(1) && before != after;
+    assert mixed == None && only == None && short == None;
 }
 
 #[test]

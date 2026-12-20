@@ -172,7 +172,7 @@ def follow(peer, work, files, cases, expected, arguments, *, guest="unit", batch
         _, carried, _ = block_parts(originals["parent.wire"])
         _, proposal, header = block_parts(originals["block.nrt"])
         parent_hash = application_hash(prior_header)
-        body = transaction_body(proposal)
+        bodies = calls.transaction_bodies(proposal, len(manifest["decisions"]))
         expected_call = (1).to_bytes(4, "little") + compact(compact(target, code, compact(b"run"), arguments[height]))
         if batch_size is not None:
             # The signed batch contains identical ContractCall items. Verify
@@ -186,7 +186,7 @@ def follow(peer, work, files, cases, expected, arguments, *, guest="unit", batch
                 or json.loads(originals["opening.json"])["parent_result"] != prior["result"]
                 or manifest["opening_root"] != prior["closing_root"]):
             raise AssertionError(f"height {height} does not extend the exact previous proposal")
-        if (body[1] != owner or body[3] != expected_call
+        if (any(body[1] != owner or body[3] != expected_call for body in bodies)
                 or any(originals[name] != content for name, content in derived.items())):
             raise AssertionError(f"height {height} does not invoke the signed deployment")
         directory = work / f"published-{height - 1}"
@@ -200,7 +200,7 @@ def follow(peer, work, files, cases, expected, arguments, *, guest="unit", batch
             names += ("state.bare",)
         compare_call(peer, work, calls.MODE, manifest, inputs, names, expected[height][0])
         prior, previous = manifest, originals
-    count = len(expected)
+    count = sum(len(calls.per_transaction(gas)) for gas, _ in expected.values())
     if batch_size is not None:
         label = "batch" if count == 1 else "batches"
     else:
