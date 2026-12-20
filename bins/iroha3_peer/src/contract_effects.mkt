@@ -156,17 +156,7 @@ pub fn install_limits(journal: &Journal, host: &mut State) {
 }
 
 pub fn scalar_tag(image: &[u8], after: usize) -> Option<u8> {
-    let mut tag = 0u8;
-    while tag <= 20
-        decreases 21 - tag
-    {
-        if contract_binding::record_type(tag)
-            && contract_binding::record_access(&image, after, tag) != BoolAccess::Unavailable {
-            return Some(tag);
-        }
-        tag += 1;
-    }
-    None
+    contract_binding::scalar_tag(&image, after)
 }
 
 pub fn bind_range(

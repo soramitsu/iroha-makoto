@@ -144,7 +144,9 @@ pub struct CurrentExecution {
 /// Absent slots need no original. For a present slot, require state.bare
 /// to match its authenticated hash before exposing its length. Rust
 /// CoreHost charges the path quote on successful HAS and LEN. A writer
-/// validates its opening KRV1 record, takes output limits from the signed
+/// selects Int, Decimal, Quantity, Bool, String, Bytes, Name or Unit from
+/// the authenticated CNTR tag, even when the slot is absent. It validates
+/// its opening KRV1 record, takes output limits from the signed
 /// parent parameters and captures the original after a failed invocation.
 /// The typed Boolean writer at e89023bece uses COUNT after SET and DEL.
 /// The caller authenticates the ordered physical keys against the complete

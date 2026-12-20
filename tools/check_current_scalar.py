@@ -31,6 +31,11 @@ class Call:
     decision: int
     closing_balance: bool | None = None
     fault_pc: int | None = None
+    closing_literal: int | None = None
+
+    @property
+    def publishes_record(self):
+        return self.closing_balance is not None or self.closing_literal is not None
 
 
 @dataclass(frozen=True)
@@ -53,6 +58,7 @@ class Scenario:
     # A populated opening requires its authenticated value in state.bare.
     state_probe: str | None = None
     typed_args: tuple[str, ...] = ()
+    state_type: str = "bool"
 
     @property
     def seeded_writer(self):
@@ -65,7 +71,7 @@ class Scenario:
     @property
     def oracle_args(self):
         if self.typed_args:
-            return ("--contract-typed", "bool", *self.typed_args)
+            return ("--contract-typed", self.state_type, *self.typed_args)
         if self.state_probe in ("write", "clear", "reserved"):
             return (f"--contract-state-{self.state_probe}",)
         if self.state_probe in ("output-short", "output-exact", "output-above"):
@@ -90,7 +96,7 @@ class Scenario:
                       "chain": certified.CHAIN, "issuer": certified.ISSUER}
             if self.typed_args:
                 origin["example_revision"] = "e89023becea760c13673c01597c671f0e653133e"
-            if self.typed_args == ("no-result",):
+            if self.state_type != "bool" or self.typed_args == ("no-result",):
                 origin["example_revision"] = "07ff34887b687532ae64c630db077c4823a82166"
             if self.state_probe == "present":
                 origin["driver_patch"] = "tools/current_state_seed.patch"
@@ -116,7 +122,7 @@ class Scenario:
             *(("schema.nrt",) if self.schema is not None else ()),
             *(f"fresh-height-3/{name}.{ext}" for name in self.denied for ext in ("nrt", "txt", "hash")),
             *(f"fresh-height-{h}/closing-state.bare" for h, call in enumerate(self.invocations, 3)
-              if call.closing_balance is not None),
+              if call.publishes_record),
             result.AMX, "genesis.wire", f"{self.heights[-1]}.wire",
             *(f"{self.guest}/{h}/{name}" for h in self.heights for name in OBSERVATIONS),
         )
@@ -273,6 +279,23 @@ def state_path(files, scenario, name):
     return compact(b"sc/" + calls.iroha_hash(address).hex().encode() + b"/" + name)
 
 
+def state_literal(image, index):
+    """Return the KRV1 record from a Blob literal in the pinned deployment."""
+    table = image.index(b"LTLB")
+    count = int.from_bytes(image[table + 4:table + 8], "little")
+    if not 0 < index < count:
+        raise AssertionError("missing signed state literal")
+    offset = table + 16 + index * 8
+    start = table + int.from_bytes(image[offset:offset + 8], "little")
+    if image[start:start + 3] != b"\x00\x09\x01":
+        raise AssertionError("unexpected state literal type or version")
+    size = int.from_bytes(image[start + 3:start + 7], "big")
+    payload = image[start + 7:start + 7 + size]
+    if len(payload) != size or not payload.startswith(b"NRT0"):
+        raise AssertionError("invalid signed state literal")
+    return vector(payload)
+
+
 def state_inputs(files, cases, scenario):
     limits = {"output-short": 226, "output-exact": 227, "output-above": 228}
     key = b"pkdeploy_verified_lane_relay_shadow" if scenario.state_probe == "reserved" else b"balance"
@@ -292,11 +315,13 @@ def state_inputs(files, cases, scenario):
         if h > 2:
             if value is not None:
                 inputs["state.bare"] = value
-            state = scenario.invocations[h - 3].closing_balance
-            if state is not None:
+            call = scenario.invocations[h - 3]
+            if call.publishes_record:
                 closed = files[f"fresh-height-{h}/closing-state.bare"]
-                if closed != balance_record(state):
-                    raise AssertionError(f"height {h} has the wrong published Boolean")
+                expected = (balance_record(call.closing_balance) if call.closing_literal is None
+                            else state_literal(files[f"{scenario.guest}.to"], call.closing_literal))
+                if closed != expected:
+                    raise AssertionError(f"height {h} has the wrong published {scenario.state_type} record")
                 inputs["closing-state.bare"] = value = closed
             elif scenario.seeded_writer:
                 # The Rust remove-gas driver checks the opening value after

@@ -3631,6 +3631,7 @@ fn current_entry(
 fn bind_current_slot(
     host: &mut baseline_host::State,
     state: &mut contract_effects::CurrentState,
+    tag: u8,
     address: &[u8; 60],
     image: &[u8],
     slot: Span,
@@ -3703,7 +3704,7 @@ fn bind_current_slot(
         Some(v) => v,
         None => 0usize,
     };
-    let opened = baseline_host::bind_bool_record(&mut host, &raw, 8, 8 + n);
+    let opened = baseline_host::bind_record(&mut host, tag, &raw, 8, 8 + n);
     if !opened {
         return false;
     }
@@ -3952,9 +3953,16 @@ pub fn measure_current(
     }
     match c10_run::state_slot(&executable) {
         Some(slot) => {
+            let tag = match c10_run::state_tag(&image, &executable) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
             let bound = bind_current_slot(
                 &mut machine.host,
                 &mut state,
+                tag,
                 &literal,
                 &image,
                 slot,
@@ -4042,7 +4050,7 @@ pub fn measure_current(
     // return validation or rolled the journal back to the opening cell.
     if state.active && baseline_host::scalar_present(&machine.host) {
         let mut record = [0u8; 1024];
-        let written = baseline_host::write_bool_record(&machine.host, &mut record);
+        let written = baseline_host::write_record(&machine.host, &mut record);
         let n = match written {
             Some(v) => v,
             None => {

@@ -101,6 +101,16 @@ do
 done
 ```
 
+The [typed record cases](../tools/check_current_state_record.py) use the same Iroha `07ff34887b` exporter. The checker takes the first and second canonical records from the literal table in each pinned signed deployment. It requires the full closing value and its World hash to match, including when a second Unit write leaves the value unchanged. Int and Decimal division by zero at byte 92 must roll back the preceding SET. Use the same regeneration options as the other writers.
+
+```sh
+for mode in string-write bytes-write name-write unit-write quantity-write \
+            int-write decimal-write int-divide decimal-divide int-arithmetic decimal-arithmetic
+do
+    python3 -B tools/check_current_state_record.py --case "$mode" --recorded --peer "$peer" || exit 1
+done
+```
+
 The [mixed comparison](../tools/check_current_mixed.py) executes a Boolean choice between two signed integers. The 84-byte and 100-byte envelopes occupy separate aligned allocations. The first branch returns −2 for 1,064 gas and the other returns 2¹²⁸ for 1,082 gas. The record needs at least 798 gas to prepare. The nine signed refusals include a wrong kind in each position and a cap of 797. Run `python3 -B tools/check_current_mixed.py --recorded --peer "$peer"` or replace `--recorded` with `--regenerate --oracle "$driver"`. A second run reproduced all 111 Rust files.
 
 The [16-argument comparison](../tools/check_current_conjunction.py) executes a conjunction of the first, ninth and last Boolean values. The 194-byte signed record overlaps the size range of single-Int records. At a gas cap of 1,052 Rust finishes preparation but cannot pay the last result validation charge. The trap at byte 72 leaves five gas unused. A limit of 1,051 refuses preparation and creates no fee receipt.
