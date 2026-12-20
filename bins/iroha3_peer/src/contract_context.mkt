@@ -3624,6 +3624,64 @@ fn current_entry(
     }
 }
 
+// Open only the signed logical key, in the namespace of the deployed
+// address. The optional original supplies the length of a present value.
+// Neither a file nor its absence establishes whether the key exists.
+fn bind_current_slot(
+    host: &mut baseline_host::State,
+    address: &[u8; 60],
+    image: &[u8],
+    slot: Span,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    raw: &mut [u8],
+    missing: &mut bool,
+) -> bool
+    uses io
+{
+    let scope = iroha_hash::hash_bytes(&address);
+    let row = match contract_state_rows::read_current(
+        &world,
+        size,
+        root,
+        scope,
+        &image,
+        slot.start,
+        slot.end,
+    ) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let present = contract_state_rows::content(&row) != [0u8; 32];
+    let mut length: Option<usize> = None;
+    if present {
+        let name = b"state.bare";
+        let opened = evidence_io::read_named(2, 0, &name, &mut raw);
+        let n = match opened {
+            Some(v) => v,
+            None => {
+                missing = true;
+                return false;
+            }
+        };
+        let value = match contract_state_rows::open_value(&row, &raw, n) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        length = Some(value.end - value.start);
+    }
+    let installed = baseline_host::set_contract_address(&mut host, &address);
+    if !installed {
+        return false;
+    }
+    baseline_host::bind_scalar(&mut host, scope, &image, slot.start, slot.end, present, length)
+}
+
 pub fn measure_current(
     proposal: &[u8],
     used: usize,
@@ -3806,7 +3864,7 @@ pub fn measure_current(
     if !equal_range(&raw, declared, &proposal, tx.selector) {
         return None;
     }
-    let mut executable = match c10_run::public_call(
+    let mut executable = match c10_run::deployed_call(
         &image,
         ni,
         &frame,
@@ -3850,6 +3908,25 @@ pub fn measure_current(
         }
     }
     let mut machine = c10_run::start(executable, effective, 0, &initial);
+    match c10_run::state_slot(&executable) {
+        Some(slot) => {
+            let bound = bind_current_slot(
+                &mut machine.host,
+                &literal,
+                &image,
+                slot,
+                &world,
+                size,
+                root,
+                &mut raw,
+                &mut missing,
+            );
+            if !bound {
+                return None;
+            }
+        }
+        None => {}
+    }
     let mut published = [0u8; 32768];
     let stopped = c10_run::run(
         &image,
@@ -3995,7 +4072,7 @@ fn registered_callable(
             return false;
         }
     };
-    c10_run::public_call(
+    c10_run::deployed_call(
         &image,
         ni,
         &frame,

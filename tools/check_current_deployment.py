@@ -77,7 +77,7 @@ def verify(files, *, guest="unit", source=SOURCE, image_hash=IMAGE_HASH):
     manifest, body = verify_parent(files)
     image = files[f"{guest}.to"]
     artifact = compact(compact(bytes(8)), iroha_hash(CODE_DOMAIN + image))
-    if (files[f"{guest}.ko"] != source or hashlib.sha256(image).hexdigest() != image_hash
+    if (files.get(f"{guest}.ko") != source or hashlib.sha256(image).hexdigest() != image_hash
             or body[3].count(len(image).to_bytes(8, "little") + image) != 1
             or body[3].count(artifact) != 2 or files["permissions.bare"].count(b"state_probe") != 1):
         raise AssertionError("unexpected deployment, artifact ID or alias permission")
@@ -178,7 +178,10 @@ def follow(peer, work, files, cases, expected, arguments, *, guest="unit"):
         if opening != originals["opening.nrt"]:
             raise AssertionError(f"height {height} published input differs from the Rust opening")
         inputs = {**originals, **derived, "opening.nrt": opening}
-        compare_call(peer, work, calls.MODE, manifest, inputs, (*PROPOSAL, *calls.DEPLOYMENT), expected[height][0])
+        names = (*PROPOSAL, *calls.DEPLOYMENT)
+        if "state.bare" in inputs:
+            names += ("state.bare",)
+        compare_call(peer, work, calls.MODE, manifest, inputs, names, expected[height][0])
         prior, previous = manifest, originals
     print("Matched the linked calls at heights 3 and 4 using both preceding Makoto publications.")
 

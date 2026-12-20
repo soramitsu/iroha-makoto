@@ -213,6 +213,8 @@ def check(peer, work, label, manifest, files, evidence, execution, *, extra_inpu
     height = manifest["height"]
     deploy = height == 2
     names = deployment.INPUTS if deploy else (*calls.PROPOSAL, *calls.DEPLOYMENT)
+    if not deploy and "state.bare" in files:
+        names += ("state.bare",)
     mode = deployment.MODE if deploy else calls.MODE
     inputs, store = work / label / "inputs", work / label / "published"
     inputs.mkdir(parents=True)

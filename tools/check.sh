@@ -69,6 +69,8 @@ python3 -B tools/check_current_addition.py --recorded --peer "$peer" --bindings 
 python3 -B tools/check_current_mixed.py --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
 python3 -B tools/check_current_pair.py --recorded --peer "$peer" --bindings "$bindings/multi-bool-a1fce15b31.bin.gz"
 python3 -B tools/check_current_conjunction.py --recorded --peer "$peer" --bindings "$bindings/multi-bool-a1fce15b31.bin.gz"
+python3 -B tools/check_current_state_reads.py --recorded --peer "$peer"
+python3 -B tools/check_current_state_present.py --recorded --peer "$peer"
 python3 -B tools/check_current_denied.py --recorded --peer "$peer" --bindings "$bindings/unit-a1fce15b31.bin.gz"
 python3 -B tools/check_current_outputs.py --recorded --peer "$peer" --unit-bindings "$bindings/unit-a1fce15b31.bin.gz" --bool-bindings "$bindings/bool-a1fce15b31.bin.gz"
 python3 -B tools/check_current_result.py --recorded --peer "$peer" --unit-bindings "$bindings/unit-a1fce15b31.bin.gz" --bool-bindings "$bindings/bool-a1fce15b31.bin.gz"

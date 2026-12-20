@@ -106,6 +106,10 @@ def certified_history(peer, verifier, directory, guest, cases, saved, originals,
     directory.mkdir()
     anchor = "denied" if guest == "denied" else "unit"
     digest, network, initial = PINS[anchor]
+    if guest == "state-present":
+        # The same signed genesis opens over a populated test World.
+        # Rust's H1 carrier authenticates a distinct genesis result.
+        initial = "bb60ec714747afedca2759a57addf5714e9d739c4303312596e4c1cb695ca870"
     genesis = saved[f"{anchor}/genesis.wire"]
     if hashlib.sha256(genesis).hexdigest() != digest:
         raise AssertionError(f"{guest}: wrong genesis pin")

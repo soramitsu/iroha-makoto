@@ -1,0 +1,50 @@
+--- a/crates/iroha_core/examples/makoto_world_support/contract_state.rs
++++ b/crates/iroha_core/examples/makoto_world_support/contract_state.rs
+@@ -314,4 +314,14 @@
+     {
+         let view = chain.state().world_view();
++        if typed_guest::read_probe() {
++            // Match the preloaded World entry to this deployment address.
++            let path = ivm::mock_wsv::contract_state_path(&address, &"balance".parse()?)?;
++            let values = view.smart_contract_state();
++            let value = values.get(&path).ok_or("missing opening balance")?;
++            fs::write(
++                output.join("state.bare"),
++                norito::codec::encode_adaptive(value),
++            )?;
++        }
+         let subject = address.subject_id();
+         let active = view
+--- a/crates/iroha_core/examples/makoto_world_support/contract_typed.rs
++++ b/crates/iroha_core/examples/makoto_world_support/contract_typed.rs
+@@ -63,10 +63,17 @@
+     )
+ }
++pub(super) fn read_probe() -> bool {
++    env::args().nth(2).as_deref() == Some("--contract-state")
++        && env::args().nth(3).as_deref() == Some("bool")
++        && mode() == "present"
++}
++
+ pub(crate) fn seeded() -> bool {
+-    typed()
+-        && matches!(
+-            mode().as_str(),
+-            "scan" | "scan-gas" | "full-page" | "count" | "remove" | "remove-gas"
+-        )
++    read_probe()
++        || typed()
++            && matches!(
++                mode().as_str(),
++                "scan" | "scan-gas" | "full-page" | "count" | "remove" | "remove-gas"
++            )
+ }
+ fn scalar() -> Result<Ty> {
+@@ -159,4 +166,7 @@
+     if !seeded() {
+         return Ok(vec![]);
++    }
++    if read_probe() {
++        return Ok(vec!["balance".parse()?]);
+     }
+     if map() {

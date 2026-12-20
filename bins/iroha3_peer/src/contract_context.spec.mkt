@@ -138,7 +138,12 @@ pub struct CurrentExecution {
     pub gas: u64,
 }
 
-/// Require a public Kotoage without ledger effects. The Int profile permits
+/// Require a public Kotoage without ledger writes. For a State reader,
+/// authenticate the signed slot in the address-scoped predecessor World.
+/// Absent slots need no original. For a present slot, require state.bare
+/// to match its authenticated hash before exposing its length. Rust
+/// CoreHost charges the path quote on successful HAS and LEN. A failed
+/// reservation consumes only the instruction charge. The Int profile permits
 /// checked arithmetic and guest input publication. Preserve the nested
 /// NumericFaultV1 tag and the failing SCALL offset on a paid trap.
 /// The argument record is mandatory exactly for a parameterized entry.
@@ -169,7 +174,7 @@ pub fn measure_current(
     uses io;
 
 /// Authenticate the first current Universal deployment, a signed public C10
-/// Unit or Bool entry registered by its Ed25519 owner. The signed instructions supply
+/// Unit, Bool or Int entry registered by its Ed25519 owner. The signed instructions supply
 /// all executable, provenance and binding material. Include the initial
 /// controller write. Success emits four event leaves before fee settlement.
 /// A proved alias denial emits no deployment events and retains only the

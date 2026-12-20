@@ -1,4 +1,4 @@
-"""Common Rust evidence and peer checks for signed scalar deployments and calls."""
+"""Common Rust evidence and peer checks for signed scalar and Unit deployments and calls."""
 
 import argparse
 import hashlib
@@ -15,8 +15,9 @@ import check_current_contract as calls
 import check_current_deployment as deployment
 import check_current_outputs as outputs
 import check_current_result as result
+from check_current_denied import value_hash, world_rows
 from check_current_outputs import u32, u64
-from tamper_replay import Block, compact, reframe, vector
+from tamper_replay import Block, byte_vector, compact, fields, reframe, vector
 
 HEIGHTS = (2, 3, 4)
 OBSERVATIONS = (*outputs.EVIDENCE, result.INCARNATION, "witness.nrt", *result.FASTPQ)
@@ -35,17 +36,26 @@ class Call:
 class Scenario:
     guest: str
     bundle: Path
-    environment: str
-    source: bytes
+    environment: str | None
+    source: bytes | None
     image_hash: str
     invocations: tuple[Call, Call]
     minimum: int
     denied: dict[str, str]
-    record: Callable[[int, str | None], bytes]
+    record: Callable[[int, str | None], bytes] | None
     fault_pc: int = 36
     schema: bytes | None = None
     binding_index: int = 0
     numeric_tag: int | None = None
+    # A StateProbe reads the contract-scoped balance key, either absent
+    # or bound to the one authenticated value supplied in state.bare.
+    state_probe: str | None = None
+
+    @property
+    def oracle_args(self):
+        if self.state_probe == "present":
+            return ("--contract-state", "bool", "present")
+        return ("--contract-state",)
 
     @property
     def profile(self):
@@ -57,6 +67,13 @@ class Scenario:
 
     @property
     def origin(self):
+        if self.source is None:
+            origin = {"example_revision": calls.ORIGIN["example_revision"], "image": self.guest,
+                      "example": " ".join(("makoto_certified_world_execution", *self.oracle_args)),
+                      "chain": certified.CHAIN, "issuer": certified.ISSUER}
+            if self.state_probe == "present":
+                origin["driver_patch"] = "tools/current_state_seed.patch"
+            return origin
         origin = {**calls.ORIGIN, "binding": self.guest, "binding_index": self.binding_index,
                   "chain": certified.CHAIN, "issuer": certified.ISSUER, "image": self.environment}
         origin["binding_revision"] = origin.pop("unit_revision")
@@ -67,10 +84,12 @@ class Scenario:
         # Store each full World and certified carrier once, after checking
         # the following Rust opening and parent are byte-for-byte identical.
         return (
-            f"{self.guest}.ko", f"{self.guest}.to", *deployment.INPUTS, *calls.REFERENCE, *calls.DEPLOYMENT,
+            *((f"{self.guest}.ko",) if self.source is not None else ()),
+            f"{self.guest}.to", *deployment.INPUTS, *calls.REFERENCE, *calls.DEPLOYMENT,
             *(f"fresh-height-{h}/{name}" for h in self.expected
               for name in (*calls.PROPOSAL, *calls.REFERENCE) if name != "opening.nrt"),
-            *(f"{call.name}.record" for call in self.invocations),
+            *(f"{call.name}.record" for call in self.invocations if self.record is not None),
+            *(("state.bare",) if self.state_probe == "present" else ()),
             *(("schema.nrt",) if self.schema is not None else ()),
             *(f"fresh-height-3/{name}.{ext}" for name in self.denied for ext in ("nrt", "txt", "hash")),
             result.AMX, "genesis.wire", "4.wire",
@@ -109,22 +128,27 @@ def export(args, work, program, scenario):
         return args.fixtures
     folder = work / "rust"
     folder.mkdir()
-    source = work / f"{scenario.guest}.to"
-    source.write_bytes(program)
     env = os.environ.copy()
     for key in ("C10_SIGNED_IMAGE", "C10_BOOL_IMAGE", "C10_INT_IMAGE", "C10_MATH_IMAGE"):
         env.pop(key, None)
-    env[scenario.environment] = str(source)
-    subprocess.run([args.oracle.resolve(strict=True), folder, "--contract-state"],
+    if scenario.environment is not None:
+        source = work / f"{scenario.guest}.to"
+        source.write_bytes(program)
+        env[scenario.environment] = str(source)
+    subprocess.run([args.oracle.resolve(strict=True), folder, *scenario.oracle_args],
                    check=True, env=env, timeout=1200)
     return folder
 
 
 def load_rust(root, program, scenario):
-    files = {**deployment.opening_files(root), f"{scenario.guest}.ko": scenario.source,
-             f"{scenario.guest}.to": program}
+    files = deployment.opening_files(root)
     for name in calls.DEPLOYMENT:
         files[name] = (root / f"2.{name}").read_bytes()
+    if scenario.source is not None:
+        files[f"{scenario.guest}.ko"] = scenario.source
+    # A Rust-assembled guest has no external compiler binding. Its image
+    # is pinned separately and verified against the signed deployment.
+    files[f"{scenario.guest}.to"] = byte_vector(files["code.bare"]) if program is None else program
     for name in (result.AMX, "genesis.wire"):
         files[name] = (root / name).read_bytes()
     prior = None
@@ -164,11 +188,15 @@ def arguments(files, cases, scenario):
     for height, call in enumerate(scenario.invocations, 3):
         _, proposal, _ = calls.block_parts(cases[height][1]["block.nrt"])
         body = calls.transaction_body(proposal)
-        wire = files[f"{call.name}.record"]
-        if (wire != scenario.record(call.value, None) or body[7:] != [bytes(8), b"\0"]
-                or not body[6].endswith(b"\1\x08" + u64(call.limit))):
-            raise AssertionError(f"wrong signed {scenario.guest} record or gas limit at height {height}")
-        args[height] = b"\1" + compact(vector(wire))
+        if body[7:] != [bytes(8), b"\0"] or not body[6].endswith(b"\1\x08" + u64(call.limit)):
+            raise AssertionError(f"wrong signed {scenario.guest} metadata or gas limit at height {height}")
+        if scenario.record is None:
+            args[height] = b"\0"
+        else:
+            wire = files[f"{call.name}.record"]
+            if wire != scenario.record(call.value, None):
+                raise AssertionError(f"wrong signed {scenario.guest} record at height {height}")
+            args[height] = b"\1" + compact(vector(wire))
     return args
 
 
@@ -201,6 +229,56 @@ def rejected(files, cases, scenario):
         yield name, wire
 
 
+def balance_record(value):
+    # Canonical KRV1 with one Boolean atom and its nominal Bool schema hash.
+    header = bytes.fromhex("4e52543000001874b9c5a52de43e37b44335a3c97d3b00")
+    schema = bytes.fromhex("d3c36c4531f0c49490af39a681417518feaf1dfab186c2f447558af8ee94c515")
+    payload = b"KRV1" + schema + b"\1\0\1" + bytes([value])
+    return vector(reframe(header, vector(payload), flags=0))
+
+
+def state_path(files, scenario, name):
+    target, _, _, _ = deployment.deployment_inputs(files, files["signing.nrt"], guest=scenario.guest)
+    address, = fields(target, 0, len(target), 1)
+    return compact(b"sc/" + calls.iroha_hash(address).hex().encode() + b"/" + name)
+
+
+def state_inputs(files, cases, scenario):
+    location = "world.smart_contract_state", value_hash(state_path(files, scenario, b"balance")).hex()
+    expected = None
+    if scenario.state_probe == "present":
+        if files["state.bare"] != balance_record(True):
+            raise AssertionError("wrong Boolean state opening")
+        expected = value_hash(files["state.bare"]).hex()
+    for h, (_, inputs) in cases.items():
+        for name in ("opening.nrt", "closing.nrt"):
+            if world_rows(inputs[name]).get(location) != expected:
+                raise AssertionError(f"height {h} {name} differs from the expected balance entry")
+        if h > 2 and expected is not None:
+            inputs["state.bare"] = files["state.bare"]
+
+
+def state_refusals(files, scenario, cases, refuse):
+    correct = files["state.bare"]
+    wrong = balance_record(False)
+    balance = value_hash(state_path(files, scenario, b"balance"))
+    sibling = value_hash(state_path(files, scenario, b"balance_extra"))
+    for height in scenario.expected:
+        for label, replacement in (("wrong", wrong), ("missing", None), ("truncated", correct[:-1]),
+                                   ("trailing byte", correct + b"\0")):
+            refuse(f"{label} balance", source_height=height, changes={"state.bare": replacement},
+                   expected=(12,) if replacement is None else (19,))
+        opening = cases[height][1]["opening.nrt"]
+        # Keep the supplied root fixed. The sibling key sorts in the same
+        # position. The alternate value is a complete, valid false record.
+        for label, old, new in (("sibling key", balance, sibling),
+                                ("wrong value hash", value_hash(correct), value_hash(wrong))):
+            if opening[40:].count(old) != 1:
+                raise AssertionError(f"cannot isolate {label} in the opening")
+            changed = reframe(opening, opening[40:].replace(old, new))
+            refuse(label, source_height=height, changes={"opening.nrt": changed})
+
+
 def validate(files, scenario):
     # Store each complete World once. Fresh import verifies the exact chain
     # before discarding the duplicate opening bytes.
@@ -208,6 +286,8 @@ def validate(files, scenario):
                  "fresh-height-4/opening.nrt": files["fresh-height-3/closing.nrt"]}
     cases = {2: (deployment.verify(originals, **scenario.profile), originals),
              **calls.captures(originals, scenario.expected, **scenario.profile)}
+    if scenario.state_probe is not None:
+        state_inputs(files, cases, scenario)
     rows = []
     previous = None
     evidence = dict(files)
@@ -249,6 +329,8 @@ def check(peer, verifier, files, work, scenario):
     refuse = calls.call_refusals(peer, {h: cases[h] for h in scenario.expected}, work)
     for name, wire in negatives:
         refuse(name, changes={"block.nrt": wire})
+    if scenario.state_probe == "present":
+        state_refusals(files, scenario, cases, refuse)
 
     # Independently verify the carrier chain and obtain each preceding
     # checkpoint via observer replay. Another valid history on the same
@@ -270,16 +352,17 @@ def check(peer, verifier, files, work, scenario):
         other = alternate["unit/4.wire"] if h == 4 else unit[f"fresh-height-{h + 1}/parent.wire"]
         certified.check(peer, work, row, evidence, histories, other_wire=other)
         previous = work / label / "published/instruction-world.nrt"
+    detail = f" including {len(negatives)} signed Rust siblings" if negatives else ""
     print(f"Matched {scenario.guest} deployment and both calls at heights 2–4, including signed "
-          f"carriers, complete Worlds, receipts and results. Refused {refuse.count} altered calls "
-          f"including {len(negatives)} signed Rust siblings.")
+          f"carriers, complete Worlds, receipts and results. Refused {refuse.count} altered calls{detail}.")
 
 
-def run(description, scenario, binding_path, image):
+def run(description, scenario, binding_path=None, image=None):
     parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--peer", type=Path, default=calls.ROOT / "bins/iroha3_peer/target/debug/iroha3_peer")
     parser.add_argument("--rust-verifier", type=Path, help="first_release_receipts Rust verifier")
-    parser.add_argument("--bindings", type=Path, default=binding_path, help="signed admission corpus")
+    if image is not None:
+        parser.add_argument("--bindings", type=Path, default=binding_path, help="signed admission corpus")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--recorded", action="store_true", help="use the recorded signed Rust export")
     source.add_argument("--fixtures", type=Path, help="fresh Rust export directory")
@@ -288,14 +371,14 @@ def run(description, scenario, binding_path, image):
     args = parser.parse_args()
     if args.recorded and args.regenerate:
         parser.error("--regenerate requires --fixtures or --oracle")
-    program = image(args.bindings)
+    program = image(args.bindings) if image is not None else None
     peer = args.peer.resolve(strict=True)
     verifier = args.rust_verifier.resolve(strict=True) if args.rust_verifier else None
     with tempfile.TemporaryDirectory(prefix=f"makoto-current-{scenario.guest}-") as tmp:
         work = Path(tmp)
         if args.recorded:
             files = scenario.unpack(scenario.bundle.read_bytes())
-            if files[f"{scenario.guest}.to"] != program:
+            if program is not None and files[f"{scenario.guest}.to"] != program:
                 raise AssertionError("signed binding differs from the deployed image")
         else:
             files = load_rust(export(args, work, program, scenario), program, scenario)

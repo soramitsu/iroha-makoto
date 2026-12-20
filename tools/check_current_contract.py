@@ -129,7 +129,7 @@ def deployment_hash(originals, *, guest="unit", source=SOURCE, image_hash=IMAGE_
     raw = originals["manifest.bare"]
     manifest = fields(raw, 0, len(raw), 15)
     signing = originals["signing.nrt"]
-    if (originals[f"{guest}.ko"] != source or hashlib.sha256(image).hexdigest() != image_hash
+    if (originals.get(f"{guest}.ko") != source or hashlib.sha256(image).hexdigest() != image_hash
             or originals["code.bare"] != len(image).to_bytes(8, "little") + image
             or originals["artifact.bare"] != compact(compact(bytes(8)), code)
             or originals["subject-binding.bare"].count(code) != 2
