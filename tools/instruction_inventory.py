@@ -1,7 +1,10 @@
 """Generate or check the ordinary validator's instruction and trigger coverage."""
 
 import argparse
+import ast
 from collections import Counter
+import hashlib
+import json
 from pathlib import Path
 import re
 
@@ -10,6 +13,27 @@ PEER = ROOT / "bins/iroha3_peer/src"
 MODEL = ROOT / "libraries/iroha_data_model/src"
 CORE = ROOT / "libraries/iroha_core/src"
 OUTPUT = ROOT / "docs/INSTRUCTIONS.md"
+REFERENCE = ROOT / "fixtures/rust-reference.json"
+LEGACY = ROOT / "tools/typed_payload/evidence/instructions.tsv"
+CURRENT = ROOT / "fixtures/typed_payload/instructions.tsv"
+RUST_MODEL = Path("crates/iroha_data_model/src")
+RESOURCE_ORACLE = Path("crates/iroha_core/examples/makoto_world_support/separate_assets.rs")
+RESOURCE_COMMIT = "84f03f342b74cefaa728178964aa3274a98acd2a"
+RESOURCE_SHA256 = "43a009a8fae609a62b050477797286943e23cc15993bf376a54db1237e07507b"
+
+
+def check_reference(rust):
+    """Check only the Rust sources read here, including the trigger definitions."""
+    reference = json.loads(REFERENCE.read_text())
+    model_files = (
+        "isi/registry/wire_ids.rs", "events/mod.rs", "events/data/filters.rs",
+        "events/pipeline.rs", "events/time.rs", "ivm_c10/events.rs",
+    )
+    for path in [RESOURCE_ORACLE, *(RUST_MODEL / name for name in model_files)]:
+        digest = hashlib.sha256((rust / path).read_bytes()).hexdigest()
+        if reference["files"][path.as_posix()] != digest:
+            raise ValueError(f"{path} differs from Rust {reference['revision']}")
+    return reference["revision"]
 
 
 def registry(model):
@@ -20,10 +44,10 @@ def registry(model):
         line = line.partition("//")[0].strip()
         if not line:
             continue
-        match = re.fullmatch(r'(?:built_in|governance)_wire_id!\((.+?) => "([^"]+)"[^)]*\),', line)
+        match = re.fullmatch(r'(?:built_in|governance)_wire_id!\((.+?) => "([^"]+)"([^)]*)\),', line)
         if not match or match[2] in entries:
             raise ValueError(f"Unknown or duplicate registry entry {line}")
-        entries[match[2]] = match[1].split("::")[-1]
+        entries[match[2]] = (match[1], "tolerant" if "tolerant" in match[3] else "strict")
     if not entries:
         raise ValueError("Empty instruction registry")
     return entries
@@ -62,12 +86,25 @@ def check_trigger_admission():
         raise ValueError("Review trigger execution coverage after the admission change")
 
 
-def typed_ids():
-    # Read the actual six-word directory emitted by typed_payload/table.py.
-    # A table that is present but disconnected from block admission counts for nothing.
-    if "block_wire::finish_typed(" not in (PEER / "round_block.mkt").read_text():
-        return set()
-    source = (MODEL / "schema_table.mkt").read_text()
+def check_admission():
+    # A table disconnected from admission cannot count as a decoder path.
+    required = {
+        PEER / "cut_wire.mkt": ["round_block::current_header("],
+        PEER / "round_block.mkt": ["block_wire::begin_current(", "block_wire::finish_typed("],
+        MODEL / "block_wire.mkt": ["block_entries::typed(", "block_entries::typed_current("],
+        MODEL / "block_entries.mkt": ["schema_table::payload(", "schema_current::payload("],
+        MODEL / "transaction.mkt": ["schema_table::payload(", "schema_current::payload("],
+    }
+    for path, calls in required.items():
+        source = path.read_text()
+        for call in calls:
+            if call not in source:
+                raise ValueError(f"Missing admission call {call} in {path}")
+
+
+def typed_ids(module, evidence):
+    """Verify the generated six-word directory and return its Rust labels and modes."""
+    source = (MODEL / module).read_text()
 
     def array(name):
         literal = source.split(f"const {name}:", 1)[1].split("= [", 1)[1].split("];", 1)[0]
@@ -77,35 +114,69 @@ def typed_ids():
     size, start, count = words[:3]
     if size != len(words) or start + 6 * count != size:
         raise ValueError("Unexpected typed instruction directory")
-    names = set()
+    # Check every row of each table against its own evidence, in binary-search order.
+    expected = {}
+    labels = {}
+    for line in evidence.read_text().splitlines():
+        wire, mode, _, _, digest, label, align = line.split("\t")
+        if wire in expected or mode not in ("strict", "tolerant"):
+            raise ValueError(f"Invalid typed instruction evidence for {wire}")
+        expected[wire] = (int(align), digest, int(mode == "tolerant"))
+        labels[wire] = (label, mode)
+    names = []
     for i in range(start, size, 6):
-        offset, length = words[i:i + 2]
-        names.add(data[offset:offset + length].decode())
-    if len(names) != count:
-        raise ValueError("Duplicate typed instruction")
-    return names
+        offset, length, node, align, hash_at, tolerant = words[i:i + 6]
+        if offset + length > len(data) or hash_at + 16 > len(data) or not 8 <= node < start:
+            raise ValueError("Invalid typed instruction directory offset")
+        wire = data[offset:offset + length].decode()
+        if expected.get(wire) != (align, data[hash_at:hash_at + 16].hex(), tolerant):
+            raise ValueError(f"Directory differs from typed instruction evidence for {wire}")
+        names.append(wire)
+    if names != sorted(expected):
+        raise ValueError("Missing, duplicate or out-of-order typed instruction")
+    return labels
 
 
-def compared(entries, rust):
+def check_resources(checker, rust, historical):
+    # Ordered H2-H15 labels from the historical Rust --resources generator.
+    resource_cases = (
+        "domain-reserved", "domain-permission", "domain-rollback", "domain-delete",
+        "domain-gone", "account-absent", "account-create", "account-permission",
+        "account-rollback", "account-delete", "account-recreate",
+        "funded-rollback", "funded-delete", "funded-recreate",
+    )
+    profiles = [
+        stmt.value for stmt in ast.parse(checker.read_text()).body
+        if isinstance(stmt, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "PROFILES" for target in stmt.targets
+        )
+    ]
+    if len(profiles) != 1 or not isinstance(profiles[0], ast.Dict):
+        raise ValueError("Missing separate-asset profiles")
+    cases = [ast.literal_eval(value) for key, value in zip(profiles[0].keys, profiles[0].values)
+             if isinstance(key, ast.Constant) and key.value == "resources"]
+    if cases != [resource_cases]:
+        raise ValueError("Changed domain or account lifecycle comparison cases")
+    current = (rust / RESOURCE_ORACLE).read_text()
+    if '"--resources"' in current or any(f'"{case}"' in current for case in resource_cases):
+        raise ValueError("Review the restored Rust resource cases before claiming coverage")
+    if historical is not None:
+        source = (historical / RESOURCE_ORACLE).read_bytes()
+        if hashlib.sha256(source).hexdigest() != RESOURCE_SHA256:
+            raise ValueError(f"Expected lifecycle generator from Rust {RESOURCE_COMMIT}")
+        labels = re.findall(r'publish\(\s*chain,\s*"([^"]+)"', source.decode())
+        if tuple(label for label in labels if label in resource_cases) != resource_cases:
+            raise ValueError("Historical Rust lifecycle cases differ from the comparison")
+
+
+def compared(entries, rust, historical=None):
     # Join each supported subset to its decoder, execution call and comparison.
     # Wire IDs come from length-prefixed literals in the decoders. A new such
     # literal must have an explicit disposition, even if it is genesis-only.
     effects = PEER / "transfer_effects.mkt"
     assets = "check_separate_assets.py"
     accounts = "check_account_execution.py"
-    resource_cases = {
-        "domain-reserved", "domain-permission", "domain-rollback", "domain-delete",
-        "domain-gone", "account-absent", "account-create", "account-permission",
-        "account-rollback", "account-delete", "account-recreate",
-        "funded-rollback", "funded-delete", "funded-recreate",
-    }
-    resource_oracle = (
-        rust / "crates/iroha_core/examples/makoto_world_support/separate_assets.rs"
-    ).read_text()
-    resource_checker = (ROOT / "tools" / assets).read_text()
-    if not all(f'"{case}"' in resource_checker and f'"{case}"' in resource_oracle
-               for case in resource_cases):
-        raise ValueError("Missing certified domain or account lifecycle cases")
+    check_resources(ROOT / "tools" / assets, rust, historical)
     routes = [
         ("iroha.consensus.threshold-key-lifecycle.apply.v1", MODEL / "beacon_dkg.mkt",
          CORE / "ordinary_results.mkt", "beacon_dkg::lifecycle", "epoch_execution/check.py",
@@ -155,13 +226,19 @@ def compared(entries, rust):
     return result
 
 
-def render(rust):
-    model = rust / "crates/iroha_data_model/src"
+def render(rust, historical=None):
+    revision = check_reference(rust)
+    model = rust / RUST_MODEL
     entries = registry(model)
-    executed = compared(entries, rust)
-    typed = typed_ids()
-    if typed and typed != entries.keys():
-        raise ValueError(f"Rust and active decoder differ {sorted(typed ^ entries.keys())}")
+    executed = compared(entries, rust, historical)
+    check_admission()
+    current = typed_ids("schema_current.mkt", CURRENT)
+    legacy = typed_ids("schema_table.mkt", LEGACY)
+    if current != entries:
+        raise ValueError(f"Rust and current decoder differ {sorted(entries.items() ^ current.items())}")
+    if legacy.keys() - entries.keys() or executed.keys() - legacy.keys():
+        raise ValueError("Review historical registration and execution coverage")
+    modes = Counter(mode for _, mode in entries.values())
     events = model / "events"
     check_trigger_admission()
     kinds = variants(events / "mod.rs", "TriggeringEventType")
@@ -181,24 +258,31 @@ def render(rust):
         raise ValueError("Review baseline and C10 trigger filters")
     rows = []
     counts = Counter()
-    for wire, target in sorted(entries.items()):
-        status = "Executes" if wire in executed else "Decoded only" if wire in typed else "Refused"
+    for wire, (label, _) in sorted(entries.items()):
+        target = label.split("::")[-1]
+        status = "Earlier comparison" if wire in executed else "Decoded only" if wire in legacy else "Missing"
         counts[status] += 1
         evidence = ", ".join(executed.get(wire, []))
         rows.append(f"| `{wire}` | `{target}` | {status} | {evidence} |")
     lines = [
         "# Ordinary validator instruction coverage", "",
-        "Regenerate with `python3 tools/instruction_inventory.py RUST_TREE`. "
+        "Regenerate with `python3 tools/instruction_inventory.py RUST_TREE` at the pinned revision. "
         "Append `--check` to verify this file against both checkouts.", "",
-        f"Rust registers {len(entries)} instruction wire IDs. "
-        f"Makoto executes compared cases for {counts['Executes']}, decodes only "
-        f"{counts['Decoded only']} and refuses {counts['Refused']}.", "",
-        "Each row reports the most advanced supported path. Follow the comparison "
-        "for the exact transaction shapes, permissions and rejection cases. Other "
-        "variants of the same box can still stop publication. Decoded only means "
-        "the active block decoder has a typed entry and ordinary execution stops. "
-        "Refused means this path lacks even that coverage. A Rust rejection that "
-        "Makoto reproduces in a committed result counts as execution.", "",
+        f"[Rust `{revision[:10]}`](../fixtures/rust-reference.json) registers "
+        f"{len(entries)} instruction wire IDs. Current whole-block replay (`wire_profile=2`) "
+        f"has [entries](../fixtures/typed_payload/instructions.tsv) for all {len(current)}. "
+        f"{modes['strict']} registrations require a typed frame. The other {modes['tolerant']} "
+        "allow an opaque carrier. The [differential check](../tools/typed_payload/README.md) "
+        "tests decoding and authentication. It establishes no ordinary execution result.", "",
+        f"The [historical decoder](../tools/typed_payload/evidence/instructions.tsv) has "
+        f"{len(legacy)} entries. The table below reports historical coverage for the ordinary "
+        f"validator. {counts['Earlier comparison']} IDs have earlier execution comparisons, "
+        f"{counts['Decoded only']} have decoder entries alone and {counts['Missing']} are "
+        "missing from the historical table. Earlier comparisons cover selected cases, "
+        "including committed rejections. Other variants can stop publication.", "",
+        f"Rust `{revision[:10]}` lacks the `--resources` generator for account and domain "
+        "lifecycle cases. To check the archived case labels as well, append "
+        f"`--historical-resources PATH` with a Rust checkout at `{RESOURCE_COMMIT}`.", "",
         "Genesis construction, historical receipt verification and contract host "
         "calls have separate entry points. In particular the peer can read genesis "
         "parameters and verify historical proof receipts.", "",
@@ -211,7 +295,7 @@ def render(rust):
         "| Registry kind | Filters or timing | Execution |", "| --- | --- | --- |",
         *[f"| {kind} | {', '.join(filters[kind])} | Refused |" for kind in kinds],
         "", "## Instructions", "",
-        "| Wire ID | Rust type | Status | Compared scope |", "| --- | --- | --- | --- |",
+        "| Wire ID | Rust type | Historical status | Historical scope |", "| --- | --- | --- | --- |",
         *rows, "",
     ]
     return "\n".join(lines)
@@ -220,9 +304,11 @@ def render(rust):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rust", type=Path)
+    parser.add_argument("--historical-resources", type=Path, metavar="PATH",
+                        help=f"Also verify the earlier lifecycle generator at {RESOURCE_COMMIT}")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    text = render(args.rust)
+    text = render(args.rust, args.historical_resources)
     if args.check:
         if not OUTPUT.exists() or OUTPUT.read_text() != text:
             raise SystemExit("Regenerate docs/INSTRUCTIONS.md")

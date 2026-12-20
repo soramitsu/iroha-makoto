@@ -2,6 +2,26 @@
 
 The checked-native `iroha3_peer` executable connects to operator-pinned Rust validators, requests committed history, and stores the evidence for each verified height. Makoto implements the P2P handshake, signed identity exchange, receive-credit flow control, relay envelopes, certificate and availability checks, and history publication. The native runtime uses OS file and socket calls, OpenSSL 3.5+, and the blst C signing primitive. The observer has a dedicated BLS-normal identity outside the committee.
 
+## Verify a current signed history
+
+The current observer accepts the BLS committee and committed account format in the [Rust fixture](../../fixtures/native-finality/manifest.json). Once the peer is built, the [offline comparison](../../docs/CONFORMANCE.md) exercises the following path. For your own network supply independently trusted pins for the complete genesis file, genesis execution result and Ed25519 issuer. Never use the public test-chain keys for deployment.
+
+```sh
+peer=target/check/bins/iroha3_peer/target/debug/iroha3_peer
+mkdir current-checkpoint
+"$peer" genesis-anchor-current "$GENESIS_WIRE" "$GENESIS_SHA256" "$GENESIS_RESULT" \
+    current-checkpoint "$CHAIN_ID" "$GENESIS_ED25519_KEY_HEX"
+"$peer" genesis-roster current-checkpoint/checkpoint.json "$GENESIS_WIRE" \
+    "$GENESIS_SHA256" "$GENESIS_ED25519_KEY_HEX"
+"$peer" replay-wire current-checkpoint/checkpoint.json "$ARCHIVE" 4
+```
+
+This derives the validator roster, epoch and layout from authenticated genesis. The operator still supplies the result commitment. The current observer leaves the ledger’s address discriminant unset and rejects a supplied one during anchor creation. Use `checkpoint-wire` to save a later checkpoint. The peer preserves the local `"wire_profile": 2` setting across restart. This selects counted BLS aggregates and verifies the typed transactions and authority witnesses during whole-block replay. It refuses unknown profiles. Omitting the field selects the earlier wrapped signature format.
+
+For a current archive, `"$peer" network-decisions current-checkpoint/checkpoint.json "$ARCHIVE" 4` reports the certified outcomes through height 4. Each line is `decision HEIGHT INPUT_INDEX OUTPUT_INDEX APPLIED`, with zero-based indices and a final 1 for applied or 0 for rejected. The two indices can differ when a governance casting clock starts the block. Each reported block must contain at least one external input and contiguous ordinary or C10 network rows without fees or additional effects. Unsupported rows stop the report before that block. This reads certified outcomes without executing the transactions.
+
+The service, voting and local execution comparisons below use the historical profile. General C10 execution and validator qualification remain open.
+
 ## Start the round service
 
 ```sh

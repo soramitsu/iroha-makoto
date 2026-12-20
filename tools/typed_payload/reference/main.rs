@@ -242,12 +242,16 @@ fn template(out: &Path) {
     ))]);
     builder.set_creation_time(std::time::Duration::from_millis(1_700_000_000_000));
     builder.set_ttl(std::time::Duration::from_millis(100_000));
+    #[cfg(makoto_authority_witness)]
+    let signed = builder.clone().sign(key.private_key());
     let payload = builder.into_payload().expect("valid template payload");
     let bytes = norito::codec::encode_adaptive(&payload);
     fs::create_dir_all(out).unwrap();
     fs::write(out.join("template.payload"), &bytes).unwrap();
     let (status, message, wire) = decide_one(&bytes);
     assert_eq!(status, 1, "template must be admitted: {message}");
+    #[cfg(makoto_authority_witness)]
+    assert_eq!(&signed.encode_wire_v1().unwrap()[1..], &wire);
     fs::write(out.join("template.wire"), &wire).unwrap();
     let network_bytes = norito::codec::encode_adaptive(&network());
     fs::write(out.join("network.bare"), network_bytes).unwrap();
@@ -281,10 +285,7 @@ fn field(out: &mut Vec<u8>, bytes: &[u8]) {
 /// signature check refused, 3 the decoder panicked.
 fn decide_one(payload: &[u8]) -> (u8, String, Vec<u8>) {
     use iroha_crypto::{Hash, HashOf, SignatureOf};
-    use iroha_data_model::transaction::{
-        SignedTransaction, TransactionPayload, TransactionSignature,
-    };
-    use iroha_version::codec::DecodeVersioned as _;
+    use iroha_data_model::transaction::{TransactionPayload, TransactionSignature};
     let key = signer();
     let hash = HashOf::<TransactionPayload>::from_untyped_unchecked(Hash::new(payload));
     let signature = TransactionSignature(SignatureOf::from_hash(key.private_key(), hash));
@@ -293,6 +294,20 @@ fn decide_one(payload: &[u8]) -> (u8, String, Vec<u8>) {
     field(&mut bare, &signature_bytes);
     field(&mut bare, payload);
     field(&mut bare, &[0]);
+    // Account commitments bind a separate controller witness. The archived
+    // three-field envelope remains available to the earlier Rust reference.
+    #[cfg(makoto_authority_witness)]
+    {
+        let witness = iroha_data_model::account::AuthorityWitness::try_from_key(key.public_key())
+            .expect("corpus authority");
+        field(&mut bare, &norito::codec::encode_adaptive(&witness));
+    }
+    inspect_signed(bare)
+}
+
+fn inspect_signed(bare: Vec<u8>) -> (u8, String, Vec<u8>) {
+    use iroha_data_model::transaction::SignedTransaction;
+    use iroha_version::codec::DecodeVersioned as _;
     let mut wire = vec![1u8];
     wire.extend_from_slice(&bare);
     let outcome = std::panic::catch_unwind(|| SignedTransaction::decode_all_versioned(&wire));
@@ -312,9 +327,9 @@ fn read_u32(data: &[u8], at: &mut usize) -> usize {
     n
 }
 
-/// Candidates: repeated `[u32 len][payload]`. Verdicts: repeated
+/// Candidates: repeated `[u32 len][payload or bare signed transaction]`. Verdicts: repeated
 /// `[u8 status][u32 len][bare signed transaction][u32 len][message]`.
-fn decide(input: &Path, output: &Path) {
+fn decide(input: &Path, output: &Path, signed: bool) {
     let data = fs::read(input).unwrap();
     let mut at = 0;
     let mut out = Vec::new();
@@ -324,7 +339,11 @@ fn decide(input: &Path, output: &Path) {
         let n = read_u32(&data, &mut at);
         let payload = &data[at..at + n];
         at += n;
-        let (status, message, bare) = decide_one(payload);
+        let (status, message, bare) = if signed {
+            inspect_signed(payload.to_vec())
+        } else {
+            decide_one(payload)
+        };
         counts[status as usize] += 1;
         out.push(status);
         out.extend_from_slice(&(bare.len() as u32).to_le_bytes());
@@ -375,11 +394,15 @@ fn main() {
     match args.get(1).map(String::as_str) {
         Some("schema") => schema(Path::new(&args[2])),
         Some("template") => template(Path::new(&args[2])),
-        Some("decide") => decide(Path::new(&args[2]), Path::new(&args[3])),
+        Some("decide" | "decide-signed") => decide(
+            Path::new(&args[2]),
+            Path::new(&args[3]),
+            args[1] == "decide-signed",
+        ),
         Some("bench") => bench(Path::new(&args[2]), args[3].parse().unwrap()),
         _ => {
             eprintln!(
-                "usage: makoto_typed_payload_corpus schema <out-dir> | template <out-dir> | decide <candidates> <verdicts> | bench <candidates> <rounds>"
+                "usage: makoto_typed_payload_corpus schema <out-dir> | template <out-dir> | decide|decide-signed <candidates> <verdicts> | bench <candidates> <rounds>"
             );
             std::process::exit(2);
         }

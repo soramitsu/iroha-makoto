@@ -1,0 +1,10 @@
+# Preserve the exact bytes of Rust fixtures on every checkout.
+*.wire binary
+*.bare binary
+*.payload binary
+*.nrt binary
+*.index binary
+*.hashes binary
+*.json text eol=lf
+*.tsv text eol=lf
+*.txt text eol=lf

@@ -11,6 +11,10 @@ pub struct Tip {
 
 #[derive(Copy)]
 pub struct Root {
+    /// Local operator field wire_profile = 2 selects counted BLS QCs and,
+    /// for whole-block replay, committed account IDs with separate witnesses.
+    /// Its absence denotes the historical wrapped-array archive codec.
+    pub current_wire: bool,
     pub tip: Tip,
     /// Network authenticated by the trusted Global instance and chain label, or zero for a P2P-only late anchor.
     pub network: [u8; 32],
@@ -25,6 +29,7 @@ pub struct Root {
 
 #[derive(Copy)]
 pub struct Anchor {
+    pub current_wire: bool,
     pub last_height: u64,
     pub context: Context,
     pub parent: [u8; 32],

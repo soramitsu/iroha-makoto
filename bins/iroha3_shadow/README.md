@@ -20,6 +20,15 @@ uses a sibling `iroha` checkout.
 The checked executable is written to `bins/iroha3_shadow/target/debug/iroha3_shadow`.
 `tools/check.sh` builds it from the pinned library sources together with the peer.
 
+For a current store, pass `--current` to `follow.py` and pin the genesis header hash independently. This selects the committed account and separate authority witness throughout the history. The executable takes the same switch. A refusal stops the reader without trying another profile.
+
+```sh
+python3 -B tools/check_native_shadow.py
+python3 -B bins/iroha3_shadow/follow.py --current --store "$KURA_DIRECTORY" --genesis "$GENESIS_HEADER_HASH"
+```
+
+[Current Rust conformance](../../docs/CONFORMANCE.md) explains how to regenerate the four durable markers. The examples below use the earlier embedded-controller profile.
+
 The [comparison](../../../iroha/tests/interop/makoto/check_shadow.py) starts a Rust
 [BlockStore writer](../../../iroha/crates/iroha_core/examples/makoto_shadow_history.rs)
 and one Makoto process. Rust decodes and republishes the three canonical blocks

@@ -122,9 +122,13 @@ fn field_id(data: &[u8], s: Span, kind: Schema) -> usize {
         if same(&data, s, &sm) {
             return 4;
         }
-        return 9;
+        return 10;
     }
     if kind == Schema::Checkpoint {
+        let version = b"wire_profile";
+        if same(&data, s, &version) {
+            return 9;
+        }
         let k0 = b"height";
         if same(&data, s, &k0) {
             return 0;
@@ -260,7 +264,7 @@ fn field_id(data: &[u8], s: Span, kind: Schema) -> usize {
             return 1;
         }
     }
-    9
+    10
 }
 
 pub fn field(f: &Fields, index: usize) -> Span {
@@ -272,14 +276,14 @@ pub fn object(data: &[u8], s: Span, kind: Schema) -> Option<Fields> {
         Schema::ProfilePolicies => 5,
         Schema::Validator => 2,
         Schema::Holding => 2,
-        Schema::Checkpoint => 9,
+        Schema::Checkpoint => 10,
         Schema::Opening => 7,
         _ => 6,
     };
     if s.start >= s.end || s.end > data.len() || data[s.start] != 123 || data[s.end - 1] != 125 {
         return None;
     }
-    let mut fields = Fields { starts: [0usize; 9], ends: [0usize; 9] };
+    let mut fields = Fields { starts: [0usize; 10], ends: [0usize; 10] };
     let mut at = s.start + 1;
     let end = s.end - 1;
     let mut i: usize = 0;

@@ -130,7 +130,12 @@ pub fn root(data: &[u8], used: usize) -> Option<Root> {
     } else if height == 1 {
         network = hash;
     }
+    let version = operator_json::field(&f, 9);
+    if version.end != 0 && operator_json::decimal(&data, version) != Some(2u64) {
+        return None;
+    }
     Some(Root {
+        current_wire: version.end != 0,
         network: network,
         chain_discriminant: chain_discriminant,
         tip: Tip { height: height, hash: hash, result_hash: prior },
@@ -141,7 +146,7 @@ pub fn root(data: &[u8], used: usize) -> Option<Root> {
     })
 }
 
-fn period(data: &[u8], f: &Fields, id: [u8; 32], tip: &Tip, last_height: u64) -> Option<Anchor> {
+fn period(data: &[u8], f: &Fields, root: &Root, tip: &Tip, last_height: u64) -> Option<Anchor> {
     let epoch = match operator_json::decimal(&data, operator_json::field(&f, 2)) {
         Some(v) => v,
         None => {
@@ -236,7 +241,7 @@ fn period(data: &[u8], f: &Fields, id: [u8; 32], tip: &Tip, last_height: u64) ->
     }
     keys[3] = n as u8;
     let context = Context {
-        instance: id,
+        instance: root.instance,
         height: tip.height + 1,
         epoch: epoch,
         epoch_context: digest,
@@ -249,6 +254,7 @@ fn period(data: &[u8], f: &Fields, id: [u8; 32], tip: &Tip, last_height: u64) ->
         }
     };
     Some(Anchor {
+        current_wire: root.current_wire,
         admitted: admitted,
         last_height: last_height,
         context: context,
@@ -305,7 +311,7 @@ pub fn successor(data: &[u8], root: &Root, tip: &Tip) -> Option<Anchor> {
         || last <= tip.height {
         return None;
     }
-    period(&data, &fields, root.instance, &tip, last)
+    period(&data, &fields, &root, &tip, last)
 }
 
 #[test]

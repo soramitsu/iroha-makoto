@@ -17,6 +17,13 @@ pub fn copy_span(data: &[u8], s: Span, out: &mut [u8]) -> Option<usize> {
     Some(size)
 }
 
+#[derive(Copy)]
+struct Accepted {
+    world: [u8; 32],
+    input_root: [u8; 32],
+    used: usize,
+}
+
 pub fn step(
     root: &mut checkpoint::Root,
     authority: &mut checkpoint::Anchor,
@@ -24,6 +31,22 @@ pub fn step(
     originals: &mut [u8],
     stripe: &mut [u8],
 ) -> Option<[u8; 32]> {
+    let checked = advance(&mut root, &mut authority, &mut wire, &mut originals, &mut stripe);
+    match checked {
+        Some(block) => Some(block.world),
+        None => None,
+    }
+}
+
+fn advance(
+    root: &mut checkpoint::Root,
+    authority: &mut checkpoint::Anchor,
+    wire: &mut [u8],
+    originals: &mut [u8],
+    stripe: &mut [u8],
+) -> Option<Accepted>
+    uses io
+{
     if root.tip.height >= u64::MAX - 1 {
         return None;
     }
@@ -35,8 +58,7 @@ pub fn step(
             return None;
         }
     };
-    let world = accept(&mut root, &mut authority, &wire, n, &mut originals, &mut stripe);
-    world
+    accept(&mut root, &mut authority, &wire, n, &mut originals, &mut stripe)
 }
 
 fn accept(
@@ -46,7 +68,7 @@ fn accept(
     n: usize,
     originals: &mut [u8],
     stripe: &mut [u8],
-) -> Option<[u8; 32]> {
+) -> Option<Accepted> {
     if root.tip.height >= u64::MAX - 1 {
         return None;
     }
@@ -95,7 +117,7 @@ fn accept(
     authority.context.height = cut.tip.height + 1;
     authority.parent = cut.tip.hash;
     authority.previous = cut.tip.result_hash;
-    Some(world)
+    Some(Accepted { world: world, used: n, input_root: cut.original.entry_root })
 }
 
 pub fn receipt(tip: &Tip) {
@@ -128,6 +150,64 @@ pub fn replay(
             return false;
         }
         receipt(&root.tip);
+    }
+    true
+}
+
+pub fn decisions(
+    root: &mut checkpoint::Root,
+    authority: &mut checkpoint::Anchor,
+    height: u64,
+    wire: &mut [u8],
+    originals: &mut [u8],
+    stripe: &mut [u8],
+) -> bool {
+    if !root.current_wire {
+        return false;
+    }
+    while root.tip.height < height
+        decreases height - root.tip.height
+    {
+        let accepted = advance(&mut root, &mut authority, &mut wire, &mut originals, &mut stripe);
+        let block = match accepted {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        // The RS16 check has finished with this scratch buffer. Reuse it for
+        // decisions, one byte per network input, until the next block arrives.
+        let network = certified_outputs::network_decisions(
+            &wire,
+            block.used,
+            root.tip.height,
+            &root.tip.result_hash,
+            &mut stripe,
+        );
+        let rows = match network {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if rows.input_root != block.input_root || rows.count > stripe.len() {
+            return false;
+        }
+        let mut i: usize = 0;
+        while i < rows.count
+            decreases rows.count - i
+        {
+            print_str("decision ");
+            print_uint(root.tip.height);
+            print_str(" ");
+            print_uint(i as u64);
+            print_str(" ");
+            print_uint((i + rows.first_output) as u64);
+            print_str(" ");
+            print_uint(stripe[i] as u64);
+            println();
+            i += 1;
+        }
     }
     true
 }

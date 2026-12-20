@@ -31,6 +31,9 @@ pub struct Cut {
     pub preimage: payload::Span,
 }
 
+/// For a wire_profile 2 parent also verify the committed AccountId witnesses,
+/// typed transaction payloads and the entrypoint root under the pinned deployment.
+/// Require the counted BLS aggregate. Frame shape cannot choose the profile.
 /// Verify the successor's exact-quorum CommitQC and both parent links under the
 /// independent predecessor's PoP-admitted committee, and its signed payload availability
 /// as Rust verify_payload_availability does: the canonical availability frame, the

@@ -38,6 +38,7 @@ def fld(b):
 
 # Leaf payloads used when no fixture provides one.
 DEFAULT_LEAF = {
+    "account_commitment": u64(50) + bytes([4, 1]) + bytes(48),
     "hash": bytes(31) + b"\x01",
     "name": fld(b"a"),
     "json": fld(fld(b"null")),

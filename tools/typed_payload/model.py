@@ -30,6 +30,14 @@ FIXTURES = [
 
 def overrides(type_id, name, shape, c):
     """Wire forms that differ from the derived structural form."""
+    if type_id == "SettleAtomic" and c.schema.types["AccountId"][1].kind == "vec":
+        return (W.CHECKED, c.plain(type_id), "atomic_settlement")
+    if type_id == "AccountId":
+        if shape.kind == "vec" and shape.args == ["u8"]:
+            return (W.LEAF, "account_commitment")
+        if shape.kind == "struct" and shape.items == [("controller", "AccountController")]:
+            return c.alias("AccountController")
+        raise ValueError("Review the AccountId wire rule for the new schema")
     if type_id in REJECT:
         return (W.REJECT, type_id)
     if type_id in CHECKED:
@@ -80,7 +88,7 @@ def overrides(type_id, name, shape, c):
 
 
 # Hand-written decoders that write their single field without a field frame.
-TRANSPARENT = {"EscrowId", "AccountId", "NetworkId", "PrivacyX509KeyUsageRequirementV1"}
+TRANSPARENT = {"EscrowId", "NetworkId", "PrivacyX509KeyUsageRequirementV1"}
 
 # Types whose Rust decoder enforces more than structure, mapped to a ported leaf check.
 LEAVES = {
@@ -149,11 +157,13 @@ LEAF_IDS = {
     "manifest_root_cid": 18, "chain_id": 19, "trigger_action": 20, "proof_attachment": 21,
     "hash_wire32": 22, "multisig_policy": 23, "multisig_member": 24, "sccp_bytes_4k": 25,
     "sccp_bytes_1m": 26, "sccp_bytes_8m": 27,
+    "account_commitment": 100, "atomic_settlement": 101,
 }
 
 # Hand-written decoders with semantic rules this release does not port, and the two
 # instructions whose transaction-level binding requires signed attachments. A value
-# that contains one is refused: Makoto never admits what Rust refuses.
+# that contains one is refused. SettleAtomic is refused only by the earlier
+# controller-based profile. The commitment-based profile checks its legs above.
 REJECT = {
     "ActionIntentV1", "SettleAtomic", "SignedAttachmentOccurrenceV1", "SignedAttachmentsV1",
     "BootstrapPrivacyPgcAccountsV1", "SubmitPrivacyZkX509CertificateV1",
@@ -162,6 +172,14 @@ REJECT = {
 
 def leaf_stub(v, data, start, end, depth):
     return start <= end
+
+
+def leaf_account_commitment(v, data, start, end, depth):
+    """Compact minor 0, account_id_commitment.md section 2.3."""
+    if end - start != 58 or data[start:start + 8] != W_u64(50):
+        return False
+    header, curve = data[start + 8:start + 10]
+    return (header == 0x04 and curve != 0) or (header in (0x0C, 0x14) and curve == 0)
 
 
 def text(data, start, end):
@@ -302,6 +320,46 @@ def leaf_quantity(v, data, start, end, depth):
     return p is not None and p[0] >= 0
 
 
+def leaf_atomic_settlement(v, data, start, end, depth):
+    """Post-structural validation of the commitment-based settlement box."""
+    def fields(span, size):
+        return codec_leaf.fields(data, *span, size)
+
+    def raw(span):
+        return data[span[0]:span[1]]
+
+    _, business, movements, escrows, _, _ = fields((start, end), 6)
+    owner = raw(fields(business, 2)[0])
+    debited = False
+    for wrapper, is_escrow, limit in ((movements, False, 255), (escrows, True, 16)):
+        a, b = fields(wrapper, 1)[0]
+        count, at = W.u64(data, a, b)
+        if count > limit:
+            return False
+        previous = None
+        for span in fields((at, b), count):
+            leg = fields(span, 7 if is_escrow else 3)
+            account, definition, scope = fields(leg[0], 3)
+            debited |= raw(account) == owner
+            amount = leg[3] if is_escrow else leg[2]
+            if numeric_parts(data, *amount)[0] == 0:
+                return False
+            global_scope = raw(scope) == bytes(4)
+            if is_escrow:
+                if not global_scope:
+                    return False
+                key = raw(leg[1])
+            else:
+                if raw(account) == raw(leg[1]):
+                    return False
+                space = -1 if global_scope else int.from_bytes(raw(scope)[-8:], "little")
+                key = raw(account), raw(definition), space, raw(leg[1])
+            if previous is not None and previous >= key:
+                return False
+            previous = key
+    return debited
+
+
 def leaf_xor_quantity(v, data, start, end, depth):
     p = numeric_parts(data, start, end)
     return p is not None and p[0] >= 0 and p[1] <= 9
@@ -325,6 +383,8 @@ def leaf_json(v, data, start, end, depth):
 
 def leaves():
     return {
+        "account_commitment": leaf_account_commitment,
+        "atomic_settlement": leaf_atomic_settlement,
         "name": leaf_name,
         "json": leaf_json,
         "numeric": leaf_numeric,

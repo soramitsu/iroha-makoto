@@ -1,10 +1,12 @@
 # Ordinary validator instruction coverage
 
-Regenerate with `python3 tools/instruction_inventory.py RUST_TREE`. Append `--check` to verify this file against both checkouts.
+Regenerate with `python3 tools/instruction_inventory.py RUST_TREE` at the pinned revision. Append `--check` to verify this file against both checkouts.
 
-Rust registers 455 instruction wire IDs. Makoto executes compared cases for 14, decodes only 441 and refuses 0.
+[Rust `a1fce15b31`](../fixtures/rust-reference.json) registers 465 instruction wire IDs. Current whole-block replay (`wire_profile=2`) has [entries](../fixtures/typed_payload/instructions.tsv) for all 465. 410 registrations require a typed frame. The other 55 allow an opaque carrier. The [differential check](../tools/typed_payload/README.md) tests decoding and authentication. It establishes no ordinary execution result.
 
-Each row reports the most advanced supported path. Follow the comparison for the exact transaction shapes, permissions and rejection cases. Other variants of the same box can still stop publication. Decoded only means the active block decoder has a typed entry and ordinary execution stops. Refused means this path lacks even that coverage. A Rust rejection that Makoto reproduces in a committed result counts as execution.
+The [historical decoder](../tools/typed_payload/evidence/instructions.tsv) has 455 entries. The table below reports historical coverage for the ordinary validator. 14 IDs have earlier execution comparisons, 441 have decoder entries alone and 10 are missing from the historical table. Earlier comparisons cover selected cases, including committed rejections. Other variants can stop publication.
+
+Rust `a1fce15b31` lacks the `--resources` generator for account and domain lifecycle cases. To check the archived case labels as well, append `--historical-resources PATH` with a Rust checkout at `84f03f342b74cefaa728178964aa3274a98acd2a`.
 
 Genesis construction, historical receipt verification and contract host calls have separate entry points. In particular the peer can read genesis parameters and verify historical proof receipts.
 
@@ -21,7 +23,7 @@ Rust keys its trigger registry by `TriggeringEventType`. Baseline and C10 share 
 
 ## Instructions
 
-| Wire ID | Rust type | Status | Compared scope |
+| Wire ID | Rust type | Historical status | Historical scope |
 | --- | --- | --- | --- |
 | `consensus::DisableConsensusKey` | `DisableConsensusKey` | Decoded only |  |
 | `consensus::RegisterConsensusKey` | `RegisterConsensusKey` | Decoded only |  |
@@ -71,9 +73,9 @@ Rust keys its trigger registry by `TriggeringEventType`. Baseline and C10 share 
 | `iroha.asset_definition.alias.set` | `SetAssetDefinitionAlias` | Decoded only |  |
 | `iroha.asset_definition.dataspace.register.v1` | `RegisterDataspaceAssetDefinition` | Decoded only |  |
 | `iroha.bond` | `BondInstructionBox` | Decoded only |  |
-| `iroha.burn` | `BurnBox` | Executes | [Numeric assets](../tools/check_separate_assets.py) |
+| `iroha.burn` | `BurnBox` | Earlier comparison | [Numeric assets](../tools/check_separate_assets.py) |
 | `iroha.chain.keepalive.v1` | `Keepalive` | Decoded only |  |
-| `iroha.consensus.threshold-key-lifecycle.apply.v1` | `ApplyThresholdKeyLifecycleCertificateV1` | Executes | [Initial threshold key installation](../tools/epoch_execution/check.py) |
+| `iroha.consensus.threshold-key-lifecycle.apply.v1` | `ApplyThresholdKeyLifecycleCertificateV1` | Earlier comparison | [Initial threshold key installation](../tools/epoch_execution/check.py) |
 | `iroha.contract.alias.set` | `SetContractAlias` | Decoded only |  |
 | `iroha.custom` | `CustomInstruction` | Decoded only |  |
 | `iroha.defi` | `DeFiInstructionBox` | Decoded only |  |
@@ -97,7 +99,7 @@ Rust keys its trigger registry by `TriggeringEventType`. Baseline and C10 share 
 | `iroha.governance.parliament.attempt.create.v1` | `CreateParliamentGovernanceAttemptV1` | Decoded only |  |
 | `iroha.governance.parliament.credential.register.v1` | `RegisterParliamentCredentialV1` | Decoded only |  |
 | `iroha.governance.parliament.transition.submit.v1` | `SubmitParliamentLifecycleTransitionV1` | Decoded only |  |
-| `iroha.grant` | `GrantBox` | Executes | [Selected permissions and role membership](../tools/check_separate_assets.py) |
+| `iroha.grant` | `GrantBox` | Earlier comparison | [Selected permissions and role membership](../tools/check_separate_assets.py) |
 | `iroha.instruction.v1::bridge::RecordBridgeReceipt` | `RecordBridgeReceipt` | Decoded only |  |
 | `iroha.instruction.v1::bridge::SubmitBridgeProof` | `SubmitBridgeProof` | Decoded only |  |
 | `iroha.instruction.v1::confidential::PublishPedersenParams` | `PublishPedersenParams` | Decoded only |  |
@@ -190,12 +192,12 @@ Rust keys its trigger registry by `TriggeringEventType`. Baseline and C10 share 
 | `iroha.instruction.v1::smart_contract_code::ActivateContractInstance` | `ActivateContractInstance` | Decoded only |  |
 | `iroha.instruction.v1::smart_contract_code::CancelContractOwnershipOffer` | `CancelContractOwnershipOffer` | Decoded only |  |
 | `iroha.instruction.v1::smart_contract_code::CancelSmartContractCodeUpload` | `CancelSmartContractCodeUpload` | Decoded only |  |
-| `iroha.instruction.v1::smart_contract_code::CommitContractDeployment` | `CommitContractDeployment` | Executes | [Ordered three-instruction deployment](../tools/check_contract_state.py) |
+| `iroha.instruction.v1::smart_contract_code::CommitContractDeployment` | `CommitContractDeployment` | Earlier comparison | [Ordered three-instruction deployment](../tools/check_contract_state.py) |
 | `iroha.instruction.v1::smart_contract_code::DeactivateContractInstance` | `DeactivateContractInstance` | Decoded only |  |
 | `iroha.instruction.v1::smart_contract_code::FinalizeSmartContractCodeUpload` | `FinalizeSmartContractCodeUpload` | Decoded only |  |
 | `iroha.instruction.v1::smart_contract_code::OfferContractOwnership` | `OfferContractOwnership` | Decoded only |  |
-| `iroha.instruction.v1::smart_contract_code::RegisterSmartContractBytes` | `RegisterSmartContractBytes` | Executes | [Ordered three-instruction deployment](../tools/check_contract_state.py) |
-| `iroha.instruction.v1::smart_contract_code::RegisterSmartContractCode` | `RegisterSmartContractCode` | Executes | [Ordered three-instruction deployment](../tools/check_contract_state.py) |
+| `iroha.instruction.v1::smart_contract_code::RegisterSmartContractBytes` | `RegisterSmartContractBytes` | Earlier comparison | [Ordered three-instruction deployment](../tools/check_contract_state.py) |
+| `iroha.instruction.v1::smart_contract_code::RegisterSmartContractCode` | `RegisterSmartContractCode` | Earlier comparison | [Ordered three-instruction deployment](../tools/check_contract_state.py) |
 | `iroha.instruction.v1::smart_contract_code::RemoveSmartContractBytes` | `RemoveSmartContractBytes` | Decoded only |  |
 | `iroha.instruction.v1::smart_contract_code::SetContractParliamentDelegation` | `SetContractParliamentDelegation` | Decoded only |  |
 | `iroha.instruction.v1::smart_contract_code::UploadSmartContractCodeChunk` | `UploadSmartContractCodeChunk` | Decoded only |  |
@@ -309,8 +311,8 @@ Rust keys its trigger registry by `TriggeringEventType`. Baseline and C10 share 
 | `iroha.kagemusha.spartan.programs.install.v1` | `InstallKagemushaSpartanProgramsV1` | Decoded only |  |
 | `iroha.kagemusha.spartan.unload.v1` | `UnloadKagemushaSpartanV1` | Decoded only |  |
 | `iroha.kagemusha.wallet.ledger.v1` | `KagemushaWalletLedgerV1` | Decoded only |  |
-| `iroha.log` | `Log` | Executes | [Ordinary logs](../tools/check_log_replay.py) |
-| `iroha.mint` | `MintBox` | Executes | [Numeric assets](../tools/check_separate_assets.py) |
+| `iroha.log` | `Log` | Earlier comparison | [Ordinary logs](../tools/check_log_replay.py) |
+| `iroha.mint` | `MintBox` | Earlier comparison | [Numeric assets](../tools/check_separate_assets.py) |
 | `iroha.musubi.v1.alias.register` | `RegisterMusubiAliasV1` | Decoded only |  |
 | `iroha.musubi.v1.archive.register` | `RegisterMusubiArchiveV1` | Decoded only |  |
 | `iroha.musubi.v1.archive_location.add` | `AddMusubiArchiveLocationV1` | Decoded only |  |
@@ -366,14 +368,21 @@ Rust keys its trigger registry by `TriggeringEventType`. Baseline and C10 share 
 | `iroha.private_dataspace.anchor.v1` | `AnchorPrivateDataspace` | Decoded only |  |
 | `iroha.private_dataspace.register.v1` | `RegisterPrivateDataspace` | Decoded only |  |
 | `iroha.private_settlement.abort_atomic_bundle.v1` | `AbortAtomicPrivateSettlementV1` | Decoded only |  |
+| `iroha.private_settlement.activate_padded_pool.v1` | `ActivatePaddedPrivateSettlementPoolV1` | Missing |  |
 | `iroha.private_settlement.activate_pool.v1` | `ActivatePrivateSettlementPoolV1` | Decoded only |  |
 | `iroha.private_settlement.finalize_atomic_bundle.v1` | `FinalizeAtomicPrivateSettlementV1` | Decoded only |  |
 | `iroha.private_settlement.register_atomic_prepare.v1` | `RegisterAtomicPrivateSettlementPrepareV1` | Decoded only |  |
+| `iroha.private_settlement.rotate_padded_pool_policy.v1` | `RotatePaddedPrivateSettlementPoolPolicyV1` | Missing |  |
 | `iroha.private_settlement.rotate_pool_policy.v1` | `RotatePrivateSettlementPoolPolicyV1` | Decoded only |  |
-| `iroha.register` | `RegisterBox` | Executes | [Account creation](../tools/check_account_execution.py), [Initial domain reservation and account creation with metadata](../tools/check_separate_assets.py), [Role](../tools/check_separate_assets.py) |
-| `iroha.remove_key_value` | `RemoveKeyValueBox` | Executes | [Account metadata](../tools/check_account_execution.py) |
+| `iroha.private_swap.record_priced_commit.v1` | `RecordPricedSettlementCommitV1` | Missing |  |
+| `iroha.private_swap.register_pool.v1` | `RegisterPrivateSwapPoolV1` | Missing |  |
+| `iroha.private_swap.register_priced_prepare.v1` | `RegisterPricedSettlementPrepareV1` | Missing |  |
+| `iroha.private_swap.release_expired.v1` | `ReleaseExpiredPricedSettlementV1` | Missing |  |
+| `iroha.private_swap.update_pool.v1` | `UpdatePrivateSwapPoolV1` | Missing |  |
+| `iroha.register` | `RegisterBox` | Earlier comparison | [Account creation](../tools/check_account_execution.py), [Initial domain reservation and account creation with metadata](../tools/check_separate_assets.py), [Role](../tools/check_separate_assets.py) |
+| `iroha.remove_key_value` | `RemoveKeyValueBox` | Earlier comparison | [Account metadata](../tools/check_account_execution.py) |
 | `iroha.repo` | `RepoInstructionBox` | Decoded only |  |
-| `iroha.revoke` | `RevokeBox` | Executes | [Selected permissions and role membership](../tools/check_separate_assets.py) |
+| `iroha.revoke` | `RevokeBox` | Earlier comparison | [Selected permissions and role membership](../tools/check_separate_assets.py) |
 | `iroha.runtime.boundary.anchor.v1` | `RatifyRuntimeAdoptionAnchorV1` | Decoded only |  |
 | `iroha.runtime.boundary.floor.v1` | `RaiseRuntimeStartupFloorV1` | Decoded only |  |
 | `iroha.runtime.child_admin.attest.v1` | `AttestChildRuntimeSupportV1` | Decoded only |  |
@@ -385,6 +394,7 @@ Rust keys its trigger registry by `TriggeringEventType`. Baseline and C10 share 
 | `iroha.runtime.obligation.complete.v1` | `CompleteRuntimeObligationV1` | Decoded only |  |
 | `iroha.runtime.obligation.contract.register.v1` | `RegisterContractRuntimeObligationV1` | Decoded only |  |
 | `iroha.runtime.obligation.register.v1` | `RegisterRuntimeObligationV1` | Decoded only |  |
+| `iroha.runtime.parliament_candidate_activation.schedule.v1` | `ScheduleParliamentCandidateActivationV1` | Missing |  |
 | `iroha.runtime.retirement.finalize.v1` | `RetireRuntimeDefinitionV1` | Decoded only |  |
 | `iroha.runtime.support.attest.v1` | `AttestRuntimeSupportV1` | Decoded only |  |
 | `iroha.runtime.taira_keyed_state.schedule.v1` | `ScheduleTairaKeyedStateV1` | Decoded only |  |
@@ -392,7 +402,9 @@ Rust keys its trigger registry by `TriggeringEventType`. Baseline and C10 share 
 | `iroha.runtime.taira_read_scope.schedule.v1` | `ScheduleTairaReadScopeV1` | Decoded only |  |
 | `iroha.runtime.taira_time_ironwood.schedule.v1` | `ScheduleTairaTimeIronwoodV1` | Decoded only |  |
 | `iroha.rwa` | `RwaInstructionBox` | Decoded only |  |
-| `iroha.set_key_value` | `SetKeyValueBox` | Executes | [Account metadata](../tools/check_account_execution.py) |
+| `iroha.sccp.fund_reconciliation.v1` | `FundSccpReconciliationV1` | Missing |  |
+| `iroha.sccp.prove_rotation.v1` | `ProveSccpRotationV1` | Missing |  |
+| `iroha.set_key_value` | `SetKeyValueBox` | Earlier comparison | [Account metadata](../tools/check_account_execution.py) |
 | `iroha.set_parameter` | `SetParameter` | Decoded only |  |
 | `iroha.settlement` | `SettlementInstructionBox` | Decoded only |  |
 | `iroha.smart_contract.code.c10.register.v1` | `RegisterSmartContractCodeC10V1` | Decoded only |  |
@@ -414,10 +426,10 @@ Rust keys its trigger registry by `TriggeringEventType`. Baseline and C10 share 
 | `iroha.sumeragi.amx.relay_handoff.v1` | `RelayAmxHandoffV1` | Decoded only |  |
 | `iroha.sumeragi.amx.relay_prepared.v1` | `RelayAmxPreparedV1` | Decoded only |  |
 | `iroha.sumeragi.amx.settle.v1` | `SettleAmxV1` | Decoded only |  |
-| `iroha.transfer` | `TransferBox` | Executes | [Global numeric assets](../tools/check_separate_assets.py) |
+| `iroha.transfer` | `TransferBox` | Earlier comparison | [Global numeric assets](../tools/check_separate_assets.py) |
 | `iroha.transfer_batch` | `TransferAssetBatch` | Decoded only |  |
 | `iroha.trigger.c10.register.v1` | `RegisterTriggerC10V1` | Decoded only |  |
-| `iroha.unregister` | `UnregisterBox` | Executes | [Initial domain and account removal, including funded accounts](../tools/check_separate_assets.py), [Role](../tools/check_separate_assets.py) |
+| `iroha.unregister` | `UnregisterBox` | Earlier comparison | [Initial domain and account removal, including funded accounts](../tools/check_separate_assets.py), [Role](../tools/check_separate_assets.py) |
 | `iroha.upgrade` | `Upgrade` | Decoded only |  |
 | `nexus::ActivateFeeSponsorProgramRevision` | `ActivateFeeSponsorProgramRevision` | Decoded only |  |
 | `nexus::BeginCloseFeeSponsorProgram` | `BeginCloseFeeSponsorProgram` | Decoded only |  |

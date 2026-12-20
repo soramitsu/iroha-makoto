@@ -30,6 +30,9 @@
 // node configured differently diverges on every literal it renders or parses.
 
 /// Compare the Global genesis header, committee and signed availability layout with the checkpoint.
+/// Wire profile 2 requires a pinned issuer even with a full-file hash.
+/// The roster, policy and layout come from authenticated genesis instructions.
+/// The checkpoint still supplies the trusted genesis execution result.
 /// A checkpoint that records an I105 chain discriminant must record the one the signed genesis
 /// commits to: the single discriminant under which the governed root_fees_v1 fee sink and
 /// sponsor vault literals parse (root_fee_policy::account_context). Evidence: on the
@@ -46,7 +49,10 @@ pub fn run(buffer: &mut [u8]) -> u8
 /// and records 753; 754, 752, 369, 0 and 65535 refuse 3; no value records 753. Before
 /// this rule every value anchored (peer 16577d7). A stock capture without root_fees_v1
 /// refuses any value and anchors without one.
-pub fn create_anchor(buffer: &mut [u8]) -> u8
+/// In current mode derive an observer checkpoint from the authenticated roster,
+/// epoch and layout. Record wire_profile 2 and refuse a supplied discriminant.
+/// Current ledger fee-policy replay and local execution remain separate work.
+pub fn create_anchor(buffer: &mut [u8], current: bool) -> u8
     uses io;
 
 /// A checkpoint's stored discriminant against the authenticated parent parameters.

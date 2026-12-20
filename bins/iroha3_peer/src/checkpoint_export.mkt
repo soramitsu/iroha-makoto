@@ -102,6 +102,10 @@ pub fn publish(root: &Root, input: &[u8], tip: &Tip, original: &[u8; 32], a: &An
             append(&mut out, &input, root.chain_label.start, root.chain_label.end);
         }
     }
+    if root.current_wire {
+        let codec = b",\"wire_profile\":2";
+        append(&mut out, &codec, 0, codec.len());
+    }
     if root.chain_discriminant < 65536 {
         let discriminant = b",\"chain_discriminant\":";
         append(&mut out, &discriminant, 0, discriminant.len());
@@ -167,6 +171,7 @@ pub fn publish(root: &Root, input: &[u8], tip: &Tip, original: &[u8; 32], a: &An
     };
     if reopened.tip != tip
         || reopened.iroha_block_hash != original
+        || reopened.current_wire != root.current_wire
         || reopened.network != root.network
         || reopened.instance != root.instance
         || reopened.chain_discriminant != root.chain_discriminant {

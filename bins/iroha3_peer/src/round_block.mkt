@@ -1,6 +1,23 @@
 use payload::Layout;
 
 pub fn header(proposal: &[u8], size: usize, network: [u8; 32]) -> Option<block_header::Identity> {
+    decode_header(&proposal, size, network, false)
+}
+
+pub fn current_header(
+    proposal: &[u8],
+    size: usize,
+    network: [u8; 32],
+) -> Option<block_header::Identity> {
+    decode_header(&proposal, size, network, true)
+}
+
+fn decode_header(
+    proposal: &[u8],
+    size: usize,
+    network: [u8; 32],
+    current: bool,
+) -> Option<block_header::Identity> {
     let mut prefix = [0u8; 41];
     if size < prefix.len() || size > proposal.len() {
         return None;
@@ -13,7 +30,12 @@ pub fn header(proposal: &[u8], size: usize, network: [u8; 32]) -> Option<block_h
         i += 1;
     }
     let deployment = signed_payload::Deployment { genesis: false, network: network };
-    let mut decoder = match block_wire::begin(&prefix, deployment) {
+    let started = if current {
+        block_wire::begin_current(&prefix, deployment)
+    } else {
+        block_wire::begin(&prefix, deployment)
+    };
+    let mut decoder = match started {
         Some(v) => v,
         None => {
             return None;

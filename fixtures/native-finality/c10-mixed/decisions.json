@@ -1,0 +1,52 @@
+{
+  "rust_revision": "a1fce15b3107a013076970f0cba0b91b6e4fe681",
+  "chain_id": "certified mixed c10 payment",
+  "sha256": "5f98dafe1218b3eb58584a504b8b744033404d8d0fc1afc84d0232e7f88a40a4",
+  "synthetic_execution": true,
+  "columns": [
+    "height",
+    "input_index",
+    "output_index",
+    "applied"
+  ],
+  "ordinary": [
+    [
+      2,
+      0,
+      0,
+      1
+    ],
+    [
+      3,
+      0,
+      0,
+      1
+    ],
+    [
+      4,
+      0,
+      0,
+      1
+    ]
+  ],
+  "mixed": [
+    [
+      2,
+      0,
+      1,
+      1
+    ],
+    [
+      2,
+      1,
+      2,
+      0
+    ],
+    [
+      2,
+      2,
+      3,
+      1
+    ]
+  ]
+}

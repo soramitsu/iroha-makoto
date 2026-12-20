@@ -12,8 +12,8 @@ pub enum Schema {
 
 #[derive(Copy)]
 pub struct Fields {
-    starts: [usize; 9],
-    ends: [usize; 9],
+    starts: [usize; 10],
+    ends: [usize; 10],
 }
 pub fn value(data: &[u8], at: usize, end: usize) -> Option<Span>;
 pub fn skip(data: &[u8], start: usize, end: usize) -> usize;

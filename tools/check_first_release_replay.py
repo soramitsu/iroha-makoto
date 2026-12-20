@@ -19,15 +19,18 @@ TOOLS = Path(__file__).resolve().parent
 IROHA = TOOLS.parents[1] / "iroha"
 
 
-def build_verifier(model_lib, output, rust_workspace):
+def build_verifier(model_lib, output, rust_workspace, source=TOOLS / "first_release_receipts.rs", *,
+                   decisions=False):
     # rustup selects the workspace's rust-toolchain.toml when invoking rustc.
     deps = model_lib.parent
     flags = ["-L", f"dependency={deps}"]
+    if decisions:
+        flags += ["--cfg", "makoto_network_decisions"]
     for directory in sorted((deps.parent / "build").glob("*/out")):
         flags += ["-L", f"native={directory}"]
     subprocess.run(
         ["rustc", "--edition=2024", "--extern", f"iroha_data_model={model_lib}", *flags,
-         TOOLS / "first_release_receipts.rs", "-o", output],
+         source, "-o", output],
         cwd=rust_workspace, check=True,
     )
 
@@ -38,6 +41,11 @@ def compare(args, work):
     entries = manifest["blocks"]
     if [row["height"] for row in entries] != [1, 2, 3]:
         raise ValueError("expected the three-block first-release history")
+    trusted = args.checkpoint.resolve(strict=True)
+    anchor = json.loads(trusted.read_bytes())
+    if anchor["height"] != 1 or anchor["block_hash"].lower() != entries[0]["block_hash"].lower():
+        raise ValueError("checkpoint and first-release history have different genesis pins. "
+                         "Use both files from Rust f852713cfd and its matching model build.")
     originals = {}
     for entry in entries:
         wire = (fixture / entry["file"]).read_bytes()
@@ -51,7 +59,6 @@ def compare(args, work):
     build_verifier(args.rust_model_lib.resolve(strict=True), verifier, fixture)
     oracle = [verifier, work, manifest["chain_id"], entries[0]["block_hash"], "3"]
     binary = args.peer.resolve(strict=True)
-    trusted = args.checkpoint.resolve(strict=True)
     peer = [binary, "replay-wire", trusted, work, "3"]
     environment = {**os.environ, "PATH": ""}
 

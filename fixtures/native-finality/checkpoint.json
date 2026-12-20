@@ -1,0 +1,42 @@
+{
+  "height": 1,
+  "block_hash": "b8133aa4563578943322ca6d368c5d8e088a9957dbe02fdec5187e04983915f1",
+  "execution_result": "bbe3a30be160a76e6e6698889789c94fd5227df750b904c952cc06edbcc61736",
+  "instance": "9b31ddfa7c403858401db2ba08159b69a20f32f3e016fef49ce941f2695c6fbd",
+  "wire_profile": 2,
+  "genesis_hash": "b8133aa4563578943322ca6d368c5d8e088a9957dbe02fdec5187e04983915f1",
+  "chain_id_hex": "706f727461626c652d6e61746976652d66697874757265",
+  "epochs": [
+    {
+      "epoch": 0,
+      "context": "0b69da4365af0d06cad6419e26d0cd16342816e54b91fe35d7374aabe3d48641",
+      "first": 2,
+      "last": 18446744073709551615,
+      "layout": {
+        "chunk_size": 262144,
+        "data_shards": 4,
+        "parity_shards": 2,
+        "max_payload": 16777216,
+        "max_chunks": 1024
+      },
+      "roster": [
+        {
+          "key": "94d37a1fca72e8734caad4163678d82c36fe2ca70b80f5626e6591709e0d44831be86cba9bd0471c6d0d73ff9c4b54e0",
+          "pop": "89c239af9966173f840187f6ef84dbe6f17d77b367bf7a2e1cbea79865e49b45d79c7fc53642f74d3486fa781f42fa870278847ad31b144404b7d30e9ed1b4574728ab2599417bc17bcf699a4858b53565d91372a016c55e017bb854a7d4993e"
+        },
+        {
+          "key": "9988fa1336476987ef7f91c3ea728b7ea0556698aa0f1a294147c8d5cd43bb24c4bcd14fae23a384d721cbf1f6a16df7",
+          "pop": "b6bcaab707a8d9d7a71d37f2afa746783ec6479506d8aa3ddce38aaf1dc06952067167f163d03897a2f419236e3fefa70b08da2eb7d99437ffb8b44e50674306535a364b0546c7988996cffc4b20c1d4125290cba5f48832c9bd78378e9210cc"
+        },
+        {
+          "key": "99ba3face165941434d3238c4d5767059ebfffb4120a9885a4eb2bac9cd868f690660d2936b03c0214fbdad36034d578",
+          "pop": "8c2f427661e355761dd19a6367f40092c3907b44121531e58e08258ffc72862389ec06515bf7101fe9ad32d301664bef02479ea8bae061b2ed6db8ac2107ecc3c1c0982cf3d66ea1a30d816d45f3a935b18e4937fb8be8f1fe8aad84b04bcae0"
+        },
+        {
+          "key": "b921eac90d1a99ec9da3ff8c8a29ebee19dd1b659a4c6fc21bc8046ea30de566668edcceae4cb5932f4f860606a1e0e3",
+          "pop": "8040ad4722e4c85ac26f42f21ee547df483b23b24c6d37193ab5cc664d95e821b13ec4813e12e68195c42ac2fe940ef116a0831df9c9d5393bc3768319f873422e0e7261d9cddd486fbea4815d10d8a077dee0d16beabf950e875187d60cad7e"
+        }
+      ]
+    }
+  ]
+}

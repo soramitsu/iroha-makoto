@@ -2,7 +2,26 @@
 
 This page records what the Makoto node does today against the Rust node, what blocks each next step, and how fast each implementation is. Update a row when its evidence changes. Results that predate this repository come from the build records under `../iroha/dist/makoto-*` and are marked as carried over until they are measured again here.
 
-## Node capability
+## Current Rust comparison
+
+The [reference](../fixtures/rust-reference.json) is Rust `a1fce15b31`. The node’s local checkpoint field `wire_profile` selects the current account and BLS formats at value 2. A missing field keeps the historical reader. A version chosen by an incoming block cannot override that decision.
+
+| Area | Evidence on this revision | Remaining work |
+| --- | --- | --- |
+| Genesis and finality | The peer derives the four-seat roster, schedule, availability layout and epoch from signed genesis with a trusted result pin. It matches all three successor receipts, exports height 2 and resumes through height 4. Rust and Makoto reject three invalid genesis carriers and twelve invalid successor histories at the same prefix. | The signed [native-finality history](../fixtures/native-finality/manifest.json) uses synthetic results. Reproduce the current World independently and qualify the live protocol, committee changes and additional signature suites. |
+| Accounts and transactions | 2,771 comparisons cover 50-byte account commitments, separate witnesses, Ed25519, secp256k1 and SM2 single-key transactions, framing and streamed block checks. The generated schema covers 465 instruction IDs, including 55 with opaque carriers. All 900 payload checks, 907 signed transactions and 907 block entries agree in the [current corpus](../tools/typed_payload/README.md). The decoder now checks the structural rules of `SettleAtomic`. | Bundled signatures, other signing algorithms and unsupported semantic leaves. The [execution inventory](INSTRUCTIONS.md) distinguishes earlier comparisons from current decoding. Settlement, access control, fees, triggers and ledger effects require current execution comparisons. |
+| Network decisions | The peer maps six inputs to the output positions Rust verifies with individual Merkle proofs. The [mixed C10 block](../fixtures/native-finality/c10-mixed/decisions.json) starts with a governance casting clock and has a rejected C10 row between two applied transfers. Four altered histories stop at the last complete block. | The projection reads certified outcomes. It excludes other governance rows, charged transactions and invocation effects and cannot authorize a balance change. |
+| Kura | The shadow follows four successive Rust markers, refuses the wrong profile and stops at height 2 for three changed transactions at height 3. | The shadow checks header ancestry and transactions. Finality, recovery of independently executed State and pruning require separate checks. |
+| IVM | The ABI comparison covers 881 cases and 12 host definition vectors across ordinary C10, lifecycle and generic carrier profiles. Literal admission covers 1,805 cases, and scalar metering covers 2,740. | The ordinary execution engine still selects the historical baseline. C10 whole-program admission, the C10 host and calls, and stock validator admission remain open. |
+| Regression | The historical 4→7→4 capture still matches the 192 recorded receipts from heights 2–193. | Run a newly executed current history when comparing production State, consensus and mixed validators. |
+
+[Build and repeat the comparisons](CONFORMANCE.md). All 820 peer checks and 534 shadow checks agreed between the interpreter and the checked native build. There is no performance result for the new profile.
+
+An isolated Rust build at `5d90ffc3d3` reproduced the four signed blocks and checkpoint, all six network decisions, the transaction schema and templates, and all 907 signed envelope hashes and verdicts from `a1fce15b31`. The comparison used the same byte-field list. The lockfile and Kura source changed between the two revisions. The Kura journal check used a prebuilt Rust core and has not been repeated with a core built at `5d90ffc3d3`.
+
+## Historical node capability
+
+The rows below describe the earlier wire and runtime profiles. Existing network and execution evidence needs a fresh comparison before it applies to the current Rust profile.
 
 | Capability | Rust node | Makoto node | Blocking the next step |
 | --- | --- | --- | --- |
@@ -33,7 +52,7 @@ A second Global currency can now move independently of the network fee currency.
 
 ## First-release interoperability checks
 
-The merged validator build used compiler `cf62f80` and the [library revisions in the build instructions](../README.md#build). The checked peer matched all 192 recorded Rust receipts across the [4→7→4 rotation](../README.md#reproduce-the-192-block-rust-replay). It also matched the three-block history below, including checkpoint recovery and all three invalid histories. The [delegation comparisons](../tools/check_separate_assets.py) reproduced the Rust World, execution result and Kura bytes for seven transfer blocks and six mint and burn blocks. The peer refused altered transfer grants before publication.
+The earlier merged validator build used compiler `cf62f80` and the library revisions recorded at node revision `0a87384`. The checked peer matched all 192 recorded Rust receipts across the [4→7→4 rotation](../README.md#reproduce-the-192-block-rust-replay). It also matched the three-block history below, including checkpoint recovery and all three invalid histories. The [delegation comparisons](../tools/check_separate_assets.py) reproduced the Rust World, execution result and Kura bytes for seven transfer blocks and six mint and burn blocks. The peer refused altered transfer grants before publication.
 
 On 8 December 2026 the checked observer build passed all 652 native comparisons using the 76 library revisions and source digests in `libraries/sources.toml`. Offline replay used the three-block first-release fixture in Rust revision `f852713cfd6939f2358b1f01ffc2a8550804ef40`. Makoto and Rust’s `SumeragiFinalityVerifier` agreed on both successor receipts and the accepted prefix when either successor was truncated or height 3 appeared in position 2. The exported height-2 checkpoint matched Rust’s core hash, execution result and Iroha header hash. The peer resumed from it and reproduced the height-3 receipt. [Offline replay check](../tools/check_first_release_replay.py)
 

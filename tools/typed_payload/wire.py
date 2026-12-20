@@ -431,7 +431,7 @@ class Validator:
             if k in (RECORD, STRING, BOX, RESULT, TAIL):
                 return True
             if k == LEAF:
-                return node[1] not in ("hash", "asset_definition_id")
+                return node[1] not in ("hash", "asset_definition_id", "account_commitment")
             if k == ENUM:
                 tag = struct.unpack_from("<I", data, start)[0] if end - start >= 4 else None
                 return any(d == tag and p is not None for d, p, _i in node[1])
@@ -451,6 +451,9 @@ class Validator:
         if k == ALIAS:
             return self.order(node[1], data, a, b, depth)
         x, y = data[a[0] : a[1]], data[b[0] : b[1]]
+        if k == LEAF and node[1] == "account_commitment":
+            # The count prefixes are identical for all valid 50-byte IDs.
+            return (x > y) - (x < y)
         if k == LEAF and node[1] == "json":
             x, y = x[field(x, 0, len(x))[0] :], y[field(y, 0, len(y))[0] :]
             k, node = STRING, (STRING,)

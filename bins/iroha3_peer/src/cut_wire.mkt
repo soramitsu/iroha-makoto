@@ -685,6 +685,14 @@ fn certified_under(
         || p.core.parent_result != parent.tip.result_hash {
         return None;
     }
+    // A current whole-block replay also checks the typed transactions, authority
+    // witnesses and their network binding against the independently decoded header.
+    if parent.current_wire {
+        let signed = round_block::current_header(&wire, used, parent.network);
+        if signed != Some(p.original) {
+            return None;
+        }
+    }
     match opening {
         Some(leader) => {
             if p.core.origin_view != 0
@@ -724,7 +732,12 @@ fn certified_under(
             return None;
         }
     };
-    let qc = match qc_wire::decode(&wire, subject.start, subject.end) {
+    let decoded_qc = if parent.current_wire {
+        qc_wire::decode_bls_v2(&wire, subject.start, subject.end)
+    } else {
+        qc_wire::decode(&wire, subject.start, subject.end)
+    };
+    let qc = match decoded_qc {
         Some(v) => v,
         None => {
             return None;

@@ -148,9 +148,14 @@ def main():
     parser.add_argument("--genesis", required=True, help="independently pinned genesis header hash in hex")
     parser.add_argument("--binary", type=Path, default=DEFAULT_BINARY)
     parser.add_argument("--follow", action="store_true", help="keep reading newly published markers")
+    parser.add_argument("--current", action="store_true",
+                        help="use the current committed AccountId and separate authority witness")
     args = parser.parse_args()
     try:
-        follow([args.binary.resolve()], args.store, bytes.fromhex(args.genesis), args.follow)
+        command = [args.binary.resolve()]
+        if args.current:
+            command.append("--current")
+        follow(command, args.store, bytes.fromhex(args.genesis), args.follow)
     except (OSError, ValueError, OverflowError) as exc:
         parser.exit(1, f"shadow stopped: {exc}\n")
 

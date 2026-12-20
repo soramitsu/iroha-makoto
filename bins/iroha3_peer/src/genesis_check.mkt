@@ -50,6 +50,9 @@ pub fn run(buffer: &mut [u8]) -> u8 {
             return 1;
         }
     };
+    if root.current_wire && sl == -2 {
+        return 64;
+    }
     let original = match if sl == -2 {
         genesis_roster::read(&buffer, length, digest)
     } else {
@@ -58,7 +61,11 @@ pub fn run(buffer: &mut [u8]) -> u8 {
         if sl != 64 || value != None {
             return 64;
         }
-        genesis_roster::read_issued(&buffer, length, digest, signer)
+        if root.current_wire {
+            genesis_roster::read_current_issued(&buffer, length, digest, signer)
+        } else {
+            genesis_roster::read_issued(&buffer, length, digest, signer)
+        }
     } {
         Some(v) => v,
         None => {
@@ -74,7 +81,11 @@ pub fn run(buffer: &mut [u8]) -> u8 {
             return 3;
         }
     };
-    let policy = match genesis_consensus::initial(&buffer, length) {
+    let policy = match if root.current_wire {
+        genesis_consensus::initial_current(&buffer, length)
+    } else {
+        genesis_consensus::initial(&buffer, length)
+    } {
         Some(v) => v,
         None => {
             return 3;
@@ -96,6 +107,9 @@ pub fn run(buffer: &mut [u8]) -> u8 {
         return 3;
     }
     if root.chain_discriminant < 65536 {
+        if root.current_wire {
+            return 3;
+        }
         let governed = governed_discriminant(
             &buffer,
             length,
@@ -252,7 +266,7 @@ fn global_genesis_epoch_matches_its_signed_availability_layout() {
     assert matches && !changed_layout;
 }
 
-pub fn create_anchor(buffer: &mut [u8]) -> u8 {
+pub fn create_anchor(buffer: &mut [u8], current: bool) -> u8 {
     let sha = match evidence_io::hash_arg(3) {
         Some(v) => v,
         None => {
@@ -282,7 +296,7 @@ pub fn create_anchor(buffer: &mut [u8]) -> u8 {
     let width = os_arg(8, &mut text);
     let mut discriminant: u32 = 65536;
     if width != -2 {
-        if width <= 0 || width > 5 {
+        if current || width <= 0 || width > 5 {
             return 64;
         }
         let value = match operator_json::decimal(&text, Span { start: 0, end: width as usize }) {
@@ -303,13 +317,21 @@ pub fn create_anchor(buffer: &mut [u8]) -> u8 {
             return 1;
         }
     };
-    let roster = match genesis_roster::read_issued(&buffer, size, sha, signer) {
+    let roster = match if current {
+        genesis_roster::read_current_issued(&buffer, size, sha, signer)
+    } else {
+        genesis_roster::read_issued(&buffer, size, sha, signer)
+    } {
         Some(v) => v,
         None => {
             return 3;
         }
     };
-    let policy = match genesis_consensus::initial(&buffer, size) {
+    let policy = match if current {
+        genesis_consensus::initial_current(&buffer, size)
+    } else {
+        genesis_consensus::initial(&buffer, size)
+    } {
         Some(v) => v,
         None => {
             return 3;
@@ -317,12 +339,13 @@ pub fn create_anchor(buffer: &mut [u8]) -> u8 {
     };
     // An operator value must equal the one the signed genesis commits to; with
     // none, the anchor records that value when the genesis carries it.
-    let governed = governed_discriminant(
-        &buffer,
-        size,
-        roster.header_hash,
-        &mut scratch_bytes(1048576),
-    );
+    // The historical fee parser consumes embedded controllers. A current
+    // observer checkpoint cannot attest to a ledger address discriminant.
+    let governed = if current {
+        None
+    } else {
+        governed_discriminant(&buffer, size, roster.header_hash, &mut scratch_bytes(1048576))
+    };
     if discriminant < 65536 {
         if governed != Some(discriminant as u16) {
             return 3;
@@ -348,6 +371,7 @@ pub fn create_anchor(buffer: &mut [u8]) -> u8 {
     let tip = Tip { height: 1, hash: roster.header_hash, result_hash: result_pin };
     let absent = Span { start: 0, end: 0 };
     let root = Root {
+        current_wire: current,
         tip: tip,
         network: roster.header_hash,
         iroha_block_hash: roster.header_hash,
@@ -386,6 +410,7 @@ pub fn create_anchor(buffer: &mut [u8]) -> u8 {
         }
     };
     let authority = Anchor {
+        current_wire: current,
         last_height: epoch.last_height,
         context: context,
         admitted: admitted,

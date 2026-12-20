@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PEER = ROOT / "bins/iroha3_peer"
 
 
-def compile_reference(core, output):
+def compile_reference(core, output, source=ROOT / "tools/log_replay_vectors.rs", rust=ROOT.parent / "iroha"):
     deps = core.parent
     fingerprints = deps.parent / ".fingerprint"
     fingerprint = fingerprints / core.stem[3:] / "lib-iroha_core.json"
@@ -25,8 +25,8 @@ def compile_reference(core, output):
             command += ["--extern", f"{name}={deps}/lib{record.parent.name}.rlib"]
     for native in sorted((deps.parent / "build").glob("*/out")):
         command += ["-L", f"native={native}"]
-    subprocess.run([*command, ROOT / "tools/log_replay_vectors.rs", "-o", output],
-                   cwd=ROOT.parent / "iroha", check=True)
+    subprocess.run([*command, source, "-o", output],
+                   cwd=rust, check=True)
 
 
 def literal(raw):

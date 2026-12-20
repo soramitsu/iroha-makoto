@@ -4,9 +4,9 @@ An independent implementation of the Hyperledger Iroha 3 node, written in [Makot
 
 ## Current state
 
-The Makoto peer follows stock Rust validators as a **nonvoting observer**. The validator candidate can build ordinary Global applications from signed transactions, execute them against its own State, sign RS16 availability and Sumeragi votes, and publish the resulting certified Kura blocks. Four installed Makoto seats have completed five consecutive rounds. They can also elect a fallback leader after their idle deadline. A stock Rust observer exchanged proposals, votes and certified blocks with the Makoto candidate over authenticated SoraNet sessions across a restart.
+The current Rust comparison is pinned to [`a1fce15b31`](fixtures/rust-reference.json). The Makoto peer can derive an observer checkpoint from signed genesis, verify the current account commitments, authority witnesses and BLS commit certificates, and restart from a later checkpoint. The shadow follower checks the current Kura history. The [regeneration guide](docs/CONFORMANCE.md) covers the Rust reference build and the offline tests.
 
-Cold startup derives the complete height-one World from the signed genesis and release schema, including the 771 baseline runtime definitions. The validator can execute from that root and restart from its own certified State. General instruction and IVM execution, continuous validator operation and Torii service remain in development. Stock validator admission requires the complete baseline IVM host `abi.v1`.
+Earlier network trials demonstrated nonvoting observation, five consecutive ordinary rounds with four installed seats, fallback leadership and a restart with a Rust observer. Those trials used the historical wire and runtime profiles. Requalifying the validator on the current profile requires the C10 execution host, full ledger execution and continuous consensus. Torii service is also outstanding.
 
 [What is implemented, what is open and how it compares with Rust](docs/PARITY.md)
 
@@ -55,20 +55,22 @@ cp .toolchain/blst-c/libblst.a "$MAKOTO_BLST_PREFIX/lib/"
 Run the complete check before committing. It stages the selected commits under `target/check`, verifies the source digests of the libraries that use the catalog pins, checks formatting, builds both node packages and runs the peer suite. Local edits in `libraries/` do not affect the staged build.
 
 ```sh
-tools/check.sh --revision blst=0122778 --revision curve25519_dalek=7b12d7a \
+tools/check.sh --revision blake2=557f16a --revision blst=0122778 --revision curve25519_dalek=7b12d7a \
     --revision iroha_core=6b591ad --revision iroha_crypto=77c213a \
-    --revision iroha_data_model=e9d3a5e --revision iroha_executor_data_model=871b738 \
-    --revision iroha_genesis=bb0503c --revision iroha_model_base=d809d44 \
+    --revision iroha_data_model=777cecc --revision iroha_executor_data_model=871b738 \
+    --revision iroha_genesis=cc89852 --revision iroha_model_base=d809d44 \
     --revision iroha_p2p=42a8b8b --revision iroha_primitives=a72b58a \
-    --revision iroha_sumeragi=754330d --revision ivm=fc2db52 \
-    --revision ivm_abi=3a04140 --revision ivm_artifact_admission=5805352
+    --revision iroha_sumeragi=4b26968 --revision ivm=48cafe5 \
+    --revision ivm_abi=d5c5d9c --revision ivm_artifact_admission=7a3ab31
 ```
 
 The checked peer executable is `target/check/bins/iroha3_peer/target/debug/iroha3_peer`. For a build using your working directories, see the [peer build instructions](bins/iroha3_peer/README.md#build).
 
 `tools/bench_replay.py` compares certified block replay with the Rust node, and `tools/profile_sample.py` summarises a macOS `sample` profile of a Makoto build by source function. [Performance](docs/PARITY.md#performance)
 
-For the offline comparison, use the fixtures, observer checkpoint and BLS-enabled Rust data model from Iroha revision `f852713cfd6939f2358b1f01ffc2a8550804ef40` in the sibling `../iroha` checkout. The check compares both successor receipts and the last accepted height for incomplete and out-of-order histories.
+For the current offline comparison, follow [Current Rust conformance](docs/CONFORMANCE.md).
+
+For the historical three-block comparison, use the fixtures, observer checkpoint and BLS-enabled Rust data model from Iroha revision `f852713cfd6939f2358b1f01ffc2a8550804ef40` in the sibling `../iroha` checkout. The check compares both successor receipts and the last accepted height for incomplete and out-of-order histories.
 
 ```sh
 python3 tools/check_first_release_replay.py --rust-model-lib "$RUST_MODEL_RLIB"

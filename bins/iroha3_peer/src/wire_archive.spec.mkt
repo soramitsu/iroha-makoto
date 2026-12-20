@@ -30,6 +30,20 @@ pub fn replay(
 ) -> bool
     uses io;
 
+/// Report height, network-input index, independent output index and decision
+/// (1 applied, 0 rejected) for a current certified archive. Emit a block only
+/// after its complete outputs and the signed input root have been checked.
+/// Stop before reporting an unsupported block. No local execution or storage.
+pub fn decisions(
+    root: &mut checkpoint::Root,
+    authority: &mut checkpoint::Anchor,
+    height: u64,
+    wire: &mut [u8],
+    originals: &mut [u8],
+    stripe: &mut [u8],
+) -> bool
+    uses io;
+
 /// Recover an authenticated cached block or fetch and authenticate the next canonical block.
 /// Publish a new original durably before reporting success. The caller holds the writer lock.
 pub fn fetch(

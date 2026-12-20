@@ -1,0 +1,40 @@
+{
+  "rust_revision": "a1fce15b3107a013076970f0cba0b91b6e4fe681",
+  "chain_id": "portable-native-fixture",
+  "genesis_issuer": "fa4834147f6e690c3693eff61336046403cd8ae2a14f31b3c407358569239565",
+  "synthetic_execution": true,
+  "blocks": [
+    {
+      "height": 1,
+      "block_hash": "b8133aa4563578943322ca6d368c5d8e088a9957dbe02fdec5187e04983915f1",
+      "core_hash": "b8133aa4563578943322ca6d368c5d8e088a9957dbe02fdec5187e04983915f1",
+      "result": "bbe3a30be160a76e6e6698889789c94fd5227df750b904c952cc06edbcc61736",
+      "bytes": 13268,
+      "sha256": "d85df5f6d0bd3c8354c82b92092fde22e87170bb0975f8c8bfe3059061798334"
+    },
+    {
+      "height": 2,
+      "block_hash": "61a5e866643a0a7730ad99b252a1bc7bfcd59cc5dfd351682b1cdf8404366af9",
+      "core_hash": "2dc37cf320be09369bb1523d5250f34dfc5a5813ff7720729429e30fa8db2e41",
+      "result": "749a85ab928bc7de604726a5af878729d4adfbef3b19a1d1789c5e854be0faba",
+      "bytes": 12894,
+      "sha256": "b9b9881563fea321a97eaa642ba831cdfc084dc6490ca4319f27268fd2d1cfbc"
+    },
+    {
+      "height": 3,
+      "block_hash": "1dbd60d648e7c9bd63bb8965c393530feb0930e8f0bef26973e76aa4aec7766f",
+      "core_hash": "2a63172480daf10eadbad26586c0f23fe55080c5300bda5c5cdc53dc13ddda1b",
+      "result": "6016658dbc2c4d5bfe270c07982b31e5fc72c8e32e8766d5f06e3bfe8fa5b967",
+      "bytes": 12894,
+      "sha256": "df543aac807c3c0bb2cf31b14a4f60995ca23b0b6e90c6fea11c3af04842d0ce"
+    },
+    {
+      "height": 4,
+      "block_hash": "3435725c6468a50eef964ce6a88a9c452a33cbe9bb7c685db145d8475a925669",
+      "core_hash": "e43f60d24a70a10c79871a18af934625568ebef875ff4476d1918f13cc8b3f4d",
+      "result": "90bbc4744ad5191eabc6419d1fbe430505578605dcb65296971ea6d162d7b5f4",
+      "bytes": 12894,
+      "sha256": "eb3230445afc79b131c219293eb6b8aff97723ba1fd14fad2f03c0d0a572d9ab"
+    }
+  ]
+}

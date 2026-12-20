@@ -12,10 +12,17 @@ use signed_payload::Deployment;
 //   3: a u32 round count, then records [u32 length][bare TransactionPayload]; each
 //      record is checked by schema_table::payload `rounds` times in a row, and the
 //      number of admissions is printed (timing only).
-// Modes 0-2 print 1 (admit) or 0 (refuse) per record, one per line.
+//   4, 5, 6: like 0, 1, 2 on the current AccountId and authority witness profile.
+// All modes except 3 print 1 (admit) or 0 (refuse) per record, one per line.
 
 // [u64 1][len][u32 0][len][envelope]: a one-transaction block sequence in `block`.
-fn in_block(envelope: &[u8], size: usize, network: [u8; 32], block: &mut [u8]) -> bool {
+fn in_block(
+    envelope: &[u8],
+    size: usize,
+    network: [u8; 32],
+    block: &mut [u8],
+    current: bool,
+) -> bool {
     let mut scratch = [0u8; 10];
     let written = payload::write_length(&mut scratch, 0, Layout::Compact, size as u64);
     let width = match written {
@@ -70,7 +77,12 @@ fn in_block(envelope: &[u8], size: usize, network: [u8; 32], block: &mut [u8]) -
         k += 1;
     }
     let used = body + size;
-    let mut entries = block_entries::start(Deployment { genesis: false, network: network });
+    let deployment = Deployment { genesis: false, network: network };
+    let mut entries = if current {
+        block_entries::start_current(deployment)
+    } else {
+        block_entries::start(deployment)
+    };
     k = 0;
     while k < used
         decreases used - k
@@ -82,9 +94,14 @@ fn in_block(envelope: &[u8], size: usize, network: [u8; 32], block: &mut [u8]) -
         k += 1;
     }
     let root = block_entries::root(&entries);
-    root != None
-        && block_entries::matches_root(&entries, root)
-        && block_entries::typed(&block, 0, used)
+    if root == None || !block_entries::matches_root(&entries, root) {
+        return false;
+    }
+    if current {
+        block_entries::typed_current(&block, 0, used)
+    } else {
+        block_entries::typed(&block, 0, used)
+    }
 }
 
 fn fill(out: &mut [u8], size: usize) -> bool
@@ -176,12 +193,12 @@ fn main() -> u8
         return bench(&mut buffer);
     }
     let mut network = [0u8; 32];
-    if mode == 1 || mode == 2 {
+    if mode == 1 || mode == 2 || mode == 5 || mode == 6 {
         let got = fill(&mut network, 32);
         if !got {
             return 2;
         }
-    } else if mode != 0 {
+    } else if mode != 0 && mode != 4 {
         return 2;
     }
     let mut seen: u64 = 0;
@@ -221,9 +238,18 @@ fn main() -> u8
         let mut admitted = false;
         if mode == 0 {
             admitted = schema_table::payload(&buffer, 0, size);
-        } else if mode == 2 {
-            let ok = in_block(&buffer, size, network, &mut block);
+        } else if mode == 4 {
+            admitted = schema_current::payload(&buffer, 0, size);
+        } else if mode == 2 || mode == 6 {
+            let ok = in_block(&buffer, size, network, &mut block, mode == 6);
             admitted = ok;
+        } else if mode == 5 {
+            admitted = transaction::authenticated_current_payload(
+                &buffer,
+                Span { start: 0, end: size },
+                network,
+            )
+                != None;
         } else {
             admitted = transaction::authenticated_payload(
                 &buffer,

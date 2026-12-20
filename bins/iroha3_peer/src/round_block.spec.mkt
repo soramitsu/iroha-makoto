@@ -2,6 +2,14 @@
 /// Every transaction payload must also pass the typed decode of admission.
 pub fn header(proposal: &[u8], size: usize, network: [u8; 32]) -> Option<block_header::Identity>;
 
+/// Authenticate a post-genesis block with the account commitment and separate
+/// authority witness used by the pinned Rust implementation.
+pub fn current_header(
+    proposal: &[u8],
+    size: usize,
+    network: [u8; 32],
+) -> Option<block_header::Identity>;
+
 /// Compare the retained execution with the result-bearing committed carrier and
 /// require its exact local commitment preimage.
 pub fn same_archived_parent(
