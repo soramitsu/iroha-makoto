@@ -18,14 +18,15 @@ pub fn complete(
 
 /// One current deployment or call. The Rust scalar writer has no witness
 /// reads and the same five witness writes as the reader. The quantity
-/// journal includes authorized transfers, mint or burn before the retained
-/// fee burn. Derive the fee from the charged holding and check total supply
-/// across the business operation and the fee in execution order.
-/// Verify the lane configuration, fee incarnation, roles and four ordinary
+/// journal includes each transfer, mint and burn in execution order before
+/// the retained fee. Derive the fee from the charged holding. An independent
+/// business currency needs its own marked incarnation and supply endpoints.
+/// Verify lane configuration, both incarnations, roles and four ordinary
 /// protocol records against the actual local closing World. The caller
 /// supplies the measured transaction identity and authenticated parameters.
 pub fn current(
     movement: Option<fastpq_source::ContractTransfer>,
+    business: Option<fastpq_source::BusinessAsset>,
     proposal: &[u8],
     used: usize,
     network: [u8; 32],

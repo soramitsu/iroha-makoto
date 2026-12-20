@@ -3,7 +3,7 @@ use payload::Layout;
 use payload::Span;
 
 pub fn empty() -> Rows {
-    Rows { key: [0u8; 32], value: [0u8; 512], size: 0 }
+    Rows { key: [0u8; 32], value: [0u8; 1024], size: 0 }
 }
 
 fn address_key(address: &[u8; 60]) -> Option<[u8; 32]> {
@@ -76,10 +76,9 @@ fn recipient(
 }
 
 // EventBox::Data, SharedDataEvent, DataEvent::Account,
-// AccountEvent::PermissionAdded. The encoded single-entry set after its
-// eight-byte count already contains the exact compact Permission field.
-fn permission_event(subject: &[u8; 58], rows: &Rows) -> Option<[u8; 32]> {
-    if rows.size <= 8 || rows.size > rows.value.len() {
+// AccountEvent::PermissionAdded carries just this instruction's token.
+fn permission_event(subject: &[u8; 58], data: &[u8], token: Span) -> Option<[u8; 32]> {
+    if token.start >= token.end || token.end > data.len() {
         return None;
     }
     let mut wire = [0u8; 704];
@@ -93,13 +92,15 @@ fn permission_event(subject: &[u8; 58], rows: &Rows) -> Option<[u8; 32]> {
     encoder::write_tag(&mut writer, &mut wire, 3);
     let body = encoder::begin_field(&mut writer, &mut wire);
     encoder::write_field(&mut writer, &mut wire, &subject);
-    let mut i = 8usize;
-    while i < rows.size
-        decreases rows.size - i
+    let permission = encoder::begin_field(&mut writer, &mut wire);
+    let mut i = token.start;
+    while i < token.end
+        decreases token.end - i
     {
-        encoder::write_word(&mut writer, &mut wire, 1, rows.value[i] as u64);
+        encoder::write_word(&mut writer, &mut wire, 1, data[i] as u64);
         i += 1;
     }
+    encoder::finish_field(&mut writer, &mut wire, permission);
     encoder::finish_field(&mut writer, &mut wire, body);
     encoder::finish_field(&mut writer, &mut wire, category);
     encoder::finish_field(&mut writer, &mut wire, payload);
@@ -117,12 +118,14 @@ fn permission_event(subject: &[u8; 58], rows: &Rows) -> Option<[u8; 32]> {
     iroha_hash::hash_range(&wire, 40, end - 40)
 }
 
-fn singleton(data: &[u8], token: Span, key: [u8; 32]) -> Option<Rows> {
+fn add_permission(data: &[u8], token: Span, prior: &Rows) -> Option<Rows> {
+    if prior.size < 8 || prior.size > prior.value.len() {
+        return None;
+    }
     let mut next = empty();
-    let prior = [0u8; 8];
     let applied = grant_history::update_permissions(
-        &prior,
-        Span { start: 0, end: prior.len() },
+        &prior.value,
+        Span { start: 0, end: prior.size },
         &data,
         token,
         false,
@@ -137,7 +140,7 @@ fn singleton(data: &[u8], token: Span, key: [u8; 32]) -> Option<Rows> {
     if change.status != Status::Applied || change.size <= 8 || change.size > next.value.len() {
         return None;
     }
-    next.key = key;
+    next.key = prior.key;
     next.size = change.size;
     Some(next)
 }
@@ -174,25 +177,45 @@ pub fn stage(
     if !recipient(network, current.batch.authority, &subject, key, &world, size, root) {
         return false;
     }
-    let next = match singleton(&data, current.grant.token, key) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let event = match permission_event(&subject, &next) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let mut tree = handlers.tree;
-    let emitted = iroha_merkle::append(&mut tree, &event);
-    if !emitted {
+    let count = current.batch.count;
+    if count == 0 || count > 3 || transfer_input::grant_token_at(&current.grant, count) != None {
         return false;
     }
+    // The empty BTreeSet encodes its count as an eight-byte zero.
+    let mut next = empty();
+    next.key = key;
+    next.size = 8;
+    let mut tree = handlers.tree;
+    let mut i = 0usize;
+    while i < count
+        decreases count - i
+    {
+        let token = match transfer_input::grant_token_at(&current.grant, i) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        next = match add_permission(&data, token, &next) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let event = match permission_event(&subject, &data, token) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let emitted = iroha_merkle::append(&mut tree, &event);
+        if !emitted {
+            return false;
+        }
+        i += 1;
+    }
     handlers.tree = tree;
-    handlers.count = 1;
+    handlers.count = count as u64;
     rows = next;
     true
 }
@@ -246,8 +269,12 @@ fn rust_direct_permission_original_and_event() {
     let checked = world_snapshot::value_hash(&subject, 0, subject.len());
     assert checked == Some(key);
     let token = b"\x11\x10CanTransferAsset\xae\x01\xac\x01\xaa\x01{\x22asset\x22:\x226TEAJqbb8oEPmLncoNiMRbLEK6tw#soraQ\xef\xbe\x8c8dPY\xef\xbd\xb8\xef\xbd\xb36eF\xef\xbe\x85\xef\xbe\x95jwts\xef\xbe\x9bs\xef\xbe\x908\xef\xbe\x84o\xef\xbe\x8c\xe3\x83\xb1W\xef\xbd\xb2\xef\xbd\xbf\xef\xbe\x89KJ\xef\xbe\x81X\xef\xbe\x8a\xef\xbd\xba\xe3\x83\xb1\xef\xbd\xb6\xef\xbe\x94p\xef\xbe\x82V\xef\xbd\xa6\xef\xbe\x8bj\xef\xbd\xb6vk\xef\xbe\x9bEmaD\xef\xbd\xbf\xef\xbd\xb9y\xef\xbd\xba\xef\xbe\x92\xef\xbe\x81\xe3\x83\xb0J2584Y\x22}";
-    let grant = singleton(&token, Span { start: 0, end: token.len() }, key);
-    let short = singleton(&token, Span { start: 0, end: token.len() - 1 }, key);
+    let mut prior = empty();
+    prior.size = 8;
+    prior.key = key;
+    let range = Span { start: 0, end: token.len() };
+    let grant = add_permission(&token, range, &prior);
+    let short = add_permission(&token, Span { start: 0, end: token.len() - 1 }, &prior);
     assert short == None;
     let rows = match grant {
         Some(v) => v,
@@ -256,7 +283,7 @@ fn rust_direct_permission_original_and_event() {
             return;
         }
     };
-    let leaf = permission_event(&subject, &rows);
+    let leaf = permission_event(&subject, &token, range);
     assert leaf
         == Some(b"\xdd6\x06\x0fQ\x18\x1b%<d\xf0C\x9b]\xa2\xdc\x17\x83C\xa9\x84\xc6\x0a\xaa \xd8J\x82\xe3\x15\xc1g");
     let mut value = [0u8; 205];
@@ -296,4 +323,50 @@ fn only_a_settled_grant_inserts_one_permission_row() {
     let present = world_snapshot::claim(&mut expected_after, 1, &name, rows.key, hash);
     assert absent && present && inserted == Some(2usize);
     assert before == expected_before && after == expected_after;
+}
+
+#[test]
+fn rust_mixed_h3_orders_permission_events_separately_from_the_world_set() {
+    // Bare tokens in signed H3 instruction order, including the original
+    // Json fields. Event hashes come from H3 events.nrt, and the row
+    // hash from subject-permissions.bare.
+    let original = b"161543616e4d696e744173736574546f4163636f756e74c501c301c1017b226163636f756e74223a22736f726151efbe8c38645059efbdb8efbdb3366546efbe85efbe956a777473efbe9b73efbe9038efbe846fefbe8ce383b157efbdb2efbdbfefbe894b4aefbe8158efbe8aefbdbae383b1efbdb6efbe9470efbe8256efbda6efbe8b6aefbdb6766befbe9b456d6144efbdbfefbdb979efbdbaefbe92efbe81e383b04a3235383459222c2261737365745f646566696e6974696f6e223a22365445414a716262386f45506d4c6e636f4e694d52624c454b367477227d0d0c43616e4275726e4173736574ae01ac01aa017b226173736574223a22365445414a716262386f45506d4c6e636f4e694d52624c454b36747723736f726151efbe8c38645059efbdb8efbdb3366546efbe85efbe956a777473efbe9b73efbe9038efbe846fefbe8ce383b157efbdb2efbdbfefbe894b4aefbe8158efbe8aefbdbae383b1efbdb6efbe9470efbe8256efbda6efbe8b6aefbdb6766befbe9b456d6144efbdbfefbdb979efbdbaefbe92efbe81e383b04a3235383459227d111043616e5472616e736665724173736574ae01ac01aa017b226173736574223a22365445414a716262386f45506d4c6e636f4e694d52624c454b36747723736f726151efbe8c38645059efbdb8efbdb3366546efbe85efbe956a777473efbe9b73efbe9038efbe846fefbe8ce383b157efbdb2efbdbfefbe894b4aefbe8158efbe8aefbdbae383b1efbdb6efbe9470efbe8256efbda6efbe8b6aefbdb6766befbe9b456d6144efbdbfefbdb979efbdbaefbe92efbe81e383b04a3235383459227d";
+    let mut tokens = [0u8; 606];
+    let decoded = hex::decode(&original, &mut tokens);
+    assert decoded == None;
+    let subject = b"\x32\x00\x00\x00\x00\x00\x00\x00\x14\x00\x66\x0b\xab\x53\x28\xe9\x8a\xae\x53\x31\xd1\xd4\x27\x32\x92\x0a\x04\x97\xa6\x1a\xcf\x5f\xfe\xe8\xeb\x07\xea\x38\x64\x3b\x00\x76\x9d\xee\xf3\x79\xa3\x42\x73\x61\x20\x6a\x7e\x68\x54\x9b\x08\x9b";
+    let mint = Span { start: 0, end: 222 };
+    let burn = Span { start: 222, end: 412 };
+    let transfer = Span { start: 412, end: 606 };
+    let one = permission_event(&subject, &tokens, mint);
+    let two = permission_event(&subject, &tokens, burn);
+    let three = permission_event(&subject, &tokens, transfer);
+    assert one
+        == Some(b"\x3f\x44\x0c\x4f\xf6\x6c\x0a\x76\x33\xe4\x37\xe4\xe9\xf4\x74\x80\xf8\x03\x40\xeb\x6f\x1c\x4e\xb9\x1f\xed\x4c\x4a\xc5\x2e\x4c\xb1")
+        && two
+            == Some(b"\x2e\x0e\x0f\x95\x04\xbc\x09\x92\xc5\x63\xb1\xd3\xf2\xe8\x37\x32\x33\xd5\xca\x74\x7b\xf4\xc5\x55\xc3\x3a\xa2\x84\x18\x7c\xd7\xc3")
+        && three
+            == Some(b"\xdc\x54\x08\x69\x35\x61\x38\x9d\x35\xa1\x18\xcd\xdc\x73\x37\xc5\x81\x38\x1d\x74\x75\x88\x44\x01\xc5\xca\x7e\xb8\x0b\xac\x86\x8d");
+    let mut rows = empty();
+    rows.size = 8;
+    let mut i = 0usize;
+    while i < 3
+        decreases 3 - i
+    {
+        let token = if i == 0 { mint } else if i == 1 { burn } else { transfer };
+        rows = match add_permission(&tokens, token, &rows) {
+            Some(v) => v,
+            None => {
+                assert false;
+                return;
+            }
+        };
+        i += 1;
+    }
+    let duplicate = add_permission(&tokens, mint, &rows);
+    let hash = world_snapshot::value_hash(&rows.value, 0, rows.size);
+    assert duplicate == None
+        && rows.size == 620
+        && hash
+            == Some(b"\x47\x0b\x68\x1e\x06\x66\x6b\x3e\x64\x7a\x77\x0d\xfb\xb1\x20\xe7\x29\x95\x8c\xe9\x47\x94\x87\xe9\x2e\x7b\x84\x8b\x1f\x54\xc4\xcd");
 }

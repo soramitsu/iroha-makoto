@@ -1493,8 +1493,9 @@ fn queue_result(
     scale: u32,
     fee: Quantity,
     effect: &fastpq_source::ContractTransfer,
+    rights: GrantSet,
 ) -> Option<Completion> {
-    if effect.count == 0 || effect.count > 32 {
+    if effect.count == 0 || effect.count > 32 || (!same && !fastpq_source::has_transfers(&effect)) {
         return None;
     }
     let mut source = opening;
@@ -1503,6 +1504,27 @@ fn queue_result(
     while i < effect.count
         decreases effect.count - i
     {
+        let kind = match fastpq_source::movement_kind(&effect, i) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let permitted = match kind {
+            MovementKind::Mint => rights.mint,
+            MovementKind::Burn => rights.burn,
+            MovementKind::Transfer => rights.transfer,
+        };
+        if !permitted {
+            if !rights.complete {
+                return None;
+            }
+            return match kind {
+                MovementKind::Mint => Some(Completion::MintDenied),
+                MovementKind::Burn => Some(Completion::BurnDenied),
+                MovementKind::Transfer => Some(Completion::TransferDenied),
+            };
+        }
         let q = match fastpq_source::transfer_amount(&effect, i) {
             Some(v) => v,
             None => {
@@ -1516,7 +1538,7 @@ fn queue_result(
                 return None;
             }
         };
-        if effect.kind == MovementKind::Transfer {
+        if kind == MovementKind::Transfer {
             if q.scale > scale {
                 return None;
             }
@@ -1532,10 +1554,7 @@ fn queue_result(
             source = if step.source_present { Some(step.source) } else { None };
             destination = Some(step.destination);
         } else {
-            if !same {
-                return None;
-            }
-            let mint = effect.kind == MovementKind::Mint;
+            let mint = kind == MovementKind::Mint;
             if !mint && !quantity::at_most(q, held) {
                 return Some(Completion::TransferFeeShort);
             }
@@ -1550,6 +1569,9 @@ fn queue_result(
             if source == None {
                 return None;
             }
+        }
+        if same {
+            destination = source;
         }
         i += 1;
     }
@@ -1570,10 +1592,10 @@ pub fn transfer_settlement(
     bytes: u64,
     gas: u64,
     effect: &fastpq_source::ContractTransfer,
+    rights: GrantSet,
 ) -> Option<Completion> {
     if ledger.accounts == 0
         || ledger.accounts > 128
-        || ledger.definition != ledger.fees.asset
         || !ledger.terms.unscoped
         || ledger.terms.issuer_subjects.required {
         return None;
@@ -1596,18 +1618,35 @@ pub fn transfer_settlement(
             return None;
         }
     };
+    // An independent fee asset is untouched by every provisional leg.
+    let reserved = if ledger.definition == ledger.fees.asset {
+        fee
+    } else {
+        let available = match balance(&ledger.fee_holdings, from) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if !quantity::at_most(fee, available) {
+            return None;
+        }
+        quantity::zero()
+    };
     queue_result(
         balance(&ledger.holdings, from),
         balance(&ledger.holdings, to),
         from == to,
         ledger.terms.max_scale,
-        fee,
+        reserved,
         &effect,
+        rights,
     )
 }
 
 #[test]
 fn supply_queues_reserve_one_fee_against_the_final_holding() {
+    let rights = GrantSet { mint: true, burn: true, transfer: true, complete: true };
     let mut effect = fastpq_source::empty_transfers();
     effect.kind = MovementKind::Burn;
     let a = fastpq_source::push_transfer(&mut effect, quantity::from_u64(30));
@@ -1616,29 +1655,42 @@ fn supply_queues_reserve_one_fee_against_the_final_holding() {
     let exact = Some(quantity::from_u64(57));
     let short = Some(quantity::from_u64(56));
     let low = Some(quantity::from_u64(46));
-    let done = queue_result(exact, exact, true, 0, fee, &effect);
-    let missed = queue_result(short, short, true, 0, fee, &effect);
-    let failed = queue_result(low, low, true, 0, fee, &effect);
-    effect.kind = MovementKind::Mint;
-    let wrong = queue_result(low, short, false, 0, fee, &effect);
-    let minted = queue_result(low, low, true, 0, quantity::from_u64(93), &effect);
+    let done = queue_result(exact, exact, true, 0, fee, &effect, rights);
+    let missed = queue_result(short, short, true, 0, fee, &effect, rights);
+    let failed = queue_result(low, low, true, 0, fee, &effect, rights);
+    effect = fastpq_source::empty_transfers();
+    let minted_a = fastpq_source::push_movement(
+        &mut effect,
+        MovementKind::Mint,
+        quantity::from_u64(30),
+    );
+    let minted_b = fastpq_source::push_movement(
+        &mut effect,
+        MovementKind::Mint,
+        quantity::from_u64(17),
+    );
+    let wrong = queue_result(low, short, false, 0, fee, &effect, rights);
+    let minted = queue_result(low, low, true, 0, quantity::from_u64(93), &effect, rights);
     assert a
         && b
         && done == Some(Completion::Invocation)
         && missed == Some(Completion::TransferFeeShort)
         && failed == missed
         && wrong == None
+        && minted_a
+        && minted_b
         && minted == done;
 }
 
 #[test]
 fn a_later_debit_opens_the_prior_credit_or_the_reduced_balance() {
+    let rights = GrantSet { mint: true, burn: true, transfer: true, complete: true };
     let mut effect = fastpq_source::empty_transfers();
     let a = fastpq_source::push_transfer(&mut effect, quantity::from_u64(600000));
     let b = fastpq_source::push_transfer(&mut effect, quantity::from_u64(500000));
     let first = Some(quantity::from_u64(999177));
-    let over = queue_result(first, None, false, 0, quantity::zero(), &effect);
-    let shared = queue_result(first, first, true, 0, quantity::zero(), &effect);
+    let over = queue_result(first, None, false, 0, quantity::zero(), &effect, rights);
+    let shared = queue_result(first, first, true, 0, quantity::zero(), &effect, rights);
     let depleted = queue_result(
         Some(quantity::from_u64(600000)),
         None,
@@ -1646,6 +1698,7 @@ fn a_later_debit_opens_the_prior_credit_or_the_reduced_balance() {
         0,
         quantity::zero(),
         &effect,
+        rights,
     );
     let exact = queue_result(
         Some(quantity::from_u64(1100000)),
@@ -1654,10 +1707,27 @@ fn a_later_debit_opens_the_prior_credit_or_the_reduced_balance() {
         0,
         quantity::zero(),
         &effect,
+        rights,
     );
     let fee = quantity::from_u64(1017);
-    let short = queue_result(Some(quantity::from_u64(1101016)), None, false, 0, fee, &effect);
-    let covered = queue_result(Some(quantity::from_u64(1101017)), None, false, 0, fee, &effect);
+    let short = queue_result(
+        Some(quantity::from_u64(1101016)),
+        None,
+        false,
+        0,
+        fee,
+        &effect,
+        rights,
+    );
+    let covered = queue_result(
+        Some(quantity::from_u64(1101017)),
+        None,
+        false,
+        0,
+        fee,
+        &effect,
+        rights,
+    );
     assert short == Some(Completion::TransferFeeShort) && covered == Some(Completion::Invocation);
     assert a
         && b
@@ -1665,6 +1735,37 @@ fn a_later_debit_opens_the_prior_credit_or_the_reduced_balance() {
         && shared == Some(Completion::Invocation)
         && exact == Some(Completion::Invocation)
         && depleted == None;
+}
+
+#[test]
+fn mint_funds_the_next_transfer_and_the_last_burn_requires_its_own_right() {
+    let mut effect = fastpq_source::empty_transfers();
+    let a = fastpq_source::push_movement(&mut effect, MovementKind::Mint, quantity::from_u64(30));
+    let b = fastpq_source::push_movement(
+        &mut effect,
+        MovementKind::Transfer,
+        quantity::from_u64(1017),
+    );
+    let c = fastpq_source::push_movement(&mut effect, MovementKind::Burn, quantity::from_u64(9));
+    let mut rights = GrantSet { mint: true, burn: true, transfer: true, complete: true };
+    let first = Some(quantity::from_u64(1000));
+    let second = Some(quantity::from_u64(100));
+    let four = quantity::from_u64(4);
+    let paid = queue_result(first, second, false, 0, four, &effect, rights);
+    let short = queue_result(first, second, false, 0, quantity::from_u64(5), &effect, rights);
+    let again = queue_result(Some(four), second, false, 0, quantity::zero(), &effect, rights);
+    rights.burn = false;
+    let denied = queue_result(first, second, false, 0, four, &effect, rights);
+    rights.complete = false;
+    let unknown = queue_result(first, second, false, 0, four, &effect, rights);
+    assert a
+        && b
+        && c
+        && paid == Some(Completion::Invocation)
+        && short == Some(Completion::TransferFeeShort)
+        && again == Some(Completion::TransferOverdrawn)
+        && denied == Some(Completion::BurnDenied)
+        && unknown == None;
 }
 
 pub fn current_fee_reader(
@@ -1909,14 +2010,15 @@ fn admission_reserves_the_full_gas_limit_before_actual_settlement() {
 }
 
 pub fn admits_grant(ledger: &Ledger, batch: Batch) -> bool {
-    batch.count == 1
+    batch.count > 0
+        && batch.count <= 3
         && batch.fee_asset == ledger.fees.asset
         && affordable(
             &ledger,
             batch.authority,
             batch.payload_bytes,
-            1,
-            transfer_input::transfer_grant_gas(),
+            batch.count as u64,
+            batch.count as u64 * transfer_input::transfer_grant_gas(),
             batch.fee_limit,
         )
 }
@@ -2214,8 +2316,12 @@ fn apply_block(
             }
         };
         let shared = ledger.definition == ledger.fees.asset;
+        let granted = transfer_input::granted_asset(&batch);
+        if granted != None && granted != Some(ledger.definition) {
+            return None;
+        }
         if transfer_input::grants_mint(&batch)
-            && (!current || !shared || definition_owner(&ledger) != Some(batch.authority)) {
+            && (!current || definition_owner(&ledger) != Some(batch.authority)) {
             // Only the owner of the authenticated definition can grant
             // a subject permission to mint into this exact account.
             return None;
@@ -2314,7 +2420,6 @@ fn apply_block(
             Some(effect) => {
                 if !current
                     || !selected_signers
-                    || !shared
                     || measured == None
                     || execution.kind != 6
                     || execution.code != 1
@@ -2325,22 +2430,26 @@ fn apply_block(
                 if effect.count == 0 || effect.count > 32 {
                     return None;
                 }
-                let operation = match effect.kind {
-                    MovementKind::Mint => Kind::Mint,
-                    MovementKind::Burn => Kind::Burn,
-                    MovementKind::Transfer => Kind::Transfer,
-                };
-                if operation != Kind::Transfer
-                    && (effect.recipient != batch.authority
-                        || (operation == Kind::Mint
-                            && (definition_owner(&ledger) != Some(batch.authority)
-                                || ledger.terms.budget != 0))) {
-                    return None;
-                }
                 let mut position = 0usize;
                 while position < effect.count
                     decreases effect.count - position
                 {
+                    let movement_type = match fastpq_source::movement_kind(&effect, position) {
+                        Some(v) => v,
+                        None => {
+                            return None;
+                        }
+                    };
+                    let operation = match movement_type {
+                        MovementKind::Mint => Kind::Mint,
+                        MovementKind::Burn => Kind::Burn,
+                        MovementKind::Transfer => Kind::Transfer,
+                    };
+                    if operation == Kind::Mint
+                        && (definition_owner(&ledger) != Some(batch.authority)
+                            || ledger.terms.budget != 0) {
+                        return None;
+                    }
                     let value = match fastpq_source::transfer_amount(&effect, position) {
                         Some(v) => v,
                         None => {
@@ -2353,7 +2462,11 @@ fn apply_block(
                             holder: batch.authority,
                             definition: ledger.definition,
                         },
-                        recipient: effect.recipient,
+                        recipient: if operation == Kind::Transfer {
+                            effect.recipient
+                        } else {
+                            batch.authority
+                        },
                         amount: value,
                     };
                     let mut profile = ledger.terms;

@@ -1,3 +1,4 @@
+use fastpq_source::MovementKind;
 use payload::Layout;
 use encoder::Writer;
 use asset_amount_isi::Kind;
@@ -167,7 +168,38 @@ pub fn current(
     facts: fastpq_source::Facts,
     out: &mut [u8],
 ) -> Option<usize> {
-    if effect.count == 0 || effect.count > 32 {
+    let mut physical = facts;
+    if payer == effect.recipient {
+        if effect.count == 0 {
+            return None;
+        }
+        let q = match fastpq_source::transfer_amount(&effect, effect.count - 1) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if facts.destination_before != facts.source_after
+            || quantity::checked_sub(facts.destination_after, q) != Some(facts.source_after) {
+            return None;
+        }
+        physical.source_after = facts.destination_after;
+        physical.destination_before = facts.source_before;
+    }
+    let n = current_assets(batch_hash, payer, definition, effect, physical, true, &mut out);
+    n
+}
+
+pub fn current_assets(
+    batch_hash: [u8; 32],
+    payer: [u8; 32],
+    definition: [u8; 16],
+    effect: fastpq_source::ContractTransfer,
+    facts: fastpq_source::Facts,
+    shared: bool,
+    out: &mut [u8],
+) -> Option<usize> {
+    if !fastpq_source::has_transfers(&effect) {
         return None;
     }
     let source = match account_commitment::single_id(0, &payer, 0, 32) {
@@ -199,30 +231,32 @@ pub fn current(
     while i < effect.count
         decreases effect.count - i
     {
-        let next = fastpq_source::transfer_step(&effect, payer, i, facts, &mut leg);
+        let next = fastpq_source::movement_step(&effect, payer, i, facts, shared, &mut leg);
         let q = match next {
             Some(v) => v,
             None => {
                 return None;
             }
         };
-        let recorded = encode(
-            &mut groups,
-            &mut slots,
-            0,
-            batch_hash,
-            owner,
-            &from,
-            &to,
-            &asset,
-            q,
-            leg.source_before,
-            leg.source_after,
-            leg.destination_before,
-            leg.destination_after,
-        );
-        if !recorded {
-            return None;
+        if fastpq_source::movement_kind(&effect, i) == Some(MovementKind::Transfer) {
+            let recorded = encode(
+                &mut groups,
+                &mut slots,
+                0,
+                batch_hash,
+                owner,
+                &from,
+                &to,
+                &asset,
+                q,
+                leg.source_before,
+                leg.source_after,
+                leg.destination_before,
+                leg.destination_after,
+            );
+            if !recorded {
+                return None;
+            }
         }
         i += 1;
     }
@@ -546,4 +580,34 @@ fn current_transcript_refuses_an_unsettled_queue_without_publishing_a_prefix() {
     let overflow = current(input, owner, asset, effect, facts, &mut out);
     assert queued && missing == None && stale == None && overflow == None;
     assert out == [91u8; 1152];
+}
+
+#[test]
+fn mixed_queue_transcripts_check_the_trailing_burn_before_publication() {
+    let mut effect = fastpq_source::empty_transfers();
+    let input = [3u8; 32];
+    let owner = [5u8; 32];
+    let asset = b"\x87Z\x0d\xfbY\x98Ag\x92\xb1n0\x82\x957-";
+    effect.recipient = [7u8; 32];
+    let a = fastpq_source::push_movement(&mut effect, MovementKind::Mint, quantity::from_u64(30));
+    let b = fastpq_source::push_movement(
+        &mut effect,
+        MovementKind::Transfer,
+        quantity::from_u64(17),
+    );
+    let c = fastpq_source::push_movement(&mut effect, MovementKind::Burn, quantity::from_u64(9));
+    let zero = quantity::zero();
+    let facts = fastpq_source::Facts {
+        source_before: quantity::from_u64(100),
+        source_after: quantity::from_u64(113),
+        destination_before: quantity::from_u64(9),
+        destination_after: quantity::from_u64(26),
+        fee_before: quantity::from_u64(55),
+        fee_after: quantity::from_u64(50),
+        supply_before: zero,
+        supply_after: zero,
+    };
+    let mut out = [91u8; 1152];
+    let stale = current_assets(input, owner, asset, effect, facts, false, &mut out);
+    assert a && b && c && stale == None && out == [91u8; 1152];
 }

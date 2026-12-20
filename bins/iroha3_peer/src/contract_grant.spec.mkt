@@ -1,12 +1,13 @@
-/// One exact CanTransferAsset, CanMintAssetToAccount or CanBurnAsset
-/// for the protocol subject of the signer's first Universal deployment.
-/// See H3 of Iroha 7365a1a9c3 (ledger-transfer, ledger-transfer-ds) and
-/// 8bdcfffc2c (ledger-mint, ledger-burn). Derive both the World original
-/// and its event from the signed grant.
+/// One to three distinct CanTransferAsset, CanMintAssetToAccount and
+/// CanBurnAsset grants to the signer's first Universal contract subject.
+/// Rust 7365a1a9c3 and 8bdcfffc2c cover singletons. In ledger-mixed and
+/// ledger-other, H3 grants mint, burn, transfer in that order. The World
+/// stores one canonical set in permission name and Json order. PermissionAdded
+/// leaves follow signed instruction order.
 #[derive(Copy)]
 pub struct Rows {
     key: [u8; 32],
-    value: [u8; 512],
+    value: [u8; 1024],
     size: usize,
 }
 
@@ -14,12 +15,12 @@ pub struct Rows {
 pub fn empty() -> Rows;
 
 /// The caller authenticates the signed grant with current_transfer_grant,
-/// including the exact I105 payer, Global holding and fee asset. A mint
+/// including the exact I105 payer and Global business holding. A mint
 /// grant must also pass the definition owner check during settlement. Require
 /// the authenticated chain, current deployer and controller, the derived
 /// contract account and registration, and proven absence of a prior set.
-/// Stage the first permission and append its PermissionAdded leaf before
-/// the fee and time events. Failure leaves both output buffers untouched.
+/// Build the first set and append each PermissionAdded leaf before the
+/// fee and time events. Failure leaves both output buffers untouched.
 pub fn stage(
     data: &[u8],
     current: transfer_input::CurrentGrant,

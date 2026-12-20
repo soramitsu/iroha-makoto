@@ -32,6 +32,8 @@ from tamper_replay import compact, fields, reframe
 
 
 BUNDLE = calls.BUNDLE.with_name("outputs.zip")
+INCARNATION = "asset-incarnation.bare"
+FEE_INCARNATION = "fee-asset-incarnation.bare"
 HEIGHTS = {"unit": (2, 3, 4), "bool": (2, 3, 4), "denied": (2,)}
 EVIDENCE = ("core-header.nrt", "execution.json", "input-0.bare", "receipt-0.bare",
             "output-0.bare", "executed.wire")
@@ -104,19 +106,46 @@ def amount(n):
     return compact(u32(len(coefficient)) + coefficient, u32(0))
 
 
-def receipt(manifest, opening, signed, intent, gas, index=0):
+def asset_ids(files):
+    """Read the selected business asset and Nexus fee asset, which may coincide."""
+    opening = json.loads(files["opening.json"])
+    ids = []
+    for name in ("definition.bare", "fee-definition.bare"):
+        raw = files[name]
+        asset = fields(raw, 0, len(raw), 13)[0]
+        if len(asset) != 32 or asset[::2] != b"\1" * 16:
+            raise AssertionError(f"{name}: invalid compact asset identifier")
+        ids.append(asset)
+    if ids[0][1::2].hex() != opening["definition"] or (
+            ids[0] == ids[1] and files["definition.bare"] != files["fee-definition.bare"]):
+        raise AssertionError("inconsistent selected and fee asset definitions")
+    return tuple(ids)
+
+
+def receipt(manifest, fee_asset, signed, intent, gas, index=0):
     height = manifest["height"]
     body = fields(signed[1], 0, len(signed[1]), 9)
-    asset = compact(*(bytes([x]) for x in bytes.fromhex(opening["definition"])))
+    # FeePaymentIntent::Authority contains one Nexus limit and an optional gas cap.
+    # Parse the exact limit instead of searching for the ID in arbitrary bytes.
+    authority, = fields(body[6], 4, len(body[6]), 1)
+    limits, _ = fields(authority, 0, len(authority), 2)
+    limit, = fields(limits, 8, len(limits), 1)
+    kind, asset, _ = fields(limit, 0, len(limit), 3)
+    if body[6][:4] != u32(0) or limits[:8] != u64(1) or kind != u32(0) or asset != fee_asset:
+        raise AssertionError("unexpected payer or signed fee asset")
     count = 0
     if body[3][:4] == u32(0):
         instructions, = fields(body[3], 4, len(body[3]), 1)
         count = int.from_bytes(instructions[:8], "little")
-        if count != (3 if height == 2 else 1):
+        if not 1 <= count <= 3 or (height == 2 and count != 3):
             raise AssertionError("unexpected instruction count")
+        items = fields(instructions, 8, len(instructions), count)
+        if height != 2 and (gas != 96 * count or any(
+                fields(item, 0, len(item), 2)[0] != b"\x0biroha.grant" for item in items)):
+            raise AssertionError("unexpected native grant batch or gas")
     fee = gas + count + 2
-    if manifest["fees"][index] != str(fee) or body[6].count(asset) != 1:
-        raise AssertionError("unexpected Rust fee or signed fee asset")
+    if manifest["fees"][index] != str(fee):
+        raise AssertionError("unexpected Rust fee")
     billed = len(signed[1]) + 40 + len(signed[3])
     schedule = compact(u64(billed), u64(count), u64(gas), amount(2), amount(0), amount(1), amount(1))
     return compact(b"\x02\0", intent, compact(u64(0)), compact(u32(0)), u64(height),
@@ -206,6 +235,7 @@ def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None, fault_ki
     block, proposal, header = calls.block_parts(raw)
     height = manifest["height"]
     opening = json.loads(files["opening.json"])
+    _, fee_asset = asset_ids(files)
     tip = core_hash(evidence["core-header.nrt"], raw, opening, height)
     count = len(manifest["decisions"])
     if isinstance(fault_pc, tuple):
@@ -219,7 +249,7 @@ def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None, fault_ki
     intents, rows = [], []
     for i, (entry, signed) in enumerate(calls.signed_transactions(proposal, count)):
         intent = calls.iroha_hash(u32(0) + compact(signed[1]))
-        fee = receipt(manifest, opening, signed, intent, int(files[f"gas-{i}.txt"]), i)
+        fee = receipt(manifest, fee_asset, signed, intent, int(files[f"gas-{i}.txt"]), i)
         # Only a typed rejection carries these details. Adjacent signed
         # transactions can succeed while this one rolls its writes back.
         verdict = manifest["decisions"][i]
@@ -361,6 +391,21 @@ def check(peer, work, label, manifest, files, evidence, execution, *, extra_inpu
         if altered.returncode != 19 or altered.stdout or any(rejected.iterdir()):
             raise AssertionError(f"{label}: altered {name} produced outputs or exit {altered.returncode}")
         path.write_bytes(data)
+    if extra_inputs and FEE_INCARNATION in extra_inputs:
+        # Both originals are valid in this World. Exchanging their roles
+        # must still fail before the peer publishes anything.
+        selected, fee = extra_inputs[INCARNATION], extra_inputs[FEE_INCARNATION]
+        if selected == fee:
+            raise AssertionError(f"{label}: expected two distinct asset incarnations")
+        try:
+            (inputs / INCARNATION).write_bytes(fee)
+            (inputs / FEE_INCARNATION).write_bytes(selected)
+            swapped = run(rejected)
+            if swapped.returncode != 19 or swapped.stdout or any(rejected.iterdir()):
+                raise AssertionError(f"{label}: exchanged incarnations produced outputs or exit {swapped.returncode}")
+        finally:
+            (inputs / INCARNATION).write_bytes(selected)
+            (inputs / FEE_INCARNATION).write_bytes(fee)
 
 
 def parse_args(description=__doc__, *, certified=False):

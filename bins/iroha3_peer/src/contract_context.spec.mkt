@@ -142,24 +142,18 @@ pub struct CurrentExecution {
     pub gas: u64,
 }
 
-/// A Global TRANSFER_ASSET_SCOPED is queued under the immutable
-/// subject and executed only after a successful return. The subject
-/// must have an exact CanTransferAsset for the payer's Global holding.
-/// Without a permission row or roles Rust returns NotPermitted, retains
-/// the fee and discards the complete State overlay. In one invocation
-/// up to 32 transfers to the same registered recipient execute in order.
-/// An overdraw against a nonempty holding discards all provisional legs
-/// and State while retaining the paid Math::NotEnoughQuantity rejection.
-/// A fee shortfall after the final credit also restores the original
-/// record. A paid rollback must republish the unchanged opening bytes.
-/// The same boundary admits up to 32 MINT_ASSET or 32 BURN_ASSET calls
-/// on the signer's Global fee holding. Require CanMintAssetToAccount
-/// or CanBurnAsset respectively. Missing authority returns the matching
-/// NotPermitted outcome after a valid Unit return. A direct grant for
-/// another operation on this same holding cannot authorize a debit or
-/// issuance. Verify the complete original and the absence of roles before
-/// reporting a paid denial. Unknown permission types defer.
-/// Other unproved authorizations and multiple transfer-bearing calls defer.
+/// A successful protected return exposes up to 32 ordered Global transfers,
+/// mints and burns on one signer holding. Transfers share a registered
+/// recipient. The business definition may differ from the fee definition.
+/// Authenticate direct CanTransferAsset, CanMintAssetToAccount and
+/// CanBurnAsset rights separately for the subject and exact target.
+/// At each instruction check permission before advancing the provisional
+/// balance. A missing right with conclusive evidence returns NotPermitted.
+/// Defer unknown permission types and unresolved role grants.
+/// A paid denial, overdraw or final fee shortfall discards every provisional
+/// movement and State write. Republish the prior State original unchanged.
+/// Rust ade996001d, ledger-mixed, ledger-other and their rejection cases.
+/// Multiple movement-bearing calls in one proposal still defer.
 pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractTransfer>;
 
 /// Require a public Kotoage. If the signed review is present it must

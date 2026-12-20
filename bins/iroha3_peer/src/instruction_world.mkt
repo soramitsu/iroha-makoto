@@ -1,4 +1,3 @@
-use fastpq_source::MovementKind;
 use payload::Span;
 use contract_effects::Refusal;
 
@@ -1103,6 +1102,7 @@ fn execute(
         let mut next_changes = [0u8; 24768];
         let mut verdict = [0u8; 128];
         let mut retained: Option<fastpq_source::Facts> = None;
+        let mut business_supply = quantity::zero();
         let projected = ledger_writes::derive_current(
             execution,
             &ledger,
@@ -1122,6 +1122,7 @@ fn execute(
             &mut verdict,
             &mut handlers,
             &mut retained,
+            &mut business_supply,
         );
         let mut changed = match projected {
             Some(v) => v,
@@ -1267,19 +1268,20 @@ fn execute(
                             Some(effect) => {
                                 // A supply change contributes to FASTPQ but
                                 // never creates a transfer transcript.
-                                if effect.kind == MovementKind::Transfer {
+                                if fastpq_source::has_transfers(&effect) {
                                     let facts = match retained {
                                         Some(v) => v,
                                         None => {
                                             return 19;
                                         }
                                     };
-                                    let packed = transfer_transcripts::current(
+                                    let packed = transfer_transcripts::current_assets(
                                         meter.source,
                                         call.owner,
                                         ledger.definition,
                                         effect,
                                         facts,
+                                        ledger.definition == ledger.fees.asset,
                                         &mut transcripts,
                                     );
                                     n = match packed {
@@ -1384,7 +1386,7 @@ fn execute(
                 if amx_size == 0 || id_size == 0 {
                     return 12;
                 }
-                if id_size != 33 || original_id[0] != 32 || ledger.definition != ledger.fees.asset {
+                if id_size != 33 || original_id[0] != 32 {
                     return 19;
                 }
                 let mut inc = [0u8; 32];
@@ -1395,6 +1397,33 @@ fn execute(
                     inc[j] = original_id[1 + j];
                     j += 1;
                 }
+                let mut business: Option<fastpq_source::BusinessAsset> = None;
+                if ledger.definition != ledger.fees.asset {
+                    if transactions != 1 {
+                        return 19;
+                    }
+                    business = Some(fastpq_source::BusinessAsset {
+                        asset: ledger.definition,
+                        incarnation: inc,
+                        supply_before: transfer_effects::total(&ledger, false),
+                        supply_after: business_supply,
+                    });
+                    let fee_name = b"fee-asset-incarnation.bare";
+                    let fee_n = input(&fee_name, &mut original_id);
+                    if fee_n == 0 {
+                        return 12;
+                    }
+                    if fee_n != 33 || original_id[0] != 32 {
+                        return 19;
+                    }
+                    j = 0;
+                    while j < 32
+                        decreases 32 - j
+                    {
+                        inc[j] = original_id[1 + j];
+                        j += 1;
+                    }
+                }
                 let mut lane = [0u8; 512];
                 let mut siblings = [0u8; 8192];
                 let closed = if transactions == 1 {
@@ -1404,6 +1433,7 @@ fn execute(
                     };
                     let resolved = ordinary_witness::current(
                         movement,
+                        business,
                         &proposal,
                         used,
                         network,
@@ -1545,7 +1575,7 @@ fn execute(
             };
             let published = if granting {
                 let original = b"subject-permissions.bare";
-                let mut value = [0u8; 512];
+                let mut value = [0u8; 1024];
                 let written = contract_grant::original(&grant, &mut value);
                 let n = match written {
                     Some(v) => v,

@@ -116,6 +116,7 @@ pub fn complete(
 
 pub fn current(
     movement: Option<fastpq_source::ContractTransfer>,
+    business: Option<fastpq_source::BusinessAsset>,
     proposal: &[u8],
     used: usize,
     network: [u8; 32],
@@ -151,6 +152,21 @@ pub fn current(
     if !fastpq_source::verify_current_incarnation(&world, world_size, root, asset, incarnation) {
         return None;
     }
+    match business {
+        Some(other) => {
+            if other.asset == asset
+                || !fastpq_source::verify_current_incarnation(
+                    &world,
+                    world_size,
+                    root,
+                    other.asset,
+                    other.incarnation,
+                ) {
+                return None;
+            }
+        }
+        None => {}
+    }
     let permissions = match current_permissions::permission_root(&world, world_size, root) {
         Some(v) => v,
         None => {
@@ -185,10 +201,9 @@ pub fn current(
         input: input,
     };
     let mut d7 = [0u8; 1024];
-    // The frame checks each supply delta in order. A contract mint or
-    // burn changes the total before the payer's direct fee burn.
-    let written = fastpq_source::current_call_frame(
+    let written = fastpq_source::current_asset_frame(
         movement,
+        business,
         &proposal,
         used,
         source,

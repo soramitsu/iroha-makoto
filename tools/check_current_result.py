@@ -7,8 +7,8 @@ Regenerate with --peer PEER --oracle EXAMPLE --regenerate following the isolated
 example build in tools/check_current_contract.py. Existing Rust exports work
 with --unit-fixtures DIR --bool-fixtures DIR --denied-fixtures DIR.
 
-The peer receives genesis AMX parameters and the selected asset incarnation
-in addition to the original proposal inputs. Rust's witness, FASTPQ source
+The peer receives genesis AMX parameters, the selected asset incarnation and
+the fee incarnation when the assets differ. Rust's witness, FASTPQ source
 originals and exact preimage from each certified block stay outside the
 peer input directory. This compares execution and result construction without
 validating the commit certificates.
@@ -22,14 +22,13 @@ import tempfile
 import check_current_contract as calls
 import check_current_outputs as outputs
 from check_current_denied import value_hash, world_rows
-from check_current_outputs import u32, u64
+from check_current_outputs import FEE_INCARNATION, INCARNATION, u32, u64
 from tamper_replay import Block, byte_vector, compact, fields, reframe
 
 
 BUNDLE = calls.BUNDLE.with_name("result.zip")
 ORIGIN = {**outputs.ORIGIN, "outputs": "outputs.zip", "preimage": "Block({height}.wire).preimage"}
 AMX = "genesis-amx.bare"
-INCARNATION = "asset-incarnation.bare"
 
 
 def fast_files(index):
@@ -96,7 +95,7 @@ def burn_effect(receipt, incarnation, balance, supply, fee, ordinal=0):
     return supply_effect(payer, payer, asset, incarnation, balance, supply, -fee, ordinal)
 
 
-def fast_manifest(manifest, files, originals, incarnation, amx, observations, transfer=None):
+def fast_manifest(manifest, files, originals, fee_incarnation, amx, observations, transfer=None):
     """Rebuild every ordinary statement and its D7 manifest from signed inputs and fees."""
     digest = calls.iroha_hash
     context = compact(bytes.fromhex(manifest["network_id"]), u64(manifest["height"]))
@@ -108,12 +107,23 @@ def fast_manifest(manifest, files, originals, incarnation, amx, observations, tr
     wires = [b"\1" + originals[f"input-{i}.bare"] for i in range(count)]
     wire_set = digest(b"iroha:axt:ordered-transaction-wire-set:v1\0" + u64(count)
                       + b"".join(u64(len(wire)) + wire for wire in wires))
-    balances = [int(a["balance"]) for a in json.loads(files["opening.json"])["accounts"]]
+    business, fee_asset = outputs.asset_ids(files)
+    accounts = json.loads(files["opening.json"])["accounts"]
+    holdings = json.loads(files["fee-holdings.json"])
+    if (not accounts or len(holdings) != len(accounts)
+            or (business == fee_asset and holdings != [a["balance"] for a in accounts])):
+        raise AssertionError("inconsistent fee holdings")
+    balances = list(map(int, holdings))
     balance, supply = balances[0], sum(balances)
+    definition = files["fee-definition.bare"]
+    if fields(definition, 0, len(definition), 13)[11] != outputs.amount(supply):
+        raise AssertionError("fee holdings do not cover the opening supply")
     entries, statements = [], []
     for i, (charge, observed) in enumerate(zip(manifest["fees"], observations, strict=True)):
         raw = originals[f"receipt-{i}.bare"]
         receipt = fields(raw, 0, len(raw), 12)
+        if receipt[6] != fee_asset:
+            raise AssertionError("fee receipt identifies a different asset")
         parts = receipt[1], u32(0), lane, compact(u64(0))
         entry = fast_frame(b"SourceExecutionEntry", compact(*parts))
         source = compact(context, entry[40:])
@@ -123,10 +133,13 @@ def fast_manifest(manifest, files, originals, incarnation, amx, observations, tr
             if count != 1 or manifest["decisions"] != [1]:
                 raise AssertionError("unexpected successful transfer journal")
             journal.extend(transfer.effects)
-            balance += transfer.balance_delta
-            supply += transfer.supply_delta
+            # Only a shared holding carries the post-business balance and
+            # supply into the fee burn. Effect ordinals span both assets.
+            if business == fee_asset:
+                balance += transfer.balance_delta
+                supply += transfer.supply_delta
         fee = int(charge)
-        journal.append(burn_effect(receipt, incarnation, balance, supply, fee, len(journal)))
+        journal.append(burn_effect(receipt, fee_incarnation, balance, supply, fee, len(journal)))
         balance -= fee
         supply -= fee
         effects = fast_frame(b"ExecutionEffects", compact(source, u64(len(journal)) + compact(*journal)))
@@ -179,14 +192,25 @@ def witnessed_root(wire, expected, transcripts=u64(0)):
     return nodes[0]
 
 
-def verify_inputs(files, receipt, amx, incarnation):
+def verify_inputs(files, receipt, amx, incarnation, fee_incarnation=None):
+    """Authenticate the selected definition and the fee definition at their own World keys."""
     parameters = files["parameters.bare"]
-    asset = fields(receipt, 0, len(receipt), 12)[6]
+    business, fee = outputs.asset_ids(files)
+    if fields(receipt, 0, len(receipt), 12)[6] != fee or (business != fee) != (fee_incarnation is not None):
+        raise AssertionError("fee receipt or incarnation selection differs from the opening assets")
     fingerprint = b'"nexus_amx_context_hash":"' + calls.iroha_hash(amx).hex().upper().encode() + b'"'
     rows = world_rows(files["opening.nrt"])
-    if (parameters.count(fingerprint) != 1 or rows["world.parameters", None] != value_hash(parameters).hex()
-            or rows["world.axt_asset_incarnations", value_hash(asset).hex()] != value_hash(incarnation).hex()):
-        raise AssertionError("AMX fingerprint or asset incarnation differs from the opening World")
+    if parameters.count(fingerprint) != 1 or rows["world.parameters", None] != value_hash(parameters).hex():
+        raise AssertionError("AMX fingerprint differs from the opening World")
+    originals = [(business, files["definition.bare"], incarnation)]
+    if business != fee:
+        originals.append((fee, files["fee-definition.bare"], fee_incarnation))
+    for asset, definition, selected in originals:
+        key = value_hash(asset).hex()
+        if (len(selected) != 33 or selected[0] != 32
+                or rows.get(("world.asset_definitions", key)) != value_hash(definition).hex()
+                or rows.get(("world.axt_asset_incarnations", key)) != value_hash(selected).hex()):
+            raise AssertionError("asset definition or incarnation differs from the opening World")
 
 
 def verify_result(preimage, manifest, execution, witness, source, transcripts=u64(0)):
@@ -230,13 +254,17 @@ def unpack(data):
 
 
 def controls(row, evidence, *, transfer=None):
-    """Authenticate the two extra peer inputs and derive result lines from Rust originals."""
+    """Authenticate the extra peer inputs and derive result lines from Rust originals."""
     label, manifest, files, execution_files, execution = row
     inputs = {AMX: evidence[AMX], INCARNATION: evidence[f"{label}/{INCARNATION}"]}
-    verify_inputs(files, execution_files["receipt-0.bare"], inputs[AMX], inputs[INCARNATION])
+    if f"{label}/{FEE_INCARNATION}" in evidence:
+        inputs[FEE_INCARNATION] = evidence[f"{label}/{FEE_INCARNATION}"]
+    verify_inputs(files, execution_files["receipt-0.bare"], inputs[AMX], inputs[INCARNATION],
+                  inputs.get(FEE_INCARNATION))
     observations = [tuple(evidence[f"{label}/{name}"] for name in fast_files(i))
                     for i in range(len(manifest["decisions"]))]
-    source = fast_manifest(manifest, files, execution_files, inputs[INCARNATION], inputs[AMX], observations, transfer)
+    fee_incarnation = inputs.get(FEE_INCARNATION, inputs[INCARNATION])
+    source = fast_manifest(manifest, files, execution_files, fee_incarnation, inputs[AMX], observations, transfer)
     lines = verify_result(evidence[f"{label}/preimage.bin"], manifest, execution,
                           evidence[f"{label}/witness.nrt"], source,
                           transfer.witness if transfer is not None else u64(0))

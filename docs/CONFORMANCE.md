@@ -193,7 +193,9 @@ for mode in ledger-transfer ledger-transfer-ds ledger-transfer-denied ledger-tra
         ledger-transfer-return ledger-pair ledger-pair-bytes ledger-overdraw ledger-repeat ledger-short \
         ledger-mint ledger-burn ledger-mint-denied ledger-burn-denied ledger-mint-bytes ledger-burn-bytes \
         ledger-mint-pair ledger-burn-pair ledger-mint-pair-bytes ledger-burn-pair-bytes ledger-burn-short ledger-burn-overdraw \
-        ledger-burn-read ledger-burn-wrong-grant ledger-mint-wrong-grant ledger-transfer-wrong-grant; do
+        ledger-burn-read ledger-burn-wrong-grant ledger-mint-wrong-grant ledger-transfer-wrong-grant \
+        ledger-mixed ledger-mixed-reverse ledger-mixed-denied ledger-mixed-bytes \
+        ledger-other ledger-other-reverse ledger-other-denied ledger-other-overdraw ledger-other-funded; do
     python3 -B tools/check_current_ledger.py --recorded --case "$mode" --peer "$peer" || exit 1
 done
 ```
@@ -317,7 +319,7 @@ python3 -B tools/check_native_shadow.py --rust "$rust" --shadow "$shadow" \
 
 ### Regenerate the signed contract ledger histories
 
-Use Iroha `10f26b14a44110c22fb6f56fb9376b37d0ab6510` for the first twelve transfer cases through `ledger-short`. For the remaining sixteen cases starting at `ledger-mint`, including `ledger-transfer-wrong-grant`, use Iroha `8bdcfffc2cb081915429bf62f357229eb7a6dd7d`. Set `$ledger_rust` to a separate checkout of the selected revision. The exporter uses a single-process certified test chain.
+Use Iroha `10f26b14a44110c22fb6f56fb9376b37d0ab6510` for the first twelve transfer cases through `ledger-short`. For the sixteen cases starting at `ledger-mint`, including `ledger-transfer-wrong-grant`, use Iroha `8bdcfffc2cb081915429bf62f357229eb7a6dd7d`. The nine `ledger-mixed` and `ledger-other` cases use Iroha `ade996001d9c83255681899d9514b9a8a168dc52`. Set `$ledger_rust` to a separate checkout of the selected revision. The exporter uses a single-process certified test chain.
 
 ```sh
 (cd "$ledger_rust" && RUSTC_WRAPPER= CARGO_TARGET_DIR="$work/ledger-build" CARGO_INCREMENTAL=0 \
@@ -330,10 +332,10 @@ exporter="$work/ledger-build/debug/examples/makoto_certified_world_execution"
 
 Select each case from the ledger loop above. To reuse a single captured directory, replace `--oracle "$exporter"` with `--fixtures "$directory"`. Without `--regenerate`, the checker compares the fresh export with the recorded archive. Repeating the first six captures with the corrected host reproduced all 1,620 original files. The additional return probe copies `r10` directly into the Unit result slot.
 
-For the supply cases, independently regenerate the three additional genesis anchors with the newer exporter.
+Regenerate the supply and mixed genesis anchors with the mixed exporter.
 
 ```sh
-for mode in ledger-mint ledger-mint-bytes ledger-mint-pair-bytes; do
+for mode in ledger-mint ledger-mint-bytes ledger-mint-pair-bytes ledger-other ledger-mixed-bytes; do
     (ulimit -s hard && "$exporter" "$work/genesis-$mode" --contract-typed bool "$mode" --genesis-anchor) || exit 1
 done
 ```
@@ -341,6 +343,10 @@ done
 Compare `genesis.sha256`, `header_hash.hex` and `result.hex` to `OUTPUT_PINS` in [the certificate checker](../tools/check_current_certified.py). The mint and mint-pair histories transfer ownership of the definition to the signer at genesis. The two byte policies apply to mint and burn alike. The other supply cases use the Unit genesis.
 
 The direct grant is a separate signed transaction. Check its exact signed entry and the published `subject-permissions.bare` original before reusing the latter. The three `wrong-grant` cases supply genuine permissions for a different operation on the same holding. A missing or altered permission original stops an operation that reaches authorization. A protected return fault discards the queue before this check. In that case all four mutations of the unused permission original must preserve the published World, fee and prior State. The `ledger-burn-read` contract compares its balance with the H4 opening after asking to burn 30. H5 observes the settled H4 holding, so the old comparison fails. The checker verifies the prior State is preserved and that only the new fee changes custody.
+
+For mixed calls the signer grants mint, burn and transfer in that order. The canonical permission set sorts burn before mint. The denial cases omit burn. The checker reconstructs each provisional balance and supply, the transfer transcript and each effect ordinal. The reverse guests burn before transferring. A 1,013-byte cap traps on the final queued instruction at byte 120.
+
+The `ledger-other` histories add a second definition at genesis, with 1,000 units for the caller and 100 for the recipient. Starting at H3 the opening selects these holdings, while `fee-holdings.json` still names the original currency balances. Supply both `asset-incarnation.bare` and `fee-asset-incarnation.bare` to verify the result. In `ledger-other-funded`, minting 30 funds a transfer of 1,017 and a burn of 9. Repeating this call with 4 units rolls back all business effects and preserves the previously published State.
 
 ### Regenerate the instruction and fee Worlds
 

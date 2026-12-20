@@ -75,7 +75,9 @@ for mode in ledger-transfer ledger-transfer-ds ledger-transfer-denied ledger-tra
         ledger-transfer-return ledger-pair ledger-pair-bytes ledger-overdraw ledger-repeat ledger-short \
         ledger-mint ledger-burn ledger-mint-denied ledger-burn-denied ledger-mint-bytes ledger-burn-bytes \
         ledger-mint-pair ledger-burn-pair ledger-mint-pair-bytes ledger-burn-pair-bytes ledger-burn-short ledger-burn-overdraw \
-        ledger-burn-read ledger-burn-wrong-grant ledger-mint-wrong-grant ledger-transfer-wrong-grant; do
+        ledger-burn-read ledger-burn-wrong-grant ledger-mint-wrong-grant ledger-transfer-wrong-grant \
+        ledger-mixed ledger-mixed-reverse ledger-mixed-denied ledger-mixed-bytes \
+        ledger-other ledger-other-reverse ledger-other-denied ledger-other-overdraw ledger-other-funded; do
     python3 -B tools/check_current_ledger.py --case "$mode" --recorded --peer "$peer"
 done
 python3 -B tools/check_current_mixed.py --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"

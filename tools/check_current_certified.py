@@ -45,6 +45,14 @@ PINS = {
 }
 # Output limits and asset definition ownership are signed into genesis.
 OUTPUT_PINS = {
+    "ledger-other": (
+        "fb4d2d9d79d13dad9068a8e55eeb4a19febf2a027f283ffb52dcbeadde99ab31",
+        "0c916ff5a78266d06d604c01ba8a6f1a0e13d4976e433ef4c015fef63be9a28f",
+        "a23cca4682d2220030448e08eadb0effc07f173b591cd4c60d775259dc04c3c1"),
+    "ledger-mixed-bytes": (
+        "66b22e23c8d535c481675fa52f81d63174fc61742628bf12badb48795fdf36a6",
+        "403ac40eeb9a371caffa5f92cc4afab42347d4f790d8b160dda82c70c085964b",
+        "4d5f42f99022a802d3c3a3684ba34347ace749f98c55eb90fae0119b9aec0042"),
     "ledger-mint": (
         "6cb372a723baa21953ca5b30b886c7b8d36751a4034ee99c0654b25b8b6f72bb",
         "55068baa559efe1e43d1ffce22358519585b32b38f4d5019178b218efbfdadb3",
@@ -201,7 +209,9 @@ def certified_history(peer, verifier, directory, guest, cases, saved, originals,
     # HAS, GET and atomic batches use the same signed item limit.
     policy = guest.replace("state-group-items-get-", "state-group-items-")
     policy = policy.replace("state-batch-items-", "state-group-items-")
-    if guest == "ledger-mint-pair":
+    if guest.startswith("ledger-other-"):
+        policy = "ledger-other"
+    elif guest in ("ledger-mint-pair", "ledger-mixed", "ledger-mixed-denied", "ledger-mixed-reverse"):
         policy = "ledger-mint"
     elif guest in ("ledger-burn-bytes", "ledger-burn-pair-bytes"):
         policy = guest.replace("-burn-", "-mint-")

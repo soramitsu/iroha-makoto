@@ -234,8 +234,8 @@ pub fn no_events() -> HandlerEvents;
 /// Queued transfers require a successful single measured invocation
 /// and its authenticated contract delegation. Run the ordinary asset
 /// handler and emit events per instruction before the single fee burn.
-/// Never charge the metered instructions twice. A queue of up to 32 mints or
-/// burns may also precede the fee. For a mint, require an unlimited
+/// Never charge the metered instructions twice. A queue of up to 32 transfers,
+/// mints and burns may precede the fee. For a mint, require an unlimited
 /// definition owned by the grantor. Keep its supply change separate from
 /// the fee and emit the supply and holding events in instruction order.
 pub fn apply_current_world(
@@ -303,20 +303,35 @@ pub fn current_fee_reader(
 /// previously absent single-key controller record. Verify its absence separately.
 pub fn admits_deployment(ledger: &Ledger, batch: transfer_input::Batch) -> bool;
 
-/// The native Grant charges for one signed instruction and its full
-/// native gas quote before publishing any permission or fee changes.
+/// The native transaction charges for each of one to three signed grants
+/// and their full gas quote before publishing permissions or fee changes.
 pub fn admits_grant(ledger: &Ledger, batch: transfer_input::Batch) -> bool;
+
+/// Direct rights proven for the same subject, holder and definition.
+/// A missing right is conclusive only after excluding role grants and
+/// permissions outside the locally supported set.
+#[derive(Copy)]
+pub struct GrantSet {
+    pub mint: bool,
+    pub burn: bool,
+    pub transfer: bool,
+    pub complete: bool,
+}
 
 /// Check each authorized debit in order against the selected Global
 /// holdings. A later debit sees all earlier credits in this invocation.
 /// A nonempty source may be overdrawn during the queue, or the final
 /// balance may fall below the fee for the measured gas. Either refusal
 /// rolls back the entire invocation. Defer unsupported or missing rows.
-/// The caller authenticates both opening rows before publication.
+/// Resolve each instruction's exact permission and apply the previous
+/// provisional balance before testing the next debit. A separate fee
+/// currency spends from the opening fee balance, never from the business
+/// asset. The caller authenticates all opening rows before publication.
 pub fn transfer_settlement(
     ledger: &Ledger,
     owner: [u8; 32],
     bytes: u64,
     gas: u64,
     effect: &fastpq_source::ContractTransfer,
+    rights: GrantSet,
 ) -> Option<transfer_input::Completion>;
