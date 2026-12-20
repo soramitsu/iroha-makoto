@@ -86,6 +86,8 @@ For a Boolean-key map the peer derives both paths from the declared name and the
 
 A read-only Boolean map can also use COUNT and SCAN. Both consume the authenticated physical key inventory. SCAN verifies the cursor scope and accepts a page size from one to 64. A scan can require more available gas than the final fee reflects. The exact-boundary example reserves 86,959 gas and consumes 3,833.
 
+A deployed writer can read the current height and logical time. Both `CURRENT_TIME_MS` and `SYSVAR_BLOCK_TIME_MS` return the signed transaction creation time for an ordinary call. `GET_AUTHORITY` and `SYSVAR_AUTHORITY` return the signing account. `SYSVAR_CONTRACT_SUBJECT` returns the deployed protocol account. The address and entrypoint services return the selected address and name as Blob values. The [context comparison](../../tools/check_current_context.py) checks these values during execution.
+
 A signed atomic batch can repeat the same argument-free grouped writer. Each invocation sees the previous writes and gets fresh output limits. All invocations draw from one signed gas cap. A paid fault stops the batch and restores its opening, including writes from earlier successful invocations. The transaction has one receipt.
 
 A proposal can contain up to 128 separately signed transactions from one owner to the same argument-free grouped writer. The peer executes in proposal order. Each signature has a distinct intent, gas allowance and receipt. A paid fault leaves earlier successful writes intact and charges the payer before the next transaction. The block gas limit and available balance still apply across the whole proposal. The signed [Rust examples](../../tools/check_current_state_block.py) put the failure between two successes.

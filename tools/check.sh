@@ -114,6 +114,9 @@ done
 for mode in block-calls block-rollback; do
     python3 -B tools/check_current_state_block.py --recorded --case "$mode" --peer "$peer"
 done
+for mode in block-clock block-identity block-identity-wrong; do
+    python3 -B tools/check_current_context.py --recorded --case "$mode" --peer "$peer"
+done
 python3 -B tools/check_current_denied.py --recorded --peer "$peer" --bindings "$bindings/unit-a1fce15b31.bin.gz"
 python3 -B tools/check_current_outputs.py --recorded --peer "$peer" --unit-bindings "$bindings/unit-a1fce15b31.bin.gz" --bool-bindings "$bindings/bool-a1fce15b31.bin.gz"
 python3 -B tools/check_current_result.py --recorded --peer "$peer" --unit-bindings "$bindings/unit-a1fce15b31.bin.gz" --bool-bindings "$bindings/bool-a1fce15b31.bin.gz"

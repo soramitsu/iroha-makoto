@@ -193,6 +193,12 @@ pub struct CurrentExecution {
 /// contract instance and subject binding against the trusted predecessor.
 /// The caller also authenticates the deployer's nonce and fee originals and
 /// verifies block timing, policy and the complete closing World.
+/// Bind the exact deployed address, selector and authenticated direct caller
+/// to each new writer. The subject is the protocol commitment of the address.
+/// Supply the verified application header for each invocation. Rust CoreHost
+/// exposes this height at 0x10021 and the signed transaction time at 0x10022
+/// and 0xa8. All three cost 16 host gas. Rebind on every new machine,
+/// including later batch items and separately signed transactions.
 /// The opening must cover the full signed gas limit. Set missing on input I/O failure.
 /// Clamp execution gas to the positive ivm_gas_limit_per_block or the Rust
 /// default 4,000,000 when absent, zero or another JSON type. Invalid
@@ -201,6 +207,7 @@ pub fn measure_current(
     proposal: &[u8],
     used: usize,
     network: [u8; 32],
+    block: block_header::Identity,
     world: &[u8],
     size: usize,
     root: [u8; 32],

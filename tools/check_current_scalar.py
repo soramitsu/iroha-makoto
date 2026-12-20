@@ -66,6 +66,8 @@ class Scenario:
     # It still has a single gas cap, receipt and transaction decision.
     batch_size: int | None = None
     single_call: "Scenario | None" = None
+    exporter_revision: str | None = None
+    check_context: Callable | None = None
 
     @property
     def deletes_group(self):
@@ -138,6 +140,8 @@ class Scenario:
                 origin["example_revision"] = "9eee2b778e34f47ce60db730c8b54b89cbbad286"
             if self.typed_args in (("multi-large-open",), ("multi-large-set",)):
                 origin["example_revision"] = "20cf7f37cf84a1252cc6403c632d307101bcd761"
+            if self.exporter_revision is not None:
+                origin["example_revision"] = self.exporter_revision
             if self.state_probe == "present":
                 origin["driver_patch"] = "tools/current_state_seed.patch"
             if self.state_probe == "output-short":
@@ -671,6 +675,8 @@ def check(peer, verifier, files, work, scenario):
     refuse = calls.call_refusals(peer, {h: cases[h] for h in scenario.expected}, work)
     for name, wire in negatives:
         refuse(name, changes={"block.nrt": wire})
+    if scenario.check_context is not None:
+        scenario.check_context(files, cases, scenario, refuse)
     if scenario.state_probe is not None:
         state_refusals(files, scenario, cases, refuse)
     if scenario.batch_size is not None:

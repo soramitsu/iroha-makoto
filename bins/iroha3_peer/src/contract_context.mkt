@@ -1882,7 +1882,7 @@ fn direct_binding(
         return false;
     }
     if current {
-        let derived = protocol_subject(&call.address_text);
+        let derived = authority_account::protocol_subject(&call.address_text);
         if derived == None
             || account_commitment::read(&data, subject.start, subject.end, Layout::Compact)
                 != derived {
@@ -3557,38 +3557,6 @@ pub fn deployment(
     }
 }
 
-// Account ID commitments §6.10. Protocol header, domain and one
-// length-framed canonical Bech32m address. All three lengths are BE64.
-fn protocol_subject(address: &[u8; 60]) -> Option<[u8; 50]> {
-    let personal = b"iroha:acct:id:v1";
-    let domain = b"iroha:contract-subject:v1";
-    let mut prefix = [0u8; 9];
-    prefix[0] = 0x14;
-    prefix[8] = domain.len() as u8;
-    let mut fields = [0u8; 16];
-    fields[7] = 1;
-    fields[15] = 60;
-    let mut state = blake2::start384_personal(&personal);
-    let a = blake2::update384(&mut state, &prefix, 0, 9);
-    let b = blake2::update384(&mut state, &domain, 0, domain.len());
-    let c = blake2::update384(&mut state, &fields, 0, 16);
-    let d = blake2::update384(&mut state, &address, 0, 60);
-    if !a || !b || !c || !d {
-        return None;
-    }
-    let digest = blake2::finish384(&state);
-    let mut id = [0u8; 50];
-    id[0] = 0x14;
-    let mut i: usize = 0;
-    while i < 48
-        decreases 48 - i
-    {
-        id[2 + i] = digest[i];
-        i += 1;
-    }
-    Some(id)
-}
-
 fn current_envelope(data: &[u8], used: usize) -> Option<Span> {
     let items = match transfer_input::entries_current(&data, used) {
         Some(v) => v,
@@ -3805,6 +3773,7 @@ pub fn measure_current(
     proposal: &[u8],
     used: usize,
     network: [u8; 32],
+    block: block_header::Identity,
     world: &[u8],
     size: usize,
     root: [u8; 32],
@@ -4214,6 +4183,20 @@ pub fn measure_current(
                 }
                 machine = next;
             }
+            if c10_run::writes_state(&executable) {
+                let bound = c10_run::bind_current_context(
+                    &mut machine,
+                    block.height,
+                    current.creation_time_ms,
+                    current.authority,
+                    &literal,
+                    &selector,
+                    n,
+                );
+                if !bound {
+                    return None;
+                }
+            }
             let outcome = execute_current_item(&image, &mut machine, current.code);
             fault = match outcome {
                 Some(v) => v,
@@ -4497,7 +4480,7 @@ pub fn measure_deployment(
         || !equal_range(&data, text, &address, Span { start: 0, end: 60 }) {
         return None;
     }
-    let id = match protocol_subject(&address) {
+    let id = match authority_account::protocol_subject(&address) {
         Some(v) => v,
         None => {
             return None;

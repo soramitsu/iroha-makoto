@@ -156,6 +156,16 @@ Rust `9eee2b778e` extends `multi-slots` through 16. The [batch comparison](../to
 
 The [multi-transaction comparison](../tools/check_current_state_block.py) uses the same Rust revision and driver with `--contract-typed bool block-calls` and `--contract-typed bool block-rollback`. Regenerate the paired Bool archive first. It provides the separately signed sibling with a single transaction. Each height-three proposal has three separately signed calls. The middle call exhausts its gas at byte 68 or, after a provisional delete, byte 44. Both closing records must survive for the third call to replace them. Height four reopens the result. The checker reconstructs every receipt, the input and output trees, intermediate fee and supply changes, the FASTPQ statements and the complete block. Pass `--rust-verifier PATH` to check finality independently, including a separate change to each receipt. The initial runs used the cached core and signed-successor check described above.
 
+The [clock and identity cases](../tools/check_current_context.py) use `--contract-typed bool` from Iroha `2426856b92`. Replace `--recorded` with `--oracle "$EXAMPLE" --regenerate` for a fresh comparison. The cached-core exports verify applied roots against signed successors. The clock guest sees heights 3 and 4 at transaction times 1,007 and 1,009 ms. The same guest predicts height 4 again when it reopens an existing value. At height 5 it returns an invalid Unit word and restores the original. The identity comparison derives the four literal values from the authenticated deployment. Both the expected and deliberately wrong subjects use valid canonical account records. Their execution outcomes differ.
+
+```sh
+for mode in block-clock block-identity block-identity-wrong; do
+    python3 -B tools/check_current_context.py --recorded --case "$mode" --peer "$peer" || exit 1
+done
+```
+
+Iroha `2426856b92` also corrects the per-block diagnostic in the multi-transaction exporter. `call-limit.txt` now lists every signed cap on its own line. Only that file at height three changed out of 239 files in each of the two regenerated histories. All prior signed bytes matched. The comparison derives the gas allowance from each transaction.
+
 The [range cases](../tools/check_current_state_range.py) use Rust `f97cf37652` with `--contract-typed bool`. For a fresh export select each case in the loop above and replace `--recorded` with `--regenerate --oracle "$EXAMPLE"`. The populated genesis contains both canonical Boolean keys plus a lexical neighbour. The checker removes each position separately from the inventory. The five short-budget calls followed by the separate exact-boundary case check the reservation and actual charge independently.
 
 The [large records](../tools/check_current_state_large.py) use `--contract-typed bytes multi-large-open` and `multi-large-set` at Iroha `20cf7f37cf`. The previous exporter asserted that only the first empty slot used the large literal. Both slots take that literal. The corrected driver reproduced 154 files including all signed bytes from the interrupted run. It completed both applied-root fields and emitted the missing original. The read-only case reproduced all 223 files, including the two different initial records. As with the earlier typed runs, this comparison used the cached core and verified signed successors.

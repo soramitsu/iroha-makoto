@@ -1021,6 +1021,7 @@ fn execute(
                     &proposal,
                     used,
                     network,
+                    identity,
                     &world,
                     world_size,
                     expected_world,
