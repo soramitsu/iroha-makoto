@@ -255,6 +255,26 @@ pub fn apply_current_world(
 /// Rust executor.rs fee_bound_for_admission_payload and authority_fee_asset_id.
 pub fn admits_call(ledger: &Ledger, tx: transfer_input::CurrentCall) -> bool;
 
+/// Verify the direct caller's own Global fee holding before a deployed
+/// GET_ACCOUNT_BALANCE. Return its index, including when the holding has
+/// proven absence. Read it with fee_balance on the same immutable ledger.
+/// Rust executor.rs authorizes a registered account to read itself under
+/// Initial. FindAssetById in isi/asset.rs can project retail assessments,
+/// so the caller must already have excluded enrollment via verify_current.
+/// Earlier independent transactions would require a post-settlement opening.
+pub fn current_fee_reader(
+    ledger: &Ledger,
+    authority: [u8; 32],
+    transactions: usize,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+) -> Option<usize>
+    ensures match result {
+        Some(v) => transactions == 1 && v < ledger.accounts && ledger.accounts <= 128,
+        None => true,
+    };
+
 /// Direct admission quote for the three registration instructions and one
 /// previously absent single-key controller record. Verify its absence separately.
 pub fn admits_deployment(ledger: &Ledger, batch: transfer_input::Batch) -> bool;

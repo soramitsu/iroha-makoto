@@ -199,6 +199,13 @@ pub struct CurrentExecution {
 /// exposes this height at 0x10021 and the signed transaction time at 0x10022
 /// and 0xa8. All three cost 16 host gas. Rebind on every new machine,
 /// including later batch items and separately signed transactions.
+/// For GET_ACCOUNT_BALANCE, verify a single signed caller's own
+/// transparent Global fee row against this root before VM execution.
+/// Rust CoreHost (host.rs, execute_account_balance_query_on_state) reads
+/// through FindAssetById. The caller first proves that no retail records
+/// can affect this account. The opening is visible through all items of
+/// one atomic transaction, before the actual metered fee is burned.
+/// Refuse a block requiring an intermediate balance after an earlier fee.
 /// The opening must cover the full signed gas limit. Set missing on input I/O failure.
 /// Clamp execution gas to the positive ivm_gas_limit_per_block or the Rust
 /// default 4,000,000 when absent, zero or another JSON type. Invalid

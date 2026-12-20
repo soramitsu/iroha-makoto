@@ -3982,6 +3982,24 @@ pub fn measure_current(
             return None;
         }
     };
+    let reads_balance = c10_run::needs_balance(&executable);
+    let mut opening_balance: Option<quantity::Quantity> = None;
+    if reads_balance {
+        let index = match transfer_effects::current_fee_reader(
+            &ledger,
+            tx.authority,
+            count,
+            &world,
+            size,
+            root,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        opening_balance = transfer_effects::fee_balance(&ledger, index);
+    }
     let initial = [0u64; 32];
     let ceiling = match execution_limit(&parameters, params_size, u64::MAX) {
         Some(v) => v,
@@ -4192,6 +4210,18 @@ pub fn measure_current(
                     &literal,
                     &selector,
                     n,
+                );
+                if !bound {
+                    return None;
+                }
+            }
+            if reads_balance {
+                // CoreHost queries the transaction opening before the
+                // enclosing transaction burns its fee. Atomic calls share it.
+                let bound = c10_run::bind_current_balance(
+                    &mut machine,
+                    current.fee_asset,
+                    opening_balance,
                 );
                 if !bound {
                     return None;

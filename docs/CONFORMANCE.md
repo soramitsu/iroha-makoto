@@ -166,6 +166,16 @@ done
 
 Iroha `2426856b92` also corrects the per-block diagnostic in the multi-transaction exporter. `call-limit.txt` now lists every signed cap on its own line. Only that file at height three changed out of 239 files in each of the two regenerated histories. All prior signed bytes matched. The comparison derives the gas allowance from each transaction.
 
+The [balance query](../tools/check_current_context.py) uses `--contract-typed bool` in Iroha `ca0cf479d4` for the first two histories and `c1ae1d6d06` for the meter boundaries. For a live comparison replace `--recorded` with `--oracle "$EXAMPLE" --regenerate`. Keep the successful read first so the altered-input checks can reuse its original records.
+
+```sh
+for mode in balance-read balance-gas balance-meter; do
+    python3 -B tools/check_current_context.py --recorded --case "$mode" --peer "$peer" || exit 1
+done
+```
+
+The first read compares the holding against 999,276 after a deployment fee of 724. Its call spends 2,432 gas and pays 2,434. The repeat sees 996,842 and returns an invalid Unit word after 2,520 gas. The five meter probes use signed caps of 1,625, 1,626, 1,875, 1,876 and 2,295. The query starts after 626 gas. An allowance below 1,000 leaves that remainder unspent. Once the minimum reservation succeeds, these short budgets exhaust the allowance. All six out-of-gas calls, including the 700 cap, restore the absent state.
+
 The [range cases](../tools/check_current_state_range.py) use Rust `f97cf37652` with `--contract-typed bool`. For a fresh export select each case in the loop above and replace `--recorded` with `--regenerate --oracle "$EXAMPLE"`. The populated genesis contains both canonical Boolean keys plus a lexical neighbour. The checker removes each position separately from the inventory. The five short-budget calls followed by the separate exact-boundary case check the reservation and actual charge independently.
 
 The [large records](../tools/check_current_state_large.py) use `--contract-typed bytes multi-large-open` and `multi-large-set` at Iroha `20cf7f37cf`. The previous exporter asserted that only the first empty slot used the large literal. Both slots take that literal. The corrected driver reproduced 154 files including all signed bytes from the interrupted run. It completed both applied-root fields and emitted the missing original. The read-only case reproduced all 223 files, including the two different initial records. As with the earlier typed runs, this comparison used the cached core and verified signed successors.

@@ -1481,9 +1481,147 @@ fn affordable(
     quantity::at_most(bound, limit) && quantity::at_most(bound, available)
 }
 
+pub fn current_fee_reader(
+    ledger: &Ledger,
+    authority: [u8; 32],
+    transactions: usize,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+) -> Option<usize> {
+    if transactions != 1
+        || ledger.accounts == 0
+        || ledger.accounts > 128
+        || !ledger.fee_terms.unscoped
+        || ledger.fee_terms.issuer_subjects.required {
+        return None;
+    }
+    let payer = match account(&ledger, authority) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    // The signed caller is a registered deployer. Under the Initial
+    // executor a self-read needs no account or role permission token.
+    // Authenticate the schedule that selected this definition, the
+    // transparent Global definition and the opening row (or absence)
+    // before the VM can observe a quantity or charge for its size.
+    let mut claims = [0u8; 480];
+    let initial = asset_rows::initial_executor(&mut claims, 0);
+    let owner = deployment_wire::current_deployer(&mut claims, 1, authority);
+    copy_claim(&mut claims, 2, &ledger.parameters_claim);
+    copy_claim(&mut claims, 3, &ledger.fee_definition_claim);
+    let holding = asset_rows::current_balance_claim(
+        &mut claims,
+        4,
+        ledger.fees.asset,
+        authority,
+        balance(&ledger.fee_holdings, payer),
+    );
+    if !initial
+        || !owner
+        || !holding
+        || !world_snapshot::verify(&world, used, asset_rows::current_schema(), root, &claims, 5) {
+        return None;
+    }
+    Some(payer)
+}
+
 pub fn admits_call(ledger: &Ledger, tx: transfer_input::CurrentCall) -> bool {
     tx.fee_asset == ledger.fees.asset
         && affordable(&ledger, tx.authority, tx.payload_bytes, 0, tx.gas, tx.fee_limit)
+}
+
+#[test]
+fn balance_read_authenticates_the_opening_before_burning_any_fees() {
+    let mut ledger = empty();
+    ledger.accounts = 2;
+    // Rust balance-read at height three, with the caller listed second.
+    let payer = b"\x19\x7f\x6b\x23\xe1\x6c\x85\x32\xc6\xab\xc8\x38\xfa\xcd\x5e\xa7\x89\xbe\x0c\x76\xb2\x92\x03\x34\x03\x9b\xfa\x8b\x3d\x36\x8d\x61";
+    let key = world_snapshot::append_span(&mut ledger.keys, 32, &payer, Span { start: 0, end: 32 });
+    assert key == Some(64usize);
+    ledger.fee_terms.unscoped = true;
+    ledger.fee_terms.issuer_subjects.required = false;
+    let id = b"\x87\x5a\x0d\xfb\x59\x98\x41\x67\x92\xb1\x6e\x30\x82\x95\x37\x2d";
+    ledger.fees.asset = id;
+    let original = quantity::from_u64(999276);
+    let after = quantity::from_u64(996842);
+    store(&mut ledger.fee_holdings, 1, true, original);
+    let params = b"world.parameters";
+    let defs = b"world.asset_definitions";
+    let policy = b"\x31\x01\xa8\x76\xbd\x5c\x9c\x43\x73\x35\x3b\x70\x25\x35\x9d\x37\x6e\x2e\xc4\xfe\x07\x81\x2d\x64\x61\xb9\x8d\xbd\xc8\x49\x11\x5f";
+    let definition = b"\xca\x4b\x53\x82\x22\x7f\x9a\xc7\x2f\xa9\x2d\x71\x25\x15\x5e\x9a\x86\xcb\x20\x56\xc0\x57\x76\x0f\x9b\x91\x41\x05\x26\xfc\x68\xa9";
+    let value = b"\xfc\x3d\xb4\x74\x08\x1b\x34\x6b\x95\x08\x35\x70\x4f\x9d\xe8\x6e\x92\x89\x21\x9b\xda\x17\x14\x94\xdf\x81\xac\x96\x37\xa5\x89\x5f";
+    let p = world_snapshot::cell(&mut ledger.parameters_claim, 0, &params, policy);
+    let d = world_snapshot::claim(
+        &mut ledger.fee_definition_claim,
+        0,
+        &defs,
+        definition,
+        Some(value),
+    );
+    // Five original World rows from Rust's opening. The complete test
+    // snapshot has only these positions, including the executor cell.
+    let mut rows = [0u8; 480];
+    let mut names = [0u8; 965];
+    let executor = b"world.executor";
+    let executor_value = b"\x09\x99\xff\x89\xe1\x91\x08\xc1\xf6\xa8\x03\x9c\x1f\xce\x6d\xa1\xcb\x14\x56\xac\x49\x32\x5f\x48\xa2\x37\x88\xb6\x75\x96\x58\xd5";
+    let r0 = genesis_foundation::row(&mut names, &mut rows, 0, &executor, None, executor_value);
+    let accounts = b"world.accounts";
+    let accounts_key = b"\x38\x94\x23\x27\xe1\xcc\xe8\x14\x6a\x5b\xd3\xf4\x2b\xb8\x8e\x7b\xfb\x60\xf2\xb3\x25\x48\x72\x29\x2a\xb6\xc9\x90\x0a\x6c\xeb\x63";
+    let accounts_value = b"\x8f\xb6\x17\x5f\xc9\xb9\x3b\xe5\x76\xab\x98\xca\x4a\x75\x92\x2e\x92\xc3\x13\xa9\x8f\x07\x2f\x76\xd4\x3f\x1a\x28\x00\x80\xab\x7d";
+    let r1 = genesis_foundation::row(
+        &mut names,
+        &mut rows,
+        1,
+        &accounts,
+        Some(accounts_key),
+        accounts_value,
+    );
+    let r2 = genesis_foundation::row(&mut names, &mut rows, 2, &params, None, policy);
+    let r3 = genesis_foundation::row(&mut names, &mut rows, 3, &defs, Some(definition), value);
+    let assets = b"world.assets";
+    let assets_key = b"\xce\xeb\xd1\x8a\xa7\x5f\x77\x08\xd4\xe8\x79\x3f\xe2\x6c\xbd\x5b\x37\x10\xcd\x60\xcf\x9e\x4f\x8b\xbd\xaf\x8e\x1b\x5f\x03\x50\x6b";
+    let assets_value = b"\xb7\x16\xd9\x89\xef\x9b\xcb\xa8\x8a\x15\xa8\x13\x04\x37\xa9\x4e\x54\x6e\x3f\xed\xf0\xd5\xd9\x33\xb4\x05\x70\x1f\x67\xe2\xaf\xab";
+    let r4 = genesis_foundation::row(
+        &mut names,
+        &mut rows,
+        4,
+        &assets,
+        Some(assets_key),
+        assets_value,
+    );
+    assert p && d && r0 == 1 && r1 == 2 && r2 == 3 && r3 == 4 && r4 == 5;
+    let mut order = [0u8; 40];
+    let mut work = [0u8; 1024];
+    let mut world = [0u8; 1024];
+    let mut root = [0u8; 32];
+    let made = world_snapshot::construct(
+        asset_rows::current_schema(),
+        &names,
+        &rows,
+        5,
+        &mut order,
+        &mut work,
+        &mut world,
+        &mut root,
+    );
+    let size = match made {
+        Some(v) => v,
+        None => 0,
+    };
+    let self_read = current_fee_reader(&ledger, payer, 1, &world, size, root);
+    let multiple = current_fee_reader(&ledger, payer, 2, &world, size, root);
+    let foreign = current_fee_reader(&ledger, [0u8; 32], 1, &world, size, root);
+    let stale = current_fee_reader(&ledger, payer, 1, &world, size, [0u8; 32]);
+    store(&mut ledger.fee_holdings, 1, true, after);
+    let charged = current_fee_reader(&ledger, payer, 1, &world, size, root);
+    store(&mut ledger.fee_holdings, 1, false, quantity::zero());
+    let hidden = current_fee_reader(&ledger, payer, 1, &world, size, root);
+    assert size > 0 && self_read == Some(1usize);
+    assert multiple == None && foreign == None && stale == None;
+    assert charged == None && hidden == None;
 }
 
 #[test]
