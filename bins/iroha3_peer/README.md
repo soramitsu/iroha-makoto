@@ -33,6 +33,19 @@ Use hex for the 32-byte network ID, 32-byte Ed25519 public key and 16-byte asset
 
 Success prints `supply-effects HEIGHT DECISION KIND CLOSING`. The [local decision codes](../../libraries/iroha_data_model/src/decision_code.spec.mkt) include 1 for applied, 130 for insufficient fee custody balance and 145 for zero mint. Kinds 2, 3, 4 and 5 mean mint, burn, mixed and log. The peer checks that the closing balance equals the remaining supply. An invalid or unsupported input produces no line. This offline calculation does not authenticate the opening against a parent World or publish State. The [Rust comparison](../../tools/check_log_replay.py) includes a worked example for each outcome.
 
+## Execute a current instruction batch
+
+```sh
+"$peer" execute-instructions-current "$INPUT_DIR" "$NETWORK_ID" "$PARENT_WORLD_ROOT" \
+    "$PARENT_IROHA_HASH" "$HEIGHT" "$OUTPUT_DIR"
+```
+
+This mode executes one signed Global batch of ordinary Log, Mint, Burn and Transfer instructions. The transaction uses a single Ed25519 authority witness. Each selected account must have its default World value. The owners of both definitions must be selected. The definition owner must sign a mint. Both definitions must be unscoped and free of issuer-subject restrictions. A mint that exhausts a finite budget is outside this mode. Transfers and burns spend the signer's own balance. The fee asset can differ from the selected asset.
+
+Supply the original `block.nrt`, `opening.nrt`, `opening.json`, `parameters.bare`, `definition.bare`, `fee-definition.bare`, `fee-holdings.json` and `contract-keys.bare` in the input directory. The caller pins the predecessor root, header hash and deployment independently. The peer checks the resultless proposal header, authenticates the signed transaction, the relevant World rows and the direct fee schedule before computing the closing World. An instruction refusal rolls back provisional writes and retains the applicable fee.
+
+The optional output directory must already exist. Publication creates `instruction-world.nrt` exclusively. The peer prints the transaction verdict, closing World root and handler event count and root only after a successful check and any requested publication. An empty event sequence prints a count of zero with no digest. The result covers the instruction and fee phase. Block scheduling, the clock event, author authentication and certification are separate steps. [Compare the Rust cases](../../tools/check_current_world.py)
+
 The service, voting and local execution comparisons below use the historical profile. General C10 execution and validator qualification remain open.
 
 ## Start the round service

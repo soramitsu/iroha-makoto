@@ -880,7 +880,12 @@ fn execute(
     if used == 0 {
         return 12;
     }
-    let identity = match round_block::header(&proposal, used, network) {
+    let header = if phase == Phase::CurrentInstructions {
+        round_block::current_header(&proposal, used, network)
+    } else {
+        round_block::header(&proposal, used, network)
+    };
+    let identity = match header {
         Some(v) => v,
         None => {
             return 19;
@@ -888,6 +893,107 @@ fn execute(
     };
     if identity.height != height || identity.parent != expected_hash {
         return 19;
+    }
+    if phase == Phase::CurrentInstructions {
+        if ledger.parent_hash != expected_hash {
+            return 19;
+        }
+        let admitted = proposal_admission::ordinary_current(
+            &proposal,
+            used,
+            network,
+            identity.creation_time_ms,
+            &parameters,
+            parameters_size,
+            &mut hashes,
+            false,
+        );
+        if !admitted {
+            return 19;
+        }
+        // Up to 128 selected holdings, 128 fee holdings and two supply definitions.
+        let mut prior_changes = [0u8; 24768];
+        let mut next_changes = [0u8; 24768];
+        let mut verdict = [0u8; 1];
+        let mut handlers = transfer_effects::no_events();
+        let projected = ledger_writes::derive_current(
+            &ledger,
+            &world,
+            world_size,
+            expected_world,
+            &parameters,
+            parameters_size,
+            &keys,
+            keys_size,
+            &proposal,
+            used,
+            network,
+            &definition,
+            definition_size,
+            &fee_definition,
+            fee_size,
+            &mut prior_changes,
+            &mut next_changes,
+            &mut creation_bits,
+            &mut verdict,
+            &mut handlers,
+        );
+        let changed = match projected {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let named = ledger_writes::field_names(&prior_changes, changed, &mut next_schedule);
+        if !named {
+            return 19;
+        }
+        let mut closing = [0u8; 32];
+        let encoded = world_snapshot::materialize(
+            &world,
+            world_size,
+            asset_rows::current_schema(),
+            expected_world,
+            &prior_changes,
+            &next_changes,
+            changed,
+            &next_schedule,
+            &mut bank,
+            &mut successor,
+            &mut closing,
+        );
+        let size = match encoded {
+            Some(v) => v,
+            None => {
+                return 19;
+            }
+        };
+        let event_commitment = iroha_merkle::root(&handlers.tree);
+        if (event_commitment == None) != (handlers.count == 0) {
+            return 19;
+        }
+        if export {
+            let name = b"instruction-world.nrt";
+            let published = evidence_io::publish_named(7, &name, &successor, size);
+            if !published {
+                return 12;
+            }
+        }
+        print_str("outcome 0 ");
+        print_uint(verdict[0] as u64);
+        println();
+        print_str("instruction-world ");
+        print_uint(height);
+        print_digest(closing);
+        print_str("event-root ");
+        print_uint(height);
+        print_str(" ");
+        print_uint(handlers.count);
+        match event_commitment {
+            Some(digest) => print_digest(digest),
+            None => println(),
+        }
+        return 0;
     }
     let mut held: Option<round_proposal::Opening> = None;
     let mut consensus_parent: Option<checkpoint::Tip> = None;

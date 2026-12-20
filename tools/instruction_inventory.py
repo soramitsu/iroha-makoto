@@ -277,7 +277,12 @@ def render(rust, historical=None):
         "The [current supply projection](../tools/check_log_replay.py) independently executes "
         "signed Log, Mint and Burn batches for one Ed25519 issuer holding the full Global "
         "supply. It checks the Nexus fee receipt and computes rollback and fee burn. "
-        "The operator supplies the opening values. A complete current World comparison is pending.", "",
+        "The operator supplies the opening values.", "",
+        "The [current World comparison](../tools/check_current_world.py) checks 11 signed Global "
+        "batches of Log, Mint, Burn and Transfer at height 2. It authenticates the original rows, "
+        "compares the entire closing snapshot and verifies the instruction and fee event root. "
+        "It covers shared and separate fee assets, rollback and zero mint. It excludes scheduling, "
+        "delegation and mints that close an issuance budget.", "",
         f"The [historical decoder](../tools/typed_payload/evidence/instructions.tsv) has "
         f"{len(legacy)} entries. The table below reports historical coverage for the ordinary "
         f"validator. {counts['Earlier comparison']} IDs have earlier execution comparisons, "

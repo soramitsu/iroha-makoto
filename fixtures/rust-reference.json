@@ -44,11 +44,21 @@
     "specs/account_id_commitment.md": "e9785c9c1caecaa715b7232bc4df621e0f876d555365c6c011fefb5cb42178c0",
     "specs/ivm_header.md": "3fb340ecde5d1a4455fb29355137e36a2145fbf131ee49701e1776239e833f39"
   },
-  "model_comparison": {
-    "revision": "5d90ffc3d337d4cdddf14d258e8f7bf04776ca39",
-    "changed_files": {
-      "Cargo.lock": "9775f3ccc169f6df2fade7cd1eb54e117f7d623146b23f63a6e268860cb28fe9",
-      "crates/iroha_core/src/kura.rs": "26dde6735e9f6448f511ac4371ad6e9621131838b7253c5244150c9845d4acc2"
+  "model_comparisons": [
+    {
+      "revision": "5d90ffc3d337d4cdddf14d258e8f7bf04776ca39",
+      "changed_files": {
+        "Cargo.lock": "9775f3ccc169f6df2fade7cd1eb54e117f7d623146b23f63a6e268860cb28fe9",
+        "crates/iroha_core/src/kura.rs": "26dde6735e9f6448f511ac4371ad6e9621131838b7253c5244150c9845d4acc2"
+      }
+    },
+    {
+      "revision": "431517d7432cce8ce86b9539fd0f92e5c831c5df",
+      "changed_files": {
+        "Cargo.lock": "63ca6975770a69ec54a03c74332ed151697909c17a2afef3e5d195ad96979bfc",
+        "crates/iroha_core/src/kura.rs": "26dde6735e9f6448f511ac4371ad6e9621131838b7253c5244150c9845d4acc2",
+        "specs/account_id_commitment.md": "2b02cef70421104795a8b700084b6a2b598c6b10256901dab675ec585c527a70"
+      }
     }
-  }
+  ]
 }

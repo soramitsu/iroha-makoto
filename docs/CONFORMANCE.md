@@ -29,6 +29,7 @@ python3 -B tools/check_native_sync.py --peer "$peer"
 python3 -B bins/iroha3_peer/tests/check_sync.py --binary "$peer"
 python3 -B tools/check_network_decisions.py --recorded --peer "$peer"
 python3 -B tools/check_log_replay.py --recorded --peer "$peer"
+python3 -B tools/check_current_world.py --recorded --peer "$peer"
 python3 -B tools/check_native_shadow.py --shadow "$shadow"
 ```
 
@@ -37,6 +38,8 @@ The first check builds an observer checkpoint from authenticated genesis, compar
 The [stdio comparison](../tools/check_native_sync.py) uses the Rust peer's original proposal rows. At each height it starts a new worker, checks both outgoing requests byte for byte, compares the reconstructed proposal and verifies the resulting receipt. The worker must refuse an incomplete final row. A separate test checks that the old and current checkpoint formats each select exactly one certificate reader, including when the profile is truncated or unknown.
 
 The [supply comparison](../tools/check_log_replay.py) starts each case with 1,000 units held by the sole issuer. Rust runs the signed instructions in a transaction overlay and burns the fee in a second overlay, including after rejection. Makoto authenticates the proposal and charge and derives the outcome and closing balance. The charge includes one unit per instruction and gas unit. One case also charges one unit per byte. The comparison covers zero mint and a failed burn after a provisional mint. Two reserved retail messages and a domain registration are outside this projection. Each of the ten supported batches is also checked against a missing receipt and four mutations affecting the charge, gas, metered length or payer.
+
+The [World comparison](../tools/check_current_world.py) passes only the eight opening inputs and independent pins to the peer. Each of the eleven signed Rust cases must match its transaction decision, exact closing World bytes, World root, event count and ordered event commitment. The events cover instructions and the direct fee before scheduling. Rollback discards provisional business events. The check also tries altered and missing inputs, a historical reader and a repeated publication into an occupied directory. The [archive](../fixtures/current-world/world.zip) records the Rust revisions, file lengths and SHA-256 digests and shares identical inputs across cases.
 
 The final check feeds the shadow each durable marker from Rust’s Kura writer with the later bytes already in the store. The follower must report just the published tip. It separately checks three damaged transactions and use of the wrong profile.
 
@@ -79,7 +82,7 @@ python3 -B libraries/ivm_abi/conformance/compare.py --kamotsu "$k" \
 
 ### Check the later Rust model
 
-The [reference manifest](../fixtures/rust-reference.json) also records a comparison at `5d90ffc3d3`. To reproduce it, repeat the archive and model build with `revision=5d90ffc3d337d4cdddf14d258e8f7bf04776ca39` and a fresh `work` directory. Run the commands above for `check_native_finality.py`, `check_network_decisions.py` and `typed_payload/current.py --check --scan-fields`. The comparison checks all 42 source digests as a set. It permits the two recorded changes to Cargo.lock and Kura together. Fixture generation and the core comparisons still require the original source profile.
+The [reference manifest](../fixtures/rust-reference.json) also records model comparisons at `5d90ffc3d3` and `431517d743`. For each one, repeat the archive and model build with the full revision from `model_comparisons` and a fresh `work` directory. Run the commands above for `check_native_finality.py`, `check_network_decisions.py` and `typed_payload/current.py --check --scan-fields`. For `431517d743` also repeat the account commitment and IVM ABI checks with the new libraries, then replay the four-validator history using that model. The comparison checks all 42 source digests as a set. It accepts the exact recorded combinations of Cargo.lock, Kura and the account commitment specification. Fixture generation and the core comparisons still require the original source profile.
 
 ### Rebuild the Rust core
 
@@ -95,6 +98,28 @@ python3 -B tools/check_native_sync.py --rust "$rust" --peer "$peer" \
 python3 -B tools/check_native_shadow.py --rust "$rust" --shadow "$shadow" \
     --rust-core-lib "$work"/core/debug/deps/libiroha_core-*.rlib
 ```
+
+### Regenerate the instruction and fee Worlds
+
+Use the original pinned revision and apply just the corrected exporter and its shared decision classifier from Rust `431517d743` in a separate copy. That revision distinguishes a zero mint (145), an account registered twice (131) and insufficient fee custody (130). Use the same Rust core as the supply comparison with the snapshot accessors enabled.
+
+```sh
+revision=$(python3 -c 'import json; print(json.load(open("fixtures/rust-reference.json"))["revision"])')
+world="$work/world"
+mkdir "$world"
+git -C ../iroha archive "$revision" | tar -xf - -C "$world"
+git -C ../iroha archive 431517d7432cce8ce86b9539fd0f92e5c831c5df \
+    crates/iroha_core/examples/makoto_world_execution.rs \
+    crates/iroha_core/examples/makoto_world_support/decision.rs | tar -xf - -C "$world"
+(cd "$world" && RUSTC_WRAPPER= CARGO_TARGET_DIR="$work/world-build" CARGO_INCREMENTAL=0 \
+    CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -j 4 -p iroha_core --no-default-features \
+    --features app_api,gost,runtime,sm,telemetry,dev-tools,iroha-core-tests \
+    --example makoto_world_execution)
+python3 -B tools/check_current_world.py --peer "$peer" --regenerate \
+    --oracle "$work/world-build/debug/examples/makoto_world_execution"
+```
+
+Omit `--regenerate` to compare the freshly exported files with the saved archive. To use an already captured exporter directory, replace `--oracle PATH` with `--fixtures DIR`.
 
 ## Regenerate the fixtures
 

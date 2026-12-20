@@ -1,6 +1,12 @@
-fn no_metadata(claims: &mut [u8], at: usize, id: [u8; 16], key: [u8; 32]) -> bool {
+fn no_metadata(current: bool, claims: &mut [u8], at: usize, id: [u8; 16], key: [u8; 32]) -> bool {
     let mut row = [0u8; 96];
-    let encoded = asset_rows::balance_claim(&mut row, 0, id, key, None);
+    let encoded = if current {
+        let ok = asset_rows::current_balance_claim(&mut row, 0, id, key, None);
+        ok
+    } else {
+        let ok = asset_rows::balance_claim(&mut row, 0, id, key, None);
+        ok
+    };
     if !encoded {
         return false;
     }
@@ -18,7 +24,13 @@ fn no_metadata(claims: &mut [u8], at: usize, id: [u8; 16], key: [u8; 32]) -> boo
     placed
 }
 
-fn ordinary_accounts(ledger: &Ledger, world: &[u8], used: usize, root: [u8; 32]) -> bool {
+fn ordinary_accounts(
+    current: bool,
+    ledger: &Ledger,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+) -> bool {
     // 128 accounts, up to two distinct global buckets each, plus seven executor/trigger claims.
     let mut claims = [0u8; 37536];
     let data = b"triggers.data";
@@ -45,14 +57,20 @@ fn ordinary_accounts(ledger: &Ledger, world: &[u8], used: usize, root: [u8; 32])
         let key = transfer_effects::key_at(&ledger, i);
         // A zero-balance deletion also removes the asset's metadata in Rust.
         // Prove absence before execution, including for rows deleted then recreated in a batch.
-        let ordinary = account_authority::row(&ledger.originals, key, &mut claims, count);
-        let selected = no_metadata(&mut claims, count + 1, ledger.definition, key);
+        let ordinary = if current {
+            let ok = asset_rows::current_default_account(&mut claims, count, key);
+            ok
+        } else {
+            let ok = account_authority::row(&ledger.originals, key, &mut claims, count);
+            ok
+        };
+        let selected = no_metadata(current, &mut claims, count + 1, ledger.definition, key);
         if !ordinary || !selected {
             return false;
         }
         count += 2;
         if ledger.fees.asset != ledger.definition {
-            let fee = no_metadata(&mut claims, count, ledger.fees.asset, key);
+            let fee = no_metadata(current, &mut claims, count, ledger.fees.asset, key);
             if !fee {
                 return false;
             }
@@ -60,7 +78,8 @@ fn ordinary_accounts(ledger: &Ledger, world: &[u8], used: usize, root: [u8; 32])
         }
         i += 1;
     }
-    world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, count)
+    let schema = if current { asset_rows::current_schema() } else { asset_rows::baseline_schema() };
+    world_snapshot::verify(&world, used, schema, root, &claims, count)
 }
 
 pub fn authenticate(
@@ -85,7 +104,7 @@ pub fn authenticate(
     let bound = transfer_effects::bind_parameters(&mut state, &parameters, params_size);
     if !bound
         || !transfer_effects::balances_proven(&state, &world, used, root)
-        || !ordinary_accounts(&state, &world, used, root)
+        || !ordinary_accounts(false, &state, &world, used, root)
         || !supply_custody::verify(
             &world,
             used,
@@ -150,7 +169,7 @@ pub fn authenticate(
                 }
             };
             if !transfer_effects::balances_proven(&selected, &world, used, root)
-                || !ordinary_accounts(&selected, &world, used, root)
+                || !ordinary_accounts(false, &selected, &world, used, root)
                 || !fastpq_source::verify_incarnations(
                     &world,
                     used,
@@ -180,6 +199,7 @@ pub fn authenticate(
 }
 
 fn balance_writes(
+    current: bool,
     parent: &Ledger,
     next: &Ledger,
     fees: bool,
@@ -205,8 +225,20 @@ fn balance_writes(
         };
         if prior != value {
             let key = transfer_effects::key_at(&parent, i);
-            let previous = asset_rows::balance_claim(&mut before, at, id, key, prior);
-            let updated = asset_rows::balance_claim(&mut after, at, id, key, value);
+            let previous = if current {
+                let ok = asset_rows::current_balance_claim(&mut before, at, id, key, prior);
+                ok
+            } else {
+                let ok = asset_rows::balance_claim(&mut before, at, id, key, prior);
+                ok
+            };
+            let updated = if current {
+                let ok = asset_rows::current_balance_claim(&mut after, at, id, key, value);
+                ok
+            } else {
+                let ok = asset_rows::balance_claim(&mut after, at, id, key, value);
+                ok
+            };
             if !previous || !updated {
                 return None;
             }
@@ -270,6 +302,7 @@ fn write_definition(
 }
 
 fn asset_writes(
+    current: bool,
     parent: &Ledger,
     next: &Ledger,
     fees: bool,
@@ -279,7 +312,7 @@ fn asset_writes(
     after: &mut [u8],
     start: usize,
 ) -> Option<usize> {
-    let holdings = balance_writes(&parent, &next, fees, &mut before, &mut after, start);
+    let holdings = balance_writes(current, &parent, &next, fees, &mut before, &mut after, start);
     let at = match holdings {
         Some(n) => n,
         None => {
@@ -297,6 +330,132 @@ fn asset_writes(
         at,
     );
     final_count
+}
+
+fn paired_writes(
+    current: bool,
+    parent: &Ledger,
+    next: &Ledger,
+    definition: &[u8],
+    definition_size: usize,
+    fee_definition: &[u8],
+    fee_size: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+) -> Option<usize> {
+    let rows = asset_writes(
+        current,
+        &parent,
+        &next,
+        false,
+        &definition,
+        definition_size,
+        &mut before,
+        &mut after,
+        0,
+    );
+    let selected = match rows {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    let mut writes = selected;
+    if parent.definition != parent.fees.asset {
+        // Separate direct-fee burns require the ordinary unbound payer policy.
+        if issuer_policy::permits_unbound_transfer(&fee_definition, fee_size) != Some(true) {
+            return None;
+        }
+        let fee_rows = asset_writes(
+            current,
+            &parent,
+            &next,
+            true,
+            &fee_definition,
+            fee_size,
+            &mut before,
+            &mut after,
+            selected,
+        );
+        writes = match fee_rows {
+            Some(n) => n,
+            None => {
+                return None;
+            }
+        };
+    } else if world_snapshot::value_hash(&definition, 0, definition_size)
+        != world_snapshot::value_hash(&fee_definition, 0, fee_size) {
+        return None;
+    }
+    Some(writes)
+}
+
+pub fn derive_current(
+    parent: &Ledger,
+    world: &[u8],
+    world_size: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params_size: usize,
+    keys: &[u8],
+    keys_size: usize,
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    definition: &[u8],
+    definition_size: usize,
+    fee_definition: &[u8],
+    fee_size: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+    created: &mut [u8],
+    verdicts: &mut [u8; 1],
+    events: &mut transfer_effects::HandlerEvents,
+) -> Option<usize> {
+    if !ordinary_accounts(true, &parent, &world, world_size, root)
+        || !supply_custody::verify_current(
+            &world,
+            world_size,
+            root,
+            &parameters,
+            params_size,
+            &keys,
+            keys_size,
+        ) {
+        return None;
+    }
+    let mut next: Ledger = parent;
+    let applied = transfer_effects::apply_current_world(
+        &mut next,
+        &proposal,
+        used,
+        network,
+        &definition,
+        definition_size,
+        &fee_definition,
+        fee_size,
+        &world,
+        world_size,
+        root,
+        &mut created,
+        &mut verdicts,
+        &mut events,
+    );
+    if !applied {
+        return None;
+    }
+    let projected_count = paired_writes(
+        true,
+        &parent,
+        &next,
+        &definition,
+        definition_size,
+        &fee_definition,
+        fee_size,
+        &mut before,
+        &mut after,
+    );
+    projected_count
 }
 
 pub fn derive(
@@ -355,48 +514,23 @@ pub fn derive(
             return None;
         }
     };
-    let rows = asset_writes(
+    let paired = paired_writes(
+        false,
         &parent,
         &next,
-        false,
         &definition,
         definition_size,
+        &fee_definition,
+        fee_size,
         &mut before,
         &mut after,
-        0,
     );
-    let selected = match rows {
+    let mut writes = match paired {
         Some(n) => n,
         None => {
             return None;
         }
     };
-    let mut writes = selected;
-    if parent.definition != parent.fees.asset {
-        // Separate direct-fee burns require the ordinary unbound payer policy.
-        if issuer_policy::permits_unbound_transfer(&fee_definition, fee_size) != Some(true) {
-            return None;
-        }
-        let fee_rows = asset_writes(
-            &parent,
-            &next,
-            true,
-            &fee_definition,
-            fee_size,
-            &mut before,
-            &mut after,
-            selected,
-        );
-        writes = match fee_rows {
-            Some(n) => n,
-            None => {
-                return None;
-            }
-        };
-    } else if world_snapshot::value_hash(&definition, 0, definition_size)
-        != world_snapshot::value_hash(&fee_definition, 0, fee_size) {
-        return None;
-    }
     let mut i: usize = 0;
     while i < opening.other_supplies.count
         decreases opening.other_supplies.count - i
@@ -435,6 +569,7 @@ pub fn derive(
             }
         };
         let changed = asset_writes(
+            false,
             &prior,
             &closing_asset,
             false,
@@ -582,7 +717,7 @@ fn a_net_transfer_derives_one_removal_and_one_insertion() {
     };
     let mut before = [0u8; 192];
     let mut after = [0u8; 192];
-    let n = balance_writes(&parent, &next, false, &mut before, &mut after, 0);
+    let n = balance_writes(false, &parent, &next, false, &mut before, &mut after, 0);
     let mut expected_before = [0u8; 192];
     let mut expected_after = [0u8; 192];
     let first = [17u8; 32];
@@ -601,7 +736,7 @@ fn a_net_transfer_derives_one_removal_and_one_insertion() {
         && after == expected_after;
     let mut empty = [0u8; 0];
     let mut spare = [0u8; 0];
-    let unchanged = balance_writes(&parent, &parent, false, &mut empty, &mut spare, 0);
-    let small = balance_writes(&parent, &next, false, &mut empty, &mut spare, 0);
+    let unchanged = balance_writes(false, &parent, &parent, false, &mut empty, &mut spare, 0);
+    let small = balance_writes(false, &parent, &next, false, &mut empty, &mut spare, 0);
     assert unchanged == Some(0usize) && small == None;
 }

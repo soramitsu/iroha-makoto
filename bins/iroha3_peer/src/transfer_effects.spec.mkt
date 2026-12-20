@@ -208,3 +208,37 @@ pub fn close_accounts(ledger: &mut Ledger, registry: &account_changes::Overlay) 
 /// write State or accept this projection as evidence of a World root.
 pub fn current_command(proposal: &mut [u8]) -> u8
     uses io;
+
+/// Merkle leaves from the instruction and direct fee handlers only. A transaction
+/// rejection discards all provisional instruction events before charging the payer.
+#[derive(Copy)]
+pub struct HandlerEvents {
+    pub tree: iroha_merkle::Frontier,
+    pub count: u64,
+}
+pub fn no_events() -> HandlerEvents;
+
+/// Authenticate the selected and fee holdings, definitions and parameters against
+/// the current predecessor. Resolve both committed owners from the selected
+/// Ed25519 accounts. Apply one direct-authority Global batch, retaining its fee
+/// even on instruction rollback. The caller proves the account and custody rows
+/// and checks the signed transaction, proposal timing and governed limits first.
+/// Consume events only on success. Issuance that closes a mint budget requires
+/// an additional change event and is outside this scope.
+pub fn apply_current_world(
+    ledger: &mut Ledger,
+    data: &[u8],
+    used: usize,
+    network: [u8; 32],
+    definition: &[u8],
+    definition_size: usize,
+    fee_definition: &[u8],
+    fee_size: usize,
+    world: &[u8],
+    world_size: usize,
+    root: [u8; 32],
+    created: &mut [u8],
+    verdicts: &mut [u8; 1],
+    events: &mut HandlerEvents,
+) -> bool
+    uses io;

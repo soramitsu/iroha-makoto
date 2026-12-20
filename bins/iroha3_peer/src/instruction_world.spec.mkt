@@ -1,5 +1,6 @@
 pub enum Phase {
     Instructions,
+    CurrentInstructions,
     Scheduled,
     Block,
 }
@@ -7,6 +8,9 @@ pub enum Phase {
 /// Execute the supported native instruction phase against an authenticated predecessor.
 /// The network, predecessor World root and Iroha header hash are trusted invocation inputs.
 /// Emit decisions and commitments only after every selected phase and any local publication succeed.
+/// CurrentInstructions admits a single signed batch on the current schema. It uses
+/// committed account IDs, a separate authority witness and the authenticated
+/// Global ledger and fee originals. Historical readers never select this phase.
 /// Scheduled advances the native consensus window. Block additionally authenticates the
 /// prior header time and membership, computes transaction events and stages a resumable local cut.
 pub fn run(height: u64, phase: Phase) -> u8

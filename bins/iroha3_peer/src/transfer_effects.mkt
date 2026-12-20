@@ -881,6 +881,7 @@ fn seed_authority(
 // Keep the first handler refusal while decoding every signed instruction.
 // Updates become visible only if all the instructions apply.
 fn transaction(
+    events: &mut HandlerEvents,
     world: &[u8],
     world_size: usize,
     world_root: [u8; 32],
@@ -945,7 +946,15 @@ fn transaction(
         };
         let mut tag = 5u8;
         let mut price = 0u64;
-        let asset = if current {
+        let asset = if current && complete_assets {
+            asset_amount_isi::decode_current_selected(
+                &data,
+                wrapped,
+                batch.authority,
+                &ledger.keys,
+                ledger.accounts,
+            )
+        } else if current {
             asset_amount_isi::decode_current(&data, wrapped, batch.authority)
         } else {
             asset_amount_isi::decode(&data, wrapped)
@@ -976,7 +985,11 @@ fn transaction(
                     Some(v) => if main { v.asset_inc } else { v.fee_inc },
                     None => [0u8; 32],
                 };
-                if !main && !complete_assets {
+                if !main && (!complete_assets || current) {
+                    return None;
+                }
+                // The selected current profile has no authenticated delegation overlay.
+                if current && !ordinary_authority(&profile, batch.authority, leg) {
                     return None;
                 }
                 if !main && !fees {
@@ -1045,6 +1058,28 @@ fn transaction(
                             return None;
                         }
                     }
+                }
+                if current && complete_assets && outcome == 1 {
+                    // A closing mint budget also emits MintabilityChangedDetailed.
+                    if leg.kind == Kind::Mint && profile.budget == 2 {
+                        return None;
+                    }
+                    let appended = ordinary_events::current_asset(
+                        &mut events.tree,
+                        leg,
+                        available,
+                        created,
+                    );
+                    let emitted = match appended {
+                        Some(n) => n,
+                        None => {
+                            return None;
+                        }
+                    };
+                    if events.count > u64::MAX - emitted {
+                        return None;
+                    }
+                    events.count += emitted;
                 }
                 if outcome == 1 && created && creation_bits.len() > 0 {
                     let marked = ordinary_events::record_creation(
@@ -1316,6 +1351,36 @@ fn apply(
     uses io
 {
     let mut unused = [0u8; 0];
+    let mut ignored = no_events();
+    let projected_count = project(
+        &mut ignored,
+        false,
+        &mut unused,
+        current,
+        &mut ledger,
+        &data,
+        used,
+        network,
+        &mut verdicts,
+        &mut kinds,
+    );
+    projected_count
+}
+
+fn project(
+    events: &mut HandlerEvents,
+    selected: bool,
+    created: &mut [u8],
+    current: bool,
+    ledger: &mut Ledger,
+    data: &[u8],
+    used: usize,
+    network: [u8; 32],
+    verdicts: &mut [u8],
+    kinds: &mut [u8],
+) -> Option<usize>
+    uses io
+{
     let mut slots = [0u8; 0];
     let mut no_tape = [0u8; 0];
     let mut no_capture: Option<execution_journal::Capture> = None;
@@ -1324,6 +1389,7 @@ fn apply(
     let mut no_failure = ordinary_results::empty_failures();
     let no_world = [0u8; 0];
     let applied = apply_block(
+        &mut events,
         &no_world,
         0,
         [0u8; 32],
@@ -1334,8 +1400,8 @@ fn apply(
         network,
         &mut verdicts,
         &mut kinds,
-        &mut unused,
-        false,
+        &mut created,
+        selected,
         current,
         &mut no_capture,
         &mut no_tape,
@@ -1346,6 +1412,150 @@ fn apply(
         None,
     );
     applied
+}
+
+pub fn no_events() -> HandlerEvents {
+    HandlerEvents { tree: iroha_merkle::empty(), count: 0 }
+}
+
+fn current_owner(
+    ledger: &Ledger,
+    definition: &[u8],
+    used: usize,
+    id: [u8; 16],
+) -> Option<[u8; 32]> {
+    let fields = match asset_rows::definition_fields(&definition, used, id) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    asset_amount_isi::selected_account(&definition, fields.owner, &ledger.keys, ledger.accounts)
+}
+
+pub fn apply_current_world(
+    ledger: &mut Ledger,
+    data: &[u8],
+    used: usize,
+    network: [u8; 32],
+    definition: &[u8],
+    definition_size: usize,
+    fee_definition: &[u8],
+    fee_size: usize,
+    world: &[u8],
+    world_size: usize,
+    root: [u8; 32],
+    created: &mut [u8],
+    verdicts: &mut [u8; 1],
+    events: &mut HandlerEvents,
+) -> bool {
+    if ledger.accounts == 0
+        || ledger.accounts > 128
+        || !ledger.terms.unscoped
+        || !ledger.fee_terms.unscoped
+        || ledger.terms.issuer_subjects.required
+        || ledger.fee_terms.issuer_subjects.required {
+        return false;
+    }
+    let mut next = ledger;
+    next.terms.owner = match current_owner(
+        &ledger,
+        &definition,
+        definition_size,
+        ledger.definition,
+    ) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    next.terms.owner_known = true;
+    next.fee_terms.owner = match current_owner(
+        &ledger,
+        &fee_definition,
+        fee_size,
+        ledger.fees.asset,
+    ) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    next.fee_terms.owner_known = true;
+    let shared = ledger.definition == ledger.fees.asset;
+    if shared
+        && (ledger.holdings != ledger.fee_holdings
+            || ledger.definition_claim != ledger.fee_definition_claim) {
+        return false;
+    }
+    // The opening and its fee bucket are checked even if this batch never changes them.
+    let mut claims = [0u8; 24864];
+    copy_claim(&mut claims, 0, &ledger.definition_claim);
+    copy_claim(&mut claims, 1, &ledger.parameters_claim);
+    let mut count: usize = 2;
+    if !shared {
+        copy_claim(&mut claims, count, &ledger.fee_definition_claim);
+        count += 1;
+    }
+    let mut i: usize = 0;
+    while i < ledger.accounts
+        decreases ledger.accounts - i
+    {
+        let key = key_at(&ledger, i);
+        let main = asset_rows::current_balance_claim(
+            &mut claims,
+            count,
+            ledger.definition,
+            key,
+            balance(&ledger.holdings, i),
+        );
+        if !main {
+            return false;
+        }
+        count += 1;
+        if !shared {
+            let fee = asset_rows::current_balance_claim(
+                &mut claims,
+                count,
+                ledger.fees.asset,
+                key,
+                balance(&ledger.fee_holdings, i),
+            );
+            if !fee {
+                return false;
+            }
+            count += 1;
+        }
+        i += 1;
+    }
+    if !world_snapshot::verify(
+        &world,
+        world_size,
+        asset_rows::current_schema(),
+        root,
+        &claims,
+        count,
+    ) {
+        return false;
+    }
+    let mut kinds = [0u8; 1];
+    let projected_count = project(
+        &mut events,
+        true,
+        &mut created,
+        true,
+        &mut next,
+        &data,
+        used,
+        network,
+        &mut verdicts,
+        &mut kinds,
+    );
+    if projected_count != Some(1usize) {
+        return false;
+    }
+    ledger = next;
+    true
 }
 
 pub fn apply_selected(
@@ -1370,7 +1580,9 @@ pub fn apply_selected(
 ) -> Option<usize> {
     let mut staged: Ledger = ledger;
     staged.capture_permissions = false;
+    let mut ignored = no_events();
     let projected = apply_block(
+        &mut ignored,
         &world,
         world_size,
         world_root,
@@ -1406,6 +1618,7 @@ fn amount_at(h: &Holdings, index: usize) -> Quantity {
 }
 
 fn apply_block(
+    events: &mut HandlerEvents,
     world: &[u8],
     world_size: usize,
     world_root: [u8; 32],
@@ -1429,7 +1642,12 @@ fn apply_block(
 ) -> Option<usize>
     uses io
 {
-    let entries = match transfer_input::entries(&data, used) {
+    let entry_span = if current {
+        transfer_input::entries_current(&data, used)
+    } else {
+        transfer_input::entries(&data, used)
+    };
+    let entries = match entry_span {
         Some(s) => s,
         None => {
             return None;
@@ -1508,6 +1726,7 @@ fn apply_block(
         }
         ledger.fee_holdings = fee_holdings;
         ledger.fee_supply = fee_total;
+        let mut pending = events;
         let outcome = match installation {
             Some(effect) => {
                 if !selected_signers || count.value != 1 || batch.count != 1 {
@@ -1532,6 +1751,7 @@ fn apply_block(
             }
             None => {
                 let applied = transaction(
+                    &mut pending,
                     &world,
                     world_size,
                     world_root,
@@ -1652,6 +1872,29 @@ fn apply_block(
                 return None;
             }
         };
+        if current && selected_signers {
+            // The settled verdict also covers late fee-custody rollback.
+            if code == 1 {
+                events = pending;
+            }
+            let charged = ordinary_events::current_fee(
+                &mut events.tree,
+                ledger.fees.asset,
+                input.authority,
+                fee,
+                fee_total,
+            );
+            let emitted = match charged {
+                Some(n) => n,
+                None => {
+                    return None;
+                }
+            };
+            if events.count > u64::MAX - emitted {
+                return None;
+            }
+            events.count += emitted;
+        }
         match candidate {
             Some(current) => {
                 let mut next = current;
@@ -3498,7 +3741,7 @@ pub fn current_command(proposal: &mut [u8]) -> u8 {
             return 18;
         }
     };
-    let block = match transfer_input::ordinary_fields(&proposal, used) {
+    let block = match transfer_input::ordinary_fields_current(&proposal, used) {
         Some(v) => v,
         None => {
             return 18;

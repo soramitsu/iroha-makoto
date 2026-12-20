@@ -76,3 +76,31 @@ pub fn derive(
 
 /// Fill the materializer's path originals from the authenticated position of each ledger write.
 pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool;
+
+/// For an admitted current proposal, prove the default accounts, metadata
+/// absence, original balances, fees, executor and ordinary custody. Derive
+/// the net balance and definition changes of one Global instruction batch.
+/// The caller supplies the independently trusted root and original typed inputs.
+pub fn derive_current(
+    parent: &Ledger,
+    world: &[u8],
+    world_size: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params_size: usize,
+    keys: &[u8],
+    keys_size: usize,
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    definition: &[u8],
+    definition_size: usize,
+    fee_definition: &[u8],
+    fee_size: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+    created: &mut [u8],
+    verdicts: &mut [u8; 1],
+    events: &mut transfer_effects::HandlerEvents,
+) -> Option<usize>
+    uses io;

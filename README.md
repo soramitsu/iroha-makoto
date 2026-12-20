@@ -4,7 +4,7 @@ An independent implementation of the Hyperledger Iroha 3 node, written in [Makot
 
 ## Current state
 
-The current Rust comparison is pinned to [`a1fce15b31`](fixtures/rust-reference.json). The Makoto peer can derive an observer checkpoint from signed genesis, verify the current account commitments, authority witnesses and BLS commit certificates, and restart from a later checkpoint. The shadow follower checks the current Kura history. The [regeneration guide](docs/CONFORMANCE.md) covers the Rust reference build and the offline tests.
+The current Rust comparison is pinned to [`a1fce15b31`](fixtures/rust-reference.json). The Makoto peer can derive an observer checkpoint from signed genesis, verify the current account commitments, authority witnesses and BLS commit certificates, and restart from a later checkpoint. For one signed Global asset batch the peer authenticates the opening World and computes the closing snapshot, instruction outcome and handler event root. The shadow follower checks the current Kura history. The [regeneration guide](docs/CONFORMANCE.md) covers the Rust reference build and the offline tests.
 
 Earlier network trials demonstrated nonvoting observation, five consecutive ordinary rounds with four installed seats, fallback leadership and a restart with a Rust observer. Those trials used the historical wire and runtime profiles. Requalifying the validator on the current profile requires the C10 execution host, full ledger execution and continuous consensus. Torii service is also outstanding.
 
@@ -56,8 +56,8 @@ Run the complete check before committing. It stages the selected commits under `
 
 ```sh
 tools/check.sh --revision blake2=557f16a --revision blst=0122778 --revision curve25519_dalek=7b12d7a \
-    --revision iroha_core=6b591ad --revision iroha_crypto=77c213a \
-    --revision iroha_data_model=1efe312 --revision iroha_executor_data_model=871b738 \
+    --revision iroha_core=ea0f7d1 --revision iroha_crypto=77c213a \
+    --revision iroha_data_model=2f3b14b --revision iroha_executor_data_model=871b738 \
     --revision iroha_genesis=cc89852 --revision iroha_model_base=d809d44 \
     --revision iroha_p2p=42a8b8b --revision iroha_primitives=a72b58a \
     --revision iroha_sumeragi=4b26968 --revision ivm=48cafe5 \
