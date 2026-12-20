@@ -1,0 +1,236 @@
+// C10 worker. Each complete request owns a new VM and memory.
+// Local refusals never appear as guest traps.
+fn c10_status(stop: Stop, fault: Failure, memory: Fault, numeric: u8) -> u64 {
+    match stop {
+        Stop::Halted => 0,
+        Stop::OutOfGas => 2,
+        Stop::TraceBound => 3,
+        Stop::MemoryFault => if memory == Fault::PrivacyViolation { 20 } else { 4 },
+        Stop::ControlFlowViolation => 5,
+        Stop::InvalidResult => 15,
+        Stop::AssertionFailed => 7,
+        Stop::MissingHalt => 10,
+        Stop::DivisionByZero => 11,
+        Stop::IntegerOverflow => 12,
+        Stop::HostFault => match fault {
+            Failure::OutOfMemory => 13,
+            Failure::NoritoInvalid => 14,
+            Failure::DecodeError => 15,
+            Failure::PermissionDenied => 16,
+            Failure::AbiTypeNotAllowed => 17,
+            Failure::PointerAbiFault => 18,
+            Failure::NumericFault => if numeric == 3 { 11 } else { 255 },
+            Failure::NotImplemented => 21,
+            Failure::MemoryAccess => 4,
+            Failure::PrivacyViolation => 20,
+            Failure::RegisterOutOfBounds => 22,
+            _ => 255,
+        },
+        _ => 255,
+    }
+}
+
+pub fn execute(profile: u64, gas: u64, cap: u64, initial: &[u64; 32], image: &[u8], used: usize) {
+    let selected = if profile == 0 { Profile::C10AbiV1 } else { Profile::C10GenericCarrier };
+    if profile > 1 || initial[0] != 0 || initial[31] != 0 {
+        print_uint(1);
+        println();
+        return;
+    }
+    let executable = match c10_run::load(selected, &image, used) {
+        Some(v) => v,
+        None => {
+            print_uint(1);
+            println();
+            return;
+        }
+    };
+    observe(executable, gas, cap, &initial, &image, false);
+}
+
+fn observe(
+    executable: Executable,
+    gas: u64,
+    cap: u64,
+    initial: &[u64; 32],
+    image: &[u8],
+    protected: bool,
+)
+    uses io
+{
+    let mut machine = c10_run::start(executable, gas, cap, &initial);
+    let mut published = [0u8; 32768];
+    let stopped = c10_run::run(
+        &image,
+        &mut machine,
+        &mut scratch_bytes(5341184),
+        &mut published,
+        1000000,
+    );
+    let code = c10_status(
+        stopped,
+        machine.host.fault,
+        machine.space.fault,
+        machine.host.staged.fault_tag,
+    );
+    print_uint(code);
+    print_str(" ");
+    print_uint(machine.pc);
+    print_str(" ");
+    print_uint(machine.gas);
+    print_str(" ");
+    print_uint(machine.cycles);
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        print_str(" ");
+        print_uint(machine.registers[i]);
+        i += 1;
+    }
+    if protected {
+        let returned = c10_run::returned_bool(&machine);
+        if returned == Some(true) {
+            print_str(" 1 1");
+        } else if returned == Some(false) || c10_run::returned_unit(&machine) {
+            print_str(" 1 0");
+        } else {
+            print_str(" 0 0");
+        }
+    }
+    println();
+}
+
+pub fn contract(boolean: bool, image: &mut [u8], manifest: &mut [u8], record: &mut [u8]) -> u8 {
+    let mut extra = [0u8; 1];
+    let mut selector = [0u8; 256];
+    let mut amount = [0u8; 20];
+    let count = os_arg(7, &mut extra);
+    let n = os_arg(3, &mut selector);
+    let digits = os_arg(4, &mut amount);
+    if count != -2 || n <= 0 || digits <= 0 {
+        return 64;
+    }
+    let gas = match operator_json::decimal(&amount, Span { start: 0, end: digits as usize }) {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let key_arg = evidence_io::hash_arg(5);
+    let signer = match key_arg {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let hash_arg = evidence_io::hash_arg(6);
+    let registered = match hash_arg {
+        Some(v) => v,
+        None => {
+            return 64;
+        }
+    };
+    let program = if boolean { b"bool.to" } else { b"unit.to" };
+    let payload_name = if boolean { b"bool.manifest" } else { b"unit.manifest" };
+    let detached = if boolean { b"bool.signature" } else { b"unit.signature" };
+    let loaded = evidence_io::read_named(2, 0, &program, &mut image);
+    let used = match loaded {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    let payload_bytes = evidence_io::read_named(2, 0, &payload_name, &mut manifest);
+    let signed_bytes = match payload_bytes {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    let mut bytes = [0u8; 65];
+    let got = evidence_io::read_named(2, 0, &detached, &mut bytes);
+    if got == None {
+        return 12;
+    }
+    if got != Some(64) {
+        return 19;
+    }
+    let mut signature = [0u8; 64];
+    let mut i: usize = 0;
+    while i < 64
+        decreases 64 - i
+    {
+        signature[i] = bytes[i];
+        i += 1;
+    }
+    let loaded_contract = if boolean {
+        c10_run::boolean(
+            &image,
+            used,
+            &manifest,
+            signed_bytes,
+            &signer,
+            &signature,
+            &registered,
+            &selector,
+            n as usize,
+        )
+    } else {
+        c10_run::unit(
+            &image,
+            used,
+            &manifest,
+            signed_bytes,
+            &signer,
+            &signature,
+            &registered,
+            &selector,
+            n as usize,
+        )
+    };
+    let mut executable = match loaded_contract {
+        Some(v) => v,
+        None => {
+            return 19;
+        }
+    };
+    if boolean {
+        let filename = b"bool.record";
+        let mut path = [0u8; 1024];
+        let found = evidence_io::named_input(2, 0, &filename, &mut path);
+        let length = match found {
+            Some(v) => v,
+            None => {
+                return 12;
+            }
+        };
+        let fd = os_open(&path, length, 0);
+        if c10_run::needs_record(executable) {
+            if fd < 0 {
+                return 12;
+            }
+            let loaded_record = evidence_io::read_file(fd, &mut record);
+            let closed = os_close(fd);
+            if closed != 0 {
+                return 12;
+            }
+            let size = match loaded_record {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            let prepared = c10_run::prepare(&mut executable, &image, &record, size, gas);
+            if !prepared {
+                return 19;
+            }
+        } else if fd >= 0 {
+            let closed = os_close(fd);
+            return 19;
+        }
+    }
+    let initial = [0u64; 32];
+    observe(executable, gas, 0, &initial, &image, true);
+    0
+}

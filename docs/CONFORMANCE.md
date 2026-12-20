@@ -30,6 +30,12 @@ python3 -B bins/iroha3_peer/tests/check_sync.py --binary "$peer"
 python3 -B tools/check_network_decisions.py --recorded --peer "$peer"
 python3 -B tools/check_log_replay.py --recorded --peer "$peer"
 python3 -B tools/check_current_world.py --recorded --peer "$peer"
+python3 -B tools/check_current_contract.py --recorded --peer "$peer"
+python3 -B tools/c10/compare.py --peer "$peer"
+python3 -B tools/c10/compare.py --peer "$peer" --values
+python3 -B tools/c10/compare.py --peer "$peer" --host
+python3 -B tools/c10/unit.py --peer "$peer"
+python3 -B tools/c10/bool_call.py --peer "$peer"
 python3 -B tools/check_native_shadow.py --shadow "$shadow"
 ```
 
@@ -40,6 +46,10 @@ The [stdio comparison](../tools/check_native_sync.py) uses the Rust peer's origi
 The [supply comparison](../tools/check_log_replay.py) starts each case with 1,000 units held by the sole issuer. Rust runs the signed instructions in a transaction overlay and burns the fee in a second overlay, including after rejection. Makoto authenticates the proposal and charge and derives the outcome and closing balance. The charge includes one unit per instruction and gas unit. One case also charges one unit per byte. The comparison covers zero mint and a failed burn after a provisional mint. Two reserved retail messages and a domain registration are outside this projection. Each of the ten supported batches is also checked against a missing receipt and four mutations affecting the charge, gas, metered length or payer.
 
 The [World comparison](../tools/check_current_world.py) passes only the eight opening inputs and independent pins to the peer. Each of the eleven signed Rust cases must match its transaction decision, exact closing World bytes, World root, event count and ordered event commitment. The events cover instructions and the direct fee before scheduling. Rollback discards provisional business events. The check also tries altered and missing inputs, a historical reader and a repeated publication into an occupied directory. The [archive](../fixtures/current-world/world.zip) records the Rust revisions, file lengths and SHA-256 digests and shares identical inputs across cases.
+
+The [deployed contract comparison](../tools/check_current_contract.py) replays a signed Unit call and a paid out-of-gas call against the Rust single-process chain. It checks both complete World snapshots, ordered fee and Time events, gas and verdicts. A separate signed fee cap covers the actual charge but fails Rust's admission quote. The script documents how to regenerate the evidence with the test-only [driver patch](../tools/current_contract.patch). This check does not start validators.
+
+The [C10 execution suites](../tools/c10/README.md) compare whole-program admission, terminal state, gas, cycles and registers, including protected Unit and Boolean result words. Their Rust adapters also check every public standalone syscall number against the pinned profile. The signed fixtures require the specified admission-library revision.
 
 The final check feeds the shadow each durable marker from Rust’s Kura writer with the later bytes already in the store. The follower must report just the published tip. It separately checks three damaged transactions and use of the wrong profile.
 
@@ -132,5 +142,7 @@ for lib in ivm_abi ivm_artifact_admission ivm; do
     python3 -B "libraries/$lib/conformance/compare.py" --kamotsu "$k"
 done
 ```
+
+4. [Regenerate the C10 images and execution rows](../tools/c10/README.md#regenerate-from-rust) using the matching Rust IVM and Kotodama compiler. Compare with the peer after regenerating the signed bindings.
 
 When advancing the reference, review the protocol changes and update the source digests, Rust-generated outputs, library specifications and tests together. Keep the historical readers and captures available for regression checks. A profile is selected from trusted configuration before any block is read.

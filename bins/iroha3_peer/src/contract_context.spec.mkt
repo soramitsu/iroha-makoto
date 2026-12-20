@@ -128,3 +128,35 @@ pub fn deployment(
 /// verifier over generated images.
 pub fn artifact_gate() -> u8
     uses io;
+
+/// A verified public, no-argument Unit call on a current Universal deployment.
+/// Only this module constructs it after a full execution or a paid Execute trap.
+#[derive(Copy)]
+pub struct CurrentExecution {
+    pub measured: transfer_input::MeasuredCall,
+    pub owner: [u8; 32],
+    pub gas: u64,
+}
+
+/// Replay the sole signed transaction. Check the manifest, artifact key,
+/// contract instance and subject binding against the trusted predecessor.
+/// The caller also authenticates the deployer's nonce and fee originals and
+/// verifies block timing, policy and the complete closing World.
+/// The opening must cover the full signed gas limit. Set missing on input I/O failure.
+/// Clamp execution gas to the positive ivm_gas_limit_per_block or the Rust
+/// default 4,000,000 on absent or zero. Defer nondecimal custom values.
+pub fn measure_current(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params_size: usize,
+    ledger: &transfer_effects::Ledger,
+    missing: &mut bool,
+    raw: &mut [u8],
+    image: &mut [u8],
+) -> Option<CurrentExecution>
+    uses io;

@@ -25,6 +25,7 @@ fn no_metadata(current: bool, claims: &mut [u8], at: usize, id: [u8; 16], key: [
 }
 
 fn ordinary_accounts(
+    deployer: Option<[u8; 32]>,
     current: bool,
     ledger: &Ledger,
     world: &[u8],
@@ -57,7 +58,10 @@ fn ordinary_accounts(
         let key = transfer_effects::key_at(&ledger, i);
         // A zero-balance deletion also removes the asset's metadata in Rust.
         // Prove absence before execution, including for rows deleted then recreated in a batch.
-        let ordinary = if current {
+        let ordinary = if current && deployer == Some(key) {
+            let ok = deployment_wire::current_deployer(&mut claims, count, key);
+            ok
+        } else if current {
             let ok = asset_rows::current_default_account(&mut claims, count, key);
             ok
         } else {
@@ -104,7 +108,7 @@ pub fn authenticate(
     let bound = transfer_effects::bind_parameters(&mut state, &parameters, params_size);
     if !bound
         || !transfer_effects::balances_proven(&state, &world, used, root)
-        || !ordinary_accounts(false, &state, &world, used, root)
+        || !ordinary_accounts(None, false, &state, &world, used, root)
         || !supply_custody::verify(
             &world,
             used,
@@ -169,7 +173,7 @@ pub fn authenticate(
                 }
             };
             if !transfer_effects::balances_proven(&selected, &world, used, root)
-                || !ordinary_accounts(false, &selected, &world, used, root)
+                || !ordinary_accounts(None, false, &selected, &world, used, root)
                 || !fastpq_source::verify_incarnations(
                     &world,
                     used,
@@ -391,6 +395,7 @@ fn paired_writes(
 }
 
 pub fn derive_current(
+    execution: Option<contract_context::CurrentExecution>,
     parent: &Ledger,
     world: &[u8],
     world_size: usize,
@@ -412,7 +417,15 @@ pub fn derive_current(
     verdicts: &mut [u8; 1],
     events: &mut transfer_effects::HandlerEvents,
 ) -> Option<usize> {
-    if !ordinary_accounts(true, &parent, &world, world_size, root)
+    let deployer = match execution {
+        Some(v) => Some(v.owner),
+        None => None,
+    };
+    let measured = match execution {
+        Some(v) => Some(v.measured),
+        None => None,
+    };
+    if !ordinary_accounts(deployer, true, &parent, &world, world_size, root)
         || !supply_custody::verify_current(
             &world,
             world_size,
@@ -426,6 +439,7 @@ pub fn derive_current(
     }
     let mut next: Ledger = parent;
     let applied = transfer_effects::apply_current_world(
+        measured,
         &mut next,
         &proposal,
         used,

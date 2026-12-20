@@ -220,12 +220,15 @@ pub fn no_events() -> HandlerEvents;
 
 /// Authenticate the selected and fee holdings, definitions and parameters against
 /// the current predecessor. Resolve both committed owners from the selected
-/// Ed25519 accounts. Apply one direct-authority Global batch, retaining its fee
+/// Ed25519 accounts for ordinary instructions. For a pure measured call the
+/// issuer may be outside the opening. Validate its commitment without granting
+/// authority. Apply one direct-authority Global batch, retaining its fee
 /// even on instruction rollback. The caller proves the account and custody rows
 /// and checks the signed transaction, proposal timing and governed limits first.
 /// Consume events only on success. Issuance that closes a mint budget requires
 /// an additional change event and is outside this scope.
 pub fn apply_current_world(
+    measured: Option<transfer_input::MeasuredCall>,
     ledger: &mut Ledger,
     data: &[u8],
     used: usize,
@@ -242,3 +245,8 @@ pub fn apply_current_world(
     events: &mut HandlerEvents,
 ) -> bool
     uses io;
+
+/// Check the Nexus fee against both the signed maximum and the opening balance
+/// at the full gas limit before executing. The charged amount uses actual gas.
+/// Rust executor.rs fee_bound_for_admission_payload and authority_fee_asset_id.
+pub fn admits_call(ledger: &Ledger, tx: transfer_input::CurrentCall) -> bool;

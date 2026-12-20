@@ -1079,3 +1079,38 @@ fn seven_complete_claims_fit_exactly() {
     let overflow = end_slot(usize::MAX, usize::MAX);
     assert fits == Some(9usize) && short == None && overflow == None;
 }
+
+pub fn current_deployer(claims: &mut [u8], at: usize, key: [u8; 32]) -> bool {
+    let id = match account_commitment::single_id(0, &key, 0, 32) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut bytes = [0u8; 58];
+    let filled = account_commitment::write(&mut bytes, 0, Layout::Compact, &id);
+    if filled != Some(58) {
+        return false;
+    }
+    let account = match world_snapshot::value_hash(&bytes, 0, 58) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut data = [0u8; 128];
+    let wrote = updated_owner(&mut data);
+    let n = match wrote {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let hash = world_snapshot::value_hash(&data, 40, n);
+    if hash == None {
+        return false;
+    }
+    let table = b"world.accounts";
+    let ok = world_snapshot::claim(&mut claims, at, &table, account, hash);
+    ok
+}

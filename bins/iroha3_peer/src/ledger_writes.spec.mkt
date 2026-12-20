@@ -82,6 +82,7 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool;
 /// the net balance and definition changes of one Global instruction batch.
 /// The caller supplies the independently trusted root and original typed inputs.
 pub fn derive_current(
+    execution: Option<contract_context::CurrentExecution>,
     parent: &Ledger,
     world: &[u8],
     world_size: usize,

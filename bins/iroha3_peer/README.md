@@ -46,7 +46,36 @@ Supply the original `block.nrt`, `opening.nrt`, `opening.json`, `parameters.bare
 
 The optional output directory must already exist. Publication creates `instruction-world.nrt` exclusively. The peer prints the transaction verdict, closing World root and handler event count and root only after a successful check and any requested publication. An empty event sequence prints a count of zero with no digest. The result covers the instruction and fee phase. Block scheduling, the clock event, author authentication and certification are separate steps. [Compare the Rust cases](../../tools/check_current_world.py)
 
-The service, voting and local execution comparisons below use the historical profile. General C10 execution and validator qualification remain open.
+## Execute a deployed C10 call
+
+```sh
+"$peer" execute-contract-current "$INPUT_DIR" "$NETWORK_ID" "$PARENT_WORLD_ROOT" \
+    "$PARENT_IROHA_HASH" "$HEIGHT" "$OUTPUT_DIR"
+```
+
+Supply the eight instruction inputs above plus the signed predecessor `parent.wire`, its `consensus-schedule.bare` and the deployment originals `code.bare`, `manifest.bare`, `artifact.bare`, `subject-binding.bare` and `signing.nrt`. Use the predecessor's Iroha application hash for ancestry and time. The certified consensus tip in `opening.json` can differ. Authenticate finality independently.
+
+This profile supports one Ed25519 transaction calling a live Universal deployment. The signer must be the direct owner and manifest signer. The entry is a public no-argument Unit function without host effects. The peer checks the address, protocol subject, deployment revision, owner nonce, code hash, ABI and manifest signature against the pinned predecessor. The fee payer must cover the signed gas limit before execution. Execution is limited by the block gas budget and settlement uses gas spent. An issuer outside the selected holdings receives no authority.
+
+The output adds `contract-gas 0 GAS` before the verdict. Both a successful call and a paid Execute out-of-gas trap advance the schedule and include the block Time event after the fee events. Optional publication uses the same exclusive filename as instruction execution. A missing original exits 12. Unsupported or inconsistent evidence exits 19. [Replay the Rust Worlds](../../tools/check_current_contract.py).
+
+## Execute a C10 program
+
+These local workers run public programs on a fresh VM. They do not vote, change the World or accept an authenticated ledger invocation.
+
+```sh
+"$peer" run-c10 < requests.bin
+"$peer" run-c10-unit DIR ENTRY GAS SIGNER_HEX CODE_HASH_HEX
+"$peer" run-c10-bool DIR ENTRY GAS SIGNER_HEX CODE_HASH_HEX
+```
+
+`run-c10` reads a sequence of little-endian frames. Each starts with the 64-bit size of the remaining frame. The next 35 unsigned 64-bit words are profile (0 for ABI V1, 1 for GenericCarrier), gas, trace override and r0 through r31. Set r0 and r31 to zero. The VM derives the stack top from construction gas. The remaining bytes are the original image including its 48-byte header, up to 1,048,624 bytes in total. A truncated or oversized frame exits 19 without a row for that frame. A complete request refused at load emits `1`.
+
+The signed commands take a decimal gas limit, a trusted 32-byte Ed25519 key and a registered 32-byte code hash in hex. Supply the original image, canonical signature payload and detached 64-byte signature in `unit.to`, `unit.manifest` and `unit.signature` under DIR. Boolean calls use the same names with the `bool` prefix. Include `bool.record` exactly when the entry declares one Boolean parameter. The signed worker accepts a single no-effect public callable. It checks that the executable, interface, entry and signature agree before executing any guest code. Bad syntax exits 64, missing required files exit 12 and refused bindings or invalid records exit 19.
+
+A completed request prints one decimal line containing the status, PC, remaining gas, cycles and all 32 registers. Signed calls append the returned word count and word. Unit returns `1 0`, Boolean returns `1 0` or `1 1`, and traps append `0 0`. Status 0 means successful termination. The [comparison adapter](../../tools/c10/state.rs) defines the trap codes. Status 255 is a local limit or unsupported operation, including exhaustion of the worker's one-million-instruction slice. Never use it as a guest verdict. See the [Rust comparisons](../../tools/c10/README.md) for reproducible inputs.
+
+The service and voting comparisons below use the historical profile. Current validator qualification remains open.
 
 ## Start the round service
 

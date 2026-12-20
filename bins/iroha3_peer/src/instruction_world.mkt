@@ -880,7 +880,7 @@ fn execute(
     if used == 0 {
         return 12;
     }
-    let header = if phase == Phase::CurrentInstructions {
+    let header = if phase == Phase::CurrentInstructions || phase == Phase::CurrentContract {
         round_block::current_header(&proposal, used, network)
     } else {
         round_block::header(&proposal, used, network)
@@ -894,11 +894,65 @@ fn execute(
     if identity.height != height || identity.parent != expected_hash {
         return 19;
     }
-    if phase == Phase::CurrentInstructions {
-        if ledger.parent_hash != expected_hash {
+    if phase == Phase::CurrentInstructions || phase == Phase::CurrentContract {
+        let contract = phase == Phase::CurrentContract;
+        let mut prior_time = 0u64;
+        let mut used_gas = 0u64;
+        let mut execution: Option<contract_context::CurrentExecution> = None;
+        if contract {
+            // A certified parent has a separate application header and consensus
+            // header. Time and ancestry come from the pinned application hash.
+            if height <= 2 {
+                return 19;
+            }
+            let previous_file = b"parent.wire";
+            let bytes = input(&previous_file, &mut parent_wire);
+            if bytes == 0 {
+                return 12;
+            }
+            prior_time = match parent_time(&parent_wire, bytes, height - 1, expected_hash) {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            if prior_time >= identity.creation_time_ms {
+                return 19;
+            }
+            let mut missing = false;
+            let observed = contract_context::measure_current(
+                &proposal,
+                used,
+                network,
+                &world,
+                world_size,
+                expected_world,
+                &parameters,
+                parameters_size,
+                &ledger,
+                &mut missing,
+                &mut scratch_bytes(1048632),
+                &mut scratch_bytes(1048624),
+            );
+            if missing {
+                return 12;
+            }
+            let charge = match observed {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            execution = Some(charge);
+            used_gas = charge.gas;
+        } else if ledger.parent_hash != expected_hash {
             return 19;
         }
-        let admitted = proposal_admission::ordinary_current(
+        let measured = match execution {
+            Some(v) => Some(v.measured),
+            None => None,
+        };
+        let admitted = proposal_admission::measured_current(
             &proposal,
             used,
             network,
@@ -906,7 +960,8 @@ fn execute(
             &parameters,
             parameters_size,
             &mut hashes,
-            false,
+            contract,
+            measured,
         );
         if !admitted {
             return 19;
@@ -917,6 +972,7 @@ fn execute(
         let mut verdict = [0u8; 1];
         let mut handlers = transfer_effects::no_events();
         let projected = ledger_writes::derive_current(
+            execution,
             &ledger,
             &world,
             world_size,
@@ -938,15 +994,58 @@ fn execute(
             &mut verdict,
             &mut handlers,
         );
-        let changed = match projected {
+        let mut changed = match projected {
             Some(v) => v,
             None => {
                 return 19;
             }
         };
+        if contract {
+            let tick = ordinary_events::time_event(
+                &mut handlers.tree,
+                prior_time,
+                identity.creation_time_ms,
+            );
+            if !tick {
+                return 19;
+            }
+            handlers.count += 1;
+            let size = original(Part::Schedule, cached, &bank, &mut parent_wire);
+            if size == 0 {
+                return 12;
+            }
+            let no_pulse = epoch_pulse_world::absent();
+            let no_election = retained_election::absent();
+            let advanced = advance_schedule(
+                height,
+                None,
+                &no_pulse,
+                &no_election,
+                network,
+                &parameters,
+                parameters_size,
+                &parent_wire,
+                size,
+                &mut next_schedule,
+                &mut prior_changes,
+                &mut next_changes,
+                changed,
+            );
+            if advanced == None {
+                return 19;
+            }
+        }
         let named = ledger_writes::field_names(&prior_changes, changed, &mut next_schedule);
         if !named {
             return 19;
+        }
+        if contract {
+            let path = b"world.consensus_schedule";
+            let appended = world_snapshot::field_name(&mut next_schedule, changed, &path);
+            if !appended {
+                return 19;
+            }
+            changed += 1;
         }
         let mut closing = [0u8; 32];
         let encoded = world_snapshot::materialize(
@@ -978,6 +1077,11 @@ fn execute(
             if !published {
                 return 12;
             }
+        }
+        if contract {
+            print_str("contract-gas 0 ");
+            print_uint(used_gas);
+            println();
         }
         print_str("outcome 0 ");
         print_uint(verdict[0] as u64);

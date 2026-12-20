@@ -1,6 +1,7 @@
 pub enum Phase {
     Instructions,
     CurrentInstructions,
+    CurrentContract,
     Scheduled,
     Block,
 }
@@ -11,6 +12,9 @@ pub enum Phase {
 /// CurrentInstructions admits a single signed batch on the current schema. It uses
 /// committed account IDs, a separate authority witness and the authenticated
 /// Global ledger and fee originals. Historical readers never select this phase.
+/// CurrentContract executes one signed no-effect deployed C10 Unit call,
+/// including a paid execution fault, fee settlement, the native consensus
+/// schedule and the authenticated time event.
 /// Scheduled advances the native consensus window. Block additionally authenticates the
 /// prior header time and membership, computes transaction events and stages a resumable local cut.
 pub fn run(height: u64, phase: Phase) -> u8

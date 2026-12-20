@@ -1,0 +1,160 @@
+--- a/crates/iroha_core/examples/makoto_world_support/contract_state.rs
++++ b/crates/iroha_core/examples/makoto_world_support/contract_state.rs
+@@ -72,5 +72,15 @@
+     }
+ }
++fn unit_image() -> Option<std::ffi::OsString> {
++    if env::args().nth(2).as_deref() == Some("--contract-state") {
++        env::var_os("C10_SIGNED_IMAGE")
++    } else {
++        None
++    }
++}
+ fn artifact(pointer: bool) -> Result<Vec<u8>> {
++    if let Some(path) = unit_image() {
++        return Ok(fs::read(path)?);
++    }
+     use iroha_data_model::smart_contract::{entrypoint::*, manifest::*};
+     let mut descriptor = ivm::EmbeddedContractInterfaceV1 {
+@@ -210,4 +220,111 @@
+     Ok(code)
+ }
++// Compare two signed sibling proposals on the same certified opening.
++// Discard both before certifying the successful H3.
++fn unit_controls(
++    chain: &mut CertifiedTestChain,
++    signer: &KeyPair,
++    asset: &AssetDefinitionId,
++    call: &Executable,
++    output: &Path,
++) -> Result<()> {
++    let parent = chain.committed(chain.height());
++    let created = parent.block().header().creation_time() + Duration::from_millis(1);
++    let hash = ivm::contract_code_hash(&artifact(false)?);
++    fs::create_dir_all(output)?;
++    for (name, gas, maximum) in [("low-cap", 1000, 38_u32), ("first-word", 11, 100_000)] {
++        let mut tx = TransactionBuilder::new(
++            chain.network_id(),
++            AccountId::new(signer.public_key().clone()),
++            FeePaymentIntent::authority(
++                vec![FeeChargeLimit {
++                    kind: FeeChargeKind::Nexus,
++                    asset_definition_id: asset.clone(),
++                    max_amount: maximum.into(),
++                }],
++                NonZeroU64::new(gas),
++            ),
++        )
++        .with_executable(call.clone());
++        tx.set_creation_time(created);
++        tx.set_ttl(Duration::from_secs(60));
++        let signed = tx.sign(signer.private_key());
++        signed.verify_signature()?;
++        let candidate = chain.proposal(None, vec![signed]);
++        let bytes = payload::encode(&candidate)?;
++        let mut pending = chain.begin_proposal(candidate, Default::default())?;
++        let (decision, receipt, events) = pending.inspect(move |p| {
++            use iroha_data_model::{
++                ValidationFail, block::execution_output::TransactionRejectionRef::Baseline,
++                executor::fault::*, transaction::error::TransactionRejectionReason::Validation,
++            };
++            let block = p.block.as_ref();
++            let (_, row) = block.network_execution_output_at(0).expect("H3 output");
++            let result = row.result();
++            let decision = match result.as_ref() {
++                Err(Baseline(Validation(ValidationFail::NotPermitted(reason)))) => {
++                    reason.to_string()
++                }
++                Err(Baseline(Validation(ValidationFail::IvmFault(fault))))
++                    if fault.site.code_hash == hash
++                        && fault.site.selector == IvmInvocationSelectorV1::Entrypoint(0)
++                        && fault.kind == IvmFaultKindV1::OutOfGas
++                        && fault.site.position == IvmFaultPositionV1::Execute { pc_offset: 4 } =>
++                {
++                    format!(
++                        "decision={} OutOfGas Entrypoint(0) Execute pc_offset=4",
++                        fault_code()
++                    )
++                }
++                other => format!("unexpected {name} result {other:?}"),
++            };
++            let receipt = result.nexus_fee_receipt().map(|r| {
++                r.validate_for_network_input(block.network_entrypoint_at(0).unwrap(), 3)
++                    .unwrap();
++                (
++                    r.schedule.gas_used,
++                    r.fee_amount.to_string(),
++                    norito::codec::encode_adaptive(r),
++                )
++            });
++            let events = p.state.execution_events_for_testing();
++            let event_data = event_commitment(events).unwrap().map(|r| {
++                (
++                    events.len(),
++                    hex(r.root().as_ref()),
++                    norito::encode_canonical(&events.to_vec()).unwrap(),
++                )
++            });
++            (decision, receipt, event_data)
++        })?;
++        drop(pending);
++        let evidence = if name == "low-cap" {
++            // Price the complete signed allowance even though the successful
++            // sibling's actual charge of 38 would fit.
++            assert!(receipt.is_none());
++            assert_eq!(
++                decision,
++                "computed Nexus fee 1002 exceeds signed maximum 38"
++            );
++            decision
++        } else {
++            // Enter the call but exhaust gas before retiring its first word.
++            assert_eq!(
++                decision,
++                "decision=180 OutOfGas Entrypoint(0) Execute pc_offset=4"
++            );
++            let (used, amount, encoded) = receipt.expect("paid fault");
++            assert_eq!(used, 11);
++            assert_eq!(amount, "13");
++            let (count, root, wire) = events.expect("fee events");
++            fs::write(output.join("first-word-receipt.bare"), encoded)?;
++            fs::write(output.join("first-word-events.nrt"), wire)?;
++            format!("{decision} gas={used} fee={amount} event_count={count} event_root={root}")
++        };
++        fs::write(output.join(format!("{name}.nrt")), bytes)?;
++        fs::write(output.join(format!("{name}.txt")), evidence)?;
++    }
++    Ok(())
++}
+ pub(super) fn cases(
+     chain: &mut CertifiedTestChain,
+@@ -359,4 +476,7 @@
+         return writes::execute(chain, keys, id, output, call, &address);
+     }
++    if unit_image().is_some() {
++        unit_controls(chain, &keys[0], id, &call, &output.join("fresh-height-3"))?;
++    }
+     capture_executables(
+         chain,
+@@ -375,4 +495,5 @@
+         100_000,
+     )?;
++    let short = if unit_image().is_some() { 35 } else { 100 };
+     capture_executables(
+         chain,
+@@ -380,5 +501,5 @@
+         id,
+         id,
+-        [(&keys[0], call, NonZeroU64::new(100))].into_iter(),
++        [(&keys[0], call, NonZeroU64::new(short))].into_iter(),
+         &[180],
+         &output.join("fresh-height-4"),
+@@ -412,5 +533,7 @@
+         IvmFaultKindV1::OutOfGas
+     };
+-    let pc_offset = if writes::reserved() {
++    let pc_offset = if unit_image().is_some() {
++        36
++    } else if writes::reserved() {
+         16 // DEL follows the successful read of a native-owned key.
+     } else if writes::selected() {

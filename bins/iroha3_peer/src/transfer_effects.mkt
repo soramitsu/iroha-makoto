@@ -1353,6 +1353,7 @@ fn apply(
     let mut unused = [0u8; 0];
     let mut ignored = no_events();
     let projected_count = project(
+        None,
         &mut ignored,
         false,
         &mut unused,
@@ -1368,6 +1369,7 @@ fn apply(
 }
 
 fn project(
+    measured: Option<transfer_input::MeasuredCall>,
     events: &mut HandlerEvents,
     selected: bool,
     created: &mut [u8],
@@ -1409,7 +1411,7 @@ fn project(
         &mut slots,
         &mut unavailable,
         &mut no_failure,
-        None,
+        measured,
     );
     applied
 }
@@ -1418,22 +1420,91 @@ pub fn no_events() -> HandlerEvents {
     HandlerEvents { tree: iroha_merkle::empty(), count: 0 }
 }
 
-fn current_owner(
+fn resolve_current_owner(
     ledger: &Ledger,
     definition: &[u8],
     used: usize,
     id: [u8; 16],
-) -> Option<[u8; 32]> {
+    fee_only: bool,
+    profile: &mut AssetTerms,
+) -> bool {
     let fields = match asset_rows::definition_fields(&definition, used, id) {
         Some(v) => v,
         None => {
-            return None;
+            return false;
         }
     };
-    asset_amount_isi::selected_account(&definition, fields.owner, &ledger.keys, ledger.accounts)
+    let owner = fields.owner;
+    if account_commitment::read(&definition, owner.start, owner.end, Layout::Compact) == None {
+        return false;
+    }
+    // A pure call can burn its own fee when the issuer has no selected holding.
+    // Do not assign any issuer rights unless a unique selected key opens the ID.
+    let resolved = asset_amount_isi::selected_account(
+        &definition,
+        owner,
+        &ledger.keys,
+        ledger.accounts,
+    );
+    profile.owner_known = resolved != None;
+    profile.owner = match resolved {
+        Some(v) => v,
+        None => [0u8; 32],
+    };
+    profile.owner_known || fee_only
+}
+
+fn affordable_call(
+    ledger: &Ledger,
+    signer: [u8; 32],
+    bytes: u64,
+    gas: u64,
+    limit: Quantity,
+) -> bool {
+    let bound = match fee_receipt::charge_metered(ledger.fees, bytes, 0, gas) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let payer = match account(&ledger, signer) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let available = match balance(&ledger.fee_holdings, payer) {
+        Some(v) => v,
+        None => quantity::zero(),
+    };
+    quantity::at_most(bound, limit) && quantity::at_most(bound, available)
+}
+
+pub fn admits_call(ledger: &Ledger, tx: transfer_input::CurrentCall) -> bool {
+    tx.fee_asset == ledger.fees.asset
+        && affordable_call(&ledger, tx.authority, tx.payload_bytes, tx.gas, tx.fee_limit)
+}
+
+#[test]
+fn admission_reserves_the_full_gas_limit_before_actual_settlement() {
+    let mut ledger = empty();
+    ledger.accounts = 1;
+    ledger.fees.base = quantity::from_u64(2);
+    ledger.fees.per_gas = quantity::from_u64(1);
+    let signer = key_at(&ledger, 0);
+    let cap = quantity::from_u64(1002);
+    let actual = quantity::from_u64(38);
+    store(&mut ledger.fee_holdings, 0, true, cap);
+    let covered = affordable_call(&ledger, signer, 318, 1000, cap);
+    let too_low = affordable_call(&ledger, signer, 318, 1000, actual);
+    store(&mut ledger.fee_holdings, 0, true, actual);
+    let short = affordable_call(&ledger, signer, 318, 1000, cap);
+    let enough = affordable_call(&ledger, signer, 318, 36, actual);
+    assert covered && !too_low && !short && enough;
 }
 
 pub fn apply_current_world(
+    measured: Option<transfer_input::MeasuredCall>,
     ledger: &mut Ledger,
     data: &[u8],
     used: usize,
@@ -1458,30 +1529,25 @@ pub fn apply_current_world(
         return false;
     }
     let mut next = ledger;
-    next.terms.owner = match current_owner(
+    let main_owner = resolve_current_owner(
         &ledger,
         &definition,
         definition_size,
         ledger.definition,
-    ) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    next.terms.owner_known = true;
-    next.fee_terms.owner = match current_owner(
+        measured != None,
+        &mut next.terms,
+    );
+    let fee_owner = resolve_current_owner(
         &ledger,
         &fee_definition,
         fee_size,
         ledger.fees.asset,
-    ) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    next.fee_terms.owner_known = true;
+        measured != None,
+        &mut next.fee_terms,
+    );
+    if !main_owner || !fee_owner {
+        return false;
+    }
     let shared = ledger.definition == ledger.fees.asset;
     if shared
         && (ledger.holdings != ledger.fee_holdings
@@ -1540,6 +1606,7 @@ pub fn apply_current_world(
     }
     let mut kinds = [0u8; 1];
     let projected_count = project(
+        measured,
         &mut events,
         true,
         &mut created,
@@ -1694,7 +1761,7 @@ fn apply_block(
             }
         };
         let opened = if current {
-            transfer_input::open_current(&data, envelope, network)
+            transfer_input::open_measured_current(&data, envelope, network, measured)
         } else {
             transfer_input::open_measured(&data, envelope, network, measured)
         };

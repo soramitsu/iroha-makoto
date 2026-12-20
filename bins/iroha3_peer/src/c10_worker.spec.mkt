@@ -1,0 +1,20 @@
+use payload::Span;
+use c10_run::Executable;
+use c10_run::Stop;
+use program_header::Profile;
+use baseline_host::Failure;
+use baseline_memory::Fault;
+
+/// Run one complete image on a fresh public machine. Emit one observation
+/// after load and execution. Profile 0 is ABI V1 and 1 is GenericCarrier.
+/// A load refusal prints 1 alone. Status 255 is local and is never certified.
+pub fn execute(profile: u64, gas: u64, cap: u64, initial: &[u64; 32], image: &[u8], used: usize)
+    uses io;
+
+/// run-c10-unit or run-c10-bool DIR ENTRY GAS SIGNER_HEX CODE_HASH_HEX
+/// Read unit.to, unit.manifest and unit.signature from DIR. Only a verified
+/// guest completion reports a returned word. Refuse bad bindings before output.
+/// Bool calls use the bool prefix and require bool.record exactly when
+/// the signed interface declares a Boolean argument.
+pub fn contract(boolean: bool, image: &mut [u8], manifest: &mut [u8], record: &mut [u8]) -> u8
+    uses io;

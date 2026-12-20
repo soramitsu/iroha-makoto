@@ -439,6 +439,7 @@ fn artifact_key(data: &[u8], used: usize, hash: [u8; 32]) -> Option<[u8; 32]> {
 }
 
 fn world_matches(
+    current: bool,
     call: Call,
     world: &[u8],
     used: usize,
@@ -466,7 +467,14 @@ fn world_matches(
     if !signer || !native || !bound || !program || !metadata {
         return false;
     }
-    world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, 5)
+    world_snapshot::verify(
+        &world,
+        used,
+        if current { asset_rows::current_schema() } else { asset_rows::baseline_schema() },
+        root,
+        &claims,
+        5,
+    )
 }
 
 fn account_result(
@@ -630,7 +638,7 @@ fn verified_subject(
             return false;
         }
     };
-    direct_binding(call, &raw, n, &world, count, root)
+    direct_binding(false, call, &raw, n, &world, count, root)
 }
 
 fn attach_scalar(
@@ -1445,7 +1453,7 @@ fn registered(
             return false;
         }
     };
-    if !world_matches(call, &world, nw, root, key, code_pin, manifest_pin) {
+    if !world_matches(false, call, &world, nw, root, key, code_pin, manifest_pin) {
         return false;
     }
     execute(
@@ -1857,6 +1865,7 @@ fn active_hash(data: &[u8], span: Span, hash: [u8; 32]) -> bool {
         )
 }
 fn direct_binding(
+    current: bool,
     call: Call,
     data: &[u8],
     used: usize,
@@ -1870,14 +1879,23 @@ fn direct_binding(
     if !done(&r) {
         return false;
     }
-    let key = match baseline_host::subject_key(&call.address_text) {
-        Some(v) => v,
-        None => {
+    if current {
+        let derived = protocol_subject(&call.address_text);
+        if derived == None
+            || account_commitment::read(&data, subject.start, subject.end, Layout::Compact)
+                != derived {
             return false;
         }
-    };
-    if account_id::ed25519_key_at(&data, subject.start, subject.end) != Some(key) {
-        return false;
+    } else {
+        let key = match baseline_host::subject_key(&call.address_text) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if account_id::ed25519_key_at(&data, subject.start, subject.end) != Some(key) {
+            return false;
+        }
     }
     let mut life = reader(&data, control);
     let version = field(&data, &mut life);
@@ -1913,9 +1931,15 @@ fn direct_binding(
             return false;
         }
     };
-    if !done(&source)
-        || !equal_range(&data, author, &data, owner)
-        || account_id::ed25519_key_at(&data, author.start, author.end) != Some(call.caller) {
+    let correct = if current {
+        let expected = account_commitment::single_id(0, &call.caller, 0, 32);
+        expected != None
+            && account_commitment::read(&data, author.start, author.end, Layout::Compact)
+                == expected
+    } else {
+        account_id::ed25519_key_at(&data, author.start, author.end) == Some(call.caller)
+    };
+    if !done(&source) || !equal_range(&data, author, &data, owner) || !correct {
         return false;
     }
     let mut claims = [0u8; 192];
@@ -1933,7 +1957,16 @@ fn direct_binding(
     }
     let a = world_snapshot::claim(&mut claims, 0, &binding, call.address, value);
     let b = world_snapshot::present(&mut claims, 1, &accounts, subject_hash);
-    a && b && world_snapshot::verify(&world, count, asset_rows::baseline_schema(), root, &claims, 2)
+    a
+        && b
+        && world_snapshot::verify(
+            &world,
+            count,
+            if current { asset_rows::current_schema() } else { asset_rows::baseline_schema() },
+            root,
+            &claims,
+            2,
+        )
 }
 
 pub fn measure(
@@ -3187,6 +3220,25 @@ fn decimal(data: &[u8], span: Span) -> Option<u64> {
 // a u64, otherwise 16 MiB. None when the payload is not a plain decimal, whose
 // reading by Rust's JSON decoder the peer does not reproduce.
 fn code_cap(parameters: &[u8], used: usize) -> Option<u64> {
+    let name = b"max_contract_code_bytes";
+    custom_limit(&parameters, used, &name, 16777216)
+}
+
+// Rust state.rs gas_limit_from_parameters reads the selected snapshot anew.
+// A sole external transaction without controller records gets the whole block
+// budget. Its admission quote still uses the original signed limit.
+fn execution_limit(parameters: &[u8], used: usize, signed: u64) -> Option<u64> {
+    let name = b"ivm_gas_limit_per_block";
+    let cap = match custom_limit(&parameters, used, &name, 4000000) {
+        Some(v) => if v == 0 { 4000000u64 } else { v },
+        None => {
+            return None;
+        }
+    };
+    Some(if cap < signed { cap } else { signed })
+}
+
+fn custom_limit(parameters: &[u8], used: usize, name: &[u8], fallback: u64) -> Option<u64> {
     if used > parameters.len() {
         return None;
     }
@@ -3202,10 +3254,10 @@ fn code_cap(parameters: &[u8], used: usize) -> Option<u64> {
     if !all.ok || !done(&all) {
         return None;
     }
-    let name = b"max_contract_code_bytes";
     let mut map = reader(&parameters, custom);
     let n = compact_record::count(&parameters, &mut map);
-    let mut cap = 16777216u64;
+    let mut cap = fallback;
+    let mut found = false;
     let mut i = 0usize;
     while i < n
         decreases n - i
@@ -3233,9 +3285,13 @@ fn code_cap(parameters: &[u8], used: usize) -> Option<u64> {
             let mut entry = reader(&parameters, value);
             let id = field(&parameters, &mut entry);
             let json = field(&parameters, &mut entry);
-            if !entry.ok || !done(&entry) {
+            if found
+                || !entry.ok
+                || !done(&entry)
+                || !equal_range(&parameters, key, &parameters, id) {
                 return None;
             }
+            found = true;
             let text = match innermost(&parameters, json, 2) {
                 Some(v) => v,
                 None => {
@@ -3484,4 +3540,469 @@ pub fn deployment(
         }
         None => None,
     }
+}
+
+// Account ID commitments §6.10. Protocol header, domain and one
+// length-framed canonical Bech32m address. All three lengths are BE64.
+fn protocol_subject(address: &[u8; 60]) -> Option<[u8; 50]> {
+    let personal = b"iroha:acct:id:v1";
+    let domain = b"iroha:contract-subject:v1";
+    let mut prefix = [0u8; 9];
+    prefix[0] = 0x14;
+    prefix[8] = domain.len() as u8;
+    let mut fields = [0u8; 16];
+    fields[7] = 1;
+    fields[15] = 60;
+    let mut state = blake2::start384_personal(&personal);
+    let a = blake2::update384(&mut state, &prefix, 0, 9);
+    let b = blake2::update384(&mut state, &domain, 0, domain.len());
+    let c = blake2::update384(&mut state, &fields, 0, 16);
+    let d = blake2::update384(&mut state, &address, 0, 60);
+    if !a || !b || !c || !d {
+        return None;
+    }
+    let digest = blake2::finish384(&state);
+    let mut id = [0u8; 50];
+    id[0] = 0x14;
+    let mut i: usize = 0;
+    while i < 48
+        decreases 48 - i
+    {
+        id[2 + i] = digest[i];
+        i += 1;
+    }
+    Some(id)
+}
+
+fn current_entry(
+    data: &[u8],
+    used: usize,
+    network: [u8; 32],
+) -> Option<transfer_input::CurrentCall> {
+    let items = match transfer_input::entries_current(&data, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let count = match payload::read_count(&data, items.start, items.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let row = match payload::read_field(&data, count.next, items.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if count.value != 1 || row.end != items.end {
+        return None;
+    }
+    let envelope = match transfer_input::envelope(&data, row) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    transfer_input::current_call(&data, envelope, network)
+}
+
+pub fn measure_current(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params_size: usize,
+    ledger: &transfer_effects::Ledger,
+    missing: &mut bool,
+    raw: &mut [u8],
+    image: &mut [u8],
+) -> Option<CurrentExecution> {
+    let tx = match current_entry(&proposal, used, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !transfer_effects::admits_call(&ledger, tx) {
+        return None;
+    }
+    let address = match world_snapshot::value_hash(&proposal, tx.address.start, tx.address.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut literal = [0u8; 60];
+    let mut selector = [0u8; 64];
+    let copied = wire_archive::copy_span(
+        &proposal,
+        Span { start: tx.address.start + 1, end: tx.address.end },
+        &mut literal,
+    );
+    let selected = wire_archive::copy_span(&proposal, tx.selector, &mut selector);
+    let n = match selected {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if copied != Some(60) {
+        return None;
+    }
+    let id = match account_commitment::single_id(0, &tx.authority, 0, 32) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut bytes = [0u8; 58];
+    let width = account_commitment::write(&mut bytes, 0, Layout::Compact, &id);
+    if width != Some(58) {
+        return None;
+    }
+    let account = match world_snapshot::value_hash(&bytes, 0, 58) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let call = Call {
+        account: account,
+        caller: tx.authority,
+        address: address,
+        address_text: literal,
+        registered: tx.code,
+        selector: selector,
+        name_len: n,
+        argument: [0u8; 89],
+        argument_size: 0,
+        review: BooleanReview { name: [0u8; 64], size: 0, value: false },
+        gas: tx.gas,
+        creation_time_ms: 0,
+    };
+    let binding = b"subject-binding.bare";
+    let loaded = evidence_io::read_named(2, 0, &binding, &mut raw);
+    let count = match loaded {
+        Some(v) => v,
+        None => {
+            missing = true;
+            return None;
+        }
+    };
+    if !direct_binding(true, call, &raw, count, &world, size, root) {
+        return None;
+    }
+    let artifact = b"artifact.bare";
+    let fetched = evidence_io::read_named(2, 0, &artifact, &mut raw);
+    let ka = match fetched {
+        Some(v) => v,
+        None => {
+            missing = true;
+            return None;
+        }
+    };
+    let key = match artifact_key(&raw, ka, call.registered) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let code = b"code.bare";
+    let got_code = evidence_io::read_named(2, 0, &code, &mut raw);
+    let nc = match got_code {
+        Some(v) => v,
+        None => {
+            missing = true;
+            return None;
+        }
+    };
+    let code_pin = match world_snapshot::value_hash(&raw, 0, nc) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let content = match payload::read_bytes(&raw, 0, nc, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if content.end != nc {
+        return None;
+    }
+    let copied_code = wire_archive::copy_span(&raw, content, &mut image);
+    let ni = match copied_code {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let manifest = b"manifest.bare";
+    let got_manifest = evidence_io::read_named(2, 0, &manifest, &mut raw);
+    let nm = match got_manifest {
+        Some(v) => v,
+        None => {
+            missing = true;
+            return None;
+        }
+    };
+    let manifest_pin = match world_snapshot::value_hash(&raw, 0, nm) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !world_matches(true, call, &world, size, root, key, code_pin, manifest_pin) {
+        return None;
+    }
+    let mut frame = [0u8; 65535];
+    let signing = b"signing.nrt";
+    let got_frame = evidence_io::read_named(2, 0, &signing, &mut frame);
+    let nf = match got_frame {
+        Some(v) => v,
+        None => {
+            missing = true;
+            return None;
+        }
+    };
+    let signer = match provenance(&raw, nm, &frame, nf) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if signer.key != tx.authority {
+        return None;
+    }
+    let executable = match c10_run::unit(
+        &image,
+        ni,
+        &frame,
+        nf,
+        &signer.key,
+        &signer.signature,
+        &tx.code,
+        &selector,
+        n,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let initial = [0u64; 32];
+    let effective = match execution_limit(&parameters, params_size, tx.gas) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut machine = c10_run::start(executable, effective, 0, &initial);
+    let mut published = [0u8; 32768];
+    let stopped = c10_run::run(
+        &image,
+        &mut machine,
+        &mut scratch_bytes(5341184),
+        &mut published,
+        1000000,
+    );
+    let mut fault = transfer_input::no_fault();
+    if !c10_run::returned_unit(&machine) {
+        let pc = match c10_run::exhausted_at(&machine) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        fault.kind = Trap::OutOfGas;
+        fault.position = FaultPosition::Execute;
+        fault.pc = pc;
+        fault.code = tx.code;
+    }
+    let gas = effective - machine.gas;
+    Some(CurrentExecution {
+        measured: transfer_input::measured_invocation(tx.source, gas, fault),
+        owner: tx.authority,
+        gas: gas,
+    })
+}
+
+// The custom map has the same outer layout as Parameters. Exercise the
+// successive snapshots in Rust state.rs custom_parameter_tests.
+#[test]
+fn block_gas_ceiling_is_reloaded_before_each_contract() {
+    let none = [0u8, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0];
+    let seventeen = [
+        0u8,
+        0,
+        0,
+        0,
+        0,
+        66,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        25,
+        24,
+        23,
+        105,
+        118,
+        109,
+        95,
+        103,
+        97,
+        115,
+        95,
+        108,
+        105,
+        109,
+        105,
+        116,
+        95,
+        112,
+        101,
+        114,
+        95,
+        98,
+        108,
+        111,
+        99,
+        107,
+        31,
+        25,
+        24,
+        23,
+        105,
+        118,
+        109,
+        95,
+        103,
+        97,
+        115,
+        95,
+        108,
+        105,
+        109,
+        105,
+        116,
+        95,
+        112,
+        101,
+        114,
+        95,
+        98,
+        108,
+        111,
+        99,
+        107,
+        4,
+        3,
+        2,
+        49,
+        55,
+    ];
+    let zero = [
+        0u8,
+        0,
+        0,
+        0,
+        0,
+        65,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        25,
+        24,
+        23,
+        105,
+        118,
+        109,
+        95,
+        103,
+        97,
+        115,
+        95,
+        108,
+        105,
+        109,
+        105,
+        116,
+        95,
+        112,
+        101,
+        114,
+        95,
+        98,
+        108,
+        111,
+        99,
+        107,
+        30,
+        25,
+        24,
+        23,
+        105,
+        118,
+        109,
+        95,
+        103,
+        97,
+        115,
+        95,
+        108,
+        105,
+        109,
+        105,
+        116,
+        95,
+        112,
+        101,
+        114,
+        95,
+        98,
+        108,
+        111,
+        99,
+        107,
+        3,
+        2,
+        1,
+        48,
+    ];
+    let mut replacement = seventeen;
+    let n = seventeen.len();
+    replacement[n - 2] = 57;
+    replacement[n - 1] = 49;
+    let a = execution_limit(&seventeen, seventeen.len(), 1000);
+    assert a == Some(17u64);
+    let b = execution_limit(&none, none.len(), 5000000);
+    assert b == Some(4000000u64);
+    let c = execution_limit(&replacement, replacement.len(), 1000);
+    assert c == Some(91u64);
+    let d = execution_limit(&zero, zero.len(), 5000000);
+    assert d == Some(4000000u64);
+    let e = execution_limit(&seventeen, seventeen.len(), 10);
+    assert e == Some(10u64);
+    replacement[n - 1] = 0;
+    let f = execution_limit(&replacement, replacement.len(), 1000);
+    assert f == None;
+    let g = execution_limit(&seventeen, seventeen.len() - 1, 1000);
+    assert g == None;
 }

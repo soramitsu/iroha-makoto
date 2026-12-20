@@ -68,3 +68,7 @@ pub fn publish(
     after: &mut [u8],
     book: &mut ledger_originals::Book,
 ) -> Option<usize>;
+
+/// Authenticate the unique current Ed25519 deployer row after a first
+/// deployment. The sole metadata key records deployment nonce one.
+pub fn current_deployer(claims: &mut [u8], at: usize, key: [u8; 32]) -> bool;

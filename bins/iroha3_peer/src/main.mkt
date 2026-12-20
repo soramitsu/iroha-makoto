@@ -1,3 +1,4 @@
+mod c10_worker;
 mod role_index;
 mod role_archive;
 mod role_rows;
@@ -2970,11 +2971,97 @@ fn run_wires(mode: WireMode, wire: &mut [u8], preimage: &mut [u8], stripe: &mut 
     0
 }
 
+fn run_c10(image: &mut [u8]) -> u8
+    uses io
+{
+    let mut extra = [0u8; 1];
+    let surplus = os_arg(2, &mut extra);
+    if surplus != -2 {
+        return 64;
+    }
+    let mut cases = 0u64;
+    while cases < u64::MAX
+        decreases u64::MAX - cases
+    {
+        let low = match read_byte() {
+            Some(v) => v,
+            None => {
+                return 0;
+            }
+        };
+        let upper = number(7);
+        let length = match upper {
+            Some(v) => (v << 8) | low as u64,
+            None => {
+                return 19;
+            }
+        };
+        if length < 280 || length > 280 + image.len() as u64 {
+            return 19;
+        }
+        let mut fields = [0u64; 35];
+        let mut i: usize = 0;
+        while i < 35
+            decreases 35 - i
+        {
+            let next = number(8);
+            fields[i] = match next {
+                Some(v) => v,
+                None => {
+                    return 19;
+                }
+            };
+            i += 1;
+        }
+        let mut initial = [0u64; 32];
+        i = 0;
+        while i < 32
+            decreases 32 - i
+        {
+            initial[i] = fields[i + 3];
+            i += 1;
+        }
+        let used = (length - 280) as usize;
+        let complete = read_exact(&mut image, used);
+        if !complete {
+            return 19;
+        }
+        c10_worker::execute(fields[0], fields[1], fields[2], &initial, &image, used);
+        cases += 1;
+    }
+    19
+}
+
 fn main() -> u8
     uses io
 {
     let mut mode = [0u8; 32];
     let n = os_arg(1, &mut mode);
+    let c10_mode = b"run-c10";
+    if n == c10_mode.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: c10_mode.len() }, &c10_mode) {
+        return run_c10(&mut scratch_bytes(1048624));
+    }
+    let unit_mode = b"run-c10-unit";
+    if n == unit_mode.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: unit_mode.len() }, &unit_mode) {
+        return c10_worker::contract(
+            false,
+            &mut scratch_bytes(1048624),
+            &mut scratch_bytes(1048576),
+            &mut scratch_bytes(1048577),
+        );
+    }
+    let bool_mode = b"run-c10-bool";
+    if n == bool_mode.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: bool_mode.len() }, &bool_mode) {
+        return c10_worker::contract(
+            true,
+            &mut scratch_bytes(1048624),
+            &mut scratch_bytes(1048576),
+            &mut scratch_bytes(1048577),
+        );
+    }
     let custody_mode = b"round-custody";
     if n == custody_mode.len() as i64
         && operator_json::same(&mode, Span { start: 0, end: custody_mode.len() }, &custody_mode) {
@@ -3179,6 +3266,9 @@ fn main() -> u8
         return contract_context::artifact_gate();
     }
     let block = b"execute-block";
+    let contract_name = b"execute-contract-current";
+    let current_contract = n == contract_name.len() as i64
+        && operator_json::same(&mode, Span { start: 0, end: contract_name.len() }, &contract_name);
     let current_name = b"execute-instructions-current";
     let current_instructions = n == current_name.len() as i64
         && operator_json::same(&mode, Span { start: 0, end: current_name.len() }, &current_name);
@@ -3188,14 +3278,16 @@ fn main() -> u8
         && operator_json::same(&mode, Span { start: 0, end: window.len() }, &window);
     let block_effects = n == block.len() as i64
         && operator_json::same(&mode, Span { start: 0, end: block.len() }, &block);
-    if instructions || current_instructions || scheduled || block_effects {
+    if instructions || current_contract || current_instructions || scheduled || block_effects {
         let height = match height_arg(6) {
             Some(v) => v,
             None => {
                 return 64;
             }
         };
-        let phase = if current_instructions {
+        let phase = if current_contract {
+            Phase::CurrentContract
+        } else if current_instructions {
             Phase::CurrentInstructions
         } else if block_effects {
             Phase::Block
@@ -3445,7 +3537,7 @@ fn main() -> u8
     if (!derive && !sync && !follow && !replay_only && !effects && !fetch && !collect && !lookup)
         || surplus != -2 {
         print_str(
-            "usage: iroha3_peer sign-pulse GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR HEIGHT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR | form-pulse GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR HEIGHT OUTPUT_DIR PARTIAL_FILE... | build-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR HEIGHT OUTPUT_DIR SIGNED_TX... | await-timeout GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR | join-timeout GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR TIMEOUT_FILE... | form-timeout GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR OUTPUT_DIR TIMEOUT_FILE... | author-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR PROPOSAL_DIR CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR | draft-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR PROPOSAL_DIR OUTPUT_DIR | round-packet VOTE_OR_QC OUTPUT_DIR | prepare-next-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR | commit-next-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR PREPARE_QC | prepare-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR | commit-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR PREPARE_QC | finalize-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMIT_QC OUTPUT_DIR | form-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT prepare|commit OUTPUT_DIR VOTE_FILE... | resume-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR | execute-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT | execute-block INPUT_DIR NETWORK_ID PARENT_WORLD_ROOT PARENT_IROHA_HASH HEIGHT [OUTPUT_DIR [PARENT_STATE PARENT_MEMBERSHIP]] | execute-instructions-current|execute-instructions|execute-scheduled INPUT_DIR NETWORK_ID PARENT_WORLD_ROOT PARENT_IROHA_HASH HEIGHT [OUTPUT_DIR] | checkpoint-wire CHECKPOINT EVIDENCE_DIR HEIGHT OUTPUT_DIR [CHAIN_LABEL] | follow-wire CHECKPOINT EVIDENCE_DIR TORII_ORIGIN READER_SEED TARGET | replay-wire CHECKPOINT EVIDENCE_DIR HEIGHT | supply-effects-current PROPOSAL RECEIPT NETWORK_ID OWNER_KEY ASSET_ID OPENING BASE PER_BYTE PER_INSTRUCTION PER_GAS | network-decisions CHECKPOINT EVIDENCE_DIR HEIGHT | contract-identity CHECKPOINT EVIDENCE_DIR HEIGHT | contract-boolean CHECKPOINT EVIDENCE_DIR HEIGHT | contract-state CHECKPOINT EVIDENCE_DIR HEIGHT | contract-chain-id CHECKPOINT EVIDENCE_DIR HEIGHT | contract-authority CHECKPOINT EVIDENCE_DIR HEIGHT | contract-context CHECKPOINT EVIDENCE_DIR HEIGHT | proof-receipt CHECKPOINT EVIDENCE_DIR VESTA_PARAMS [HEIGHT] | verify-confidential RELATION PROOF_BACKEND ENVELOPE KEY_BACKEND COMPILED_KEY EXPECTED_COLUMN VESTA_PARAMS | peer-profile OBSERVER_TOML SIGNED_GENESIS GENESIS_SHA256 REMOTE_BLS_KEY_HEX POLICY_JSON OUTPUT_DIR | genesis-world SIGNED_GENESIS DEPLOYED_HEADER_HASH OUTPUT_DIR | genesis-anchor-current SIGNED_GENESIS GENESIS_SHA256 GENESIS_RESULT OUTPUT_DIR CHAIN_LABEL GENESIS_ED25519_KEY_HEX | genesis-anchor SIGNED_GENESIS GENESIS_SHA256 GENESIS_RESULT OUTPUT_DIR CHAIN_LABEL GENESIS_ED25519_KEY_HEX [CHAIN_DISCRIMINANT] | genesis-roster CHECKPOINT SIGNED_GENESIS GENESIS_SHA256 [GENESIS_ED25519_KEY_HEX] | checkpoint-at CHECKPOINT HISTORY HEIGHT OUTPUT_DIR [CHAIN_LABEL] | keyed-directory SCHEMA_PIN_FILE BUNDLE OUTPUT_DIR | form-next-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT prepare|commit OUTPUT_DIR VOTE_FILE... | finalize-next-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT COMMIT_QC OUTPUT_DIR | open-next-round|execute-next-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT | replay CHECKPOINT HISTORY | follow-evidence CHECKPOINT HISTORY HEIGHT_OR_FOREVER PROFILE PRIVATE_KEY TORII_ORIGIN EVIDENCE_DIR READER_SEED FROM [OPENING.json|- [PROFILE TORII_ORIGIN]...] | fetch-evidence CHECKPOINT HISTORY HEIGHT EVIDENCE_DIR TORII_ORIGIN READER_SEED [OPENING.json] | lookup-state CHECKPOINT HISTORY HEIGHT EVIDENCE_DIR TORII_ORIGIN READER_SEED SELECTION DIRECTORY TABLE KEY_FILE [TABLE KEY_FILE]... | transfer-effects CHECKPOINT HISTORY THROUGH OPENING.json EVIDENCE_DIR | sync CHECKPOINT HISTORY HEIGHT PROFILE PRIVATE_KEY [TORII_ORIGIN] | follow CHECKPOINT HISTORY HEIGHT_OR_FOREVER PROFILE PRIVATE_KEY [TORII_ORIGIN [PROFILE TORII_ORIGIN]...]",
+            "usage: iroha3_peer run-c10 | run-c10-unit|run-c10-bool DIR ENTRY GAS SIGNER_HEX CODE_HASH_HEX | sign-pulse GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR HEIGHT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR | form-pulse GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR HEIGHT OUTPUT_DIR PARTIAL_FILE... | build-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR HEIGHT OUTPUT_DIR SIGNED_TX... | await-timeout GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR | join-timeout GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR TIMEOUT_FILE... | form-timeout GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR OUTPUT_DIR TIMEOUT_FILE... | author-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR PROPOSAL_DIR CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR | draft-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR PROPOSAL_DIR OUTPUT_DIR | round-packet VOTE_OR_QC OUTPUT_DIR | prepare-next-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR | commit-next-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR PREPARE_QC | prepare-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR | commit-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR PREPARE_QC | finalize-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMIT_QC OUTPUT_DIR | form-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT prepare|commit OUTPUT_DIR VOTE_FILE... | resume-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT CUSTODY_DIR STORE_ID_FILE SEAT OUTPUT_DIR | execute-round INPUT_DIR GENESIS_CHECKPOINT GENESIS_WORLD_ROOT | execute-block INPUT_DIR NETWORK_ID PARENT_WORLD_ROOT PARENT_IROHA_HASH HEIGHT [OUTPUT_DIR [PARENT_STATE PARENT_MEMBERSHIP]] | execute-contract-current|execute-instructions-current|execute-instructions|execute-scheduled INPUT_DIR NETWORK_ID PARENT_WORLD_ROOT PARENT_IROHA_HASH HEIGHT [OUTPUT_DIR] | checkpoint-wire CHECKPOINT EVIDENCE_DIR HEIGHT OUTPUT_DIR [CHAIN_LABEL] | follow-wire CHECKPOINT EVIDENCE_DIR TORII_ORIGIN READER_SEED TARGET | replay-wire CHECKPOINT EVIDENCE_DIR HEIGHT | supply-effects-current PROPOSAL RECEIPT NETWORK_ID OWNER_KEY ASSET_ID OPENING BASE PER_BYTE PER_INSTRUCTION PER_GAS | network-decisions CHECKPOINT EVIDENCE_DIR HEIGHT | contract-identity CHECKPOINT EVIDENCE_DIR HEIGHT | contract-boolean CHECKPOINT EVIDENCE_DIR HEIGHT | contract-state CHECKPOINT EVIDENCE_DIR HEIGHT | contract-chain-id CHECKPOINT EVIDENCE_DIR HEIGHT | contract-authority CHECKPOINT EVIDENCE_DIR HEIGHT | contract-context CHECKPOINT EVIDENCE_DIR HEIGHT | proof-receipt CHECKPOINT EVIDENCE_DIR VESTA_PARAMS [HEIGHT] | verify-confidential RELATION PROOF_BACKEND ENVELOPE KEY_BACKEND COMPILED_KEY EXPECTED_COLUMN VESTA_PARAMS | peer-profile OBSERVER_TOML SIGNED_GENESIS GENESIS_SHA256 REMOTE_BLS_KEY_HEX POLICY_JSON OUTPUT_DIR | genesis-world SIGNED_GENESIS DEPLOYED_HEADER_HASH OUTPUT_DIR | genesis-anchor-current SIGNED_GENESIS GENESIS_SHA256 GENESIS_RESULT OUTPUT_DIR CHAIN_LABEL GENESIS_ED25519_KEY_HEX | genesis-anchor SIGNED_GENESIS GENESIS_SHA256 GENESIS_RESULT OUTPUT_DIR CHAIN_LABEL GENESIS_ED25519_KEY_HEX [CHAIN_DISCRIMINANT] | genesis-roster CHECKPOINT SIGNED_GENESIS GENESIS_SHA256 [GENESIS_ED25519_KEY_HEX] | checkpoint-at CHECKPOINT HISTORY HEIGHT OUTPUT_DIR [CHAIN_LABEL] | keyed-directory SCHEMA_PIN_FILE BUNDLE OUTPUT_DIR | form-next-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT prepare|commit OUTPUT_DIR VOTE_FILE... | finalize-next-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT COMMIT_QC OUTPUT_DIR | open-next-round|execute-next-round GENESIS_INPUT GENESIS_CHECKPOINT GENESIS_WORLD_ROOT COMMITTED_DIR NEXT_INPUT | replay CHECKPOINT HISTORY | follow-evidence CHECKPOINT HISTORY HEIGHT_OR_FOREVER PROFILE PRIVATE_KEY TORII_ORIGIN EVIDENCE_DIR READER_SEED FROM [OPENING.json|- [PROFILE TORII_ORIGIN]...] | fetch-evidence CHECKPOINT HISTORY HEIGHT EVIDENCE_DIR TORII_ORIGIN READER_SEED [OPENING.json] | lookup-state CHECKPOINT HISTORY HEIGHT EVIDENCE_DIR TORII_ORIGIN READER_SEED SELECTION DIRECTORY TABLE KEY_FILE [TABLE KEY_FILE]... | transfer-effects CHECKPOINT HISTORY THROUGH OPENING.json EVIDENCE_DIR | sync CHECKPOINT HISTORY HEIGHT PROFILE PRIVATE_KEY [TORII_ORIGIN] | follow CHECKPOINT HISTORY HEIGHT_OR_FOREVER PROFILE PRIVATE_KEY [TORII_ORIGIN [PROFILE TORII_ORIGIN]...]",
         );
         println();
         return 64;
