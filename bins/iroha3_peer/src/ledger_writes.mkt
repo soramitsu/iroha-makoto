@@ -1,3 +1,4 @@
+use transfer_input::Completion;
 fn no_metadata(current: bool, claims: &mut [u8], at: usize, id: [u8; 16], key: [u8; 32]) -> bool {
     let mut row = [0u8; 96];
     let encoded = if current {
@@ -418,7 +419,11 @@ pub fn derive_current(
     events: &mut transfer_effects::HandlerEvents,
 ) -> Option<usize> {
     let deployer = match execution {
-        Some(v) => Some(v.owner),
+        Some(v) => if v.measured.completion == Completion::Invocation {
+            Some(v.owner)
+        } else {
+            None
+        },
         None => None,
     };
     let measured = match execution {

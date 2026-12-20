@@ -250,3 +250,7 @@ pub fn apply_current_world(
 /// at the full gas limit before executing. The charged amount uses actual gas.
 /// Rust executor.rs fee_bound_for_admission_payload and authority_fee_asset_id.
 pub fn admits_call(ledger: &Ledger, tx: transfer_input::CurrentCall) -> bool;
+
+/// Direct admission quote for the three registration instructions and one
+/// previously absent single-key controller record. Verify its absence separately.
+pub fn admits_deployment(ledger: &Ledger, batch: transfer_input::Batch) -> bool;

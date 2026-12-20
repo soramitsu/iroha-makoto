@@ -158,8 +158,28 @@ pub fn selector(data: &[u8], manifest: Span) -> Option<Span> {
     Some(name)
 }
 fn address(network: [u8; 32], key: [u8; 32]) -> Option<[u8; 60]> {
+    let mut owner = [0u8; 36];
+    owner[0] = 2;
+    owner[2] = 1;
+    owner[3] = 32;
+    let mut i: usize = 0;
+    while i < key.len()
+        decreases key.len() - i
+    {
+        owner[4 + i] = key[i];
+        i += 1;
+    }
+    first_address(network, &owner)
+}
+
+// ContractAddress::derive uses BE u64 Universal and nonce zero, followed
+// by BE u32 length and the canonical account address, without a Norito frame.
+fn first_address(network: [u8; 32], owner: &[u8]) -> Option<[u8; 60]> {
+    if owner.len() != 36 && owner.len() != 50 {
+        return None;
+    }
     let domain = b"iroha:contract-address:v1";
-    let mut preimage = [0u8; 113];
+    let mut preimage = [0u8; 127];
     let mut i: usize = 0;
     while i < domain.len()
         decreases domain.len() - i
@@ -167,21 +187,22 @@ fn address(network: [u8; 32], key: [u8; 32]) -> Option<[u8; 60]> {
         preimage[i] = domain[i];
         i += 1;
     }
-    // Network, BE Universal ID and first nonce (both zero), BE address length,
-    // then the canonical v1 single Ed25519 account bytes.
-    preimage[76] = 36;
-    preimage[77] = 2;
-    preimage[79] = 1;
-    preimage[80] = 32;
     i = 0;
     while i < 32
         decreases 32 - i
     {
         preimage[25 + i] = network[i];
-        preimage[81 + i] = key[i];
         i += 1;
     }
-    let digest = match blake3::hash(&preimage, preimage.len()) {
+    preimage[76] = owner.len() as u8;
+    i = 0;
+    while i < owner.len()
+        decreases owner.len() - i
+    {
+        preimage[77 + i] = owner[i];
+        i += 1;
+    }
+    let digest = match blake3::hash(&preimage, 77 + owner.len()) {
         Some(v) => v,
         None => {
             return None;
@@ -252,14 +273,7 @@ fn unrestricted(parameters: &[u8], params: usize) -> bool {
     }
     true
 }
-fn alias_authority(
-    data: &[u8],
-    alias: Span,
-    key: [u8; 32],
-    book: &ledger_originals::Book,
-) -> Option<bool>
-    uses io
-{
+fn alias_permission(data: &[u8], alias: Span, wire: &mut [u8]) -> Option<usize> {
     let name = match payload::read_string(&data, alias.start, alias.end, Layout::Compact) {
         Some(v) => v,
         None => {
@@ -293,20 +307,9 @@ fn alias_authority(
         }
         i += 1;
     }
-    // The caller verifies this whole set under the predecessor World.
-    let held = match direct_rows::header(&book.direct, key) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    if held.root == 0 {
-        return Some(false);
-    }
     let prefix = b"{\"scope\":{\"scope\":\"alias\",\"value\":{\"canonical_name\":{\"dataspace\":\"universal\",\"domain\":null,\"label\":\"";
     let tail = b"\"},\"dataspace_id\":0}}}";
     let grant = b"CanManageAccountAlias";
-    let mut wire = [0u8; 512];
     let mut w = encoder::start(Layout::Compact, 8);
     let token = encoder::begin_field(&mut w, &mut wire);
     encoder::write_string(&mut w, &mut wire, &grant);
@@ -338,7 +341,29 @@ fn alias_authority(
     }
     encoder::finish_field(&mut w, &mut wire, json);
     encoder::finish_field(&mut w, &mut wire, value);
-    let got = finish(&w, &mut wire);
+    let encoded = finish(&w, &mut wire);
+    encoded
+}
+fn alias_authority(
+    data: &[u8],
+    alias: Span,
+    key: [u8; 32],
+    book: &ledger_originals::Book,
+) -> Option<bool>
+    uses io
+{
+    // The caller verifies this whole set under the predecessor World.
+    let held = match direct_rows::header(&book.direct, key) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if held.root == 0 {
+        return Some(false);
+    }
+    let mut wire = [0u8; 512];
+    let got = alias_permission(&data, alias, &mut wire);
     let n = match got {
         Some(v) => v,
         None => {
@@ -692,6 +717,11 @@ fn named(before: &[u8], at: usize, names: &mut [u8], name: &[u8]) -> bool {
     stored
 }
 pub fn field_name(before: &[u8], at: usize, names: &mut [u8]) -> bool {
+    let controllers = b"world.account_controllers";
+    let is_controller = named(&before, at, &mut names, &controllers);
+    if is_controller {
+        return true;
+    }
     let contract_code = b"world.contract_code";
     let found_contract_code = named(&before, at, &mut names, &contract_code);
     if found_contract_code {
@@ -1081,18 +1111,7 @@ fn seven_complete_claims_fit_exactly() {
 }
 
 pub fn current_deployer(claims: &mut [u8], at: usize, key: [u8; 32]) -> bool {
-    let id = match account_commitment::single_id(0, &key, 0, 32) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let mut bytes = [0u8; 58];
-    let filled = account_commitment::write(&mut bytes, 0, Layout::Compact, &id);
-    if filled != Some(58) {
-        return false;
-    }
-    let account = match world_snapshot::value_hash(&bytes, 0, 58) {
+    let account = match owner_hash(key) {
         Some(v) => v,
         None => {
             return false;
@@ -1113,4 +1132,268 @@ pub fn current_deployer(claims: &mut [u8], at: usize, key: [u8; 32]) -> bool {
     let table = b"world.accounts";
     let ok = world_snapshot::claim(&mut claims, at, &table, account, hash);
     ok
+}
+
+fn owner_hash(key: [u8; 32]) -> Option<[u8; 32]> {
+    let id = match account_commitment::single_id(0, &key, 0, 32) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut original = [0u8; 58];
+    let encoded = account_commitment::write(&mut original, 0, Layout::Compact, &id);
+    if encoded != Some(58) {
+        return None;
+    }
+    world_snapshot::value_hash(&original, 0, 58)
+}
+
+fn single_controller(key: [u8; 32]) -> Option<[u8; 32]> {
+    let mut wire = [0u8; 79];
+    let end = peer_id::write_ed25519(&mut wire, 4, &key);
+    if end != Some(79) {
+        return None;
+    }
+    world_snapshot::value_hash(&wire, 0, 79)
+}
+
+pub fn recorded(key: [u8; 32], world: &[u8], size: usize, root: [u8; 32]) -> bool {
+    let owner = match owner_hash(key) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let value = single_controller(key);
+    if value == None {
+        return false;
+    }
+    let mut claim = [0u8; 96];
+    let table = b"world.account_controllers";
+    let stored = world_snapshot::claim(&mut claim, 0, &table, owner, value);
+    stored && world_snapshot::verify(&world, size, asset_rows::current_schema(), root, &claim, 1)
+}
+
+fn exact_grant(data: &[u8], alias: Span, permissions: &[u8], size: usize) -> bool {
+    let mut grant = [0u8; 512];
+    let encoded = alias_permission(&data, alias, &mut grant);
+    let n = match encoded {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut r = reader(&permissions, all(size));
+    let total = count(&permissions, &mut r);
+    if !r.ok || total == 0 || total > size {
+        return false;
+    }
+    let mut found = false;
+    let mut i: usize = 0;
+    while i < total
+        decreases total - i
+    {
+        let row = field(&permissions, &mut r);
+        if !r.ok {
+            return false;
+        }
+        if row.end - row.start == n - 40 {
+            let mut j = 40usize;
+            while j < n && permissions[row.start + (j - 40)] == grant[j]
+                decreases n - j
+            {
+                j += 1;
+            }
+            if j == n {
+                found = true;
+            }
+        }
+        i += 1;
+    }
+    found && done(&r)
+}
+
+pub fn current_address(network: [u8; 32], key: [u8; 32]) -> Option<[u8; 60]> {
+    match account_commitment::single_id(0, &key, 0, 32) {
+        Some(v) => first_address(network, &v),
+        None => None,
+    }
+}
+
+pub fn current_registration(
+    data: &[u8],
+    item: Deployment,
+    key: [u8; 32],
+    subject: [u8; 58],
+    time: u64,
+    parameters: &[u8],
+    params: usize,
+    permissions: &[u8],
+    granted: usize,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    rows: &mut CurrentRows,
+) -> bool {
+    if !unrestricted(&parameters, params)
+        || !exact_grant(&data, item.alias, &permissions, granted) {
+        return false;
+    }
+    let owner = match owner_hash(key) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let address_key = match world_snapshot::value_hash(
+        &data,
+        item.address.start,
+        item.address.end,
+    ) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let artifact = match world_snapshot::value_hash(&data, item.artifact.start, item.artifact.end) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let account = match world_snapshot::value_hash(&subject, 0, 58) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut hash = [0u8; 32];
+    let copied = wire_archive::copy_span(&data, item.hash, &mut hash);
+    if copied != Some(32) {
+        return false;
+    }
+    let active = match ordinary_events::current_binding(key, subject, hash) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let controllers = b"world.account_controllers";
+    let accounts = b"world.accounts";
+    let code = b"world.contract_code";
+    let manifests = b"world.contract_manifests";
+    let subjects = b"world.contract_subject_bindings";
+    let instances = b"world.contract_instances";
+    let aliases = b"world.contract_alias_bindings";
+    let grants = b"world.account_permissions";
+    let mut guards = [0u8; 576];
+    let a = world_snapshot::table_count(&mut guards, 0, &code, 0);
+    let b = world_snapshot::table_count(&mut guards, 1, &manifests, 0);
+    let c = world_snapshot::table_count(&mut guards, 2, &subjects, 0);
+    let d = world_snapshot::table_count(&mut guards, 3, &instances, 0);
+    let e = world_snapshot::table_count(&mut guards, 4, &aliases, 0);
+    let granted_hash = world_snapshot::value_hash(&permissions, 0, granted);
+    let f = world_snapshot::claim(&mut guards, 5, &grants, owner, granted_hash);
+    let schema = asset_rows::current_schema();
+    if !a
+        || !b
+        || !c
+        || !d
+        || !e
+        || !f
+        || granted_hash == None
+        || !world_snapshot::verify(&world, used, schema, root, &guards, 6) {
+        return false;
+    }
+    let mut before = [0u8; 768];
+    let mut after = [0u8; 768];
+    let empty = account_details::initial();
+    let prior = asset_rows::current_default_account(&mut before, 0, key);
+    let next = current_deployer(&mut after, 0, key);
+    let p1 = insert(
+        &mut before,
+        &mut after,
+        1,
+        &accounts,
+        account,
+        world_snapshot::value_hash(&empty, 0, empty.len()),
+    );
+    let p2 = insert(
+        &mut before,
+        &mut after,
+        2,
+        &code,
+        artifact,
+        world_snapshot::value_hash(&data, item.code.start, item.code.end),
+    );
+    let p3 = insert(
+        &mut before,
+        &mut after,
+        3,
+        &manifests,
+        artifact,
+        world_snapshot::value_hash(&data, item.manifest.start, item.manifest.end),
+    );
+    let p4 = insert(
+        &mut before,
+        &mut after,
+        4,
+        &subjects,
+        address_key,
+        world_snapshot::value_hash(&active, 0, active.len()),
+    );
+    let p5 = insert(
+        &mut before,
+        &mut after,
+        5,
+        &instances,
+        address_key,
+        world_snapshot::value_hash(&data, item.hash.start, item.hash.end),
+    );
+    let p6 = insert(
+        &mut before,
+        &mut after,
+        6,
+        &aliases,
+        address_key,
+        alias_value(&data, item.alias, time),
+    );
+    let p7 = insert(&mut before, &mut after, 7, &controllers, owner, single_controller(key));
+    let ok = prior
+        && next
+        && p1
+        && p2
+        && p3
+        && p4
+        && p5
+        && p6
+        && p7
+        && world_snapshot::verify(&world, used, schema, root, &before, 8);
+    if ok {
+        rows = CurrentRows { before: before, after: after };
+    }
+    ok
+}
+
+pub fn append_current(rows: &CurrentRows, at: usize, before: &mut [u8], after: &mut [u8]) -> bool {
+    if before.len() / 96 < 8
+        || after.len() / 96 < 8
+        || at > before.len() / 96 - 8
+        || at > after.len() / 96 - 8 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < rows.before.len()
+        decreases rows.before.len() - i
+    {
+        before[at * 96 + i] = rows.before[i];
+        after[at * 96 + i] = rows.after[i];
+        i += 1;
+    }
+    true
+}
+
+pub fn empty_rows() -> CurrentRows {
+    CurrentRows { before: [0u8; 768], after: [0u8; 768] }
 }

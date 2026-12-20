@@ -144,7 +144,8 @@ pub struct CurrentExecution {
 /// verifies block timing, policy and the complete closing World.
 /// The opening must cover the full signed gas limit. Set missing on input I/O failure.
 /// Clamp execution gas to the positive ivm_gas_limit_per_block or the Rust
-/// default 4,000,000 on absent or zero. Defer nondecimal custom values.
+/// default 4,000,000 when absent, zero or another JSON type. Invalid
+/// parameter framing and noncanonical JSON cannot supply an override.
 pub fn measure_current(
     proposal: &[u8],
     used: usize,
@@ -160,3 +161,27 @@ pub fn measure_current(
     image: &mut [u8],
 ) -> Option<CurrentExecution>
     uses io;
+
+/// Authenticate the first current Universal deployment, a signed C10 Unit
+/// entry registered by its Ed25519 owner. The signed instructions supply
+/// all executable, provenance and binding material. Include the initial
+/// controller write and return four event leaves before fee settlement.
+/// Publish the eight registry and account rows only on a paid success.
+pub fn measure_deployment(
+    data: &[u8],
+    used: usize,
+    network: [u8; 32],
+    time: u64,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params: usize,
+    ledger: &transfer_effects::Ledger,
+    permissions: &[u8],
+    granted: usize,
+    rows: &mut deployment_wire::CurrentRows,
+    handlers: &mut transfer_effects::HandlerEvents,
+    raw: &mut [u8],
+    image: &mut [u8],
+) -> Option<CurrentExecution>;

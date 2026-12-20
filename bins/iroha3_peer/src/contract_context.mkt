@@ -1,3 +1,4 @@
+use transfer_input::Completion;
 use contract_effects::Refusal;
 use baseline_host::Failure;
 use baseline_run::Stop;
@@ -3221,7 +3222,7 @@ fn decimal(data: &[u8], span: Span) -> Option<u64> {
 // reading by Rust's JSON decoder the peer does not reproduce.
 fn code_cap(parameters: &[u8], used: usize) -> Option<u64> {
     let name = b"max_contract_code_bytes";
-    custom_limit(&parameters, used, &name, 16777216)
+    custom_limit(&parameters, used, &name, 16777216, false)
 }
 
 // Rust state.rs gas_limit_from_parameters reads the selected snapshot anew.
@@ -3229,7 +3230,7 @@ fn code_cap(parameters: &[u8], used: usize) -> Option<u64> {
 // budget. Its admission quote still uses the original signed limit.
 fn execution_limit(parameters: &[u8], used: usize, signed: u64) -> Option<u64> {
     let name = b"ivm_gas_limit_per_block";
-    let cap = match custom_limit(&parameters, used, &name, 4000000) {
+    let cap = match custom_limit(&parameters, used, &name, 4000000, true) {
         Some(v) => if v == 0 { 4000000u64 } else { v },
         None => {
             return None;
@@ -3238,7 +3239,13 @@ fn execution_limit(parameters: &[u8], used: usize, signed: u64) -> Option<u64> {
     Some(if cap < signed { cap } else { signed })
 }
 
-fn custom_limit(parameters: &[u8], used: usize, name: &[u8], fallback: u64) -> Option<u64> {
+fn custom_limit(
+    parameters: &[u8],
+    used: usize,
+    name: &[u8],
+    fallback: u64,
+    default_invalid: bool,
+) -> Option<u64> {
     if used > parameters.len() {
         return None;
     }
@@ -3301,7 +3308,14 @@ fn custom_limit(parameters: &[u8], used: usize, name: &[u8], fallback: u64) -> O
             cap = match decimal(&parameters, text) {
                 Some(v) => v,
                 None => {
-                    return None;
+                    // The Rust block-budget reader falls back for a valid JSON
+                    // value that cannot be read as u64. Never accept a malformed
+                    // custom map or invalid JSON as a parameter default.
+                    if !default_invalid
+                        || !payload_leaf::canonical_json(&parameters, text.start, text.end, 32) {
+                        return None;
+                    }
+                    fallback
                 }
             };
         }
@@ -3574,11 +3588,7 @@ fn protocol_subject(address: &[u8; 60]) -> Option<[u8; 50]> {
     Some(id)
 }
 
-fn current_entry(
-    data: &[u8],
-    used: usize,
-    network: [u8; 32],
-) -> Option<transfer_input::CurrentCall> {
+fn current_envelope(data: &[u8], used: usize) -> Option<Span> {
     let items = match transfer_input::entries_current(&data, used) {
         Some(v) => v,
         None => {
@@ -3600,13 +3610,18 @@ fn current_entry(
     if count.value != 1 || row.end != items.end {
         return None;
     }
-    let envelope = match transfer_input::envelope(&data, row) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    transfer_input::current_call(&data, envelope, network)
+    transfer_input::envelope(&data, row)
+}
+
+fn current_entry(
+    data: &[u8],
+    used: usize,
+    network: [u8; 32],
+) -> Option<transfer_input::CurrentCall> {
+    match current_envelope(&data, used) {
+        Some(v) => transfer_input::current_call(&data, v, network),
+        None => None,
+    }
 }
 
 pub fn measure_current(
@@ -3629,7 +3644,8 @@ pub fn measure_current(
             return None;
         }
     };
-    if !transfer_effects::admits_call(&ledger, tx) {
+    if !transfer_effects::admits_call(&ledger, tx)
+        || !deployment_wire::recorded(tx.authority, &world, size, root) {
         return None;
     }
     let address = match world_snapshot::value_hash(&proposal, tx.address.start, tx.address.end) {
@@ -3834,175 +3850,245 @@ pub fn measure_current(
     })
 }
 
-// The custom map has the same outer layout as Parameters. Exercise the
-// successive snapshots in Rust state.rs custom_parameter_tests.
+// Rust State::try_block, using the canonical CustomParameter entries
+// from nine Parameters snapshots. Only the custom map is visited here.
 #[test]
 fn block_gas_ceiling_is_reloaded_before_each_contract() {
-    let none = [0u8, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0];
-    let seventeen = [
-        0u8,
-        0,
-        0,
-        0,
-        0,
-        66,
-        1,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        25,
-        24,
-        23,
-        105,
-        118,
-        109,
-        95,
-        103,
-        97,
-        115,
-        95,
-        108,
-        105,
-        109,
-        105,
-        116,
-        95,
-        112,
-        101,
-        114,
-        95,
-        98,
-        108,
-        111,
-        99,
-        107,
-        31,
-        25,
-        24,
-        23,
-        105,
-        118,
-        109,
-        95,
-        103,
-        97,
-        115,
-        95,
-        108,
-        105,
-        109,
-        105,
-        116,
-        95,
-        112,
-        101,
-        114,
-        95,
-        98,
-        108,
-        111,
-        99,
-        107,
-        4,
-        3,
-        2,
-        49,
-        55,
-    ];
-    let zero = [
-        0u8,
-        0,
-        0,
-        0,
-        0,
-        65,
-        1,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        25,
-        24,
-        23,
-        105,
-        118,
-        109,
-        95,
-        103,
-        97,
-        115,
-        95,
-        108,
-        105,
-        109,
-        105,
-        116,
-        95,
-        112,
-        101,
-        114,
-        95,
-        98,
-        108,
-        111,
-        99,
-        107,
-        30,
-        25,
-        24,
-        23,
-        105,
-        118,
-        109,
-        95,
-        103,
-        97,
-        115,
-        95,
-        108,
-        105,
-        109,
-        105,
-        116,
-        95,
-        112,
-        101,
-        114,
-        95,
-        98,
-        108,
-        111,
-        99,
-        107,
-        3,
-        2,
-        1,
-        48,
-    ];
-    let mut replacement = seventeen;
-    let n = seventeen.len();
-    replacement[n - 2] = 57;
-    replacement[n - 1] = 49;
-    let a = execution_limit(&seventeen, seventeen.len(), 1000);
-    assert a == Some(17u64);
-    let b = execution_limit(&none, none.len(), 5000000);
-    assert b == Some(4000000u64);
-    let c = execution_limit(&replacement, replacement.len(), 1000);
-    assert c == Some(91u64);
-    let d = execution_limit(&zero, zero.len(), 5000000);
-    assert d == Some(4000000u64);
-    let e = execution_limit(&seventeen, seventeen.len(), 10);
-    assert e == Some(10u64);
-    replacement[n - 1] = 0;
-    let f = execution_limit(&replacement, replacement.len(), 1000);
-    assert f == None;
-    let g = execution_limit(&seventeen, seventeen.len() - 1, 1000);
-    assert g == None;
+    let absent_params = b"\x00\x00\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00";
+    let absent_limit = execution_limit(&absent_params, absent_params.len(), u64::MAX);
+    assert absent_limit == Some(4000000u64);
+    let seventeen_params = b"\x00\x00\x00\x00\x00B\x01\x00\x00\x00\x00\x00\x00\x00\x19\x18\x17ivm_gas_limit_per_block\x1f\x19\x18\x17ivm_gas_limit_per_block\x04\x03\x0217";
+    let seventeen_limit = execution_limit(&seventeen_params, seventeen_params.len(), u64::MAX);
+    assert seventeen_limit == Some(17u64);
+    let ninety_one_params = b"\x00\x00\x00\x00\x00B\x01\x00\x00\x00\x00\x00\x00\x00\x19\x18\x17ivm_gas_limit_per_block\x1f\x19\x18\x17ivm_gas_limit_per_block\x04\x03\x0291";
+    let ninety_one_limit = execution_limit(&ninety_one_params, ninety_one_params.len(), u64::MAX);
+    assert ninety_one_limit == Some(91u64);
+    let large_params = b"\x00\x00\x00\x00\x00G\x01\x00\x00\x00\x00\x00\x00\x00\x19\x18\x17ivm_gas_limit_per_block$\x19\x18\x17ivm_gas_limit_per_block\x09\x08\x072500000";
+    let large_limit = execution_limit(&large_params, large_params.len(), u64::MAX);
+    assert large_limit == Some(2500000u64);
+    let zero_params = b"\x00\x00\x00\x00\x00A\x01\x00\x00\x00\x00\x00\x00\x00\x19\x18\x17ivm_gas_limit_per_block\x1e\x19\x18\x17ivm_gas_limit_per_block\x03\x02\x010";
+    let zero_limit = execution_limit(&zero_params, zero_params.len(), u64::MAX);
+    assert zero_limit == Some(4000000u64);
+    let negative_params = b"\x00\x00\x00\x00\x00B\x01\x00\x00\x00\x00\x00\x00\x00\x19\x18\x17ivm_gas_limit_per_block\x1f\x19\x18\x17ivm_gas_limit_per_block\x04\x03\x02-1";
+    let negative_limit = execution_limit(&negative_params, negative_params.len(), u64::MAX);
+    assert negative_limit == Some(4000000u64);
+    let quoted_params = b"\x00\x00\x00\x00\x00D\x01\x00\x00\x00\x00\x00\x00\x00\x19\x18\x17ivm_gas_limit_per_block!\x19\x18\x17ivm_gas_limit_per_block\x06\x05\x04\x2235\x22";
+    let quoted_limit = execution_limit(&quoted_params, quoted_params.len(), u64::MAX);
+    assert quoted_limit == Some(4000000u64);
+    let invalid_params = b"\x00\x00\x00\x00\x00N\x01\x00\x00\x00\x00\x00\x00\x00\x19\x18\x17ivm_gas_limit_per_block+\x19\x18\x17ivm_gas_limit_per_block\x10\x0f\x0e\x22not-a-number\x22";
+    let invalid_limit = execution_limit(&invalid_params, invalid_params.len(), u64::MAX);
+    assert invalid_limit == Some(4000000u64);
+    let max_params = b"\x00\x00\x00\x00\x00T\x01\x00\x00\x00\x00\x00\x00\x00\x19\x18\x17ivm_gas_limit_per_block1\x19\x18\x17ivm_gas_limit_per_block\x16\x15\x1418446744073709551615";
+    let max_limit = execution_limit(&max_params, max_params.len(), u64::MAX);
+    assert max_limit == Some(18446744073709551615u64);
+    let smaller = execution_limit(&seventeen_params, seventeen_params.len(), 10);
+    assert smaller == Some(10u64);
+    let mut broken = seventeen_params;
+    let n = seventeen_params.len();
+    broken[n - 1] = 0;
+    let malformed = execution_limit(&broken, n, 1000);
+    let truncated = execution_limit(&seventeen_params, n - 1, 1000);
+    assert malformed == None && truncated == None;
+}
+
+fn registered_unit(
+    data: &[u8],
+    item: transfer_input::Deployment,
+    authority: [u8; 32],
+    maximum: u64,
+    raw: &mut [u8],
+    image: &mut [u8],
+) -> bool {
+    let mut hash = [0u8; 32];
+    let copied = wire_archive::copy_span(&data, item.hash, &mut hash);
+    let code = match payload::read_bytes(&data, item.code.start, item.code.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if copied != Some(32) || code.end != item.code.end || (code.end - code.start) as u64 > maximum {
+        return false;
+    }
+    let mut frame = [0u8; 65535];
+    let encoded = deployment_wire::signing(&data, item.manifest, &mut frame);
+    let size = match encoded {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let manifest = wire_archive::copy_span(&data, item.manifest, &mut raw);
+    let nm = match manifest {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let signer = match provenance(&raw, nm, &frame, size) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if signer.key != authority {
+        return false;
+    }
+    let name = match deployment_wire::selector(&data, item.manifest) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut selector = [0u8; 64];
+    let selected = wire_archive::copy_span(&data, name, &mut selector);
+    let written = wire_archive::copy_span(&data, code, &mut image);
+    let n = match selected {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let ni = match written {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    c10_run::unit(&image, ni, &frame, size, &signer.key, &signer.signature, &hash, &selector, n)
+        != None
+}
+
+pub fn measure_deployment(
+    data: &[u8],
+    used: usize,
+    network: [u8; 32],
+    time: u64,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params: usize,
+    ledger: &transfer_effects::Ledger,
+    permissions: &[u8],
+    granted: usize,
+    rows: &mut deployment_wire::CurrentRows,
+    handlers: &mut transfer_effects::HandlerEvents,
+    raw: &mut [u8],
+    image: &mut [u8],
+) -> Option<CurrentExecution> {
+    let envelope = match current_envelope(&data, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let batch = match transfer_input::open_current(&data, envelope, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let body = match transaction::authenticated_current_payload(&data, envelope, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let source = match transaction::external_hash(&data, body) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let item = match transfer_input::deployment(&data, batch) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let gas = transfer_input::current_deployment_gas();
+    if !transfer_effects::admits_deployment(&ledger, batch)
+        || execution_limit(&parameters, params, gas) != Some(gas) {
+        return None;
+    }
+    let cap = match code_cap(&parameters, params) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let authority = batch.authority;
+    let bound = registered_unit(&data, item, authority, cap, &mut raw, &mut image);
+    if !bound {
+        return None;
+    }
+    let address = match deployment_wire::current_address(network, authority) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let text = match payload::read_string(
+        &data,
+        item.address.start,
+        item.address.end,
+        Layout::Compact,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if text.end != item.address.end
+        || !equal_range(&data, text, &address, Span { start: 0, end: 60 }) {
+        return None;
+    }
+    let id = match protocol_subject(&address) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut subject = [0u8; 58];
+    let encoded = account_commitment::write(&mut subject, 0, Layout::Compact, &id);
+    if encoded != Some(58) {
+        return None;
+    }
+    let staged = deployment_wire::current_registration(
+        &data,
+        item,
+        authority,
+        subject,
+        time,
+        &parameters,
+        params,
+        &permissions,
+        granted,
+        &world,
+        size,
+        root,
+        &mut rows,
+    );
+    if !staged {
+        return None;
+    }
+    let emitted = ordinary_events::current_deployment(
+        &mut handlers.tree,
+        &data,
+        item,
+        authority,
+        subject,
+    );
+    let leaves = match emitted {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    handlers.count = 4;
+    let mut measured = transfer_input::measured_invocation(source, gas, transfer_input::no_fault());
+    measured.completion = Completion::Deployed;
+    measured.events = leaves;
+    Some(CurrentExecution { measured: measured, owner: authority, gas: gas })
 }

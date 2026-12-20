@@ -46,6 +46,17 @@ Supply the original `block.nrt`, `opening.nrt`, `opening.json`, `parameters.bare
 
 The optional output directory must already exist. Publication creates `instruction-world.nrt` exclusively. The peer prints the transaction verdict, closing World root and handler event count and root only after a successful check and any requested publication. An empty event sequence prints a count of zero with no digest. The result covers the instruction and fee phase. Block scheduling, the clock event, author authentication and certification are separate steps. [Compare the Rust cases](../../tools/check_current_world.py)
 
+## Deploy a C10 contract
+
+```sh
+"$peer" execute-deployment-current "$INPUT_DIR" "$NETWORK_ID" "$PARENT_WORLD_ROOT" \
+    "$PARENT_IROHA_HASH" 2 "$OUTPUT_DIR"
+```
+
+Supply the eight instruction inputs, the genesis block as `parent.wire`, the parent `consensus-schedule.bare` and the deploying account's original `permissions.bare`. The genesis application hash equals the network ID. This first deployment requires the exact direct grant for the Universal alias, an ordinary owner without a recorded controller and empty contract tables.
+
+The peer reads the code, manifest, signature and intended address from the signed three-instruction batch. It verifies the derived address, creates the protocol account, records the controller, advances the deployer's nonce and writes the contract, lifecycle and alias rows. The output has the same format as the deployed call below. The [sequential comparison](../../tools/check_current_deployment.py) uses each published World as the next input.
+
 ## Execute a deployed C10 call
 
 ```sh

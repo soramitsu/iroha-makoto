@@ -383,10 +383,13 @@ def check(peer, cases, work, low_cap, first_word):
           f"Refused {refuse.count} cases and both repeat publications.")
 
 
-def parse_args(description):
+def parse_args(description, *, deployment=False):
     parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--peer", type=Path, default=ROOT / "bins/iroha3_peer/target/debug/iroha3_peer")
     parser.add_argument("--bindings", type=Path, help="Unit admission corpus (.bin or .bin.gz)")
+    if deployment:
+        parser.add_argument("--sequential", action="store_true",
+                            help="feed the published deployment World through both signed calls")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--recorded", action="store_true", help="replay the saved Rust archive")
     source.add_argument("--fixtures", type=Path, help="top-level --contract-state exporter output")

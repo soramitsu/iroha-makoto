@@ -72,3 +72,36 @@ pub fn publish(
 /// Authenticate the unique current Ed25519 deployer row after a first
 /// deployment. The sole metadata key records deployment nonce one.
 pub fn current_deployer(claims: &mut [u8], at: usize, key: [u8; 32]) -> bool;
+
+/// First direct deployment on the current account profile. The World changes
+/// are the deployer's nonce, its first controller record, a protocol account,
+/// code, manifest, lifecycle binding, instance and alias.
+pub struct CurrentRows {
+    before: [u8; 768],
+    after: [u8; 768],
+}
+pub fn empty_rows() -> CurrentRows;
+/// Rust ContractAddress::derive uses the fifty canonical account ID bytes.
+pub fn current_address(network: [u8; 32], key: [u8; 32]) -> Option<[u8; 60]>;
+/// Verify that execution incurs no new authority controller record charge.
+pub fn recorded(key: [u8; 32], world: &[u8], size: usize, root: [u8; 32]) -> bool;
+/// The caller checks the signed transaction, address, protocol subject, image
+/// and signer. Require a predecessor with no deployments and an exact direct
+/// alias grant. The fee projection authenticates parameters and the executor.
+pub fn current_registration(
+    data: &[u8],
+    item: Deployment,
+    key: [u8; 32],
+    subject: [u8; 58],
+    time: u64,
+    parameters: &[u8],
+    params: usize,
+    permissions: &[u8],
+    granted: usize,
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    rows: &mut CurrentRows,
+) -> bool;
+/// Append all eight checked changes only after fee settlement succeeds.
+pub fn append_current(rows: &CurrentRows, at: usize, before: &mut [u8], after: &mut [u8]) -> bool;

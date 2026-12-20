@@ -880,7 +880,10 @@ fn execute(
     if used == 0 {
         return 12;
     }
-    let header = if phase == Phase::CurrentInstructions || phase == Phase::CurrentContract {
+    let deploying = phase == Phase::CurrentDeployment;
+    let contract = deploying || phase == Phase::CurrentContract;
+    let current = contract || phase == Phase::CurrentInstructions;
+    let header = if current {
         round_block::current_header(&proposal, used, network)
     } else {
         round_block::header(&proposal, used, network)
@@ -894,15 +897,18 @@ fn execute(
     if identity.height != height || identity.parent != expected_hash {
         return 19;
     }
-    if phase == Phase::CurrentInstructions || phase == Phase::CurrentContract {
-        let contract = phase == Phase::CurrentContract;
+    if current {
+        let mut registration = deployment_wire::empty_rows();
+        let mut handlers = transfer_effects::no_events();
         let mut prior_time = 0u64;
         let mut used_gas = 0u64;
         let mut execution: Option<contract_context::CurrentExecution> = None;
         if contract {
             // A certified parent has a separate application header and consensus
             // header. Time and ancestry come from the pinned application hash.
-            if height <= 2 {
+            if (deploying
+                && (height != 2 || expected_hash != network || ledger.parent_hash != expected_hash))
+                || (!deploying && height <= 2) {
                 return 19;
             }
             let previous_file = b"parent.wire";
@@ -920,20 +926,48 @@ fn execute(
                 return 19;
             }
             let mut missing = false;
-            let observed = contract_context::measure_current(
-                &proposal,
-                used,
-                network,
-                &world,
-                world_size,
-                expected_world,
-                &parameters,
-                parameters_size,
-                &ledger,
-                &mut missing,
-                &mut scratch_bytes(1048632),
-                &mut scratch_bytes(1048624),
-            );
+            let observed = if deploying {
+                let file = b"permissions.bare";
+                let granted = input(&file, &mut parent_wire);
+                if granted == 0 {
+                    return 12;
+                }
+                let plan = contract_context::measure_deployment(
+                    &proposal,
+                    used,
+                    network,
+                    identity.creation_time_ms,
+                    &world,
+                    world_size,
+                    expected_world,
+                    &parameters,
+                    parameters_size,
+                    &ledger,
+                    &parent_wire,
+                    granted,
+                    &mut registration,
+                    &mut handlers,
+                    &mut scratch_bytes(1048632),
+                    &mut scratch_bytes(1048624),
+                );
+                plan
+            } else {
+                let measurement = contract_context::measure_current(
+                    &proposal,
+                    used,
+                    network,
+                    &world,
+                    world_size,
+                    expected_world,
+                    &parameters,
+                    parameters_size,
+                    &ledger,
+                    &mut missing,
+                    &mut scratch_bytes(1048632),
+                    &mut scratch_bytes(1048624),
+                );
+                measurement
+            };
             if missing {
                 return 12;
             }
@@ -970,7 +1004,6 @@ fn execute(
         let mut prior_changes = [0u8; 24768];
         let mut next_changes = [0u8; 24768];
         let mut verdict = [0u8; 1];
-        let mut handlers = transfer_effects::no_events();
         let projected = ledger_writes::derive_current(
             execution,
             &ledger,
@@ -1000,6 +1033,21 @@ fn execute(
                 return 19;
             }
         };
+        if deploying {
+            if verdict[0] != 1 {
+                return 19;
+            }
+            let registered = deployment_wire::append_current(
+                &registration,
+                changed,
+                &mut prior_changes,
+                &mut next_changes,
+            );
+            if !registered {
+                return 19;
+            }
+            changed += 8;
+        }
         if contract {
             let tick = ordinary_events::time_event(
                 &mut handlers.tree,

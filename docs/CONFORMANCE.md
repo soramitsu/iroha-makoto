@@ -30,6 +30,7 @@ python3 -B bins/iroha3_peer/tests/check_sync.py --binary "$peer"
 python3 -B tools/check_network_decisions.py --recorded --peer "$peer"
 python3 -B tools/check_log_replay.py --recorded --peer "$peer"
 python3 -B tools/check_current_world.py --recorded --peer "$peer"
+python3 -B tools/check_current_deployment.py --recorded --sequential --peer "$peer"
 python3 -B tools/check_current_contract.py --recorded --peer "$peer"
 python3 -B tools/c10/compare.py --peer "$peer"
 python3 -B tools/c10/compare.py --peer "$peer" --values
@@ -46,6 +47,8 @@ The [stdio comparison](../tools/check_native_sync.py) uses the Rust peer's origi
 The [supply comparison](../tools/check_log_replay.py) starts each case with 1,000 units held by the sole issuer. Rust runs the signed instructions in a transaction overlay and burns the fee in a second overlay, including after rejection. Makoto authenticates the proposal and charge and derives the outcome and closing balance. The charge includes one unit per instruction and gas unit. One case also charges one unit per byte. The comparison covers zero mint and a failed burn after a provisional mint. Two reserved retail messages and a domain registration are outside this projection. Each of the ten supported batches is also checked against a missing receipt and four mutations affecting the charge, gas, metered length or payer.
 
 The [World comparison](../tools/check_current_world.py) passes only the eight opening inputs and independent pins to the peer. Each of the eleven signed Rust cases must match its transaction decision, exact closing World bytes, World root, event count and ordered event commitment. The events cover instructions and the direct fee before scheduling. Rollback discards provisional business events. The check also tries altered and missing inputs, a historical reader and a repeated publication into an occupied directory. The [archive](../fixtures/current-world/world.zip) records the Rust revisions, file lengths and SHA-256 digests and shares identical inputs across cases.
+
+The [deployment comparison](../tools/check_current_deployment.py) starts with the genesis World, a signed transaction and its permission and fee originals. It compares all eleven World changes and seven events, then replays heights 3 and 4 from Makoto's published snapshots. Deployment costs 576 instruction gas and 143 gas for the first controller record. With the base fee and three instruction fees, Rust charges 724 units.
 
 The [deployed contract comparison](../tools/check_current_contract.py) replays a signed Unit call and a paid out-of-gas call against the Rust single-process chain. It checks both complete World snapshots, ordered fee and Time events, gas and verdicts. A separate signed fee cap covers the actual charge but fails Rust's admission quote. The script documents how to regenerate the evidence with the test-only [driver patch](../tools/current_contract.patch). This check does not start validators.
 

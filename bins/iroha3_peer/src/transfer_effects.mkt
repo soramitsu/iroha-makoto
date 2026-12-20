@@ -1454,14 +1454,15 @@ fn resolve_current_owner(
     profile.owner_known || fee_only
 }
 
-fn affordable_call(
+fn affordable(
     ledger: &Ledger,
     signer: [u8; 32],
     bytes: u64,
+    instructions: u64,
     gas: u64,
     limit: Quantity,
 ) -> bool {
-    let bound = match fee_receipt::charge_metered(ledger.fees, bytes, 0, gas) {
+    let bound = match fee_receipt::charge_metered(ledger.fees, bytes, instructions, gas) {
         Some(v) => v,
         None => {
             return false;
@@ -1482,7 +1483,7 @@ fn affordable_call(
 
 pub fn admits_call(ledger: &Ledger, tx: transfer_input::CurrentCall) -> bool {
     tx.fee_asset == ledger.fees.asset
-        && affordable_call(&ledger, tx.authority, tx.payload_bytes, tx.gas, tx.fee_limit)
+        && affordable(&ledger, tx.authority, tx.payload_bytes, 0, tx.gas, tx.fee_limit)
 }
 
 #[test]
@@ -1495,12 +1496,25 @@ fn admission_reserves_the_full_gas_limit_before_actual_settlement() {
     let cap = quantity::from_u64(1002);
     let actual = quantity::from_u64(38);
     store(&mut ledger.fee_holdings, 0, true, cap);
-    let covered = affordable_call(&ledger, signer, 318, 1000, cap);
-    let too_low = affordable_call(&ledger, signer, 318, 1000, actual);
+    let covered = affordable(&ledger, signer, 318, 0, 1000, cap);
+    let too_low = affordable(&ledger, signer, 318, 0, 1000, actual);
     store(&mut ledger.fee_holdings, 0, true, actual);
-    let short = affordable_call(&ledger, signer, 318, 1000, cap);
-    let enough = affordable_call(&ledger, signer, 318, 36, actual);
+    let short = affordable(&ledger, signer, 318, 0, 1000, cap);
+    let enough = affordable(&ledger, signer, 318, 0, 36, actual);
     assert covered && !too_low && !short && enough;
+}
+
+pub fn admits_deployment(ledger: &Ledger, batch: Batch) -> bool {
+    batch.count == 3
+        && batch.fee_asset == ledger.fees.asset
+        && affordable(
+            &ledger,
+            batch.authority,
+            batch.payload_bytes,
+            3,
+            transfer_input::current_deployment_gas(),
+            batch.fee_limit,
+        )
 }
 
 pub fn apply_current_world(
