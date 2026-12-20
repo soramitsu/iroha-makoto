@@ -1,6 +1,37 @@
 use payload::Span;
 use baseline_host::State;
 
+/// The final state of a single authenticated, writable C10 scalar.
+/// key is the World hash of the bare physical StatePath, prior the parent
+/// value hash or zero for absence. A present value includes its eight-byte
+/// Vec length. Only a missing row has size zero. Faults carry the original.
+#[derive(Copy)]
+pub struct CurrentState {
+    pub active: bool,
+    pub key: [u8; 32],
+    pub prior: [u8; 32],
+    pub value: [u8; 1032],
+    pub size: usize,
+}
+
+/// No writable scalar was bound for this invocation.
+pub fn no_current_state() -> CurrentState;
+
+/// Append the final scalar change to the direct fee writes for an admitted
+/// invocation. Reject a different closing original on any paid fault.
+/// An unchanged cell has no claim, including a rolled-back provisional DEL.
+pub fn append_current(
+    state: &CurrentState,
+    verdict: u8,
+    at: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+) -> Option<usize>
+    ensures match result {
+        Some(end) => end == at || (verdict == 1 && end as int == at as int + 1),
+        None => true,
+    };
+
 #[derive(Copy)]
 struct Slot {
     name: Span,

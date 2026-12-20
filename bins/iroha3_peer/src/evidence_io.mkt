@@ -258,6 +258,54 @@ pub fn publish_pair(
     message: &[u8],
     used: usize,
 ) -> bool {
+    let ok = pair(dir_arg, &first, &content, size, &marker, &message, used, false);
+    ok
+}
+
+pub fn publish_new_pair(
+    dir_arg: usize,
+    first: &[u8],
+    content: &[u8],
+    size: usize,
+    marker: &[u8],
+    message: &[u8],
+    used: usize,
+) -> bool {
+    let ok = pair(dir_arg, &first, &content, size, &marker, &message, used, true);
+    ok
+}
+
+fn absent(dir_arg: usize, name: &[u8]) -> bool
+    uses io
+{
+    let mut path = [0u8; 1024];
+    let target = named_input(dir_arg, 0, &name, &mut path);
+    let n = match target {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let fd = os_open(&path, n, 0);
+    if fd >= 0 {
+        let closed = os_close(fd);
+        return false;
+    }
+    fd == -2
+}
+
+fn pair(
+    dir_arg: usize,
+    first: &[u8],
+    content: &[u8],
+    size: usize,
+    marker: &[u8],
+    message: &[u8],
+    used: usize,
+    fresh: bool,
+) -> bool
+    uses io
+{
     let mut path = [0u8; 1024];
     let n = os_arg(dir_arg, &mut path);
     if n <= 0 {
@@ -275,9 +323,23 @@ pub fn publish_pair(
     };
     let mut published = false;
     if lock >= 0 {
-        let ready = store_original(dir_arg, directory, &first, &content, size);
+        let ready = if fresh && !absent(dir_arg, &marker) {
+            false
+        } else if fresh && size == 0 {
+            absent(dir_arg, &first)
+        } else {
+            store_original(dir_arg, directory, &first, &content, size)
+        };
         if ready {
-            published = store_original(dir_arg, directory, &marker, &message, used);
+            if fresh {
+                let target = named_input(dir_arg, 0, &marker, &mut path);
+                published = match target {
+                    Some(v) => publish_evidence(dir_arg, directory, &path, v, &message, used),
+                    None => false,
+                };
+            } else {
+                published = store_original(dir_arg, directory, &marker, &message, used);
+            }
         }
         let unlocked = os_close(lock);
         published = published && unlocked == 0;

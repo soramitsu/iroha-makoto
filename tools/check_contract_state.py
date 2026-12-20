@@ -16,8 +16,9 @@ from check_initial_round import bootstrap
 from check_instruction_world import INPUTS, run
 
 
-# Rust's contract examples print their own decision labels, and the captured
-# manifests keep them. The labels come from the contract fixture generator's
+# Frozen contract captures retain their original diagnostic labels. Current
+# output-limit replays check decision 183 and the signed fault separately in
+# check_current_state_write.py. The labels come from the contract fixture generator's
 # Rust branch (contract-fault-fixtures; the frozen r6 captures record source
 # b5d17959ab in artifacts/GENERATOR.txt), crates/iroha_core/examples:
 # makoto_certified_world_execution.rs and makoto_world_support/
@@ -43,7 +44,7 @@ RUST_CONTRACT_LABELS = {
     187: 194,
     188: None,  # contract_artifact.rs: any NotPermitted
     189: None,  # contract_artifact.rs: any other InstructionFailed
-    190: None,  # contract_state.rs: a refused output reservation
+    190: None,  # historical output reservation, never a general ledger label
     191: None,  # contract_artifact.rs: any other rejection
 }
 

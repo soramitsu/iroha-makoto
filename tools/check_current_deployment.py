@@ -151,12 +151,22 @@ def deployment_inputs(files, signing, *, guest="unit"):
     }
 
 
+def from_publication(directory, inputs):
+    """Carry the previous Makoto state original into the next writer call."""
+    if "closing-state.bare" in inputs and "state.bare" in inputs:
+        state = (directory / "state.bare").read_bytes()
+        if state != inputs["state.bare"]:
+            raise AssertionError("published state differs from the next Rust opening")
+        return {**inputs, "state.bare": state}
+    return inputs
+
+
 def follow(peer, work, files, cases, expected, arguments, *, guest="unit"):
     """Chain the published Worlds, checking application header ancestry before each call."""
     target, code, owner, derived = deployment_inputs(files, cases[3][1]["signing.nrt"], guest=guest)
     prior = json.loads(files["manifest.json"])
     previous = files
-    for height in (3, 4):
+    for height in expected:
         manifest, originals = cases[height]
         _, published_proposal, prior_header = block_parts(previous["block.nrt"])
         _, carried, _ = block_parts(originals["parent.wire"])
@@ -174,7 +184,9 @@ def follow(peer, work, files, cases, expected, arguments, *, guest="unit"):
         if (body[1] != owner or body[3] != expected_call
                 or any(originals[name] != content for name, content in derived.items())):
             raise AssertionError(f"height {height} does not invoke the signed deployment")
-        opening = (work / f"published-{height - 1}/instruction-world.nrt").read_bytes()
+        directory = work / f"published-{height - 1}"
+        originals = from_publication(directory, originals)
+        opening = (directory / "instruction-world.nrt").read_bytes()
         if opening != originals["opening.nrt"]:
             raise AssertionError(f"height {height} published input differs from the Rust opening")
         inputs = {**originals, **derived, "opening.nrt": opening}
@@ -183,7 +195,9 @@ def follow(peer, work, files, cases, expected, arguments, *, guest="unit"):
             names += ("state.bare",)
         compare_call(peer, work, calls.MODE, manifest, inputs, names, expected[height][0])
         prior, previous = manifest, originals
-    print("Matched the linked calls at heights 3 and 4 using both preceding Makoto publications.")
+    count = len(expected)
+    label = "call" if count == 1 else "calls"
+    print(f"Matched {count} linked {label} using the preceding Makoto publications.")
 
 
 def check(peer, files, work, *, guest="unit", source=SOURCE, image_hash=IMAGE_HASH):

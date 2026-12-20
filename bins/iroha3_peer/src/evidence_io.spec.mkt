@@ -55,3 +55,17 @@ pub fn publish_pair(
     used: usize,
 ) -> bool
     uses io;
+
+/// Publish an optional original followed by a new marker under one lock.
+/// A complete marker always refuses replay. A matching orphan original can
+/// be resumed, but a zero size requires the original to be absent.
+pub fn publish_new_pair(
+    dir_arg: usize,
+    first: &[u8],
+    content: &[u8],
+    size: usize,
+    marker: &[u8],
+    message: &[u8],
+    used: usize,
+) -> bool
+    uses io;

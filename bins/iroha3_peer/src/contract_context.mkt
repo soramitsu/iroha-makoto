@@ -3629,6 +3629,7 @@ fn current_entry(
 // Neither a file nor its absence establishes whether the key exists.
 fn bind_current_slot(
     host: &mut baseline_host::State,
+    state: &mut contract_effects::CurrentState,
     address: &[u8; 60],
     image: &[u8],
     slot: Span,
@@ -3679,7 +3680,35 @@ fn bind_current_slot(
     if !installed {
         return false;
     }
-    baseline_host::bind_scalar(&mut host, scope, &image, slot.start, slot.end, present, length)
+    let bound = baseline_host::bind_scalar(
+        &mut host,
+        scope,
+        &image,
+        slot.start,
+        slot.end,
+        present,
+        length,
+    );
+    if !bound || !state.active {
+        return bound;
+    }
+    let key = match contract_state_rows::key(scope, &image, slot.start, slot.end) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let n = match length {
+        Some(v) => v,
+        None => 0usize,
+    };
+    let opened = baseline_host::bind_bool_record(&mut host, &raw, 8, 8 + n);
+    if !opened {
+        return false;
+    }
+    state.key = key;
+    state.prior = contract_state_rows::content(&row);
+    true
 }
 
 pub fn measure_current(
@@ -3908,10 +3937,21 @@ pub fn measure_current(
         }
     }
     let mut machine = c10_run::start(executable, effective, 0, &initial);
+    let mut state = contract_effects::no_current_state();
+    if c10_run::writes_state(&executable) {
+        let mut limits = contract_effects::empty();
+        let governed = contract_effects::configure(&mut limits, &parameters, params_size);
+        if !governed {
+            return None;
+        }
+        contract_effects::install_limits(&limits, &mut machine.host);
+        state.active = true;
+    }
     match c10_run::state_slot(&executable) {
         Some(slot) => {
             let bound = bind_current_slot(
                 &mut machine.host,
+                &mut state,
                 &literal,
                 &image,
                 slot,
@@ -3945,22 +3985,54 @@ pub fn measure_current(
                 fault.pc = pc;
             }
             None => {
-                let offset = match c10_run::numeric_at(&machine) {
-                    Some(pc) => pc,
-                    None => {
-                        return None;
+                match c10_run::numeric_at(&machine) {
+                    Some(pc) => {
+                        fault.kind = Trap::Numeric;
+                        fault.detail = machine.host.staged.fault_tag;
+                        fault.pc = pc;
                     }
-                };
-                fault.kind = Trap::Numeric;
-                fault.detail = machine.host.staged.fault_tag;
-                fault.pc = offset;
+                    None => {
+                        fault.pc = match c10_run::state_fault_at(&machine) {
+                            Some(v) => v,
+                            None => {
+                                return None;
+                            }
+                        };
+                        fault.kind = match host_trap(machine.host.fault) {
+                            Some(v) => v,
+                            None => {
+                                return None;
+                            }
+                        };
+                    }
+                }
             }
         }
         fault.position = FaultPosition::Execute;
         fault.code = tx.code;
     }
+    // A writer exposes the final view only after the VM has completed
+    // return validation or rolled the journal back to the opening cell.
+    if state.active && baseline_host::scalar_present(&machine.host) {
+        let mut record = [0u8; 1024];
+        let written = baseline_host::write_bool_record(&machine.host, &mut record);
+        let n = match written {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let packed = contract_effects::pack(&record, n, &mut state.value);
+        state.size = match packed {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+    }
     let gas = effective - machine.gas;
     Some(CurrentExecution {
+        state: state,
         measured: transfer_input::measured_invocation(tx.source, gas, fault),
         owner: tx.authority,
         gas: gas,
@@ -4221,5 +4293,10 @@ pub fn measure_deployment(
     } else {
         measured.completion = Completion::AliasDenied;
     }
-    Some(CurrentExecution { measured: measured, owner: authority, gas: gas })
+    Some(CurrentExecution {
+        state: contract_effects::no_current_state(),
+        measured: measured,
+        owner: authority,
+        gas: gas,
+    })
 }

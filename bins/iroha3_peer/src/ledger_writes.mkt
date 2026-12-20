@@ -475,12 +475,31 @@ pub fn derive_current(
         &mut before,
         &mut after,
     );
-    if projected_count == None {
-        return None;
-    }
+    let count = match projected_count {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     retained = None;
     match execution {
         Some(call) => {
+            if call.state.active
+                && (call.measured.completion != Completion::Invocation
+                    || transfer_input::invocation_verdict(call.measured.fault)
+                        != Some(verdicts[0])) {
+                return None;
+            }
+            let changed = contract_effects::append_current(
+                &call.state,
+                verdicts[0],
+                count,
+                &mut before,
+                &mut after,
+            );
+            if changed == None {
+                return None;
+            }
             let mut i: usize = 0;
             while i < parent.accounts
                 decreases parent.accounts - i
@@ -505,7 +524,7 @@ pub fn derive_current(
                         supply_before: transfer_effects::total(&parent, true),
                         supply_after: transfer_effects::total(&next, true),
                     });
-                    return projected_count;
+                    return changed;
                 }
                 i += 1;
             }

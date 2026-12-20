@@ -1,0 +1,9 @@
+--- a/crates/iroha_core/examples/makoto_world_support/contract_state.rs
++++ b/crates/iroha_core/examples/makoto_world_support/contract_state.rs
+@@ -390,5 +390,5 @@
+ pub(super) fn fault_code() -> u8 {
+     if writes::output_refused() {
+-        190
++        183
+     } else if writes::reserved() {
+         182

@@ -1346,7 +1346,26 @@ fn execute(
         }
         if export {
             let name = b"instruction-world.nrt";
-            let published = evidence_io::publish_named(7, &name, &successor, size);
+            let state = match execution {
+                Some(v) => v.state,
+                None => contract_effects::no_current_state(),
+            };
+            let published = if state.active {
+                let original = b"state.bare";
+                let saved = evidence_io::publish_new_pair(
+                    7,
+                    &original,
+                    &state.value,
+                    state.size,
+                    &name,
+                    &successor,
+                    size,
+                );
+                saved
+            } else {
+                let saved = evidence_io::publish_named(7, &name, &successor, size);
+                saved
+            };
             if !published {
                 return 12;
             }

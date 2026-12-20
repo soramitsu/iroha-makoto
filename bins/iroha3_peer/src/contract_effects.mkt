@@ -9,6 +9,10 @@ use transfer_input::FaultPosition;
 use baseline_host::Written;
 use byteorder::Endian;
 
+pub fn no_current_state() -> CurrentState {
+    CurrentState { active: false, key: [0u8; 32], prior: [0u8; 32], value: [0u8; 1032], size: 0 }
+}
+
 fn empty_slot() -> Slot {
     Slot {
         name: Span { start: 0, end: 0 },
@@ -663,7 +667,38 @@ pub fn publish(
     Some(end)
 }
 
-fn publish_slot(
+pub fn append_current(
+    state: &CurrentState,
+    verdict: u8,
+    at: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+) -> Option<usize> {
+    if !state.active {
+        return Some(at);
+    }
+    let size = state.size;
+    if size != 0
+        && (size < 8
+            || size > state.value.len()
+            || byteorder::read_uint(&state.value, 0, size, 8, Endian::Little)
+                != Some((size - 8) as u64)) {
+        return None;
+    }
+    let claimed = claim_slot(
+        state.key,
+        state.prior,
+        &state.value,
+        size,
+        verdict,
+        at,
+        &mut before,
+        &mut after,
+    );
+    claimed
+}
+
+fn claim_slot(
     key: [u8; 32],
     before_hash: [u8; 32],
     value: &[u8],
@@ -672,7 +707,6 @@ fn publish_slot(
     at: usize,
     before: &mut [u8],
     after: &mut [u8],
-    book: &mut ledger_originals::Book,
 ) -> Option<usize>
     ensures match result {
         Some(end) => end == at || (verdict == 1 && end as int == at as int + 1),
@@ -703,6 +737,32 @@ fn publish_slot(
         }
         end += 1;
     }
+    Some(end)
+}
+
+fn publish_slot(
+    key: [u8; 32],
+    before_hash: [u8; 32],
+    value: &[u8],
+    size: usize,
+    verdict: u8,
+    at: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+    book: &mut ledger_originals::Book,
+) -> Option<usize>
+    ensures match result {
+        Some(end) => end == at || (verdict == 1 && end as int == at as int + 1),
+        None => true,
+    }
+{
+    let claimed = claim_slot(key, before_hash, &value, size, verdict, at, &mut before, &mut after);
+    let end = match claimed {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     if size > 0 {
         let saved = ledger_originals::set(&mut book, key, 5, &value, Span { start: 0, end: size });
         if !saved {
@@ -951,4 +1011,45 @@ fn a_later_call_composes_only_onto_the_last_published_value() {
         && cell.touched
         && cell.size == 0
         && kept.prior == [4u8; 32];
+}
+
+#[test]
+fn current_writer_hashes_the_bare_record_and_rejects_an_unrolled_fault() {
+    // Rust --contract-state-write, heights 3 and 4. The true and false
+    // payloads are both 88 bytes. The hashes commit all 96 bare bytes.
+    let yes = b"\x4e\x52\x54\x30\x00\x00\x18\x74\xb9\xc5\xa5\x2d\xe4\x3e\x37\xb4\x43\x35\xa3\xc9\x7d\x3b\x00\x30\x00\x00\x00\x00\x00\x00\x00\xe7\xe7\xa4\xc7\xff\xa3\x81\x9b\x00\x28\x00\x00\x00\x00\x00\x00\x00\x4b\x52\x56\x31\xd3\xc3\x6c\x45\x31\xf0\xc4\x94\x90\xaf\x39\xa6\x81\x41\x75\x18\xfe\xaf\x1d\xfa\xb1\x86\xc2\xf4\x47\x55\x8a\xf8\xee\x94\xc5\x15\x01\x00\x01\x01";
+    let no = b"\x4e\x52\x54\x30\x00\x00\x18\x74\xb9\xc5\xa5\x2d\xe4\x3e\x37\xb4\x43\x35\xa3\xc9\x7d\x3b\x00\x30\x00\x00\x00\x00\x00\x00\x00\x88\xb8\x03\xc4\x41\xef\xaf\x28\x00\x28\x00\x00\x00\x00\x00\x00\x00\x4b\x52\x56\x31\xd3\xc3\x6c\x45\x31\xf0\xc4\x94\x90\xaf\x39\xa6\x81\x41\x75\x18\xfe\xaf\x1d\xfa\xb1\x86\xc2\xf4\x47\x55\x8a\xf8\xee\x94\xc5\x15\x01\x00\x01\x00";
+    let mut state = no_current_state();
+    state.active = true;
+    state.key = b"\x13\x49\x26\x72\x01\xdf\x89\xfa\x69\x0d\x55\xe1\x2e\x7f\x97\xf5\x25\xb0\x3c\x8d\x34\xe7\xda\x58\x4a\x69\x63\x1e\x8c\x67\xe8\xc3";
+    let first = b"\xb3\xda\x4c\xc1\x9a\xd9\x4f\x49\x84\x7b\x19\xd8\xed\x0b\x04\xc0\x3f\x65\x4e\xa2\xed\xc8\xa6\xbc\xb1\x99\x65\x56\x18\x23\x9e\xf9";
+    let mut before = [0u8; 96];
+    let mut after = [0u8; 96];
+    let yes_size = pack(&yes, yes.len(), &mut state.value);
+    state.size = 96;
+    let added = append_current(&state, 1, 0, &mut before, &mut after);
+    let table = b"world.smart_contract_state";
+    let mut expected = [0u8; 96];
+    let ok = world_snapshot::claim(&mut expected, 0, &table, state.key, Some(first));
+    assert yes_size == Some(96) && added == Some(1) && ok && after == expected;
+    state.prior = first;
+    let same = append_current(&state, 1, 0, &mut before, &mut after);
+    let no_size = pack(&no, no.len(), &mut state.value);
+    let provisional = append_current(&state, 180, 0, &mut before, &mut after);
+    let updated = append_current(&state, 1, 0, &mut before, &mut after);
+    assert same == Some(0)
+        && no_size == Some(96)
+        && provisional == None
+        && updated == Some(1)
+        && before == expected
+        && after != expected;
+    // At height 5 a metered trap after a provisional deletion retains false.
+    state.prior = b"\x08\x9c\x98\x1c\x97\xfa\x0f\x91\xdb\x30\x94\x59\x99\xbe\xee\x6b\x6e\xb6\xdc\xfd\x71\xc1\x20\x89\x48\xfe\x55\x25\x66\x0e\x8b\x97";
+    let rolled = append_current(&state, 180, 0, &mut before, &mut after);
+    state.size = 0;
+    let deletion = append_current(&state, 180, 0, &mut before, &mut after);
+    let removed = append_current(&state, 1, 0, &mut before, &mut after);
+    state.size = 95;
+    let short = append_current(&state, 1, 0, &mut before, &mut after);
+    assert rolled == Some(0) && deletion == None && removed == Some(1) && short == None;
 }

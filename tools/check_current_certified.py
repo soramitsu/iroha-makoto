@@ -43,6 +43,21 @@ PINS = {
                "3b08fc18c689d71304843cbdb9d3c33b7fd3b8b7af0dddc6ffd16f092626992f",
                "69b01b85b9910652e497b99119cfb7713d06fc46ade41a345216a90112eace96"),
 }
+# Each output byte limit is signed into a distinct genesis.
+OUTPUT_PINS = {
+    "state-output-short": (
+        "297a94a466d224c9f2f95b55847a14603f37b3a0d4f2952f15fdcd9f08dffb4e",
+        "5912a733c4b041b61b1c23242c26ed3dd844e2d05f4f2143868b9cfcb2860cb3",
+        "2d64b73c291921bbd8e2304a7071ec8f4cef17fc6558ea0cf5eb008acfc895c5"),
+    "state-output-exact": (
+        "38d8cee32564288346eb410998c2bacb52f1ec98dcc7c641ed033d394c89034c",
+        "5becb8b3ed1532501675dc74d0dae7de4aac2b0286c2371e498af6cf20982e87",
+        "d11c9b41963ee33f8913ac58a63c448e868afb82120355b9cf26f80134d64372"),
+    "state-output-above": (
+        "cde59fabdb5f860ce214594cad73bab0684f0ec99e97be0006a32ace2f745cdb",
+        "29358f10d9c9c38f237a11b546878d7dbe61d0e548b78234dad5436753ad0dc1",
+        "807cc7d068081a73d39633df77849b76761c9d7c221b0172605b2ae200e3e216"),
+}
 ORIGIN = {**result.ORIGIN, "result": "result.zip", "chain": CHAIN, "issuer": ISSUER,
           "verifier": "tools/first_release_receipts.rs"}
 # The other certified blocks already occur as the next proposal's parent.wire.
@@ -105,7 +120,7 @@ def damaged(wire):
 def certified_history(peer, verifier, directory, guest, cases, saved, originals, evidence, *, heights=None):
     directory.mkdir()
     anchor = "denied" if guest == "denied" else "unit"
-    digest, network, initial = PINS[anchor]
+    digest, network, initial = OUTPUT_PINS.get(guest, PINS[anchor])
     if guest == "state-present":
         # The same signed genesis opens over a populated test World.
         # Rust's H1 carrier authenticates a distinct genesis result.

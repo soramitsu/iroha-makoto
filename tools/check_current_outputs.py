@@ -118,21 +118,26 @@ def receipt(manifest, opening, signed, intent, gas):
                    u32(0) + compact(body[1]), asset, b"\0", b"\0", amount(fee), u32(0), schedule)
 
 
-def execution_row(verdict, fee, files, *, fault_pc=36, numeric_tag=None):
+def execution_row(verdict, fee, files, *, fault_pc=36, numeric_tag=None, output_exhausted=False):
+    if output_exhausted and (verdict != 183 or numeric_tag is not None):
+        raise AssertionError("inconsistent HostOutputBytesExceeded classification")
     if verdict == 1:
         decision = b"\0" + compact(u64(0))
-    elif verdict in (180, 183):
+    elif verdict in (180, 182, 183):
         # The local outcome alone cannot identify a typed IVM failure.
         # The Rust diagnostic and the original output must agree on both
-        # the nested NumericFaultV1 discriminant and the executable offset.
-        if verdict == 183:
+        # the fault kind (including any numeric tag) and executable offset.
+        if output_exhausted:
+            reason = u32(26)  # HostOutputBytesExceeded
+        elif verdict == 183:
             if numeric_tag is None or not 1 <= numeric_tag <= 13:
                 raise AssertionError("missing or invalid NumericFaultV1 discriminant")
             reason = u32(10) + compact(u32(numeric_tag))
         else:
             if numeric_tag is not None:
-                raise AssertionError("unexpected numeric detail on OutOfGas")
-            reason = u32(0)
+                raise AssertionError("unexpected numeric detail on an untyped fault")
+            # OutOfGas and PermissionDenied.
+            reason = u32({180: 0, 182: 20}[verdict])
         _, code = fields(files["artifact.bare"], 0, len(files["artifact.bare"]), 2)
         site = compact(code, u32(1) + compact(u32(0)), u32(1) + compact(u64(fault_pc)))
         fault = u32(4) + compact(compact(reason, site))
@@ -147,7 +152,7 @@ def execution_row(verdict, fee, files, *, fault_pc=36, numeric_tag=None):
     return u32(0) + compact(compact(u32(0), result, u64(0)))
 
 
-def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None):
+def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None, output_exhausted=False):
     """Reconstruct the receipt, row, two one-leaf roots and complete executed block."""
     raw = files["block.nrt"]
     block, proposal, header = calls.block_parts(raw)
@@ -160,7 +165,7 @@ def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None):
     intent = calls.iroha_hash(u32(0) + compact(signed[1]))
     fee = receipt(manifest, opening, signed, intent, int(files["gas-0.txt"]))
     output = execution_row(manifest["decisions"][0], fee, files,
-                           fault_pc=fault_pc, numeric_tag=numeric_tag)
+                           fault_pc=fault_pc, numeric_tag=numeric_tag, output_exhausted=output_exhausted)
     if (proposal[1][:8] != u64(1) or entry[:4] != u32(0) or block[2] != b"\0"
             or header[0] != u64(height) or entry != evidence["input-0.bare"]
             or fee != evidence["receipt-0.bare"] or output != evidence["output-0.bare"]
@@ -256,7 +261,12 @@ def check(peer, work, label, manifest, files, evidence, execution, *, extra_inpu
     # The regular exclusive publication path also leaves an empty lock file.
     lock = store / ".evidence.lock"
     published = set(store.iterdir())
-    if (published not in ({world}, {world, lock}) or (lock in published and lock.read_bytes())
+    expected = {world}
+    state = calls.published_state(store, files)
+    if state is not None:
+        expected.add(store / "state.bare")
+        calls.check_conflict(store, run)
+    if (published not in (expected, expected | {lock}) or (lock in published and lock.read_bytes())
             or world.read_bytes() != files["closing.nrt"]):
         raise AssertionError(f"{label}: unexpected files or published World")
     before = world.stat()
@@ -264,7 +274,7 @@ def check(peer, work, label, manifest, files, evidence, execution, *, extra_inpu
     after = world.stat()
     if (repeat.returncode != 12 or repeat.stdout or before.st_ino != after.st_ino
             or before.st_mtime_ns != after.st_mtime_ns or set(store.iterdir()) != published
-            or world.read_bytes() != files["closing.nrt"]):
+            or world.read_bytes() != files["closing.nrt"] or calls.published_state(store, files) != state):
         raise AssertionError(f"{label}: repeat publication leaked output or replaced the World")
     rejected = inputs.parent / "refused"
     rejected.mkdir()

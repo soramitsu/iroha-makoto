@@ -19,7 +19,6 @@ from check_current_denied import value_hash, world_rows
 from check_current_outputs import u32, u64
 from tamper_replay import Block, byte_vector, compact, fields, reframe, vector
 
-HEIGHTS = (2, 3, 4)
 OBSERVATIONS = (*outputs.EVIDENCE, result.INCARNATION, "witness.nrt", *result.FASTPQ)
 
 
@@ -30,6 +29,7 @@ class Call:
     limit: int
     gas: int
     decision: int
+    closing_balance: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -39,7 +39,7 @@ class Scenario:
     environment: str | None
     source: bytes | None
     image_hash: str
-    invocations: tuple[Call, Call]
+    invocations: tuple[Call, ...]
     minimum: int
     denied: dict[str, str]
     record: Callable[[int, str | None], bytes] | None
@@ -47,12 +47,20 @@ class Scenario:
     schema: bytes | None = None
     binding_index: int = 0
     numeric_tag: int | None = None
-    # A StateProbe reads the contract-scoped balance key, either absent
-    # or bound to the one authenticated value supplied in state.bare.
+    # A StateProbe reads or writes the contract-scoped balance key.
+    # A populated opening requires its authenticated value in state.bare.
     state_probe: str | None = None
 
     @property
+    def heights(self):
+        return range(2, 3 + len(self.invocations))
+
+    @property
     def oracle_args(self):
+        if self.state_probe in ("write", "clear", "reserved"):
+            return (f"--contract-state-{self.state_probe}",)
+        if self.state_probe in ("output-short", "output-exact", "output-above"):
+            return (f"--contract-{self.state_probe}",)
         if self.state_probe == "present":
             return ("--contract-state", "bool", "present")
         return ("--contract-state",)
@@ -73,6 +81,8 @@ class Scenario:
                       "chain": certified.CHAIN, "issuer": certified.ISSUER}
             if self.state_probe == "present":
                 origin["driver_patch"] = "tools/current_state_seed.patch"
+            if self.state_probe == "output-short":
+                origin["driver_patch"] = "tools/current_writer.patch"
             return origin
         origin = {**calls.ORIGIN, "binding": self.guest, "binding_index": self.binding_index,
                   "chain": certified.CHAIN, "issuer": certified.ISSUER, "image": self.environment}
@@ -92,8 +102,10 @@ class Scenario:
             *(("state.bare",) if self.state_probe == "present" else ()),
             *(("schema.nrt",) if self.schema is not None else ()),
             *(f"fresh-height-3/{name}.{ext}" for name in self.denied for ext in ("nrt", "txt", "hash")),
-            result.AMX, "genesis.wire", "4.wire",
-            *(f"{self.guest}/{h}/{name}" for h in HEIGHTS for name in OBSERVATIONS),
+            *(f"fresh-height-{h}/closing-state.bare" for h, call in enumerate(self.invocations, 3)
+              if call.closing_balance is not None),
+            result.AMX, "genesis.wire", f"{self.heights[-1]}.wire",
+            *(f"{self.guest}/{h}/{name}" for h in self.heights for name in OBSERVATIONS),
         )
 
     def unpack(self, data):
@@ -152,7 +164,7 @@ def load_rust(root, program, scenario):
     for name in (result.AMX, "genesis.wire"):
         files[name] = (root / name).read_bytes()
     prior = None
-    for h in HEIGHTS:
+    for h in scenario.heights:
         folder = root if h == 2 else root / f"fresh-height-{h}"
         if prior is not None:
             if ((prior / "closing.nrt").read_bytes() != (folder / "opening.nrt").read_bytes()
@@ -167,13 +179,15 @@ def load_rust(root, program, scenario):
         for name in OBSERVATIONS:
             files[f"{scenario.guest}/{h}/{name}"] = (folder / name).read_bytes()
         prior = folder
-    files["4.wire"] = (prior / "4.wire").read_bytes()
+    tip = f"{scenario.heights[-1]}.wire"
+    files[tip] = (prior / tip).read_bytes()
     for name in scenario.files:
         if name not in files:
             files[name] = (root / name).read_bytes()
     # The optional dev-tools publication diff is diagnostic. Preserve the
     # authenticated applied root and all execution observations.
-    for name in ("manifest.json", "fresh-height-3/manifest.json", "fresh-height-4/manifest.json"):
+    for h in scenario.heights:
+        name = "manifest.json" if h == 2 else f"fresh-height-{h}/manifest.json"
         manifest = json.loads(files[name])
         if manifest.pop("publication_changes", []):
             raise AssertionError(f"unexpected post-execution change in {name}")
@@ -244,33 +258,55 @@ def state_path(files, scenario, name):
 
 
 def state_inputs(files, cases, scenario):
-    location = "world.smart_contract_state", value_hash(state_path(files, scenario, b"balance")).hex()
-    expected = None
-    if scenario.state_probe == "present":
-        if files["state.bare"] != balance_record(True):
-            raise AssertionError("wrong Boolean state opening")
-        expected = value_hash(files["state.bare"]).hex()
-    for h, (_, inputs) in cases.items():
-        for name in ("opening.nrt", "closing.nrt"):
+    limits = {"output-short": 226, "output-exact": 227, "output-above": 228}
+    key = b"pkdeploy_verified_lane_relay_shadow" if scenario.state_probe == "reserved" else b"balance"
+    location = "world.smart_contract_state", value_hash(state_path(files, scenario, key)).hex()
+    value = files.get("state.bare")
+    if scenario.state_probe == "present" and value != balance_record(True):
+        raise AssertionError("wrong Boolean state opening")
+    for h, (manifest, inputs) in cases.items():
+        policy = inputs["parameters.bare"]
+        contracts = fields(policy, 0, len(policy), 6)[4]
+        limit = fields(contracts, 0, len(contracts), 5)[4]
+        if limit != u64(limits.get(scenario.state_probe, 8 << 20)):
+            raise AssertionError(f"height {h} has the wrong contract output capacity")
+        before = value_hash(value).hex() if value is not None else None
+        if h > 2:
+            if value is not None:
+                inputs["state.bare"] = value
+            state = scenario.invocations[h - 3].closing_balance
+            if state is not None:
+                closed = files[f"fresh-height-{h}/closing-state.bare"]
+                if closed != balance_record(state):
+                    raise AssertionError(f"height {h} has the wrong published Boolean")
+                inputs["closing-state.bare"] = value = closed
+        after = value_hash(value).hex() if value is not None else None
+        for name, expected in (("opening.nrt", before), ("closing.nrt", after)):
             if world_rows(inputs[name]).get(location) != expected:
                 raise AssertionError(f"height {h} {name} differs from the expected balance entry")
-        if h > 2 and expected is not None:
-            inputs["state.bare"] = files["state.bare"]
+        changes = [row for row in manifest["execution_changes"] if row["field"] == location[0]]
+        expected = [] if before == after else [
+            {"field": location[0], "key": location[1], "before": before, "after": after}
+        ]
+        if changes != expected:
+            raise AssertionError(f"unexpected state effects at height {h}")
 
 
 def state_refusals(files, scenario, cases, refuse):
-    correct = files["state.bare"]
-    wrong = balance_record(False)
     balance = value_hash(state_path(files, scenario, b"balance"))
     sibling = value_hash(state_path(files, scenario, b"balance_extra"))
     for height in scenario.expected:
+        correct = cases[height][1].get("state.bare")
+        if correct is None:
+            continue
+        wrong = balance_record(correct != balance_record(True))
         for label, replacement in (("wrong", wrong), ("missing", None), ("truncated", correct[:-1]),
                                    ("trailing byte", correct + b"\0")):
             refuse(f"{label} balance", source_height=height, changes={"state.bare": replacement},
                    expected=(12,) if replacement is None else (19,))
         opening = cases[height][1]["opening.nrt"]
         # Keep the supplied root fixed. The sibling key sorts in the same
-        # position. The alternate value is a complete, valid false record.
+        # position. The alternate value is a complete, valid Boolean record.
         for label, old, new in (("sibling key", balance, sibling),
                                 ("wrong value hash", value_hash(correct), value_hash(wrong))):
             if opening[40:].count(old) != 1:
@@ -282,8 +318,10 @@ def state_refusals(files, scenario, cases, refuse):
 def validate(files, scenario):
     # Store each complete World once. Fresh import verifies the exact chain
     # before discarding the duplicate opening bytes.
-    originals = {**files, "fresh-height-3/opening.nrt": files["closing.nrt"],
-                 "fresh-height-4/opening.nrt": files["fresh-height-3/closing.nrt"]}
+    originals = dict(files)
+    for h in scenario.expected:
+        previous = "" if h == 3 else f"fresh-height-{h - 1}/"
+        originals[f"fresh-height-{h}/opening.nrt"] = files[f"{previous}closing.nrt"]
     cases = {2: (deployment.verify(originals, **scenario.profile), originals),
              **calls.captures(originals, scenario.expected, **scenario.profile)}
     if scenario.state_probe is not None:
@@ -291,12 +329,29 @@ def validate(files, scenario):
     rows = []
     previous = None
     evidence = dict(files)
-    for h in HEIGHTS:
+    for h in scenario.heights:
         label = f"{scenario.guest}/{h}"
         manifest, inputs = cases[h]
         raw = {name: files[f"{label}/{name}"] for name in outputs.EVIDENCE}
         tag = scenario.numeric_tag if manifest["decisions"] == [183] else None
-        tip, execution = outputs.verify(manifest, inputs, raw, fault_pc=scenario.fault_pc, numeric_tag=tag)
+        exhausted = scenario.state_probe == "output-short" and h == 3
+        tip, execution = outputs.verify(manifest, inputs, raw, fault_pc=scenario.fault_pc,
+                                        numeric_tag=tag, output_exhausted=exhausted)
+        if manifest["decisions"] == [182] or exhausted:
+            # A paid policy fault must bind both its cause and exact syscall.
+            pc = scenario.fault_pc
+            changes = [({**manifest, "decisions": [180]}, pc, None, False),
+                       (manifest, pc ^ 4, None, exhausted)]
+            if exhausted:
+                # Numeric overflow has the same local 183 verdict.
+                changes.append((manifest, pc, 1, False))
+            for candidate, offset, numeric, capacity in changes:
+                try:
+                    outputs.verify(candidate, inputs, raw, fault_pc=offset,
+                                   numeric_tag=numeric, output_exhausted=capacity)
+                except AssertionError:
+                    continue
+                raise AssertionError(f"{label} accepted an altered policy fault")
         if tag is not None:
             # Keep the signed output fixed. Both the exact numeric cause
             # and the failing instruction must be necessary to reproduce it.
@@ -311,7 +366,7 @@ def validate(files, scenario):
         if previous and previous != (opening["parent_hash"], opening["parent_result"]):
             raise AssertionError(f"wrong certified predecessor at height {h}")
         previous = tip, manifest["result"]
-        wire = files["4.wire"] if h == 4 else cases[h + 1][1]["parent.wire"]
+        wire = files[f"{h}.wire"] if h == scenario.heights[-1] else cases[h + 1][1]["parent.wire"]
         evidence[f"{label}/preimage.bin"] = Block(wire).preimage
         row = label, manifest, inputs, raw, execution
         result.controls(row, evidence)
@@ -319,7 +374,7 @@ def validate(files, scenario):
     return cases, rows, evidence
 
 
-def check(peer, verifier, files, work, scenario):
+def check(peer, verifier, files, work, scenario, scenarios=None):
     cases, rows, evidence = validate(files, scenario)
     args = arguments(files, cases, scenario)
     negatives = list(rejected(files, cases, scenario))
@@ -329,15 +384,16 @@ def check(peer, verifier, files, work, scenario):
     refuse = calls.call_refusals(peer, {h: cases[h] for h in scenario.expected}, work)
     for name, wire in negatives:
         refuse(name, changes={"block.nrt": wire})
-    if scenario.state_probe == "present":
+    if scenario.state_probe is not None:
         state_refusals(files, scenario, cases, refuse)
 
     # Independently verify the carrier chain and obtain each preceding
-    # checkpoint via observer replay. Another valid history on the same
-    # genesis supplies a real, signed wrong-proposal control.
-    saved = {"unit/genesis.wire": files["genesis.wire"], f"{scenario.guest}/4.wire": files["4.wire"]}
+    # checkpoint via observer replay. Another valid history supplies a
+    # real, signed wrong-proposal control.
+    tip = f"{scenario.heights[-1]}.wire"
+    saved = {"unit/genesis.wire": files["genesis.wire"], f"{scenario.guest}/{tip}": files[tip]}
     histories = certified.certified_history(peer, verifier, work / "chain", scenario.guest,
-                                            {scenario.guest: cases}, saved, files, evidence, heights=HEIGHTS)
+                                            {scenario.guest: cases}, saved, files, evidence, heights=scenario.heights)
     unit = calls.unpack(calls.BUNDLE.read_bytes())
     alternate = certified.unpack(certified.BUNDLE.read_bytes())
     previous = None
@@ -348,17 +404,28 @@ def check(peer, verifier, files, work, scenario):
             opening = previous.read_bytes()
             if opening != inputs["opening.nrt"]:
                 raise AssertionError(f"{label} does not extend the certified Makoto publication")
-            row = label, manifest, {**inputs, "opening.nrt": opening}, raw, execution
-        other = alternate["unit/4.wire"] if h == 4 else unit[f"fresh-height-{h + 1}/parent.wire"]
+            extended = deployment.from_publication(previous.parent, inputs)
+            row = label, manifest, {**extended, "opening.nrt": opening}, raw, execution
+        if h == 5:
+            # The Unit history ends at four. Use a fifth block signed
+            # for a different C10 proposal as this negative control.
+            guest = scenarios["clear" if scenario.state_probe == "write" else "write"]
+            other = guest.unpack(guest.bundle.read_bytes())[f"{h}.wire"]
+        else:
+            other = alternate["unit/4.wire"] if h == 4 else unit[f"fresh-height-{h + 1}/parent.wire"]
         certified.check(peer, work, row, evidence, histories, other_wire=other)
         previous = work / label / "published/instruction-world.nrt"
     detail = f" including {len(negatives)} signed Rust siblings" if negatives else ""
-    print(f"Matched {scenario.guest} deployment and both calls at heights 2–4, including signed "
-          f"carriers, complete Worlds, receipts and results. Refused {refuse.count} altered calls{detail}.")
+    print(f"Matched {scenario.guest} through height {scenario.heights[-1]}, "
+          f"including signed carriers, complete Worlds, receipts and results. "
+          f"Refused {refuse.count} altered calls{detail}.")
 
 
-def run(description, scenario, binding_path=None, image=None):
+def run(description, scenario, binding_path=None, image=None, *, scenarios=None):
     parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
+    if scenarios:
+        parser.add_argument("--case", choices=tuple(scenarios), default=next(iter(scenarios)),
+                            help="signed history to compare (default %(default)s)")
     parser.add_argument("--peer", type=Path, default=calls.ROOT / "bins/iroha3_peer/target/debug/iroha3_peer")
     parser.add_argument("--rust-verifier", type=Path, help="first_release_receipts Rust verifier")
     if image is not None:
@@ -366,9 +433,11 @@ def run(description, scenario, binding_path=None, image=None):
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--recorded", action="store_true", help="use the recorded signed Rust export")
     source.add_argument("--fixtures", type=Path, help="fresh Rust export directory")
-    source.add_argument("--oracle", type=Path, help="patched Rust makoto_certified_world_execution")
+    source.add_argument("--oracle", type=Path, help="Rust makoto_certified_world_execution executable")
     parser.add_argument("--regenerate", action="store_true", help="record a successful fresh comparison")
     args = parser.parse_args()
+    if scenarios:
+        scenario = scenarios[args.case]
     if args.recorded and args.regenerate:
         parser.error("--regenerate requires --fixtures or --oracle")
     program = image(args.bindings) if image is not None else None
@@ -382,7 +451,7 @@ def run(description, scenario, binding_path=None, image=None):
                 raise AssertionError("signed binding differs from the deployed image")
         else:
             files = load_rust(export(args, work, program, scenario), program, scenario)
-        check(peer, verifier, files, work, scenario)
+        check(peer, verifier, files, work, scenario, scenarios)
         if args.regenerate:
             data = calls.pack(files, scenario.files, origin=scenario.origin)
             if scenario.unpack(data) != files:
@@ -392,4 +461,4 @@ def run(description, scenario, binding_path=None, image=None):
                 target.write_bytes(data)
                 target.replace(scenario.bundle)
         elif not args.recorded and scenario.unpack(scenario.bundle.read_bytes()) != files:
-            raise AssertionError("recorded scalar evidence differs from Rust")
+            raise AssertionError("recorded contract evidence differs from Rust")

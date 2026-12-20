@@ -133,16 +133,20 @@ pub fn artifact_gate() -> u8
 /// The measurement binds the signed transaction, paid work and outcome.
 #[derive(Copy)]
 pub struct CurrentExecution {
+    pub state: contract_effects::CurrentState,
     pub measured: transfer_input::MeasuredCall,
     pub owner: [u8; 32],
     pub gas: u64,
 }
 
-/// Require a public Kotoage without ledger writes. For a State reader,
+/// Require a public Kotoage. For a signed Boolean state entry,
 /// authenticate the signed slot in the address-scoped predecessor World.
 /// Absent slots need no original. For a present slot, require state.bare
 /// to match its authenticated hash before exposing its length. Rust
-/// CoreHost charges the path quote on successful HAS and LEN. A failed
+/// CoreHost charges the path quote on successful HAS and LEN. A writer
+/// validates its opening KRV1 record, takes output limits from the signed
+/// parent parameters and captures the original after a failed invocation.
+/// Only a protected Unit return exposes a changed closing record. A failed
 /// reservation consumes only the instruction charge. The Int profile permits
 /// checked arithmetic and guest input publication. Preserve the nested
 /// NumericFaultV1 tag and the failing SCALL offset on a paid trap.

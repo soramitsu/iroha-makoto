@@ -70,6 +70,17 @@ The [signed addition comparison](../tools/check_current_addition.py) executes th
 
 The two StateProbe histories run the Rust example’s assembled image. The [first history](../tools/check_current_state_reads.py) proves the declared balance key absent. The [second history](../tools/check_current_state_present.py) starts with a canonical 88-byte Boolean record and a different trusted genesis result. The peer derives the scoped key and checks the supplied vector against the World value hash before using its length. Replay with `python3 -B tools/check_current_state_reads.py --recorded --peer "$peer"` and `python3 -B tools/check_current_state_present.py --recorded --peer "$peer"`. For the second history apply [the seed patch](../tools/current_state_seed.patch) to a clean archive of `431517d743` before building the example. Use `--regenerate --oracle "$driver"` in place of `--recorded` to refresh either case. Both initial captures used the same cached core described below.
 
+The [writer comparison](../tools/check_current_state_write.py) replays six signed histories. Build the Rust example from a clean archive of `431517d743` with [the output decision correction](../tools/current_writer.patch). The full fix in Iroha commit `e89023bece` gives both item and byte limits the contract trap decision 183. Older exporters reused the ledger labels 184 and 190. A repeat byte-limit capture changed only the height-3 manifest among 161 files. The signed receipt still records `HostOutputBytesExceeded` (26) at byte 40. A numeric failure with the same decision is rejected.
+
+```sh
+for mode in write clear reserved output-short output-exact output-above
+do
+    python3 -B tools/check_current_state_write.py --case "$mode" --recorded --peer "$peer" || exit 1
+done
+```
+
+For fresh evidence replace `--recorded` with `--regenerate --oracle "$driver" --rust-verifier "$verifier"`. Retain both existing write and clear histories for cross-checking the fifth certificate. The first captures used the cached core described below. The three limits use separate signed genesis configurations. The test driver exported their permission rows, refreshed each affected opening entry and checked the opening and applied roots against the signed successor headers.
+
 The [mixed comparison](../tools/check_current_mixed.py) executes a Boolean choice between two signed integers. The 84-byte and 100-byte envelopes occupy separate aligned allocations. The first branch returns −2 for 1,064 gas and the other returns 2¹²⁸ for 1,082 gas. The record needs at least 798 gas to prepare. The nine signed refusals include a wrong kind in each position and a cap of 797. Run `python3 -B tools/check_current_mixed.py --recorded --peer "$peer"` or replace `--recorded` with `--regenerate --oracle "$driver"`. A second run reproduced all 111 Rust files.
 
 The [16-argument comparison](../tools/check_current_conjunction.py) executes a conjunction of the first, ninth and last Boolean values. The 194-byte signed record overlaps the size range of single-Int records. At a gas cap of 1,052 Rust finishes preparation but cannot pay the last result validation charge. The trap at byte 72 leaves five gas unused. A limit of 1,051 refuses preparation and creates no fee receipt.

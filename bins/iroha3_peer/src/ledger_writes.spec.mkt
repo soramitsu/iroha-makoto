@@ -83,7 +83,9 @@ pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool;
 /// The caller supplies the independently trusted root and original typed inputs.
 /// For an admitted C10 deployment or call, retain the physical holding
 /// and total supply on both sides of direct fee settlement. The business
-/// steps in this profile leave both quantities unchanged.
+/// steps in this profile leave both quantities unchanged. Apply at most one
+/// authenticated contract State row after settlement. A failed call must
+/// preserve the predecessor row, even when it pays a fee.
 pub fn derive_current(
     execution: Option<contract_context::CurrentExecution>,
     parent: &Ledger,

@@ -13,9 +13,11 @@ pub enum Phase {
 /// CurrentInstructions admits a single signed batch on the current schema. It uses
 /// committed account IDs, a separate authority witness and the authenticated
 /// Global ledger and fee originals. Historical readers never select this phase.
-/// CurrentContract executes one signed no-effect deployed C10 Unit, Bool or Int call,
+/// CurrentContract executes one signed deployed C10 Unit, Bool or Int call,
 /// including a paid execution fault, fee settlement, the native consensus
-/// schedule and the authenticated time event.
+/// schedule and the authenticated time event. A bound scalar writer exports
+/// the final state.bare original, when present, before instruction-world.nrt.
+/// On a fault this is the matching parent value. Neither file may be replaced.
 /// CurrentDeployment handles first Universal public registration, including
 /// a paid alias denial with rollback of every provisional registration row.
 /// An optional --outputs after OUTPUT_DIR on either contract phase prints

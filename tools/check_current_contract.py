@@ -259,6 +259,53 @@ def mismatched_deployment(files):
     return changed
 
 
+def published_state(store, files):
+    """Check the retained value, including after a paid rollback."""
+    path = store / "state.bare"
+    expected = files.get("closing-state.bare")
+    if expected is None:
+        if path.exists():
+            raise AssertionError("unexpected state publication")
+        return None
+    if path.read_bytes() != expected:
+        raise AssertionError("published state differs from Rust")
+    stat = path.stat()
+    return stat.st_ino, stat.st_mtime_ns
+
+
+def check_conflict(store, run):
+    """A conflicting half of a pair must leave the other half absent."""
+    for name in ("state.bare", "instruction-world.nrt"):
+        slot = store.parent / f"{store.name}-occupied-{name}"
+        slot.mkdir()
+        path = slot / name
+        path.write_bytes(b"existing")
+        before = path.stat()
+        result = run(slot)
+        after = path.stat()
+        lock = slot / ".evidence.lock"
+        if (result.returncode != 12 or result.stdout or before.st_ino != after.st_ino
+                or before.st_mtime_ns != after.st_mtime_ns or path.read_bytes() != b"existing"
+                or set(slot.iterdir()) - {path, lock} or (lock.exists() and lock.read_bytes())):
+            raise AssertionError(f"conflicting {name} changed a publication")
+
+    # A process may exit after publishing the state original but before
+    # publishing its World. Recover only the identical original in place.
+    partial = store.parent / f"{store.name}-interrupted"
+    partial.mkdir()
+    state = partial / "state.bare"
+    expected = (store / "state.bare").read_bytes()
+    state.write_bytes(expected)
+    before = state.stat()
+    recovered = run(partial)
+    after = state.stat()
+    world = "instruction-world.nrt"
+    if (recovered.returncode or not recovered.stdout or before.st_ino != after.st_ino
+            or before.st_mtime_ns != after.st_mtime_ns or state.read_bytes() != expected
+            or (partial / world).read_bytes() != (store / world).read_bytes()):
+        raise AssertionError("interrupted publication changed the original or failed to recover")
+
+
 def compare_call(peer, work, mode, manifest, files, names, gas):
     height = manifest["height"]
     inputs = work / f"call-{height}"
@@ -273,10 +320,14 @@ def compare_call(peer, work, mode, manifest, files, names, gas):
     if published.read_bytes() != files["closing.nrt"]:
         raise AssertionError(f"height {height} differs from the complete Rust closing World")
     before = published.stat()
+    state = published_state(store, files)
+    if state is not None:
+        check_conflict(store, lambda output: run(peer, inputs, manifest, output, mode=mode))
     again = run(peer, inputs, manifest, store, mode=mode)
     after = published.stat()
     if (again.returncode != 12 or again.stdout or before.st_ino != after.st_ino
-            or before.st_mtime_ns != after.st_mtime_ns or published.read_bytes() != files["closing.nrt"]):
+            or before.st_mtime_ns != after.st_mtime_ns or published.read_bytes() != files["closing.nrt"]
+            or published_state(store, files) != state):
         raise AssertionError("repeat publication changed the store or reported success")
 
 
@@ -356,9 +407,12 @@ def call_refusals(peer, cases, work):
     _, code = fields(files["artifact.bare"], 0, len(files["artifact.bare"]), 2)
     foreign = compact(compact((1).to_bytes(8, "little")), code)
     refuse("non-Universal artifact", changes={"artifact.bare": foreign})
-    for name in ("block.nrt", "opening.nrt", "parent.wire", "consensus-schedule.bare",
-                 "opening.json", "fee-holdings.json", "definition.bare", "fee-definition.bare"):
-        refuse(f"stale {name}", source_height=4, changes={name: files[name]})
+    for height in cases:
+        if height == 3:
+            continue
+        for name in ("block.nrt", "opening.nrt", "parent.wire", "consensus-schedule.bare",
+                     "opening.json", "fee-holdings.json", "definition.bare", "fee-definition.bare"):
+            refuse(f"stale {name}", source_height=height, changes={name: files[name]})
     for height, (manifest, source) in cases.items():
         for field in ("network_id", "opening_root", "parent_iroha_hash"):
             refuse(f"height {height} wrong {field}", source_height=height,
