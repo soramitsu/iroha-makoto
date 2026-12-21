@@ -210,11 +210,17 @@ pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractT
 /// A trace bound stops before the next instruction. Roll back all staged
 /// State rows on each paid failure, retaining the fee and schedule changes.
 /// The argument record is mandatory exactly for a parameterized entry.
-/// Bind its type, schema and gas allowance
-/// before the guest runs. An invalid record is an admission failure.
+/// Bind its type, schema and gas allowance before the guest runs.
+/// In a mixed batch a missing or unexpected record, an incompatible
+/// schema or atom, or too little gas to reserve the next table rejects the
+/// signature with Validation/NotPermitted at dispatch. Charge only the
+/// previous items and any controller insertion. No guest fault is
+/// emitted. Restore the same openings as for a failed guest. See Rust
+/// ledger-cross-owners-typed-{missing,schema,atom,prepare} and
+/// ledger-cross-owners-optional-extra.
 /// Replay up to 128 independently signed calls. A single invocation
-/// requires the deployer's signature. With two or more signatures an
-/// Anyone Unit ledger writer can use a different payer and a separate
+/// requires the deployer's signature. In a mixed batch or with multiple
+/// signatures an Anyone Unit ledger writer can use a different payer and a separate
 /// fee currency. Any signer, including the first, can require a
 /// controller insertion. Prove absence and reserve its 143 gas from
 /// the block before metering the guest. Keep this record on paid
@@ -238,7 +244,11 @@ pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractT
 /// preceding successful item and refresh the exact prefix row. Rust CoreHost
 /// applies each completed overlay to the transaction World before the next
 /// host opens. A failed Batch restores the opening of its signed transaction.
-/// A single Boolean writer may accept one Boolean parameter. Every
+/// A writer with a single Boolean slot accepts up to sixteen ordered
+/// Bool or Int parameters. In Rust ledger-cross-owners-typed, A takes
+/// (Bool, Int) and B takes (Int, Bool). Resolve the signed target and
+/// its deployed schema before preparing that item's record. A revisit
+/// reopens the staged State but gets a fresh table and INPUT area. Every
 /// independent call, including a stateless entry with a typed record, must
 /// recheck the original argument frame and optional review on every
 /// signature, including after a paid failure. Each call receives its

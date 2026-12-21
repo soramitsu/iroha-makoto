@@ -38,6 +38,16 @@ class Batch(targets.Invocations):
     def transactions(self):
         return (self,)
 
+    def argument(self, item):
+        return b"\0"
+
+    @property
+    def batched(self):
+        return len(self.order) > 1
+
+    def preparation_error(self, item):
+        return None
+
     @property
     def committed(self):
         return self.order if self.decisions == (1,) else ()
@@ -140,6 +150,9 @@ def replay(case, h, tx, records, opening, payer):
     steps, subjects = [], []
     for i, target in enumerate(tx.order):
         _, _, subject, _, policy, _ = records[target]
+        error = tx.preparation_error(i)
+        if error is not None:
+            return error, current_cross.Outcome(opening, opening, ()), ()
         if i == tx.fault_item:
             return 180, current_cross.Outcome(opening, opening, ()), ()
         decision, outcome = current_cross.settle(case.programs[target], h, i, provisional, 0, payer,
@@ -184,8 +197,8 @@ def validate_transaction(case, h, tx, index, records, before, inputs, body, paye
     limit, = tx.limits
     authority, = fields(body[6], 4, len(body[6]), 1)
     _, cap = fields(authority, 0, len(authority), 2)
-    items = [deployment.signed_call(records[t][0], records[t][1], b"\0") for t in tx.order]
-    executable = items[0] if len(items) == 1 else u32(4) + compact(u64(len(items)) + compact(*items))
+    items = [deployment.signed_call(records[t][0], records[t][1], tx.argument(i)) for i, t in enumerate(tx.order)]
+    executable = u32(4) + compact(u64(len(items)) + compact(*items)) if tx.batched else items[0]
     if (body[3] != executable or body[7:] != [u64(0), b"\0"] or cap != b"\1" + compact(u64(limit))
             or inputs[f"gas-{index}.txt"] != str(gas).encode() or gas > limit or before[2][payer] < limit + 2):
         raise AssertionError(f"transaction {index}: wrong signed calls, budget or fee")
@@ -253,12 +266,27 @@ def validate(files, case):
     return cases, rows, evidence
 
 
+def replace_executable(wire, index, executable):
+    """Rebuild every enclosing length when an item changes its argument width."""
+    block, proposal, _ = calls.block_parts(wire)
+    count = int.from_bytes(proposal[1][:8], "little")
+    rows = fields(proposal[1], 8, len(proposal[1]), count)
+    entry, signed = calls.signed_transactions(proposal, count)[index]
+    body = fields(signed[1], 0, len(signed[1]), 9)
+    body[3] = executable
+    signed[1] = compact(*body)
+    rows[index] = entry[:4] + compact(compact(*signed))
+    proposal[1] = u64(count) + compact(*rows)
+    block[1] = compact(*proposal)
+    return wire[:1] + reframe(wire[1:], compact(*block))
+
+
 def damaged(inputs):
     """Redirect individual calls while leaving other items and all outer frames intact."""
     wire = inputs["block.nrt"]
-    block, proposal, _ = calls.block_parts(wire)
+    _, proposal, _ = calls.block_parts(wire)
     signed_count = int.from_bytes(proposal[1][:8], "little")
-    for index, (entry, signed) in enumerate(calls.signed_transactions(proposal, signed_count)):
+    for index, (_, signed) in enumerate(calls.signed_transactions(proposal, signed_count)):
         executable = fields(signed[1], 0, len(signed[1]), 9)[3]
         if executable[:4] != u32(4):
             continue
@@ -266,13 +294,18 @@ def damaged(inputs):
         count = int.from_bytes(batch[:8], "little")
         yield from scalar.damaged_batch(wire, count, transaction=index, signed_count=signed_count)
         items = fields(batch, 8, len(batch), count)
-        for i, item in enumerate(items):
-            other = next(row for row in items if row != item)
+        addresses = []
+        for item in items:
+            call, = fields(item, 4, len(item), 1)
+            addresses.append(fields(call, 0, len(call), 4)[0])
+        if len(set(addresses)) < 2:
+            continue
+        for i, address in enumerate(addresses):
+            other = next(row for j, row in enumerate(items) if addresses[j] != address)
             rows = items.copy()
             rows[i] = other
             replacement = u32(4) + compact(u64(count) + compact(*rows))
-            altered = block[1].replace(entry, entry.replace(executable, replacement))
-            yield f"redirected batch item {i}", wire[:1] + reframe(wire[1:], compact(block[0], altered, *block[2:]))
+            yield f"redirected batch item {i}", replace_executable(wire, index, replacement)
 
 
 def check(peer, verifier, files, work, case):

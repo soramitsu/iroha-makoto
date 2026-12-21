@@ -237,6 +237,19 @@ for mode in ledger-cross-owners-combined ledger-cross-owners-combined-gas \
         ledger-cross-owners-combined-missing; do
     python3 -B tools/check_current_owner_combined.py --case "$mode" --recorded --peer "$peer" || exit 1
 done
+for mode in ledger-cross-owners-typed ledger-cross-owners-typed-changed \
+        ledger-cross-owners-typed-reverse ledger-cross-owners-typed-payer \
+        ledger-cross-owners-typed-denied ledger-cross-owners-typed-gas \
+        ledger-cross-owners-typed-reopen ledger-cross-owners-typed-first \
+        ledger-cross-owners-typed-missing ledger-cross-owners-typed-schema \
+        ledger-cross-owners-typed-atom ledger-cross-owners-typed-prepare; do
+    python3 -B tools/check_current_owner_typed.py --case "$mode" --recorded --peer "$peer" || exit 1
+done
+for mode in ledger-cross-owners-optional ledger-cross-owners-optional-reverse \
+        ledger-cross-owners-optional-return ledger-cross-owners-optional-extra \
+        ledger-cross-owners-optional-late; do
+    python3 -B tools/check_current_owner_optional.py --case "$mode" --recorded --peer "$peer" || exit 1
+done
 ```
 
 The [range cases](../tools/check_current_state_range.py) use Rust `f97cf37652` with `--contract-typed bool`. For a fresh export select each case in the loop above and replace `--recorded` with `--regenerate --oracle "$EXAMPLE"`. The populated genesis contains both canonical Boolean keys plus a lexical neighbour. The checker removes each position separately from the inventory. The five short-budget calls followed by the separate exact-boundary case check the reservation and actual charge independently.
@@ -528,6 +541,59 @@ done
 | Base | B spends 1,333 gas on its writer, then A spends 3,070 gas on a batch calling A and B. B's second invocation replaces the first signature's insertion. |
 | `-gas` | B's second invocation traps at byte 104. Roll back only the batch and keep B's first committed write and business effects. B pays 1,335 and A pays 2,557. |
 | `-missing` | The batch fails with 144 on B's depleted secondary holding. A's separate call then succeeds. A pays 2,984 for the batch and 1,651 for the separate call. |
+
+### Different argument schemas in one signed batch
+
+Build the Rust exporter at `4c2ad88c143dddc154289dc5d0ef791d58e9bd26`. The first two deployments both declare a Boolean slot named `balance`. A accepts `(approved: Bool, n: Int)` and B accepts `(n: Int, approved: Bool)`. Each stores whether the submitted flag agrees with a comparison of the Int against its own constant. Reconstruct both schemas and every record from the signed declarations and input values, then check the exact deployed bytes and the corresponding argument originals.
+
+```sh
+for mode in ledger-cross-owners-typed ledger-cross-owners-typed-changed \
+        ledger-cross-owners-typed-reverse ledger-cross-owners-typed-payer \
+        ledger-cross-owners-typed-denied ledger-cross-owners-typed-gas \
+        ledger-cross-owners-typed-reopen ledger-cross-owners-typed-first \
+        ledger-cross-owners-typed-missing ledger-cross-owners-typed-schema \
+        ledger-cross-owners-typed-atom ledger-cross-owners-typed-prepare; do
+    (ulimit -s hard && python3 -B tools/check_current_owner_typed.py --case "$mode" \
+        --peer "$peer" --rust-verifier "$verifier" --oracle "$exporter" --regenerate) || exit 1
+done
+```
+
+| Case | Expected result |
+| --- | --- |
+| Base | A signs A(true, −2), B(2¹²⁸, true). Both records become true. Ten business movements and both writes share one receipt for 4,907 gas. |
+| `-changed` | Changing the Int in A and the Bool in B closes both records false for 5,012 gas. |
+| `-reverse` | B signs B, A, B. The last B receives −2 in place of 2¹²⁸. Its replacement closes false for a total of 7,270 gas. |
+| `-payer` | B pays 4,909 for the same calls and effects as the base case. |
+| `-denied` | The missing burn grant produces rejection 138 after 4,907 gas. Roll back both writers and all business movements. |
+| `-gas` | With a 4,600 limit, B traps at byte 120. Charge 4,552 gas plus two fee units. |
+| `-reopen` | Reopen both true records at H7. B traps at byte 80 during the replacement batch. Preserve both originals and charge 4,485 gas. |
+| `-first` | Execute only A in a one-item batch. Its 2,535 gas establishes the exact charge before attempting B. |
+| `-missing` | The signed first call omits its record. No VM runs. Only the fixed fee of two remains. |
+| `-schema`, `-atom` | B receives A’s record or a Bool in the Int position. Each signed batch pays 2,537 and discards A’s work. |
+| `-prepare` | A spends 2,535 of 3,101 gas. B needs at least 567 to prepare its arguments. The remaining 566 produces a paid refusal with the same fee as the schema rejection. |
+
+The Rust executor checks the reservation before decoding. The records containing −2 and 2¹²⁸ need reservations of 533 and 567 gas, respectively. Successful preparation charges 427 and 460. A failed preparation consumes no additional gas. Compare the exact `Validation::NotPermitted` message in the execution output and verify that the transaction has no VM fault site. The signed negative proposals have genuine receipts. Altering an existing proposal without signing again must fail authentication and publish nothing.
+
+### Switching between typed and argument-free writers
+
+Use Rust `4a3543bc0f59cd76eb3fa4f59f033e46755279ee`. A keeps the signed Bool and Int interface. B uses the earlier writer with no arguments. In the no-record case the signed bytes encode an absent option. The peer must never reuse the preceding record.
+
+```sh
+for mode in ledger-cross-owners-optional ledger-cross-owners-optional-reverse \
+        ledger-cross-owners-optional-return ledger-cross-owners-optional-extra \
+        ledger-cross-owners-optional-late; do
+    (ulimit -s hard && python3 -B tools/check_current_owner_optional.py --case "$mode" \
+        --peer "$peer" --rust-verifier "$verifier" --oracle "$exporter" --regenerate) || exit 1
+done
+```
+
+| Case | H6 check |
+| --- | --- |
+| Base | A signs A(true, −2), B(). Both State records close true for 3,868 gas. |
+| `-reverse` | B signs B(), A(true, −2), B(). The last B sees its provisional insertion. A closes true and B false for 5,289 gas. |
+| `-return` | A limit of 4,868 traps the returning B at byte 104. Both insertions roll back. Gas is 4,774 and the fee is 4,776. |
+| `-extra` | A pays 2,537 after its valid record is also supplied to B. The extra record rejects the signature before B enters the VM. |
+| `-late` | Only the final B in B, A, B receives the extra record. B pays 3,870 for the completed prefix and the fixed charge. All business effects roll back. |
 
 ### Regenerate the instruction and fee Worlds
 

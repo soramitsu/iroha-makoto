@@ -119,6 +119,19 @@ for mode in ledger-cross-owners-combined ledger-cross-owners-combined-gas \
         ledger-cross-owners-combined-missing; do
     python3 -B tools/check_current_owner_combined.py --case "$mode" --recorded --peer "$peer"
 done
+for mode in ledger-cross-owners-typed ledger-cross-owners-typed-changed \
+        ledger-cross-owners-typed-reverse ledger-cross-owners-typed-payer \
+        ledger-cross-owners-typed-denied ledger-cross-owners-typed-gas \
+        ledger-cross-owners-typed-reopen ledger-cross-owners-typed-first \
+        ledger-cross-owners-typed-missing ledger-cross-owners-typed-schema \
+        ledger-cross-owners-typed-atom ledger-cross-owners-typed-prepare; do
+    python3 -B tools/check_current_owner_typed.py --case "$mode" --recorded --peer "$peer"
+done
+for mode in ledger-cross-owners-optional ledger-cross-owners-optional-reverse \
+        ledger-cross-owners-optional-return ledger-cross-owners-optional-extra \
+        ledger-cross-owners-optional-late; do
+    python3 -B tools/check_current_owner_optional.py --case "$mode" --recorded --peer "$peer"
+done
 python3 -B tools/check_current_mixed.py --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
 python3 -B tools/check_current_mixed.py --case block-mixed --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
 python3 -B tools/check_current_pair.py --recorded --peer "$peer" --bindings "$bindings/multi-bool-a1fce15b31.bin.gz"

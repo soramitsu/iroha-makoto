@@ -81,6 +81,14 @@ class Invocations:
     def grant_reads(self):
         return {t for t, code in zip(self.order, self.decisions, strict=True) if code != 180}
 
+    def closing_record(self, target, previous):
+        # Unit writers insert true on absence and replace any prior value
+        # with false. A paid trap keeps the last successful record verbatim.
+        for index in self.committed:
+            if index == target:
+                previous = scalar.balance_record(previous is None)
+        return previous
+
 
 @dataclass(frozen=True)
 class Targets:
@@ -177,10 +185,13 @@ def load_rust(root, case, *, extra=None):
     return data
 
 
-def names(inputs):
+def names(inputs, block):
     """Peer sidecar names follow address encounter order, not deployment order."""
+    if len(block.targets) not in (1, 2):
+        raise AssertionError("expected one or two executed targets")
     state = (name for name in ("state.bare", "1-state.bare") if name in inputs)
-    return (*calls.PROPOSAL, *outputs.ADDITIONAL_INPUTS, *DEPLOYMENT, *("1-" + name for name in DEPLOYMENT), *state)
+    second = tuple("1-" + name for name in DEPLOYMENT) if len(block.targets) == 2 else ()
+    return (*calls.PROPOSAL, *outputs.ADDITIONAL_INPUTS, *DEPLOYMENT, *second, *state)
 
 
 def captures(files, case):
@@ -340,12 +351,7 @@ def target_state(files, block, records, inputs, manifest, retained):
         old = retained.get(target)
         if old is not None:
             inputs[prefix + "state.bare"] = old
-        # The writer inserts true on absence and replaces any prior value
-        # with false. A paid trap keeps the last successful record verbatim.
-        value = old
-        for index in block.committed:
-            if index == target_index:
-                value = scalar.balance_record(value is None)
+        value = block.closing_record(target_index, old)
         if value is not None:
             raw = files[directory(h) + PREFIXES[target_index] + "closing-state.bare"]
             if raw != value:
@@ -644,7 +650,7 @@ def redirected_transactions(inputs):
 
 def ordinary(peer, work, block, manifest, inputs, *, swap_fees=None, damaged=redirected_transactions):
     h = manifest["height"]
-    calls.compare_call(peer, work, calls.MODE, manifest, inputs, names(inputs), block.gas)
+    calls.compare_call(peer, work, calls.MODE, manifest, inputs, names(inputs, block), block.gas)
     refuse = calls.call_refusals(peer, {h: (manifest, inputs)}, work)
     if swap_fees is not None:
         # Keep the opening fee supply unchanged and change only who holds it.
@@ -665,7 +671,7 @@ def ordinary(peer, work, block, manifest, inputs, *, swap_fees=None, damaged=red
     state = ("state.bare",) if "state.bare" in inputs else ()
     for name in (*DEPLOYMENT, *state):
         other = "1-" + name
-        for key in (name, other):
+        for key in ((name, other) if len(block.targets) == 2 else (name,)):
             if key in calls.DEPLOYMENT or key in unused:
                 continue
             refuse(f"missing {key}", changes={key: None}, expected=(12,))
@@ -676,7 +682,7 @@ def ordinary(peer, work, block, manifest, inputs, *, swap_fees=None, damaged=red
                 refuse("trailing bytes " + key, changes={key: inputs[key] + b"\0"})
             if name == ledger.PERMISSIONS:
                 refuse("empty permissions " + key, changes={key: u64(0)})
-        if inputs[name] != inputs[other]:
+        if len(block.targets) == 2 and inputs[name] != inputs[other]:
             exchanged = {name: inputs[other], other: inputs[name]}
             refuse("exchanged " + name, changes=exchanged)
             swaps.update(exchanged)

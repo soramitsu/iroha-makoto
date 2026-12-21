@@ -77,6 +77,7 @@ class Owners:
     deplete: bool = False
     sponsored: bool = False
     heights = (2, 3, 4, 5, 6)
+    image_hashes = IMAGE_HASHES
     environment = None
     # The shared custody verifier checks two business assets, a separate
     # fee asset, and the explicit per-source journals below.
@@ -227,7 +228,7 @@ def prepare(files, case, cases, owners):
         if len(deploys) != 3:
             raise AssertionError("expected one registration and deployment per owner")
         program = case.programs[i]
-        record = targets.signed_target(files, i, owners[i], program, IMAGE_HASHES[program], case.policies[i],
+        record = targets.signed_target(files, i, owners[i], program, case.image_hashes[program], case.policies[i],
                                        iter(deploys), {}, 0)
         records.append(record)
     if records[0][0] == records[1][0] or records[0][2] == records[1][2]:

@@ -3615,22 +3615,32 @@ fn prepare_current_input(
     proposal: &[u8],
     tx: transfer_input::CurrentCall,
     effective: u64,
-) -> bool {
+) -> Option<Completion> {
     // Only the admitted image determines the required argument schema.
     // Verify this source's signed review and form a fresh metered plan.
     let has_record = tx.arguments.start < tx.arguments.end;
-    if c10_run::needs_record(executable) != has_record {
-        return false;
+    let required = c10_run::needs_record(executable);
+    if required != has_record {
+        if !tx.mixed || tx.review.start != tx.review.end {
+            return None;
+        }
+        if required {
+            return Some(Completion::ArgumentMissing);
+        }
+        return Some(Completion::ArgumentUnexpected);
     }
     if !has_record {
-        return tx.review.start == tx.review.end;
+        if tx.review.start != tx.review.end {
+            return None;
+        }
+        return Some(Completion::Invocation);
     }
     let mut record = [0u8; transfer_input::MAX_SCALAR_RECORD];
     let copied_record = wire_archive::copy_span(&proposal, tx.arguments, &mut record);
     let length = match copied_record {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
     if tx.review.start != tx.review.end {
@@ -3646,16 +3656,34 @@ fn prepare_current_input(
             &mut review,
         );
         if !consistent || review.size == 0 {
-            return false;
+            return None;
         }
         let schema = c10_run::argument_schema(&executable);
         let confirmed = reviewed_argument(&image, &schema, &review, &record, length);
         if confirmed == None {
-            return false;
+            return None;
         }
     }
     let prepared = c10_run::prepare(&mut executable, &image, &record, length, effective);
-    prepared
+    if prepared {
+        return Some(Completion::Invocation);
+    }
+    if !tx.mixed {
+        return None;
+    }
+    // The original record passed structural admission. Rust checks the
+    // reservation before decoding against the selected entry's schema.
+    // Neither failure enters the VM or debits the reserved amount.
+    let schema = c10_run::argument_schema(&executable);
+    match argument_record::minimum(&image, &schema, length) {
+        Some(bound) => {
+            if effective < bound {
+                return Some(Completion::ArgumentGas);
+            }
+            Some(Completion::ArgumentDecode)
+        }
+        None => None,
+    }
 }
 
 // Open only the signed logical key, in the namespace of the deployed
@@ -4309,7 +4337,6 @@ pub fn measure_current(
     let mut provisional = transfer_effects::open_routes(&ledger);
     let mut effect = fastpq_source::empty_transfers();
     let mut retained_transfer = false;
-    let mut settlement = Completion::Invocation;
     let mut missing_definition = [0u8; 16];
     let reads_balance = c10_run::needs_balance(&executable);
     let mut opening_balance: Option<quantity::Quantity> = None;
@@ -4357,10 +4384,17 @@ pub fn measure_current(
     // plan would also reuse its input table and its preparation cost.
     let mut template = executable;
     let prepared = prepare_current_input(&mut executable, &image, &proposal, tx, effective);
-    if !prepared {
-        return None;
-    }
-    let mut machine = c10_run::start(executable, effective, 0, &initial);
+    let mut settlement = match prepared {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut machine = if settlement == Completion::Invocation {
+        c10_run::start(executable, effective, 0, &initial)
+    } else {
+        c10_run::refused(executable, effective)
+    };
     let mut state = contract_effects::no_current_state();
     let mut limits = contract_effects::empty();
     let group = c10_run::state_group(&executable);
@@ -4529,8 +4563,16 @@ pub fn measure_current(
             decreases pending
         {
             let first_item = pending == current.repetitions;
-            if current.mixed && !first_item {
-                let advanced = transfer_input::advance_target(&proposal, &mut current);
+            // Select the next signed item before looking up its executable.
+            // A return to the same address still has a new argument record.
+            if !first_item && (current.mixed || c10_run::needs_record(template)) {
+                let advanced = if current.mixed {
+                    let selected = transfer_input::advance_target(&proposal, &mut current);
+                    selected
+                } else {
+                    let selected = transfer_input::advance_arguments(&proposal, &mut current);
+                    selected
+                };
                 if !advanced {
                     return None;
                 }
@@ -4664,17 +4706,6 @@ pub fn measure_current(
                     }
                 };
                 effective = allowance.work;
-                executable = template;
-                let ready = prepare_current_input(
-                    &mut executable,
-                    &image,
-                    &proposal,
-                    current,
-                    effective,
-                );
-                if !ready {
-                    return None;
-                }
             }
             if current.authority != deployer
                 && ((count <= 1 && !current.mixed)
@@ -4691,28 +4722,28 @@ pub fn measure_current(
             }
             if index != 0 || !first_item {
                 let budget = if first_item { effective } else { machine.gas };
-                if !first_item && (current.mixed || c10_run::needs_record(template)) {
-                    // The signature covers the whole Batch, but each call
-                    // authenticates and pays for its own argument table.
-                    if !current.mixed {
-                        let advanced = transfer_input::advance_arguments(&proposal, &mut current);
-                        if !advanced {
-                            return None;
-                        }
-                    }
-                    executable = template;
-                    let prepared = prepare_current_input(
-                        &mut executable,
-                        &image,
-                        &proposal,
-                        current,
-                        budget,
-                    );
-                    if !prepared {
+                // A parameter's table index can hold a Bool in one writer
+                // and an Int pointer in the next. Never reuse a prepared
+                // plan, even on a revisit with the same code and selector.
+                executable = template;
+                let prepared = prepare_current_input(
+                    &mut executable,
+                    &image,
+                    &proposal,
+                    current,
+                    budget,
+                );
+                settlement = match prepared {
+                    Some(v) => v,
+                    None => {
                         return None;
                     }
-                }
-                let mut next = c10_run::start(executable, budget, 0, &initial);
+                };
+                let mut next = if settlement == Completion::Invocation {
+                    c10_run::start(executable, budget, 0, &initial)
+                } else {
+                    c10_run::refused(executable, budget)
+                };
                 if fresh {
                     let slot = match scalar {
                         Some(v) => v,
@@ -4878,14 +4909,20 @@ pub fn measure_current(
                     }
                 }
             }
-            let outcome = execute_current_item(&image, &mut machine, current.code);
-            fault = match outcome {
-                Some(v) => v,
-                None => {
-                    return None;
-                }
-            };
-            if transfers && fault.kind == Trap::Clear {
+            if settlement == Completion::Invocation {
+                let outcome = execute_current_item(&image, &mut machine, current.code);
+                fault = match outcome {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+            } else {
+                // This target was opened for rollback but never ran.
+                // Retain the spent prefix under one NotPermitted receipt.
+                fault_item = current.repetitions - pending;
+            }
+            if transfers && fault.kind == Trap::Clear && settlement == Completion::Invocation {
                 let sent = c10_run::movement_count(&machine);
                 if sent > 32 {
                     return None;

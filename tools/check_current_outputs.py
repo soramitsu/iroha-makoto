@@ -246,11 +246,15 @@ def execution_row(verdict, fee, files, *, index=0, fault_pc=36, numeric_tag=None
         text = b"insufficient fee custody balance"
         error = u32(2) + compact(u32(10) + compact(compact(text)))
         decision = b"\1" + compact(u32(2) + compact(error))
-    elif verdict in (137, 138, 142):
+    elif verdict in (137, 138, 142, 195, 196, 197, 198):
         text = {
             137: b"Can't mint an asset without owning its definition or an exact mint permission",
             138: b"authority cannot burn this resource",
             142: b"Can't transfer asset: source asset owner must sign the transaction",
+            195: b"parameterized entrypoint requires an argument record",
+            196: b"invalid contract argument record: instruction decode error",
+            197: b"invalid contract argument record: out of gas",
+            198: b"zero-parameter entrypoint must not carry an argument record",
         }[verdict]
         decision = b"\1" + compact(u32(2) + compact(u32(0) + compact(compact(text))))
     elif verdict == 181:
