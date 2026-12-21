@@ -767,6 +767,15 @@ A and B deploy separately at H2 and H3. Their grants at H4 and H5 leave 998,692 
 
 The role histories derive `roles.bare` from the Rust genesis originals, checking each key and retaining every role in World key order. The [checker](../tools/current_role_seal.py) compares the complete inventory with each closing World. It independently rebuilds the FASTPQ permission commitment from the bare role and token hashes and little-endian grant epochs. The signer's access depends on its exact assignments in the opening World. The checker also compares successful role-only reads with the direct permission file withheld. For a denial or mixed grant, withholding a required original must prevent publication.
 
+### Compare finality across the complete current corpus
+
+Use [the replay comparison](../tools/check_current_replay.py) with a checked peer and the Rust finality verifier. It reads the original chains from the archives, recomputes their expected header hashes and checks each receipt. It then damages the commit and availability signatures independently. Both Makoto commands and the Rust verifier must return all receipts before the altered tip and stop at the same height. The one-process replay starts with the signed genesis and emits H1. Checkpoint replay emits only its successors. The current corpus contains 1,327 successors across 356 histories and 712 independently altered tips. The individual checks above also verify the genesis pins independently and re-execute each transaction.
+
+```sh
+ulimit -s hard
+python3 -B tools/check_current_replay.py --peer "$peer" --rust-verifier "$verifier"
+```
+
 ### Regenerate inherited movement permissions
 
 Build the single-process Rust exporter at each revision below. Assign the executable paths to the listed shell variables. The [movement checker](../tools/check_current_owner_movement.py) authenticates each genesis, reconstructs direct grants and role memberships independently, and checks settlement against the signed blocks.

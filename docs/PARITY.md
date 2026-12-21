@@ -337,7 +337,7 @@ A signed contract using `SYSVAR_CONTRACT_SUBJECT` consumed 166 gas. Rust’s WSV
 
 ## Performance
 
-The target is a Makoto node that is faster than the Rust node on the same hardware. The method is in [AGENTS.md](../AGENTS.md#performance). All rows were measured on an Apple M4 Max with 16 cores. The host was heavily shared on 5 December 2026, so the load average is given, CPU medians are primary and elapsed times are not comparable between rows.
+The target is a Makoto node that is faster than the Rust node on the same hardware. The method is in [AGENTS.md](../AGENTS.md#performance). The historical rows below were measured on an Apple M4 Max with 16 cores. The host was heavily shared on 5 December 2026, so the load average is given, CPU medians are primary and elapsed times are not comparable between rows.
 
 - **Measured** rows were measured on 5 December 2026 with 30 or more alternating samples.
 - **Candidate** marks measurements made before the library revisions entered `libraries/sources.toml`, built with a revision of the performance compiler (`node/perf`; the replay rows used the merged node compiler `node/next` `44feca8`, the performance kernels plus `Vec<T>`, and its successor `a34c247`, which adds enums with payloads, arrays and structs of structs and inline word access). The observer build used the catalog pins. The node passed its 650 native checks with `633b00e` unchanged, and the peer passed its 755 with `a34c247` and with the observer compiler. The same peer sources gave the same Core program on `44feca8` and `a34c247`.
@@ -440,9 +440,70 @@ These four ran in the same 30 rounds against Rust 2.273 s [2.225, 2.496], 23.87 
 
 The runtime checks are not a measurable cost: the same checked C with every fault branch removed ran in 5.05 s CPU against 4.98 s for the checked build (median of 10 alternating runs each at load about 220). Every compiler revision refuses release-mode C for a program with native host calls, so the node stays a checked build either way.
 
+### Current signed-chain replay
+
+[The benchmark](../tools/benchmark_current_replay.py) compares the same numbered signed carriers with the Rust release finality verifier. It checks the receipt at every height and the last accepted height after a damaged availability or commit signature. It records CPU and elapsed seconds for every sample, the one-minute host load and the executable and input hashes. This measures observer replay. It excludes transaction execution, voting and network I/O.
+
+The successor comparison includes Makoto process startup, reading the checkpoint and reporting the final receipt. The Rust timer starts after H1 verification and ends after flushing all successor receipts. Both peers read the same signed files. For the full replay, Makoto verifies the genesis issuer with a trusted result pin and Rust opens a result-only genesis carrier. The single-process rows reuse the authenticated roster with `replay-genesis-current`. All other full measurements include separate Makoto checkpoint and replay commands.
+
+#### Measurements on 22 December 2026
+
+On an Apple M2 Ultra with 24 CPUs, each cell reports median **Rust release / Makoto checked** milliseconds from 30 alternating pairs. Load is the minimum, median and maximum one-minute load. The Rust workspace release profile uses optimization level 1 for the model and level 3 for the test adapter. The role-switch history ends at H6 and sponsor-reopen at H7. [Compressed JSON](current-replay-20261222.json.gz) contains the individual observations, input and executable hashes, and receipts.
+
+| Rust | Makoto | History | CPU H2 onward | Elapsed H2 onward | CPU with H1 | Elapsed with H1 | Load |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| `6ef3b4ea43` | Original | role-switch | 44.257 / 909.615 | 69.647 / 4233.229 | 60.532 / 1091.561 | 115.091 / 5003.539 | 124.9 / 140.5 / 163.2 |
+| `6ef3b4ea43` | Original | sponsor-reopen | 50.511 / 1082.952 | 64.487 / 4275.687 | 68.428 / 1260.923 | 105.127 / 4940.076 | 105.6 / 113.1 / 124.2 |
+| `6ef3b4ea43` | Native A | role-switch | 40.962 / 68.590 | 49.279 / 107.013 | 59.487 / 101.154 | 91.757 / 236.678 | 99.1 / 99.5 / 100.9 |
+| `6ef3b4ea43` | Native A | sponsor-reopen | 48.466 / 76.647 | 50.200 / 108.502 | 66.261 / 106.742 | 94.974 / 242.263 | 97.2 / 99.1 / 99.7 |
+| `6ef3b4ea43` | Native B | role-switch | 38.442 / 67.878 | 38.447 / 83.812 | 56.504 / 98.520 | 64.594 / 184.813 | 100.8 / 100.8 / 101.9 |
+| `6ef3b4ea43` | Native B | sponsor-reopen | 50.501 / 77.529 | 52.987 / 130.939 | 67.182 / 107.351 | 81.305 / 236.191 | 101.9 / 103.0 / 104.4 |
+| `6ef3b4ea43` | Checked pairing | role-switch | 42.788 / 63.792 | 47.241 / 74.076 | 59.535 / 96.860 | 73.549 / 198.264 | 70.0 / 70.0 / 71.2 |
+| `6ef3b4ea43` | Checked pairing | sponsor-reopen | 50.396 / 73.456 | 53.540 / 84.883 | 66.049 / 106.872 | 76.186 / 207.042 | 65.8 / 68.6 / 70.5 |
+| `6ef3b4ea43` | Parallel rows | role-switch | 39.614 / 77.311 | 40.368 / 55.565 | 53.464 / 105.906 | 58.595 / 143.200 | 31.0 / 32.8 / 32.8 |
+| `6ef3b4ea43` | Parallel rows | sponsor-reopen | 47.198 / 88.483 | 47.975 / 67.139 | 63.359 / 118.815 | 69.963 / 157.653 | 32.3 / 32.3 / 36.5 |
+| `6ef3b4ea43` | Single process | role-switch | 47.035 / 79.514 | 416.813 / 455.319 | 61.563 / 87.457 | 471.423 / 654.412 | 261.4 / 271.2 / 280.2 |
+| `6ef3b4ea43` | Single process | sponsor-reopen | 55.234 / 91.166 | 306.702 / 331.514 | 69.803 / 103.894 | 334.901 / 476.126 | 236.1 / 246.5 / 269.2 |
+| `d987188896` | Native B | role-switch | 38.853 / 61.007 | 39.025 / 64.102 | 51.624 / 87.237 | 54.528 / 143.374 | 36.1 / 36.1 / 36.1 |
+| `d987188896` | Native B | sponsor-reopen | 45.820 / 69.853 | 45.989 / 73.127 | 58.349 / 96.642 | 61.719 / 144.470 | 34.3 / 36.2 / 36.2 |
+| `d987188896` | Checked pairing | role-switch | 38.918 / 58.271 | 39.081 / 61.668 | 51.789 / 84.110 | 55.216 / 140.347 | 34.1 / 34.1 / 34.6 |
+| `d987188896` | Checked pairing | sponsor-reopen | 46.410 / 66.181 | 46.791 / 69.470 | 59.267 / 91.753 | 62.479 / 141.710 | 33.0 / 33.3 / 33.3 |
+| `d987188896` | Parallel rows | role-switch | 38.605 / 62.213 | 38.872 / 43.242 | 51.392 / 87.561 | 54.848 / 129.304 | 30.9 / 32.2 / 32.2 |
+| `d987188896` | Parallel rows | sponsor-reopen | 46.325 / 78.273 | 46.623 / 52.354 | 59.614 / 106.371 | 63.309 / 133.663 | 31.2 / 31.2 / 32.2 |
+| `d987188896` | Single process | role-switch | 45.451 / 78.806 | 294.913 / 264.685 | 62.449 / 89.274 | 370.840 / 422.528 | 228.9 / 233.8 / 235.6 |
+| `d987188896` | Single process | sponsor-reopen | 53.706 / 90.027 | 435.983 / 396.465 | 69.861 / 100.372 | 478.671 / 518.283 | 224.4 / 227.2 / 230.1 |
+
+Against `d987188896`, the final checked peer had lower median elapsed time for the checkpoint successors in both histories. The one-minute load ranged from 224 to 236 on 24 CPUs in those pairs. Rust used less CPU in every pair and had lower median elapsed time for full replay with genesis in both histories. The two comparisons against `6ef3b4ea43` with the same checked peer also favored Rust for full replay. This evidence does not establish a node-wide speed advantage.
+
+The original checked peer was `74cbc71` with the observer compiler. Native A and B use compiler `c5456d8` and blst `db2ba21` with the same observer code. B includes the updated C10 permission decoder. Checked pairing uses compiler `f1294ff`. Parallel rows and single process use compiler `1196350`, blst `898f962` and iroha_sumeragi `4f2a310`. Every signature is verified independently. Those revisions are local candidates. The normal build keeps its portable implementation and existing catalog pins.
+
+#### Reproduction
+
+Stage blst C as in the [build instructions](../README.md#build). Use the same library overrides as the regular check, changing `blst=0122778` to `blst=898f962` and `iroha_sumeragi=4b26968` to `iroha_sumeragi=4f2a310`. Build the private compiler separately and export `KAMOTSU` for the check.
+
+```sh
+compiler=.toolchain/validator-src-1196350
+mkdir -p "$compiler"
+git -C .toolchain/makoto archive 1196350969ad3b2d76e5169fda021f02ebe3f977cf96141a3387092f61c55e19 | tar -x -C "$compiler"
+(cd "$compiler" && RUSTC_WRAPPER= CARGO_TARGET_DIR="$PWD/../target-native-bls-rows" cargo build --locked --release -p kamotsu -p makotoc)
+export KAMOTSU="$PWD/.toolchain/target-native-bls-rows/release/kamotsu"
+```
+
+Set `rust` to a checkout of Iroha `6ef3b4ea431dc3a96ddf963e3d4613103e1d15b4` with Cargo dependencies cached. Set `peer` to the checked binary produced by each build and give each run its own output file. For the second Rust comparison use `d98718889689e05e51724d78e6779f44114c66f3`, add `--rust-revision d98718889689e05e51724d78e6779f44114c66f3` and choose a separate target directory.
+
+```sh
+ulimit -s hard
+python3 -B tools/benchmark_current_replay.py --rust "$rust" --peer "$peer" \
+    --target-dir target/benchmark-rust --samples 30 --out "$report" --issued-replay
+```
+
 ## Toolchain
 
 The validator candidate needs a compiler with atomic file exchange, a bounded Unix millisecond clock and a statement-bound BLS partial signature operation. The [build instructions](../README.md#build) list the compiler and signed library revisions. By default, `tools/check.sh` runs `.toolchain/target-observer/release/kamotsu` against library sources staged from the catalog pins and any explicit `--revision` overrides.
+
+The private compiler branch `codex/native-bls-verification` adds `bls_verify_native` at `c5456d8`, uses the group-checked blst API at `f1294ff` and adds `bls_verify_rows_native` at `1196350`. The caller authenticates the committee and proof of possession. The native verifier checks the canonical encoding, group membership and nonidentity of individual inputs and excludes duplicate keys and an identity sum. The row operation checks separate signatures by one author. The manifest must pass first. The DA library supplies up to 32 rows at a time. Up to four workers can check them independently and the window fails if any signature fails. The [replay comparison](../tools/check_current_replay.py) checks both damaged certificates and full receipts. The blst comparison also matched 29 groups against 284 individual Rust decisions, including partial windows and changes at the first, middle and last positions.
+
+The interpreter, release builds and builds without the C library take the portable path, as do groups above 31 keys and domain tags longer than 255 bytes. Both checked paths matched Rust blst 0.3.17 on 83 signatures, 174 compressed keys and 14 aggregation cases. The portable library remains available with the observer compiler. The private candidate uses the C library already staged for validator signing.
 
 The following revisions were used to check the validator candidate.
 

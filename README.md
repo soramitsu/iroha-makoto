@@ -4,7 +4,7 @@ An independent implementation of the Hyperledger Iroha 3 node, written in [Makot
 
 ## Current state
 
-The current Rust comparison is pinned to [`a1fce15b31`](fixtures/rust-reference.json). The Makoto peer can derive an observer checkpoint from signed genesis, verify the current account commitments, authority witnesses and BLS commit certificates, and restart from a later checkpoint. For one signed Global asset batch the peer authenticates the opening World and computes the closing snapshot, instruction outcome and handler event root.
+The base comparison is pinned to [`a1fce15b31`](fixtures/rust-reference.json). The [inherited movement checks](docs/CONFORMANCE.md#regenerate-inherited-movement-permissions) also match Rust `789fbd25c5`, which applies the movement host fixes and exporter to `d987188896`. The Makoto peer can derive an observer checkpoint from signed genesis, verify the current account commitments, authority witnesses and BLS commit certificates, and restart from a later checkpoint. For one signed Global asset batch the peer authenticates the opening World and computes the closing snapshot, instruction outcome and handler event root.
 
 The peer also runs public C10 images and deploys signed Unit, Boolean and 512-bit Int contracts from genesis. The first transaction can deploy two contracts under one owner, with separate aliases and either shared or distinct code. Different owners can also deploy in successive blocks, each starting at nonce zero. A single transaction can then grant permissions to both subjects. Calls can take up to sixteen parameters in any combination of Boolean and Int. The three-height replays reproduce the complete World and event root for success, paid gas exhaustion and arithmetic overflow. A separate deployment replay verifies rollback when the owner lacks the alias grant. A Unit contract can read, insert, replace or delete up to sixteen declared scalars or the two keys of a Boolean-key map in its own address-scoped state.
 
@@ -76,7 +76,7 @@ tools/check.sh --revision blake2=557f16a --revision blst=0122778 --revision curv
 
 The checked peer executable is `target/check/bins/iroha3_peer/target/debug/iroha3_peer`. For a build using your working directories, see the [peer build instructions](bins/iroha3_peer/README.md#build).
 
-`tools/bench_replay.py` compares certified block replay with the Rust node, and `tools/profile_sample.py` summarises a macOS `sample` profile of a Makoto build by source function. [Performance](docs/PARITY.md#performance)
+[Current signed-chain replay](docs/PARITY.md#current-signed-chain-replay) covers the optional checked BLS verifier and the Rust release comparison. `tools/bench_replay.py` compares historical certified block replay with the Rust node, and `tools/profile_sample.py` summarises a macOS `sample` profile of a Makoto build by source function. [Performance](docs/PARITY.md#performance)
 
 For the current offline comparison, follow [Current Rust conformance](docs/CONFORMANCE.md).
 

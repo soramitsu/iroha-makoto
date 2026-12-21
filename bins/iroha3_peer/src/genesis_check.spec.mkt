@@ -55,6 +55,14 @@ pub fn run(buffer: &mut [u8]) -> u8
 pub fn create_anchor(buffer: &mut [u8], current: bool) -> u8
     uses io;
 
+/// Authenticate current genesis under the same issuer, SHA-256,
+/// execution-result and chain pins as create_anchor. Emit H1 once, then
+/// every accepted successor up to through. Use the live admitted roster
+/// for the first epoch without writing a checkpoint. An invalid successor
+/// returns 19 after emitting only the valid prefix. A zero height is invalid.
+pub fn replay_current(buffer: &mut [u8], through: u64) -> u8
+    uses io;
+
 /// A checkpoint's stored discriminant against the authenticated parent parameters.
 /// The parameters are the source: the contract host binds set_account_network from them
 /// at every height (contract_effects::configure), so a node that starts from a checkpoint

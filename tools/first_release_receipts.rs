@@ -14,6 +14,37 @@ use iroha_data_model::{
 };
 use std::{error::Error, fs, path::PathBuf};
 
+// Rust bootstraps its verifier from the committed H1 before it can
+// replay H2. Isolate that one-time step in the benchmark build only.
+#[cfg(makoto_replay_timing)]
+mod timing {
+    use std::{ffi::c_long, io::Write, time::Instant};
+
+    unsafe extern "C" {
+        fn clock() -> c_long;
+    }
+
+    fn cpu_micros() -> c_long {
+        // SAFETY: POSIX clock() takes no pointers. Its units on the Unix
+        // benchmark hosts are CLOCKS_PER_SEC = 1,000,000 per process.
+        let value = unsafe { clock() };
+        assert!(value >= 0, "process CPU clock unavailable");
+        value
+    }
+
+    pub fn start() -> (Instant, c_long) {
+        (Instant::now(), cpu_micros())
+    }
+
+    pub fn report((begin, cpu): (Instant, c_long)) -> std::io::Result<()> {
+        std::io::stdout().flush()?;
+        let elapsed = begin.elapsed().as_nanos();
+        let consumed = cpu_micros() - cpu;
+        eprintln!("successors {elapsed} {consumed}");
+        Ok(())
+    }
+}
+
 enum Report {
     Receipts,
     IncludeGenesis,
@@ -84,7 +115,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (epoch, _) = authenticated_genesis(&genesis)?.into_parts();
     let mut roster = committee(&epoch);
     let mut verifier = SumeragiFinalityVerifier::new(&genesis, &chain, roster.clone())?;
+    #[cfg(makoto_replay_timing)]
+    let mut timer = None;
     for height in 1..=last {
+        #[cfg(makoto_replay_timing)]
+        if height == 2 {
+            timer = Some(timing::start());
+        }
         let wire = fs::read(directory.join(format!("{height}.wire")))?;
         let block = decode_framed_signed_block(&wire)?;
         let proof = SumeragiFinalityProof {
@@ -120,6 +157,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             return Err("successor height differs from the replay position".into());
         }
         roster = committee(&next.epoch);
+    }
+    #[cfg(makoto_replay_timing)]
+    if let Some(start) = timer {
+        timing::report(start)?;
     }
     Ok(())
 }

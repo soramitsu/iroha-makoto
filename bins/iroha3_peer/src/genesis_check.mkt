@@ -267,13 +267,29 @@ fn global_genesis_epoch_matches_its_signed_availability_layout() {
 }
 
 pub fn create_anchor(buffer: &mut [u8], current: bool) -> u8 {
-    let sha = match evidence_io::hash_arg(3) {
+    issued(&mut buffer, current, 0)
+}
+
+pub fn replay_current(buffer: &mut [u8], through: u64) -> u8 {
+    if through == 0 {
+        return 64;
+    }
+    issued(&mut buffer, true, through)
+}
+
+fn issued(buffer: &mut [u8], current: bool, through: u64) -> u8
+    uses io
+{
+    // The replay command takes the archive at argument 3, then the two
+    // pins. The checkpoint command takes its output directory after them.
+    let pin = if through == 0 { 3usize } else { 4usize };
+    let sha = match evidence_io::hash_arg(pin) {
         Some(v) => v,
         None => {
             return 64;
         }
     };
-    let result_pin = match evidence_io::hash_arg(4) {
+    let result_pin = match evidence_io::hash_arg(pin + 1) {
         Some(v) => v,
         None => {
             return 64;
@@ -293,7 +309,7 @@ pub fn create_anchor(buffer: &mut [u8], current: bool) -> u8 {
         return 64;
     }
     let mut text = [0u8; 5];
-    let width = os_arg(8, &mut text);
+    let width = if through == 0 { os_arg(8, &mut text) } else { -2i64 };
     let mut discriminant: u32 = 65536;
     if width != -2 {
         if current || width <= 0 || width > 5 {
@@ -370,7 +386,7 @@ pub fn create_anchor(buffer: &mut [u8], current: bool) -> u8 {
     };
     let tip = Tip { height: 1, hash: roster.header_hash, result_hash: result_pin };
     let absent = Span { start: 0, end: 0 };
-    let root = Root {
+    let mut root = Root {
         current_wire: current,
         tip: tip,
         network: roster.header_hash,
@@ -409,7 +425,7 @@ pub fn create_anchor(buffer: &mut [u8], current: bool) -> u8 {
             return 3;
         }
     };
-    let authority = Anchor {
+    let mut authority = Anchor {
         current_wire: current,
         last_height: epoch.last_height,
         context: context,
@@ -422,6 +438,20 @@ pub fn create_anchor(buffer: &mut [u8], current: bool) -> u8 {
         key_bytes: 4 + 50 * roster.count,
         proofs: roster.proofs,
     };
+    if through != 0 {
+        // The anchor now owns its authenticated roster. Reuse the genesis
+        // buffer for the RS16 stripe and advance the same checked prefix.
+        wire_archive::receipt(&tip);
+        let replayed = wire_archive::replay(
+            &mut root,
+            &mut authority,
+            through,
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(16777216),
+            &mut buffer,
+        );
+        return if replayed { 0 } else { 19 };
+    }
     let empty = [0u8; 0];
     let written = checkpoint_export::publish(&root, &empty, &tip, &roster.header_hash, &authority);
     if written { 0 } else { 1 }

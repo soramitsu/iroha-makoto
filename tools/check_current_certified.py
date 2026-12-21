@@ -223,6 +223,11 @@ def damaged(wire):
                 result_fields[3] = transcripts[:8] + compact(*start, *rows[4:])
                 block.result = b"\x01" + compact(compact(*result_fields))
                 yield name, block.wire()
+    yield from damaged_signatures(wire)
+
+
+def damaged_signatures(wire):
+    """Keep the carrier intact apart from one signature and its enclosing checksums."""
     block = Block(wire)
     block.qc = reframe(block.qc, block.qc[40:-1] + bytes([block.qc[-1] ^ 1]))
     yield "commit signature", block.wire()
