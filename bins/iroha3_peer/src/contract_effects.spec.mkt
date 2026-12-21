@@ -200,7 +200,8 @@ pub fn open_states(
 /// slot10 before slot2 when their paths have the same deployment prefix.
 /// A StateMap<bool, V> expands into two paths under the signed name,
 /// in lexicographic order of the complete encoded Boolean key records.
-/// Each present row consumes one bare byte vector from state.bare, in
+/// Each present row consumes one bare byte vector from the selected
+/// target's state.bare (read_target, in first-encounter order), in
 /// physical path order. Absences consume no bytes. Verify every hash and
 /// reject trailing bytes before handing the ordered rows to the VM.
 /// Hash the complete length-prefixed vector against its opening claim
@@ -210,6 +211,7 @@ pub fn open_states(
 /// The VM charges a read before reporting a malformed or mismatched
 /// original. A missing or damaged witness remains a local refusal.
 pub fn open_current_group(
+    target: usize,
     journal: &mut Journal,
     host: &mut State,
     scope: [u8; 32],
@@ -253,7 +255,8 @@ pub fn retain_current_item(
 
 /// Rebuild the same physical inventory and per-invocation output limits
 /// for the next invocation, including after a paid rollback.
-pub fn reopen_current_group(journal: &Journal, next: &mut State) -> bool;
+/// The selected contract address must derive the original scope.
+pub fn reopen_current_group(journal: &Journal, next: &mut State, scope: [u8; 32]) -> bool;
 
 /// Project the final retained records relative to the block opening.
 /// Only an applied signed transaction may change the original claims.
@@ -306,24 +309,35 @@ pub fn rollback(block: &mut Journal, fault: transfer_input::CallFault) -> bool;
 /// The accumulated journal always keeps the original block predecessor.
 pub fn compose(block: &mut Journal, next: &Journal) -> bool;
 
-/// Independent scalar records for distinct direct contract addresses
-/// within a block. Rust ledger-cross-targets-same opens two namespaces
-/// for identical code. Number targets by first appearance, never by code,
-/// selector, deploy nonce or signer. A signed failure restores that
-/// target's last retained value without discarding the other targets.
-/// Copy once at entry to a mixed signed batch. The checkpoint includes
-/// changes from earlier successful signatures (ledger-cross-owners-combined-gas).
+/// Independent scalar and grouped journals for distinct direct contract
+/// addresses within a block. Allocate one contiguous range of the sixteen
+/// available physical slots to each address, in order of first encounter.
+/// Names within a group retain the original bytewise physical path order.
+/// A group retains its own scope, names and tags even if another deployed
+/// image uses the same logical names. Rust ledger-cross-owners-group
+/// declares balance/slot2/slot1 on A and balance/reserve on B. The
+/// closing order is A(balance,slot1,slot2) then B(balance,reserve).
+/// Number targets by address, never by code, selector, nonce or signer.
+/// Copy once at entry to a mixed signed batch. A failure restores all
+/// targets at this checkpoint, retaining earlier successful signatures
+/// (ledger-cross-owners-combined-gas and ledger-cross-owners-group-reopen).
 #[derive(Copy)]
 pub struct Targets {
     addresses: [u8; 512],
+    scopes: [u8; 512],
+    ends: [usize; 16],
+    name_ends: [usize; 16],
+    count: usize,
     records: Journal,
 }
 pub fn empty_targets() -> Targets;
 pub fn target_count(targets: &Targets) -> usize;
-/// Return the existing slot, or the next free slot for a fresh address.
+/// Return the existing target, or the next index if a physical slot remains.
 pub fn target_index(targets: &Targets, address: [u8; 32]) -> Option<usize>;
-/// Save the scalar after the transaction's rollback decision. The
-/// original physical key and opening hash remain fixed on every revisit.
+/// Save one target after the transaction's rollback decision. Keep every
+/// physical key, opening hash, tag and name fixed on revisit. Reject a
+/// changed scope, overlapping keys, malformed range or full journal
+/// before updating any slot. A committed group keeps its per-slot writes.
 pub fn save_target(
     targets: &mut Targets,
     index: usize,
@@ -331,9 +345,12 @@ pub fn save_target(
     current: &Journal,
     committed: bool,
 ) -> bool;
-/// Restore into a newly configured scalar journal. Reopening the VM
-/// must also check the physical key derived from its authenticated image.
+/// Restore the selected range into a newly configured journal. Keep its
+/// governed limits and recover the local name spans, original hashes,
+/// retained values and touched flags. The next host checks the scope.
 pub fn restore_target(targets: &Targets, index: usize, current: &mut Journal) -> bool;
 /// Publish the net changes once per physical key and concatenate the
-/// present bare Vec originals in first-encounter order.
+/// present bare Vec originals in first-encounter order, then ascending
+/// physical name order. A rolled-back target still contributes its
+/// unchanged originals. Untouched slots must match the block opening.
 pub fn close_targets(targets: &Targets, state: &mut CurrentState) -> bool;

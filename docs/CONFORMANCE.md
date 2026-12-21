@@ -250,6 +250,24 @@ for mode in ledger-cross-owners-optional ledger-cross-owners-optional-reverse \
         ledger-cross-owners-optional-late; do
     python3 -B tools/check_current_owner_optional.py --case "$mode" --recorded --peer "$peer" || exit 1
 done
+for mode in ledger-cross-owners-group ledger-cross-owners-group-reverse \
+        ledger-cross-owners-group-payer ledger-cross-owners-group-denied \
+        ledger-cross-owners-group-missing ledger-cross-owners-group-extra \
+        ledger-cross-owners-group-gas ledger-cross-owners-group-replace \
+        ledger-cross-owners-group-reopen ledger-cross-owners-group-mixed \
+        ledger-cross-owners-group-mixed-forward ledger-cross-owners-group-mixed-typed; do
+    python3 -B tools/check_current_owner_group.py --case "$mode" --recorded --peer "$peer" || exit 1
+done
+for mode in ledger-cross-owners-group-state ledger-cross-owners-group-state-reverse \
+        ledger-cross-owners-group-state-mixed ledger-cross-owners-group-state-gas \
+        ledger-cross-owners-group-state-wide ledger-cross-owners-group-state-wide-reopen \
+        ledger-cross-owners-group-state-bytes ledger-cross-owners-group-state-bytes-reopen; do
+    python3 -B tools/check_current_owner_group_state.py --case "$mode" --recorded --peer "$peer" || exit 1
+done
+for mode in ledger-cross-owners-group-block ledger-cross-owners-group-block-gas \
+        ledger-cross-owners-group-block-reverse ledger-cross-owners-group-block-reverse-gas; do
+    python3 -B tools/check_current_owner_group_block.py --case "$mode" --recorded --peer "$peer" || exit 1
+done
 ```
 
 The [range cases](../tools/check_current_state_range.py) use Rust `f97cf37652` with `--contract-typed bool`. For a fresh export select each case in the loop above and replace `--recorded` with `--regenerate --oracle "$EXAMPLE"`. The populated genesis contains both canonical Boolean keys plus a lexical neighbour. The checker removes each position separately from the inventory. The five short-budget calls followed by the separate exact-boundary case check the reservation and actual charge independently.
@@ -594,6 +612,62 @@ done
 | `-return` | A limit of 4,868 traps the returning B at byte 104. Both insertions roll back. Gas is 4,774 and the fee is 4,776. |
 | `-extra` | A pays 2,537 after its valid record is also supplied to B. The extra record rejects the signature before B enters the VM. |
 | `-late` | Only the final B in B, A, B receives the extra record. B pays 3,870 for the completed prefix and the fixed charge. All business effects roll back. |
+
+### Grouped State writers from different deployers
+
+Use the same single-process Rust exporter and verifier as above. Build the exporter at each of the following Iroha commits and set the indicated shell variables to the corresponding executables.
+
+| Variable | Rust revision | Histories |
+| --- | --- | --- |
+| `groups` | `c8f009b896826b4a412d2d13bdaaaefdcd67f35f` | Grouped ledger calls except the depleted holding |
+| `state_groups` | `8bd8f51cd7b92f0c3a269b168d89edfeec6eb769` | Boolean groups with one or both writers restricted to State |
+| `group_block` | `cd5ce8e3df164ed6e82f31cedac6ce93318cec81` | Depleted holding, Bytes records and independent signatures |
+
+```sh
+regenerate_group() {
+    (ulimit -s hard && python3 -B "tools/check_current_owner_group$1.py" \
+        --case "ledger-cross-owners-group$2" --peer "$peer" \
+        --rust-verifier "$verifier" --oracle "$3" --regenerate) || exit 1
+}
+for suffix in '' -reverse -payer -denied -extra -gas -replace -reopen \
+        -mixed -mixed-forward -mixed-typed; do
+    regenerate_group '' "$suffix" "$groups"
+done
+regenerate_group '' -missing "$group_block"
+for suffix in '' -reverse -gas -mixed -wide -wide-reopen; do
+    regenerate_group _state "-state$suffix" "$state_groups"
+done
+for suffix in -bytes -bytes-reopen; do
+    regenerate_group _state "-state$suffix" "$group_block"
+done
+for suffix in '' -gas -reverse -reverse-gas; do
+    regenerate_group _block "-block$suffix" "$group_block"
+done
+```
+
+H2 and H3 deploy A and B under separate owners. H4 and H5 supply the grants. At H6 each guest reads and writes its own keys. A declares `balance`, `slot2`, `slot1`. B declares `balance`, `reserve`. The peer derives the scope from each contract address. Check the signed declarations against the Rust path originals and the authenticated World. For each address, sort by physical path without the compact length prefix. Publish only present values. To replay H7, split the previous publication at its vector lengths and remap the groups by address, since B now appears first.
+
+| Case suffix | Expected outcome |
+| --- | --- |
+| Base, `-payer` | A, B costs 2,939 gas. The signer pays 2,941. Changing the signer leaves five insertions and ten business operations under the same contract subjects. |
+| `-reverse` | B, A, B costs 4,312 gas. The returning B reads its two provisional insertions and replaces them. |
+| `-replace`, `-reopen` | After A, B succeeds, B, A, B costs 4,752 gas at H7. A 4,379 limit traps the returning B at byte 120 after 4,237 gas. Keep all five H6 originals and discard the business movements. |
+| `-gas`, `-extra` | A late VM fault in B costs 2,584 gas. Supplying an argument record to B instead fails before B starts, retaining only A’s 1,742 gas. Neither batch publishes State. |
+| `-denied`, `-missing` | Missing burn permission gives rejection 138. A missing holding gives 144. Both consume 2,939 gas. Compare the 97-byte `missing-0.bare` to B’s additional asset ID. The corrected Rust exporter records the asset directly from the execution error. |
+| `-mixed`, `-mixed-forward`, `-mixed-typed` | A single-key A between grouped calls to B gives 4,219 gas. A followed by B costs 2,846. Passing (true, −2) to the typed version of A costs 3,732 for the batch. |
+
+With `-state`, both guests leave the business assets untouched. A, B costs 1,227 gas and B, A, B costs 1,902. The `-state-mixed` variant gives only A access to ledger movements and costs 2,241. The `-state-gas` trap at byte 68 costs 1,725 gas and discards both groups. The `-state-wide` and `-state-wide-reopen` histories fill all sixteen slots with twelve keys on A and four on B. The insertion costs 3,790 gas. Check the ordering of `slot10` before `slot2` and verify that all sixteen originals survive a trap at byte 76 after 5,698 gas.
+
+The `-state-bytes` pair keeps A’s Booleans and changes B’s two records to Bytes. B stores `old` and the bytes `00 ff` on insertion and exchanges them on replacement. Check both lengths (141 and 140 bytes), each slot’s tag and all 569 published bytes. The insertion costs 1,316 gas. At H7 the replacement succeeds for 2,698 gas or rolls back after 2,485 gas.
+
+The four `-block` cases place a separately signed State-only B call before or after A’s mixed batch. Compare both fees and the two rollback points. If the batch traps, B’s independent signature still inserts its two values in either order. A’s three values and ledger movements are absent.
+
+| Case suffix | Gas in signature order | Result |
+| --- | --- | --- |
+| `-block` | 499, 2,417 | B inserts. A, B replaces B’s two records. |
+| `-block-gas` | 499, 2,240 | B inserts. The batch traps in B at byte 68. |
+| `-block-reverse` | 2,241, 675 | A, B inserts. B replaces both of its records. |
+| `-block-reverse-gas` | 2,233, 499 | The batch traps in B at byte 92. B sees no prior records and inserts both. |
 
 ### Regenerate the instruction and fee Worlds
 

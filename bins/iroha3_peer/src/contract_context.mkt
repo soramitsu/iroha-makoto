@@ -3775,6 +3775,114 @@ fn bind_current_slot(
     true
 }
 
+// Every newly encountered target opens its own State originals. Declarations
+// are in the current signed image. Evidence indices follow address order,
+// independently of the number of physical records in each target.
+fn open_current_state(
+    target: usize,
+    host: &mut baseline_host::State,
+    journal: &mut contract_effects::Journal,
+    state: &mut contract_effects::CurrentState,
+    literal: &[u8; 60],
+    image: &[u8],
+    executable: &c10_run::Executable,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    keys: &[u8],
+    keys_size: usize,
+    raw: &mut [u8],
+    missing: &mut bool,
+) -> bool
+    uses io
+{
+    if state.active {
+        contract_effects::install_limits(&journal, &mut host);
+    }
+    match c10_run::state_group(&executable) {
+        Some(after) => {
+            let installed = baseline_host::set_contract_address(&mut host, &literal);
+            if !installed || !state.active {
+                return false;
+            }
+            let scope = iroha_hash::hash_bytes(&literal);
+            let bound = contract_effects::open_current_group(
+                target,
+                &mut journal,
+                &mut host,
+                scope,
+                &image,
+                after,
+                &world,
+                size,
+                root,
+                &mut raw,
+                &mut missing,
+            );
+            return bound;
+        }
+        None => {}
+    }
+    let slot = match c10_run::state_slot(&executable) {
+        Some(v) => v,
+        None => {
+            return !state.active;
+        }
+    };
+    let tag = match c10_run::state_tag(&image, &executable) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let bound = bind_current_slot(
+        target,
+        &mut host,
+        &mut state,
+        tag,
+        &literal,
+        &image,
+        slot,
+        &world,
+        size,
+        root,
+        &mut raw,
+        &mut missing,
+    );
+    if !bound || !state.active {
+        return bound;
+    }
+    let seeded = contract_effects::open_current_scalar(&mut journal, &host, &state);
+    if !seeded {
+        return false;
+    }
+    // A reserved prefix can deny range binding. The host still checks
+    // authorization on the individual GET, SET and DEL operations.
+    let scope = iroha_hash::hash_bytes(&literal);
+    let opened = contract_inventory::bind_current_range(
+        &mut host,
+        scope,
+        &image,
+        slot,
+        &keys,
+        keys_size,
+        false,
+    );
+    true
+}
+
+// A read-only map or balance query needs different authenticated inputs.
+// Grouped ledger writers here declare two or more individual scalar keys.
+fn mixed_writer(image: &[u8], executable: &c10_run::Executable) -> bool {
+    if !c10_run::writes_state(&executable) || c10_run::needs_balance(&executable) {
+        return false;
+    }
+    match c10_run::state_group(&executable) {
+        Some(after) => contract_binding::declared_count(&image, after) >= 2,
+        None => c10_run::state_slot(&executable) != None,
+    }
+}
+
 fn execute_current_item(
     image: &[u8],
     machine: &mut c10_run::Machine,
@@ -4330,8 +4438,15 @@ pub fn measure_current(
     let mut selector = first_target.call.selector;
     let mut n = first_target.call.name_len;
     let mut executable = first_target.template;
-    let transfers = c10_run::needs_transfer(&executable);
-    if transfers && ledger.fees.asset != tx.fee_asset {
+    // A State-only signer may precede a ledger batch. Keep its empty
+    // movement slice and advance its fee before the second signature.
+    // Only images using a ledger syscall receive movement services.
+    let track_routes = tx.mixed
+        || c10_run::needs_transfer(&executable)
+        || (count > 1
+            && ledger.definition != ledger.fees.asset
+            && mixed_writer(&image, &executable));
+    if track_routes && ledger.fees.asset != tx.fee_asset {
         return None;
     }
     let mut provisional = transfer_effects::open_routes(&ledger);
@@ -4397,39 +4512,31 @@ pub fn measure_current(
     };
     let mut state = contract_effects::no_current_state();
     let mut limits = contract_effects::empty();
-    let group = c10_run::state_group(&executable);
     if c10_run::writes_state(&executable) {
         let governed = contract_effects::configure(&mut limits, &parameters, params_size);
         if !governed {
             return None;
         }
-        contract_effects::install_limits(&limits, &mut machine.host);
         state.active = true;
     }
-    match group {
-        Some(after) => {
-            let installed = baseline_host::set_contract_address(&mut machine.host, &literal);
-            if !installed {
-                return None;
-            }
-            let scope = iroha_hash::hash_bytes(&literal);
-            let bound = contract_effects::open_current_group(
-                &mut limits,
-                &mut machine.host,
-                scope,
-                &image,
-                after,
-                &world,
-                size,
-                root,
-                &mut raw,
-                &mut missing,
-            );
-            if !bound {
-                return None;
-            }
-        }
-        None => {}
+    let bound = open_current_state(
+        target,
+        &mut machine.host,
+        &mut limits,
+        &mut state,
+        &literal,
+        &image,
+        &executable,
+        &world,
+        size,
+        root,
+        &keys,
+        keys_size,
+        &mut raw,
+        &mut missing,
+    );
+    if !bound {
+        return None;
     }
     let current_map = c10_run::map_reader(&image, &executable);
     match current_map {
@@ -4454,62 +4561,10 @@ pub fn measure_current(
         }
         None => {}
     }
-    let mut scalar = c10_run::state_slot(&executable);
-    let mut scalar_tag = 0u8;
-    match scalar {
-        Some(slot) => {
-            scalar_tag = match c10_run::state_tag(&image, &executable) {
-                Some(v) => v,
-                None => {
-                    return None;
-                }
-            };
-            let bound = bind_current_slot(
-                target,
-                &mut machine.host,
-                &mut state,
-                scalar_tag,
-                &literal,
-                &image,
-                slot,
-                &world,
-                size,
-                root,
-                &mut raw,
-                &mut missing,
-            );
-            if !bound {
-                return None;
-            }
-            if state.active {
-                let scope = iroha_hash::hash_bytes(&literal);
-                let seeded = contract_effects::open_current_scalar(
-                    &mut limits,
-                    &machine.host,
-                    &state,
-                );
-                if !seeded {
-                    return None;
-                }
-                // On a reserved path the host can deny range binding. The
-                // single-key operations must still reach their own authorization.
-                let opened = contract_inventory::bind_current_range(
-                    &mut machine.host,
-                    scope,
-                    &image,
-                    slot,
-                    &keys,
-                    keys_size,
-                    false,
-                );
-            }
-        }
-        None => {}
-    }
     if count > 1
         && !state.active
         && (!c10_run::needs_record(template)
-            || scalar != None
+            || c10_run::state_slot(&template) != None
             || current_map != None
             || reads_balance) {
         return None;
@@ -4532,12 +4587,8 @@ pub fn measure_current(
             };
         }
         if current.mixed
-            && (!transfers
-                || reads_balance
-                || !c10_run::writes_state(&template)
-                || scalar == None
-                || group != None
-                || current_map != None
+            && (!track_routes
+                || !mixed_writer(&image, &template)
                 || ledger.definition == ledger.fees.asset) {
             return None;
         }
@@ -4579,15 +4630,11 @@ pub fn measure_current(
             }
             let mut fresh = false;
             if !same_current_target(&proposal, active, current) {
-                // A different instance must open its own scalar namespace.
+                // A different instance must open its own State namespace.
                 // Its grants and ledger effects still use the same running
                 // block balances. Never reuse the preceding image's plan.
-                if !transfers
-                    || reads_balance
-                    || !state.active
-                    || scalar == None
-                    || group != None
-                    || current_map != None
+                if !track_routes
+                    || !mixed_writer(&image, &template)
                     || equal_range(&proposal, active.address, &proposal, current.address) {
                     return None;
                 }
@@ -4641,27 +4688,12 @@ pub fn measure_current(
                 }
                 active = current;
                 template = next.template;
-                if next.call.address != address
-                    || !c10_run::needs_transfer(&template)
-                    || c10_run::needs_balance(&template)
-                    || !c10_run::writes_state(&template)
-                    || c10_run::state_group(&template) != None
-                    || c10_run::map_reader(&image, &template) != None {
+                if next.call.address != address || !mixed_writer(&image, &template) {
                     return None;
                 }
                 literal = next.call.address_text;
                 selector = next.call.selector;
                 n = next.call.name_len;
-                scalar = c10_run::state_slot(&template);
-                if scalar == None {
-                    return None;
-                }
-                scalar_tag = match c10_run::state_tag(&image, &template) {
-                    Some(v) => v,
-                    None => {
-                        return None;
-                    }
-                };
                 committed = false;
                 limits = contract_effects::empty();
                 let configured = contract_effects::configure(&mut limits, &parameters, params_size);
@@ -4682,9 +4714,8 @@ pub fn measure_current(
                 // registered signer pays for calling a public writer.
                 let different = current.authority != tx.authority;
                 if (different
-                    && (!transfers
-                        || reads_balance
-                        || !c10_run::writes_state(&template)
+                    && (!track_routes
+                        || !mixed_writer(&image, &template)
                         || ledger.definition == ledger.fees.asset))
                     || total > ceiling {
                     return None;
@@ -4709,12 +4740,9 @@ pub fn measure_current(
             }
             if current.authority != deployer
                 && ((count <= 1 && !current.mixed)
-                    || !transfers
-                    || reads_balance
+                    || !track_routes
                     || ledger.definition == ledger.fees.asset
-                    || !c10_run::writes_state(&template)
-                    || scalar == None
-                    || group != None) {
+                    || !mixed_writer(&image, &template)) {
                 return None;
             }
             if first_item {
@@ -4745,60 +4773,42 @@ pub fn measure_current(
                     c10_run::refused(executable, budget)
                 };
                 if fresh {
-                    let slot = match scalar {
-                        Some(v) => v,
-                        None => {
-                            return None;
-                        }
-                    };
-                    contract_effects::install_limits(&limits, &mut next.host);
-                    let bound = bind_current_slot(
+                    let bound = open_current_state(
                         target,
                         &mut next.host,
+                        &mut limits,
                         &mut state,
-                        scalar_tag,
                         &literal,
                         &image,
-                        slot,
+                        &executable,
                         &world,
                         size,
                         root,
+                        &keys,
+                        keys_size,
                         &mut raw,
                         &mut missing,
                     );
                     if !bound {
                         return None;
                     }
-                    let seeded = contract_effects::open_current_scalar(
-                        &mut limits,
-                        &next.host,
-                        &state,
-                    );
-                    if !seeded {
-                        return None;
-                    }
-                    // A newly encountered address had no journal at
-                    // signature entry. Its rollback point includes the
-                    // authenticated opening, even for a failed first call.
+                    // A newly opened group joins this signature's checkpoint
+                    // before the first guest can stage a write to any key.
                     opening = limits;
-                    let scope = iroha_hash::hash_bytes(&literal);
-                    let opened = contract_inventory::bind_current_range(
-                        &mut next.host,
-                        scope,
-                        &image,
-                        slot,
-                        &keys,
-                        keys_size,
-                        false,
-                    );
                 } else if state.active {
                     let installed = baseline_host::set_contract_address(&mut next.host, &literal);
                     if !installed {
                         return None;
                     }
-                    match scalar {
+                    let scope = iroha_hash::hash_bytes(&literal);
+                    match c10_run::state_slot(&template) {
                         Some(slot) => {
-                            let scope = iroha_hash::hash_bytes(&literal);
+                            let scalar_tag = match c10_run::state_tag(&image, &template) {
+                                Some(v) => v,
+                                None => {
+                                    return None;
+                                }
+                            };
                             let advanced = contract_effects::reopen_current_scalar(
                                 &limits,
                                 &mut next.host,
@@ -4825,6 +4835,7 @@ pub fn measure_current(
                             let advanced = contract_effects::reopen_current_group(
                                 &limits,
                                 &mut next.host,
+                                scope,
                             );
                             if !advanced {
                                 return None;
@@ -4879,7 +4890,7 @@ pub fn measure_current(
                     return None;
                 }
             }
-            if transfers {
+            if c10_run::needs_transfer(&template) {
                 let bound = c10_run::bind_current_transfer(&mut machine, ledger.definition);
                 if !bound {
                     return None;
@@ -4922,7 +4933,7 @@ pub fn measure_current(
                 // Retain the spent prefix under one NotPermitted receipt.
                 fault_item = current.repetitions - pending;
             }
-            if transfers && fault.kind == Trap::Clear && settlement == Completion::Invocation {
+            if track_routes && fault.kind == Trap::Clear && settlement == Completion::Invocation {
                 let sent = c10_run::movement_count(&machine);
                 if sent > 32 {
                     return None;
@@ -5176,7 +5187,7 @@ pub fn measure_current(
             return None;
         }
         let used_here = effective - machine.gas + allowance.controller;
-        if transfers && count > 1 {
+        if track_routes && count > 1 {
             if fault.kind != Trap::Clear || settlement != Completion::Invocation {
                 provisional = opening_funds;
             }
@@ -5270,7 +5281,7 @@ pub fn measure_current(
             target_count = contract_effects::target_count(&targets);
             let sealed = contract_effects::close_targets(&targets, &mut state);
             sealed
-        } else if group != None {
+        } else if c10_run::state_group(&template) != None {
             let sealed = contract_effects::close_current_group(&limits, &mut state, committed);
             sealed
         } else {

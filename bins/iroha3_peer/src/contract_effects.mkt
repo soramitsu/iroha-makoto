@@ -640,6 +640,7 @@ fn bind_group(
 }
 
 pub fn open_current_group(
+    target: usize,
     journal: &mut Journal,
     host: &mut State,
     scope: [u8; 32],
@@ -651,6 +652,9 @@ pub fn open_current_group(
     raw: &mut [u8],
     missing: &mut bool,
 ) -> bool {
+    if target >= 16 || journal.active || journal.slot_count != 0 {
+        return false;
+    }
     let mut tags = [0u8; 16];
     let resolved = resolve_group(
         &mut journal,
@@ -678,7 +682,7 @@ pub fn open_current_group(
         if slot.prior != [0u8; 32] {
             if at == 0 {
                 let name = b"state.bare";
-                let loaded = evidence_io::read_named(2, 0, &name, &mut raw);
+                let loaded = evidence_io::read_target(target, &name, &mut raw);
                 used = match loaded {
                     Some(v) => v,
                     None => {
@@ -832,7 +836,10 @@ pub fn retain_current_item(
     captured
 }
 
-pub fn reopen_current_group(journal: &Journal, next: &mut State) -> bool {
+pub fn reopen_current_group(journal: &Journal, next: &mut State, scope: [u8; 32]) -> bool {
+    if journal.scope != scope {
+        return false;
+    }
     install_limits(&journal, &mut next);
     let bound = bind_current_slots(&journal, &mut next);
     bound
@@ -1522,12 +1529,20 @@ fn a_paid_fault_never_erases_writes_of_another_signature() {
     assert mixed == None && only == None && short == None;
 }
 
+fn current_bool_record(value: bool) -> [u8; 88] {
+    if value {
+        b"\x4e\x52\x54\x30\x00\x00\x18\x74\xb9\xc5\xa5\x2d\xe4\x3e\x37\xb4\x43\x35\xa3\xc9\x7d\x3b\x00\x30\x00\x00\x00\x00\x00\x00\x00\xe7\xe7\xa4\xc7\xff\xa3\x81\x9b\x00\x28\x00\x00\x00\x00\x00\x00\x00\x4b\x52\x56\x31\xd3\xc3\x6c\x45\x31\xf0\xc4\x94\x90\xaf\x39\xa6\x81\x41\x75\x18\xfe\xaf\x1d\xfa\xb1\x86\xc2\xf4\x47\x55\x8a\xf8\xee\x94\xc5\x15\x01\x00\x01\x01"
+    } else {
+        b"\x4e\x52\x54\x30\x00\x00\x18\x74\xb9\xc5\xa5\x2d\xe4\x3e\x37\xb4\x43\x35\xa3\xc9\x7d\x3b\x00\x30\x00\x00\x00\x00\x00\x00\x00\x88\xb8\x03\xc4\x41\xef\xaf\x28\x00\x28\x00\x00\x00\x00\x00\x00\x00\x4b\x52\x56\x31\xd3\xc3\x6c\x45\x31\xf0\xc4\x94\x90\xaf\x39\xa6\x81\x41\x75\x18\xfe\xaf\x1d\xfa\xb1\x86\xc2\xf4\x47\x55\x8a\xf8\xee\x94\xc5\x15\x01\x00\x01\x00"
+    }
+}
+
 #[test]
 fn current_writer_hashes_the_bare_record_and_rejects_an_unrolled_fault() {
     // Rust --contract-state-write, heights 3 and 4. The true and false
     // payloads are both 88 bytes. The hashes commit all 96 bare bytes.
-    let yes = b"\x4e\x52\x54\x30\x00\x00\x18\x74\xb9\xc5\xa5\x2d\xe4\x3e\x37\xb4\x43\x35\xa3\xc9\x7d\x3b\x00\x30\x00\x00\x00\x00\x00\x00\x00\xe7\xe7\xa4\xc7\xff\xa3\x81\x9b\x00\x28\x00\x00\x00\x00\x00\x00\x00\x4b\x52\x56\x31\xd3\xc3\x6c\x45\x31\xf0\xc4\x94\x90\xaf\x39\xa6\x81\x41\x75\x18\xfe\xaf\x1d\xfa\xb1\x86\xc2\xf4\x47\x55\x8a\xf8\xee\x94\xc5\x15\x01\x00\x01\x01";
-    let no = b"\x4e\x52\x54\x30\x00\x00\x18\x74\xb9\xc5\xa5\x2d\xe4\x3e\x37\xb4\x43\x35\xa3\xc9\x7d\x3b\x00\x30\x00\x00\x00\x00\x00\x00\x00\x88\xb8\x03\xc4\x41\xef\xaf\x28\x00\x28\x00\x00\x00\x00\x00\x00\x00\x4b\x52\x56\x31\xd3\xc3\x6c\x45\x31\xf0\xc4\x94\x90\xaf\x39\xa6\x81\x41\x75\x18\xfe\xaf\x1d\xfa\xb1\x86\xc2\xf4\x47\x55\x8a\xf8\xee\x94\xc5\x15\x01\x00\x01\x00";
+    let yes = current_bool_record(true);
+    let no = current_bool_record(false);
     let mut state = no_current_state();
     state.active = true;
     state.key = b"\x13\x49\x26\x72\x01\xdf\x89\xfa\x69\x0d\x55\xe1\x2e\x7f\x97\xf5\x25\xb0\x3c\x8d\x34\xe7\xda\x58\x4a\x69\x63\x1e\x8c\x67\xe8\xc3";
@@ -1585,7 +1600,7 @@ fn failed_second_item_keeps_the_prior_signature_and_discards_its_own_deletion() 
     let mut journal = empty();
     let opened = open_current_scalar(&mut journal, &host, &state);
     assert bound && absent && missing && opened && journal.size == 0;
-    let yes = b"\x4e\x52\x54\x30\x00\x00\x18\x74\xb9\xc5\xa5\x2d\xe4\x3e\x37\xb4\x43\x35\xa3\xc9\x7d\x3b\x00\x30\x00\x00\x00\x00\x00\x00\x00\xe7\xe7\xa4\xc7\xff\xa3\x81\x9b\x00\x28\x00\x00\x00\x00\x00\x00\x00\x4b\x52\x56\x31\xd3\xc3\x6c\x45\x31\xf0\xc4\x94\x90\xaf\x39\xa6\x81\x41\x75\x18\xfe\xaf\x1d\xfa\xb1\x86\xc2\xf4\x47\x55\x8a\xf8\xee\x94\xc5\x15\x01\x00\x01\x01";
+    let yes = current_bool_record(true);
     let present = baseline_host::bind_scalar(&mut host, scope, &name, 0, 7, true, Some(88));
     let record = baseline_host::bind_record(&mut host, 3, &yes, 0, yes.len());
     let clear = transfer_input::no_fault();
@@ -1670,11 +1685,18 @@ fn stateless_argument_block_checks_each_paid_result_without_state_rows() {
 }
 
 pub fn empty_targets() -> Targets {
-    Targets { addresses: [0u8; 512], records: empty() }
+    Targets {
+        addresses: [0u8; 512],
+        scopes: [0u8; 512],
+        ends: [0usize; 16],
+        name_ends: [0usize; 16],
+        count: 0,
+        records: empty(),
+    }
 }
 
 pub fn target_count(targets: &Targets) -> usize {
-    targets.records.slot_count
+    targets.count
 }
 
 pub fn target_index(targets: &Targets, address: [u8; 32]) -> Option<usize> {
@@ -1694,7 +1716,121 @@ pub fn target_index(targets: &Targets, address: [u8; 32]) -> Option<usize> {
         }
         i += 1;
     }
-    if n < 16 { Some(n) } else { None }
+    if n < 16 && targets.records.slot_count < state_slots::SLOTS { Some(n) } else { None }
+}
+
+// All ranges are consecutive. Slot name spans remain relative to the
+// beginning of their own contract's packed names, even after a switch.
+fn target_ranges(targets: &Targets) -> bool {
+    if targets.count > 16 || targets.records.slot_count > state_slots::SLOTS {
+        return false;
+    }
+    let mut at = 0usize;
+    let mut names = 0usize;
+    let mut i = 0usize;
+    while i < targets.count
+        decreases targets.count - i
+    {
+        let end = targets.ends[i];
+        let limit = targets.name_ends[i];
+        if end <= at
+            || end > targets.records.slot_count
+            || limit < names
+            || limit > targets.records.slot_names.len()
+            || ((end - at == 1) != (limit == names)) {
+            return false;
+        }
+        let mut next = 0usize;
+        while at < end
+            decreases end - at
+        {
+            let row = read_slot(&targets.records, at);
+            if row.name.start != next
+                || row.name.end > limit - names
+                || (limit > names && row.name.end <= next) {
+                return false;
+            }
+            next = row.name.end;
+            at += 1;
+        }
+        if next != limit - names {
+            return false;
+        }
+        names = limit;
+        i += 1;
+    }
+    at == targets.records.slot_count
+}
+
+fn target_scope(targets: &Targets, index: usize) -> [u8; 32] {
+    let mut scope = [0u8; 32];
+    let mut j = 0usize;
+    while j < 32
+        decreases 32 - j
+    {
+        scope[j] = targets.scopes[index * 32 + j];
+        j += 1;
+    }
+    scope
+}
+
+fn target_slot(current: &Journal, index: usize) -> Slot {
+    if current.slot_count != 0 {
+        return read_slot(&current, index);
+    }
+    let mut slot = empty_slot();
+    slot.key = current.key;
+    slot.prior = current.prior;
+    slot.value = current.value;
+    slot.size = current.size;
+    slot
+}
+
+fn valid_target_value(slot: &Slot) -> bool {
+    slot.size == 0
+        || (slot.size > 8
+            && slot.size <= slot.value.len()
+            && byteorder::read_uint(&slot.value, 0, slot.size, 8, Endian::Little)
+                == Some((slot.size - 8) as u64))
+}
+
+fn target_inventory(current: &Journal) -> Option<usize> {
+    let count = current.slot_count;
+    if count == 0 {
+        if !current.active || current.present != (current.size != 0) {
+            return None;
+        }
+        return Some(0);
+    }
+    if current.active || count < 2 || count > state_slots::SLOTS {
+        return None;
+    }
+    let mut prior = Span { start: 0, end: 0 };
+    let mut i = 0usize;
+    while i < count
+        decreases count - i
+    {
+        let slot = read_slot(&current, i);
+        let name = slot.name;
+        if name.start != prior.end
+            || name.end <= name.start
+            || name.end > current.slot_names.len()
+            || !contract_binding::record_type(slot.tag)
+            || (i != 0
+                && !state_slots::before(
+                    &current.slot_names,
+                    prior.start,
+                    prior.end,
+                    &current.slot_names,
+                    name.start,
+                    name.end,
+                )) {
+            return None;
+        }
+        prior = name;
+        i += 1;
+    }
+    Some(prior.end)
 }
 
 pub fn save_target(
@@ -1704,69 +1840,171 @@ pub fn save_target(
     current: &Journal,
     committed: bool,
 ) -> bool {
-    let n = target_count(&targets);
-    if !current.active
-        || current.slot_count != 0
-        || index > n
-        || index >= 16
-        || target_index(&targets, address) != Some(index)
-        || current.size > current.value.len()
-        || current.present != (current.size != 0) {
+    if index >= 16 || !target_ranges(&targets) || target_index(&targets, address) != Some(index) {
         return false;
     }
-    let mut slot = read_slot(&targets.records, index);
-    if index == n {
-        let mut i = 0usize;
-        while i < n
-            decreases n - i
+    let names = match target_inventory(&current) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let scalar = current.slot_count == 0;
+    let width = if scalar { 1usize } else { current.slot_count };
+    let at = if index == 0 { 0usize } else { targets.ends[index - 1] };
+    let base = if index == 0 { 0usize } else { targets.name_ends[index - 1] };
+    let fresh = index == targets.count;
+    if width > state_slots::SLOTS - at || names > targets.records.slot_names.len() - base {
+        return false;
+    }
+    if !fresh {
+        if targets.ends[index] != at + width
+            || targets.name_ends[index] != base + names
+            || (!scalar && target_scope(&targets, index) != current.scope) {
+            return false;
+        }
+        let mut j = 0usize;
+        while j < names
+            decreases names - j
         {
-            let other = read_slot(&targets.records, i);
-            if other.key == current.key {
+            if targets.records.slot_names[base + j] != current.slot_names[j] {
                 return false;
             }
-            i += 1;
+            j += 1;
+        }
+    }
+    // Validate the whole target before replacing any earlier slot.
+    let mut i = 0usize;
+    while i < width
+        decreases width - i
+    {
+        let slot = target_slot(&current, i);
+        if !valid_target_value(&slot) {
+            return false;
+        }
+        if fresh {
+            if !scalar
+                && contract_state_rows::key(
+                    current.scope,
+                    &current.slot_names,
+                    slot.name.start,
+                    slot.name.end,
+                )
+                    != Some(slot.key) {
+                return false;
+            }
+            let mut j = 0usize;
+            while j < at
+                decreases at - j
+            {
+                let other = read_slot(&targets.records, j);
+                if other.key == slot.key {
+                    return false;
+                }
+                j += 1;
+            }
+        } else {
+            let prior = read_slot(&targets.records, at + i);
+            if prior.key != slot.key
+                || prior.prior != slot.prior
+                || prior.tag != slot.tag
+                || prior.name != slot.name
+                || (!scalar && prior.touched && !slot.touched)
+                || (!committed
+                    && prior.touched
+                    && (prior.size != slot.size || prior.value != slot.value)) {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    if fresh {
+        let copied = world_snapshot::append_span(
+            &mut targets.records.slot_names,
+            base,
+            &current.slot_names,
+            Span { start: 0, end: names },
+        );
+        if copied != Some(base + names) {
+            return false;
         }
         let mut j = 0usize;
         while j < 32
             decreases 32 - j
         {
             targets.addresses[32 * index + j] = address[j];
+            targets.scopes[32 * index + j] = current.scope[j];
             j += 1;
         }
-        targets.records.slot_count = n + 1;
-        slot.key = current.key;
-        slot.prior = current.prior;
-    } else if slot.key != current.key || slot.prior != current.prior {
-        return false;
+        targets.ends[index] = at + width;
+        targets.name_ends[index] = base + names;
+        targets.count = index + 1;
+        targets.records.slot_count = at + width;
     }
-    slot.size = current.size;
-    slot.value = current.value;
-    slot.touched = slot.touched || committed;
-    write_slot(&mut targets.records, index, slot);
+    i = 0;
+    while i < width
+        decreases width - i
+    {
+        let prior = read_slot(&targets.records, at + i);
+        let mut slot = target_slot(&current, i);
+        slot.touched = prior.touched || (committed && (scalar || slot.touched));
+        write_slot(&mut targets.records, at + i, slot);
+        i += 1;
+    }
     true
 }
 
 pub fn restore_target(targets: &Targets, index: usize, current: &mut Journal) -> bool {
-    if index >= 16 || index >= target_count(&targets) || current.active || current.slot_count != 0 {
+    if index >= 16
+        || index >= targets.count
+        || current.active
+        || current.slot_count != 0
+        || !target_ranges(&targets) {
         return false;
     }
-    let slot = read_slot(&targets.records, index);
-    bind(&mut current, slot.prior);
-    current.key = slot.key;
-    current.present = slot.size != 0;
-    current.size = slot.size;
-    current.value = slot.value;
+    let at = if index == 0 { 0usize } else { targets.ends[index - 1] };
+    let width = targets.ends[index] - at;
+    if width == 1 {
+        let slot = read_slot(&targets.records, at);
+        bind(&mut current, slot.prior);
+        current.key = slot.key;
+        current.present = slot.size != 0;
+        current.size = slot.size;
+        current.value = slot.value;
+        return true;
+    }
+    let base = if index == 0 { 0usize } else { targets.name_ends[index - 1] };
+    let names = Span { start: base, end: targets.name_ends[index] };
+    let copied = world_snapshot::append_span(
+        &mut current.slot_names,
+        0,
+        &targets.records.slot_names,
+        names,
+    );
+    if copied != Some(names.end - names.start) {
+        return false;
+    }
+    current.scope = target_scope(&targets, index);
+    let mut i = 0usize;
+    while i < width
+        decreases width - i
+    {
+        let slot = read_slot(&targets.records, at + i);
+        write_slot(&mut current, i, slot);
+        i += 1;
+    }
+    current.slot_count = width;
     true
 }
 
 pub fn close_targets(targets: &Targets, state: &mut CurrentState) -> bool {
     let n = target_count(&targets);
-    if n < 2 || n > 16 {
+    if n < 2 || !target_ranges(&targets) {
         return false;
     }
     let mut i = 0usize;
-    while i < n
-        decreases n - i
+    while i < targets.records.slot_count
+        decreases targets.records.slot_count - i
     {
         let slot = read_slot(&targets.records, i);
         if !slot.touched {
@@ -1818,4 +2056,202 @@ fn switching_scalar_targets_restores_the_right_address_and_rejects_crossed_keys(
     let altered = save_target(&mut targets, 1, [2u8; 32], &b, false);
     let invalid = close_targets(&targets, &mut state);
     assert altered && !invalid;
+}
+
+// The Rust ledger-cross-owners-group declarations are balance/slot2/slot1
+// on A and balance/reserve on B. Retain their physical name order here.
+fn target_fixture(scope: [u8; 32], count: usize) -> Journal {
+    let mut group = empty();
+    group.scope = scope;
+    group.slot_count = count;
+    let names = b"balanceslot1slot2";
+    let other = b"balancereserve";
+    let bytes = if count == 3 {
+        let copied = world_snapshot::append_span(
+            &mut group.slot_names,
+            0,
+            &names,
+            Span { start: 0, end: 17 },
+        );
+        copied
+    } else {
+        let copied = world_snapshot::append_span(
+            &mut group.slot_names,
+            0,
+            &other,
+            Span { start: 0, end: 14 },
+        );
+        copied
+    };
+    assert bytes != None;
+    let mut i = 0usize;
+    let mut start = 0usize;
+    while i < count
+        decreases count - i
+    {
+        let mut row = empty_slot();
+        let end = if i == 0 || count == 2 { start + 7 } else { start + 5 };
+        row.name = Span { start: start, end: end };
+        row.tag = 3;
+        row.key = match contract_state_rows::key(scope, &group.slot_names, start, end) {
+            Some(v) => v,
+            None => {
+                assert false;
+                return group;
+            }
+        };
+        let value = current_bool_record(i + 1 != count);
+        let packed = pack(&value, value.len(), &mut row.value);
+        assert packed == Some(96);
+        row.size = 96;
+        row.touched = true;
+        write_slot(&mut group, i, row);
+        start = end;
+        i += 1;
+    }
+    group
+}
+
+#[test]
+fn groups_restore_their_own_openings_and_close_in_first_encounter_order() {
+    let a = b"irohac1qyqqqqqqqqqqqqrcy6jhnv3tnyfv5dajfpqqv2h5v4he6qqd8cywm";
+    let b = b"irohac1qyqqqqqqqqqqqq9xswfggf276kt2h7lc5en83snhg80l7fsmr5s98";
+    let first = target_fixture(iroha_hash::hash_bytes(&a), 3);
+    let second = target_fixture(iroha_hash::hash_bytes(&b), 2);
+    let mut targets = empty_targets();
+    let kept = save_target(&mut targets, 0, [1u8; 32], &first, true);
+    let next = save_target(&mut targets, 1, [2u8; 32], &second, true);
+    let n = target_count(&targets);
+    assert kept && next && n == 2 && targets.records.slot_count == 5;
+    let mut again = empty();
+    again.max_items = 32;
+    again.max_bytes = 4096;
+    let found = restore_target(&targets, 1, &mut again);
+    assert found && again.slot_count == 2 && again.scope == second.scope;
+    assert again.max_items == 32 && again.max_bytes == 4096;
+    assert again.slot0 == second.slot0 && again.slot1 == second.slot1;
+    assert again.slot_names == second.slot_names;
+    let mut host = baseline_host::start(4096);
+    let installed = baseline_host::set_contract_address(&mut host, &b);
+    let crossed = reopen_current_group(&again, &mut host, first.scope);
+    let opened = reopen_current_group(&again, &mut host, second.scope);
+    let rows = baseline_host::general_count(&host);
+    assert installed && !crossed && opened && rows == 2;
+    // A later paid refusal restores the whole signature checkpoint.
+    let checkpoint = targets;
+    again.slot0.size = 0;
+    let removed = save_target(&mut targets, 1, [2u8; 32], &again, true);
+    let mut state = no_current_state();
+    let provisional = close_targets(&targets, &mut state);
+    assert removed && provisional && state.size == 384 && state.changes == 4;
+    targets = checkpoint;
+    let closed = close_targets(&targets, &mut state);
+    assert closed && state.size == 480 && state.changes == 5;
+    let expected = [1u8, 1, 0, 1, 0];
+    let mut i = 0usize;
+    while i < 5
+        decreases 5 - i
+    {
+        assert state.value[i * 96 + 95] == expected[i];
+        i += 1;
+    }
+    let mut before = [0u8; 480];
+    let mut after = [0u8; 480];
+    let appended = append_current(&state, 1, 0, &mut before, &mut after);
+    let refused = append_current(&state, 180, 0, &mut before, &mut after);
+    assert appended == Some(5) && refused == None;
+}
+
+#[test]
+fn scalar_and_group_slots_keep_distinct_claims_and_untouched_openings() {
+    let mut group = target_fixture([9u8; 32], 2);
+    let original = match world_snapshot::value_hash(&group.slot1.value, 0, 96) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    group.slot1.prior = original;
+    group.slot1.touched = false;
+    let mut scalar = empty();
+    bind(&mut scalar, [0u8; 32]);
+    scalar.key = group.slot1.key;
+    let mut targets = empty_targets();
+    let saved = save_target(&mut targets, 0, [3u8; 32], &group, true);
+    let duplicate = save_target(&mut targets, 1, [4u8; 32], &scalar, false);
+    scalar.key = [7u8; 32];
+    let valid = save_target(&mut targets, 1, [4u8; 32], &scalar, false);
+    let mut current = empty();
+    let opened = restore_target(&targets, 0, &mut current);
+    assert saved && !duplicate && valid && opened;
+    assert current.slot0.touched && !current.slot1.touched && current.slot1.prior == original;
+    let mut state = no_current_state();
+    let closed = close_targets(&targets, &mut state);
+    assert closed && state.size == 192 && state.changes == 1;
+    current.slot1.value[95] = 1;
+    let changed = save_target(&mut targets, 0, [3u8; 32], &current, true);
+    let invalid = close_targets(&targets, &mut state);
+    assert changed && !invalid;
+}
+
+#[test]
+fn a_group_revisit_cannot_change_the_declared_inventory_or_overlap_another_range() {
+    let group = target_fixture([9u8; 32], 2);
+    let mut targets = empty_targets();
+    let saved = save_target(&mut targets, 0, [1u8; 32], &group, true);
+    let mut row = group;
+    row.slot1.prior = [3u8; 32];
+    let prior = save_target(&mut targets, 0, [1u8; 32], &row, true);
+    row = group;
+    row.slot1.tag = 1;
+    let tag = save_target(&mut targets, 0, [1u8; 32], &row, true);
+    row = group;
+    row.scope = [5u8; 32];
+    let scope = save_target(&mut targets, 0, [1u8; 32], &row, true);
+    row = group;
+    row.slot_names[8] ^= 1;
+    let name = save_target(&mut targets, 0, [1u8; 32], &row, true);
+    row = group;
+    row.slot_names[7] = 97;
+    let order = save_target(&mut targets, 0, [1u8; 32], &row, true);
+    assert saved && !prior && !tag && !scope && !name && !order;
+    let mut recovered = empty();
+    let ok = restore_target(&targets, 0, &mut recovered);
+    assert ok && recovered.slot1 == group.slot1;
+    targets.name_ends[0] -= 1;
+    let mut state = no_current_state();
+    let unaligned = close_targets(&targets, &mut state);
+    let mut other = empty();
+    let reopened = restore_target(&targets, 0, &mut other);
+    assert !unaligned && !reopened;
+}
+
+#[test]
+fn the_last_physical_slot_can_be_reopened_but_cannot_be_reallocated() {
+    let mut targets = empty_targets();
+    let mut i = 0usize;
+    while i < 8
+        decreases 8 - i
+    {
+        let mut scope = [1u8; 32];
+        scope[0] = i as u8;
+        let pair = target_fixture(scope, 2);
+        let saved = save_target(&mut targets, i, scope, &pair, true);
+        assert saved;
+        i += 1;
+    }
+    let mut address = [1u8; 32];
+    address[0] = 7;
+    let retained = target_index(&targets, address);
+    let full = target_index(&targets, [8u8; 32]);
+    let mut last = empty();
+    let reopened = restore_target(&targets, 7, &mut last);
+    let mut state = no_current_state();
+    let closed = close_targets(&targets, &mut state);
+    assert retained == Some(7usize) && full == None && reopened && last.scope == address;
+    assert closed && state.changes == 16 && state.size == 1536;
+    targets.ends[7] = targets.ends[6];
+    let overlap = close_targets(&targets, &mut state);
+    assert !overlap;
 }

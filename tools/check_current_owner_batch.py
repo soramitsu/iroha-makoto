@@ -33,6 +33,7 @@ BASE = "ledger-cross-owners-batch"
 class Batch(targets.Invocations):
     inputs = (*targets.GRANT_INPUTS, "call-limit.txt")
     observations = targets.GRANT_EVIDENCE
+    ledger_targets = (0, 1)
 
     @property
     def transactions(self):
@@ -155,6 +156,8 @@ def replay(case, h, tx, records, opening, payer):
             return error, current_cross.Outcome(opening, opening, ()), ()
         if i == tx.fault_item:
             return 180, current_cross.Outcome(opening, opening, ()), ()
+        if target not in tx.ledger_targets:
+            continue
         decision, outcome = current_cross.settle(case.programs[target], h, i, provisional, 0, payer,
                                                  scopes=current_cross.grants(policy), source=target)
         if decision != 1:
@@ -253,7 +256,7 @@ def validate_batch(files, case, h, evidence, records, actors, before, manifest, 
     row = label, manifest, inputs, raw, execution
     result.controls(row, evidence, transfer=journal)
     for i, tx in enumerate(block.transactions):
-        if len(tx.targets) > 1:
+        if len(set(tx.targets).intersection(tx.ledger_targets)) > 1:
             reject_journal(row, evidence, journal, i, groups[i])
     return row, journal, opening
 

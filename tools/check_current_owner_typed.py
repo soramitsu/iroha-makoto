@@ -111,13 +111,13 @@ class TypedBatch(batch.Batch):
 
     @property
     def grant_reads(self):
-        return set(self.order[:self.stop])
+        return set(self.order[:self.stop]).intersection(self.ledger_targets)
 
-    def closing_record(self, target, previous):
+    def closing_record(self, target, previous, slot=0):
         # The signed writers compare the full Int with different literals.
         # Each stores the equality of that comparison and the approved flag.
         if target not in self.typed_targets:
-            return super().closing_record(target, previous)
+            return super().closing_record(target, previous, slot)
         if self.committed:
             for item, value in zip(self.order, self.values, strict=True):
                 if item == target:
@@ -178,7 +178,7 @@ def load_rust(root, case):
     return files
 
 
-def deployment_schema(files, index, *, parameterized):
+def deployment_schema(files, index, *, parameterized, state_names, ledger, schema=targets.BOOLEAN):
     prefix = targets.PREFIXES[index]
     image = byte_vector(files[prefix + "2.code.bare"])
     at = image.index(b"CNTR")
@@ -188,12 +188,21 @@ def deployment_schema(files, index, *, parameterized):
     entries = descriptor[8]
     entry, = fields(entries, 8, len(entries), 1)
     data = fields(entry, 0, len(entry), 13)
-    state = u64(1) + compact(compact(compact(b"balance"), u64(1) + b"\3"))
+    leaf = u64(1) + bytes([schema.tag])
+    state = u64(len(state_names)) + compact(*(compact(compact(name), leaf) for name in state_names))
     if entries[:8] != u64(1) or data[0] != compact(b"run") or descriptor[10] != state:
         raise AssertionError(f"target {index}: wrong writer entrypoint or State declaration")
+    read = u64(len(state_names)) + compact(*(compact(b"state:" + name) for name in state_names))
+    write = u64(1) + compact(compact(b"*")) if ledger else read
+    if data[7:10] != [read, write, b"\1\1\1"]:
+        raise AssertionError(f"target {index}: wrong signed State access hints")
     if not parameterized:
         if data[2:4] != [u64(0), b"\0"] or prefix + "schema.nrt" in files:
             raise AssertionError(f"target {index}: expected a parameterless entrypoint")
+        n = len(state_names)
+        literals = tuple(scalar.state_literal(image, i) for i in (n, n + 1))
+        if literals != (schema.first, schema.second):
+            raise AssertionError(f"target {index}: wrong insertion or replacement literal")
         return
     params = FIELDS[::-1] if index else FIELDS
     names = [compact(compact(name), compact(b"bool" if tag == 3 else b"int")) for name, tag in params]
@@ -220,7 +229,8 @@ def substitute(executable, tx, index, replacement):
 
 def validate(files, case):
     for i in range(len(case.programs)):
-        deployment_schema(files, i, parameterized=i in case.calls.typed_targets)
+        deployment_schema(files, i, parameterized=i in case.calls.typed_targets, schema=case.calls.state_types[i],
+                          state_names=case.calls.state_names[i], ledger=i in case.calls.ledger_targets)
     for h, tx in case.blocks.items():
         for i, (target, value) in enumerate(zip(tx.order, tx.values, strict=True)):
             raw = files.get(targets.directory(h) + f"{i}.record")

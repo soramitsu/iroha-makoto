@@ -132,6 +132,24 @@ for mode in ledger-cross-owners-optional ledger-cross-owners-optional-reverse \
         ledger-cross-owners-optional-late; do
     python3 -B tools/check_current_owner_optional.py --case "$mode" --recorded --peer "$peer"
 done
+for mode in ledger-cross-owners-group ledger-cross-owners-group-reverse \
+        ledger-cross-owners-group-payer ledger-cross-owners-group-denied \
+        ledger-cross-owners-group-missing ledger-cross-owners-group-extra \
+        ledger-cross-owners-group-gas ledger-cross-owners-group-replace \
+        ledger-cross-owners-group-reopen ledger-cross-owners-group-mixed \
+        ledger-cross-owners-group-mixed-forward ledger-cross-owners-group-mixed-typed; do
+    python3 -B tools/check_current_owner_group.py --case "$mode" --recorded --peer "$peer"
+done
+for mode in ledger-cross-owners-group-state ledger-cross-owners-group-state-reverse \
+        ledger-cross-owners-group-state-mixed ledger-cross-owners-group-state-gas \
+        ledger-cross-owners-group-state-wide ledger-cross-owners-group-state-wide-reopen \
+        ledger-cross-owners-group-state-bytes ledger-cross-owners-group-state-bytes-reopen; do
+    python3 -B tools/check_current_owner_group_state.py --case "$mode" --recorded --peer "$peer"
+done
+for mode in ledger-cross-owners-group-block ledger-cross-owners-group-block-gas \
+        ledger-cross-owners-group-block-reverse ledger-cross-owners-group-block-reverse-gas; do
+    python3 -B tools/check_current_owner_group_block.py --case "$mode" --recorded --peer "$peer"
+done
 python3 -B tools/check_current_mixed.py --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
 python3 -B tools/check_current_mixed.py --case block-mixed --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
 python3 -B tools/check_current_pair.py --recorded --peer "$peer" --bindings "$bindings/multi-bool-a1fce15b31.bin.gz"

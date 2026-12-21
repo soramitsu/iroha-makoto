@@ -231,9 +231,22 @@ pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractT
 /// of payer on a balance reader. See ledger-cross-payers-gas.
 /// In a mixed ledger block the first appearance of each address selects
 /// the next evidence index. Verify its code, signer, manifest, lifecycle,
-/// protocol subject and grants against the same parent. Each target
-/// is a direct scalar writer. Derive its deployer from the signed
-/// manifest and require the exact binding and controller in World.
+/// protocol subject and grants against the same parent. Each public
+/// writer opens a single key or a group of scalar keys. Derive its
+/// deployer from the signed manifest and require the exact binding and
+/// controller in World. A group consumes one address index, independent
+/// of its key count. Read its originals in physical path order from
+/// that target's state.bare. Restore the whole group, including unchanged
+/// originals, on a revisit. Check its original scope against the fresh
+/// host before reusing it. See Rust ledger-cross-owners-group-replace
+/// and -reopen. Under specs/contract_deployment.md the checkpoint
+/// covers all touched groups and holdings in this signature. Select
+/// movement services for each image separately. Even an item with no
+/// asset instructions shares the gas budget and rollback decision.
+/// In a block with a separate fee currency the first signature can be a
+/// State-only writer. Retain its empty movement slice and deduct its fee
+/// before a later ledger batch. Reverting that batch preserves the earlier
+/// signature's State and fee. See ledger-cross-owners-group-block.
 /// Asset operations use that deployer even when the two callers swap
 /// targets (Rust ledger-cross-owners-payer). Keep its original
 /// World proof and its latest successful value across switches. The

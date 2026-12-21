@@ -58,6 +58,22 @@ def directory(height):
     return "" if height == 2 else f"fresh-height-{height}/"
 
 
+def state_file(target, stem, index):
+    """Rust exports one original per declared slot, in declaration order."""
+    suffix = f"-{index}" if index else ""
+    return f"{PREFIXES[target]}{stem}{suffix}.bare"
+
+
+@dataclass(frozen=True)
+class StateType:
+    tag: int
+    first: bytes
+    second: bytes
+
+
+BOOLEAN = StateType(3, scalar.balance_record(True), scalar.balance_record(False))
+
+
 @dataclass(frozen=True)
 class Invocations:
     gas: tuple[int, ...]
@@ -68,6 +84,8 @@ class Invocations:
     fault_item = None
     inputs = EXECUTION
     observations = OBSERVATIONS
+    state_names = ((b"balance",), (b"balance",))
+    state_types = (BOOLEAN, BOOLEAN)
 
     @property
     def targets(self):
@@ -81,7 +99,7 @@ class Invocations:
     def grant_reads(self):
         return {t for t, code in zip(self.order, self.decisions, strict=True) if code != 180}
 
-    def closing_record(self, target, previous):
+    def closing_record(self, target, previous, slot=0):
         # Unit writers insert true on absence and replace any prior value
         # with false. A paid trap keeps the last successful record verbatim.
         for index in self.committed:
@@ -243,7 +261,8 @@ def instructions(executable):
     return fields(sequence, 8, len(sequence), int.from_bytes(sequence[:8], "little"))
 
 
-def signed_target(files, i, owner, program, image_hash, policy, remaining, registered, expected_nonce):
+def signed_target(files, i, owner, program, image_hash, policy, remaining, registered, expected_nonce,
+                  state_names=(b"balance",)):
     """Derive an address-specific subject and State path from its signed deployment."""
     prefix = PREFIXES[i]
     originals = {key: files[prefix + "2." + key] for key in calls.DEPLOYMENT}
@@ -264,13 +283,15 @@ def signed_target(files, i, owner, program, image_hash, policy, remaining, regis
     name = ALIASES[i].encode()
     binding = deployment.derive_binding(address, owner, code)
     subject, _ = fields(binding, 0, len(binding), 2)
-    key = compact(b"sc/" + calls.iroha_hash(address).hex().encode() + b"/balance")
+    scope = b"sc/" + calls.iroha_hash(address).hex().encode() + b"/"
+    paths = tuple(compact(scope + field) for field in state_names)
     if (nonce != u64(expected_nonce) or len(address) != 60 or digest != code or expiry != b"\0" or previous != b"\0"
             or alias != compact(name + b"::universal") or originals["subject-binding.bare"] != binding
-            or files[prefix + "state-path.bare"] != key):
+            or not paths or len(set(paths)) != len(paths)
+            or any(files[state_file(i, "state-path", j)] != p for j, p in enumerate(paths))):
         raise AssertionError("signed target does not match its nonce, image, subject or State path")
     originals[ledger.PERMISSIONS] = files[prefix + ledger.PERMISSIONS]
-    return target, code, subject, key, policy, originals
+    return target, code, subject, paths, policy, originals
 
 
 def prepare(files, cases, case, owner):
@@ -331,7 +352,7 @@ def target_state(files, block, records, inputs, manifest, retained):
     changes = []
     published = []
     for slot, target_index in enumerate(block.targets):
-        target, code, subject, path, _, originals = records[target_index]
+        target, code, subject, paths, _, originals = records[target_index]
         artifact = originals["artifact.bare"]
         for table, key, value in (
             ("world.contract_instances", target, code),
@@ -346,25 +367,31 @@ def target_state(files, block, records, inputs, manifest, retained):
                 raise AssertionError(f"target {slot}: unexpected {table} proof")
         prefix = "" if slot == 0 else f"{slot}-"
         inputs.update({prefix + name: data for name, data in originals.items()})
-        key = value_hash(path).hex()
-        location = "world.smart_contract_state", key
-        old = retained.get(target)
-        if old is not None:
-            inputs[prefix + "state.bare"] = old
-        value = block.closing_record(target_index, old)
-        if value is not None:
-            raw = files[directory(h) + PREFIXES[target_index] + "closing-state.bare"]
-            if raw != value:
-                raise AssertionError("writer's Boolean does not reflect its own prior calls")
-            retained[target] = raw
-            keys.add(path)
-            published.append(raw)
-        opening = value_hash(old).hex() if old is not None else None
-        closing = value_hash(value).hex() if value is not None else None
-        if opening != closing:
-            changes.append({"field": location[0], "key": key, "before": opening, "after": closing})
-        if before.get(location) != opening or after.get(location) != closing:
-            raise AssertionError(f"target {slot}: State effect differs from the Rust World")
+        # Publication follows physical path order within each deployment.
+        # Sort the path bytes, excluding the compact length prefix.
+        prior = []
+        for field, j, path in sorted((fields(p, 0, len(p), 1)[0], j, p) for j, p in enumerate(paths)):
+            key = value_hash(path).hex()
+            location = "world.smart_contract_state", key
+            old = retained.get(path)
+            if old is not None:
+                prior.append(old)
+            value = block.closing_record(target_index, old, j)
+            if value is not None:
+                raw = files[directory(h) + state_file(target_index, "closing-state", j)]
+                if raw != value:
+                    raise AssertionError(f"wrong original for target {slot} State path {field!r}")
+                retained[path] = raw
+                keys.add(path)
+                published.append(raw)
+            opening = value_hash(old).hex() if old is not None else None
+            closing = value_hash(value).hex() if value is not None else None
+            if opening != closing:
+                changes.append({"field": location[0], "key": key, "before": opening, "after": closing})
+            if before.get(location) != opening or after.get(location) != closing:
+                raise AssertionError(f"target {slot}: State effect differs from the Rust World")
+        if prior:
+            inputs[prefix + "state.bare"] = b"".join(prior)
     state_changes = [row for row in manifest["execution_changes"] if row["field"] == "world.smart_contract_state"]
     if state_changes != sorted(changes, key=lambda row: row["key"]):
         raise AssertionError("unexpected changed State paths")
@@ -613,18 +640,33 @@ def signed_addresses(inputs):
             yield entry, fields(call, 0, len(call), 4)[0]
 
 
-def carry(directory, previous, inputs):
-    """Reopen a publication with both records present, keyed by address."""
+def split_state(data, count):
+    """Split consecutive bare Vec originals without assuming equal widths."""
+    records = []
+    for _ in range(count):
+        width = 8 + int.from_bytes(data[:8], "little")
+        if len(data) < width:
+            raise AssertionError("incomplete prior State publication")
+        records.append(data[:width])
+        data = data[width:]
+    if data:
+        raise AssertionError("trailing State original")
+    return records
+
+
+def carry(directory, previous, inputs, block):
+    """Reopen a full publication by address, preserving each target's key order."""
     opening = (directory / "instruction-world.nrt").read_bytes()
     data = (directory / "state.bare").read_bytes()
     if opening != inputs["opening.nrt"] or data != previous["closing-state.bare"]:
         raise AssertionError("publication does not match the next authenticated opening")
     records = {}
-    for address in dict.fromkeys(address for _, address in signed_addresses(previous)):
-        width = 8 + int.from_bytes(data[:8], "little")
-        if len(data) < width:
-            raise AssertionError("incomplete prior State publication")
-        records[address], data = data[:width], data[width:]
+    addresses = dict.fromkeys(address for _, address in signed_addresses(previous))
+    counts = [len(block.state_names[t]) for t in block.targets]
+    originals = split_state(data, sum(counts))
+    for address, count in zip(addresses, counts, strict=True):
+        records[address] = b"".join(originals[:count])
+        originals = originals[count:]
     reopened = {**inputs, "opening.nrt": opening}
     for i, target in enumerate(dict.fromkeys(address for _, address in signed_addresses(inputs))):
         name = "state.bare" if i == 0 else f"{i}-state.bare"
@@ -632,7 +674,7 @@ def carry(directory, previous, inputs):
         if original != inputs[name]:
             raise AssertionError(f"wrong opening for {name}")
         reopened[name] = original
-    if records or data:
+    if records:
         raise AssertionError("leftover records after reopening State")
     return reopened
 
@@ -671,18 +713,28 @@ def ordinary(peer, work, block, manifest, inputs, *, swap_fees=None, damaged=red
     state = ("state.bare",) if "state.bare" in inputs else ()
     for name in (*DEPLOYMENT, *state):
         other = "1-" + name
-        for key in ((name, other) if len(block.targets) == 2 else (name,)):
+        for slot, key in enumerate((name, other)[:len(block.targets)]):
             if key in calls.DEPLOYMENT or key in unused:
                 continue
             refuse(f"missing {key}", changes={key: None}, expected=(12,))
             refuse(f"truncated {key}", changes={key: inputs[key][:-1]})
             if name == "state.bare":
-                wrong = scalar.balance_record(inputs[key] == scalar.balance_record(False))
-                refuse("wrong " + key, changes={key: wrong})
+                target = block.targets[slot]
+                values = split_state(inputs[key], len(block.state_names[target]))
+                schema = block.state_types[target]
+                for i, old in enumerate(values):
+                    wrong = schema.first if old == schema.second else schema.second
+                    changed = [*values[:i], wrong, *values[i + 1:]]
+                    refuse(f"wrong {key} slot {i}", changes={key: b"".join(changed)})
+                if len(values) > 1:
+                    refuse("missing first slot " + key, changes={key: b"".join(values[1:])})
+                    refuse("duplicate last slot " + key, changes={key: inputs[key] + values[-1]})
+                    if values != values[::-1]:
+                        refuse("reversed slots " + key, changes={key: b"".join(values[::-1])})
                 refuse("trailing bytes " + key, changes={key: inputs[key] + b"\0"})
             if name == ledger.PERMISSIONS:
                 refuse("empty permissions " + key, changes={key: u64(0)})
-        if len(block.targets) == 2 and inputs[name] != inputs[other]:
+        if len(block.targets) == 2 and not {name, other} <= unused and inputs[name] != inputs[other]:
             exchanged = {name: inputs[other], other: inputs[name]}
             refuse("exchanged " + name, changes=exchanged)
             swaps.update(exchanged)
@@ -782,7 +834,7 @@ def check(peer, verifier, files, work, case):
         label, manifest, inputs, *_ = row
         h = manifest["height"]
 
-        def previous(folder):
+        def previous(folder, h=h, inputs=inputs):
             if h == 3:
                 world = (folder / "instruction-world.nrt").read_bytes()
                 if world != inputs["opening.nrt"]:
@@ -790,7 +842,7 @@ def check(peer, verifier, files, work, case):
                 return {**inputs, "opening.nrt": world}
             if h == 4:
                 return grant_publication(folder, cases[3][1], inputs, case)
-            return carry(folder, cases[h - 1][1], inputs)
+            return carry(folder, cases[h - 1][1], inputs, case.blocks[h - 1])
 
         def reopen(folder):
             if h == 2:

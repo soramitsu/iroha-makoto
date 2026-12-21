@@ -139,9 +139,10 @@ class Owners:
     def files(self):
         files = ["genesis.wire", result.AMX]
         present = set()
-        for prefix in targets.PREFIXES:
+        for i, prefix in enumerate(targets.PREFIXES):
             files.extend(prefix + "2." + name for name in targets.DEPLOY_ORIGINALS)
-            files.extend((prefix + ledger.PERMISSIONS, prefix + "state-path.bare"))
+            files.append(prefix + ledger.PERMISSIONS)
+            files.extend(targets.state_file(i, "state-path", j) for j in range(len(self.calls.state_names[i])))
         for h in self.heights:
             if h in (2, 3):
                 source, evidence = targets.DEPLOY_INPUTS, targets.DEPLOY_EVIDENCE
@@ -157,7 +158,8 @@ class Owners:
             if h in self.blocks:
                 block = self.blocks[h]
                 present.update(block.committed)
-                files.extend(directory(h) + targets.PREFIXES[t] + "closing-state.bare" for t in sorted(present))
+                files.extend(directory(h) + targets.state_file(t, "closing-state", j)
+                             for t in sorted(present) for j in range(len(block.state_names[t])))
                 files.extend(directory(h) + f"missing-{i}.bare" for i, code in enumerate(block.decisions) if code == 144)
                 files.append(directory(h) + "closing-keys.bare")
         tip = self.heights[-1]
@@ -229,7 +231,7 @@ def prepare(files, case, cases, owners):
             raise AssertionError("expected one registration and deployment per owner")
         program = case.programs[i]
         record = targets.signed_target(files, i, owners[i], program, case.image_hashes[program], case.policies[i],
-                                       iter(deploys), {}, 0)
+                                       iter(deploys), {}, 0, case.calls.state_names[i])
         records.append(record)
     if records[0][0] == records[1][0] or records[0][2] == records[1][2]:
         raise AssertionError("the two instances must have distinct addresses and subjects")
@@ -377,7 +379,7 @@ def reopen(cases, h, case, folder):
     if h == 2:
         return inputs
     if h - 1 in case.blocks:
-        opened = targets.carry(folder(h - 1), cases[h - 1][1], inputs)
+        opened = targets.carry(folder(h - 1), cases[h - 1][1], inputs, case.blocks[h - 1])
     else:
         previous = (folder(h - 1) / "instruction-world.nrt").read_bytes()
         if previous != inputs["opening.nrt"]:
