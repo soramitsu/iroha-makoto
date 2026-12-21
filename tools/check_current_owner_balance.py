@@ -4,8 +4,9 @@ r"""Compare signed C10 ledger writers reading balances across contract owners.
     python3 -B tools/check_current_owner_balance.py --case ledger-cross-owners-balance --fixtures DIR \
         --peer PEER --rust-verifier VERIFIER --regenerate
 
-Each contract queues its owner's movements and reads the signer's or an
-authorized deployer's holding before releasing that queue. Later calls see earlier successful movements.
+Each contract queues its owner's movements and queries the signer or
+another authorized account before releasing that queue. Later calls see
+earlier successful movements.
 A fee first becomes visible on the next signature, including in this block.
 """
 
@@ -58,6 +59,7 @@ GRANTED_PINS = {
     ),
 }
 BUSINESS_REVISION = "1831ce3af72ec635860e4a1c603e54c3d27cb2dc"
+RECIPIENT_REVISION = "c996313ca44a00cbc149d41272661dd57019f5bf"
 PRIMARY, ADDITIONAL, FEE = range(3)
 EMPTY = "ledger-owner-empty"
 
@@ -66,23 +68,44 @@ EMPTY = "ledger-owner-empty"
 class Reader:
     # Each test pairs one definition index with an exact Quantity literal.
     tests: tuple[tuple[int, int], ...]
-    literal: bool = False
+    # A literal selects the deployer (0), the other deployer (1) or the
+    # shared recipient (2). None means GET_AUTHORITY for that one probe.
+    literals: tuple[int | None, ...] = ()
+
+    def literal(self, index):
+        return self.literals[index] if self.literals else None
+
+    def holder(self, index, target, payer):
+        literal = self.literal(index)
+        return payer if literal is None else (target, 1 - target, 2)[literal]
 
 
 def business(primary=None, additional=None, *, fee=None, literal=False):
     tests = tuple((asset, n) for asset, n in enumerate((primary, additional, fee)) if n is not None)
-    return Reader(tests, literal)
+    return Reader(tests, (0,) * len(tests) if literal else ())
+
+
+def recipient(additional, *, fee=None):
+    tests = business(50, additional, fee=fee).tests
+    return Reader(tests, (2,) * len(tests))
 
 
 A = Reader(((FEE, 998692),))
 B = Reader(((FEE, 998886),))
-OWN = Reader(B.tests, literal=True)
+OWN = Reader(B.tests, (0,))
 EXACT = Reader(((FEE, 998886 - 2872 - 2),))
 SPONSOR = Reader(((FEE, 1_000_000),))
 AFTER_FIRST_USE = Reader(((FEE, 1_000_000 - 6060 - ledger.CONTROLLER_GAS - 2),))
 OPEN_PAIR = business(1000, 250)
 CREDITED_PAIR = business(117, 80, literal=True)
+MIXED_READ = Reader(business(117, 59, fee=998692).tests, (0, 2, None))
 IMAGES = {
+    (targets.PROGRAM_A, recipient(40)): "05035255620c3a2e57594af40c3fb53c96a2da2228f785f4335a347c30ff04d7",
+    (targets.PROGRAM_A, recipient(57)): "52fa10c9d4020ae3ee9057d38a938c593e2e8ca3180ad2e72808465b573d931c",
+    (owners.DEBIT, recipient(59, fee=50)): "1ef5de5680bde0fc5b94cbd57675c47f8eadd7fb9ad87a5eb2fd30597dce770d",
+    (owners.DEBIT, recipient(40, fee=50)): "fc3675d6deac12bcaf9c4d0da4963571c9f627f82976edbf79821b0bd5b36210",
+    (owners.DEBIT, recipient(76, fee=50)): "2400fdd853c416f86abefee25ad9594427766dbf1fed37827cadc4a21a3980dd",
+    (owners.DEBIT, MIXED_READ): "10f6aae8e4145bce188c9a756474c67aca1d29f63898c5932826cc43fc45f0a3",
     (owners.DEBIT, business(additional=80, literal=True)): "b6d94348a730f5db2d3f6afc77642705e71b613fd25265e1ea319f2bd9bd71f5",
     (owners.DEBIT, business(100, 80, literal=True)): "1fe40f0503c2cbaad15c3bc97056e7be7a9e70c49807fe5b612e4bf085f7029b",
     (targets.PROGRAM_A, business(1011, 250)): "3ace0fbf6987f73c7938d7daadc65edb88453771f463ecfef6311ba6957771db",
@@ -158,7 +181,13 @@ class History(batch.History):
         return None
 
     @property
+    def queries_recipient(self):
+        return any(reader and 2 in reader.literals for reader in self.readers)
+
+    @property
     def revision(self):
+        if self.queries_recipient:
+            return RECIPIENT_REVISION
         if self.grant is not None:
             if self.readers[1] != OWN:
                 return BUSINESS_REVISION
@@ -194,12 +223,12 @@ def query(reader, program, target, payer, balances, present, remaining, accounts
     # adds five register operations, SCALL and the 180 gas host charge.
     gas = 9 + 2 + sum(5 + 5 + 180 if kind == "transfer" else 3 + 5 + 150
                       for kind, *_ in current_cross.STEPS[program])
-    owner = target if reader.literal else payer
     equal = True
     for index, (asset, expected) in enumerate(reader.tests):
         # A literal consumes one word. GET_AUTHORITY returns the canonical
         # account frame. Load the definition, then issue GET_ACCOUNT_BALANCE.
-        gas += 1 if reader.literal else 5 + 16 + len(context.frame(context.ACCOUNT, accounts[payer]))
+        owner = reader.holder(index, target, payer)
+        gas += 1 if reader.literal(index) is not None else 5 + 16 + len(context.frame(context.ACCOUNT, accounts[payer]))
         gas += 1 + 5
         pc = 4 * (route_words(program) + 6 * index + 2)
         if gas > remaining:
@@ -314,6 +343,13 @@ SCENARIOS = {case.guest: case for case in (
     scenario("-account-all", readers=(business(1000, 250, fee=998692),
                                       business(117, 80, fee=998886, literal=True)), grant=1),
     scenario("-account-burn-denied", readers=(OPEN_PAIR, CREDITED_PAIR), grant=1, denied=True),
+    scenario("-recipient", readers=(recipient(40), recipient(59, fee=50)), grant=2),
+    scenario("-recipient-global", readers=(recipient(40), recipient(59, fee=50)), grant=ALL_ACCOUNTS),
+    scenario("-recipient-stale", readers=(recipient(40), recipient(40, fee=50)), grant=2),
+    scenario("-recipient-denied", readers=(OPEN_PAIR, recipient(59, fee=50)), grant=1),
+    scenario("-recipient-return", readers=(recipient(57), recipient(76, fee=50)), order=(1, 0, 1), grant=2),
+    scenario("-recipients", readers=(OPEN_PAIR, MIXED_READ), grant=ALL_ACCOUNTS),
+    scenario("-recipients-denied", readers=(OPEN_PAIR, MIXED_READ), grant=1),
     scenario("-before-permission", readers=(A, OWN), limit=5151),
     scenario("-at-permission", readers=(A, OWN), limit=5152),
     scenario("-burn-denied", denied=True),
@@ -351,10 +387,11 @@ def check_image(files, index, program, reader, actors, definitions):
             definition = 6 + asset
         ordinal = 3 + len(literals)
         literals.append((16, context.quantity_frame(expected)))
-        # Select the literal deployer or GET_AUTHORITY, query the selected
+        # Select an account literal or GET_AUTHORITY, query the selected
         # Global asset, then TLV_EQ against a Quantity. Later comparisons
         # combine their Bool with the preceding result.
-        expected_words.extend((0x34500003 if reader.literal else 0x600000A4,
+        literal = reader.literal(i)
+        expected_words.extend((0x34500003 + literal if literal is not None else 0x600000A4,
                                0x34580000 | definition, 0x600000F9, 0x34580000 | ordinal,
                                0x6000005F, 0x03295400 if i else 0x202A8000))
     context.check_literals(image, literals)
@@ -468,9 +505,15 @@ def check(peer, verifier, files, work, case):
             a["balance"], b["balance"] = b["balance"], a["balance"]
             changed = json.dumps(opening, separators=(",", ":")).encode()
             refuse(f"exchanged queried holdings H{h} {name}", changes={name: changed})
+            if case.queries_recipient:
+                opening = json.loads(inputs[name])
+                b, c = opening["accounts"][1:3]
+                b["balance"], c["balance"] = c["balance"], b["balance"]
+                changed = json.dumps(opening, separators=(",", ":")).encode()
+                refuse(f"exchanged recipient holdings H{h} {name}", changes={name: changed})
 
     owners.check(peer, verifier, files, work, case, validator=validate, damaged=damaged,
-                 swap_fees=(0, 1), extra_refusals=refusals)
+                 swap_fees=(0, 2) if case.queries_recipient else (0, 1), extra_refusals=refusals)
 
 
 if __name__ == "__main__":

@@ -2032,6 +2032,73 @@ pub fn current_balance_reader(
     Some(payer)
 }
 
+// The signer already proved the executor, definitions and fee policy.
+// Extend those proofs to the accounts made visible by the permission
+// set. Four claims per account fit in one World verification.
+pub fn foreign_balance_originals(
+    ledger: &Ledger,
+    granted: &[bool; 128],
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+) -> bool {
+    if ledger.accounts > granted.len() || ledger.definition == ledger.fees.asset {
+        return false;
+    }
+    let table = b"world.accounts";
+    let mut claims = [0u8; 49152];
+    let mut count: usize = 0;
+    let mut i: usize = 0;
+    while i < ledger.accounts
+        decreases ledger.accounts - i
+    {
+        if granted[i] {
+            let key = key_at(&ledger, i);
+            let owner = match deployment_wire::owner_hash(key) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            let account = world_snapshot::present(&mut claims, count, &table, owner);
+            let fee = asset_rows::current_balance_claim(
+                &mut claims,
+                count + 1,
+                ledger.fees.asset,
+                key,
+                balance(&ledger.fee_holdings, i),
+            );
+            let primary = asset_rows::current_balance_claim(
+                &mut claims,
+                count + 2,
+                ledger.definition,
+                key,
+                balance(&ledger.holdings, i),
+            );
+            if !account || !fee || !primary {
+                return false;
+            }
+            count += 3;
+            if ledger.additional_definition != [0u8; 16] {
+                let other = asset_rows::current_balance_claim(
+                    &mut claims,
+                    count,
+                    ledger.additional_definition,
+                    key,
+                    balance(&ledger.additional_holdings, i),
+                );
+                if !other {
+                    return false;
+                }
+                count += 1;
+            }
+        }
+        i += 1;
+    }
+    count == 0
+        || world_snapshot::verify(&world, used, asset_rows::current_schema(), root, &claims, count)
+}
+
 // A repeated invocation reads the end of the previous invocation. The VM
 // cannot observe its own queued effects until it returns successfully.
 pub fn bind_route_balances(

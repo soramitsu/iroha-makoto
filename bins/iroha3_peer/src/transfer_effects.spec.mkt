@@ -390,8 +390,20 @@ pub fn bind_route_balances(
     machine: &mut c10_run::Machine,
 ) -> bool;
 
+/// After current_balance_reader authenticates the signer and common
+/// definitions, authenticate the account and each selected Global
+/// holding or its absence for every other account the signer may read.
+/// Ledger positions name holders independently of invocation order.
+pub fn foreign_balance_originals(
+    ledger: &Ledger,
+    granted: &[bool; 128],
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+) -> bool;
+
 /// Bind the current fee and business holdings of one authenticated
-/// deployer after the caller's direct read grant has been proved.
+/// holder after the caller's direct read grant has been proved.
 /// Rust ledger-cross-owners-balance-account-return reads the credit
 /// left by the preceding item, even on a return to an earlier target.
 /// GET_AUTHORITY and fee settlement still refer to the signer.
@@ -403,8 +415,8 @@ pub fn bind_foreign_balances(
 ) -> bool;
 
 /// Prove the same permission decision separately for each known pair
-/// without binding any quantities. A query for another account or an
-/// unproved definition remains unbound. See ledger-cross-owners-balance-
+/// without binding any quantities. Unproved accounts and definitions
+/// remain unbound. See ledger-cross-owners-balance-
 /// other-account-dual and -other-account-additional.
 pub fn deny_foreign_balances(
     ledger: &Ledger,

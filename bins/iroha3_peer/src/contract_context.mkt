@@ -3991,19 +3991,29 @@ fn a_scoped_read_grant_names_one_account_on_the_parent_chain() {
         && stale == ReadAccess::Unknown;
 }
 
+// Resolve permissions once per signature. The address being called does
+// not determine whose account a guest can read. Only the caller and the
+// parent World determine that, even for a recipient without a contract.
 fn foreign_balance_access(
-    signer: [u8; 32],
+    ledger: &transfer_effects::Ledger,
     payer: usize,
-    target: [u8; 32],
     chain: u16,
     world: &[u8],
     size: usize,
     root: [u8; 32],
     raw: &mut [u8],
     unavailable: &mut bool,
-) -> Option<ReadAccess>
+) -> Option<[ReadAccess; 128]>
     uses io
 {
+    let mut access = [ReadAccess::Unknown; 128];
+    if payer >= ledger.accounts || ledger.accounts > access.len() {
+        return None;
+    }
+    if ledger.accounts == 1 || ledger.definition == ledger.fees.asset {
+        return Some(access);
+    }
+    let signer = transfer_effects::key_at(&ledger, payer);
     let key = match deployment_wire::owner_hash(signer) {
         Some(v) => v,
         None => {
@@ -4020,17 +4030,17 @@ fn foreign_balance_access(
         return None;
     }
     if world_snapshot::verify(&world, size, schema, root, &claims, 2) {
-        return Some(ReadAccess::Denied);
+        return Some([ReadAccess::Denied; 128]);
     }
-    // This original is optional for self-reads, even on a foreign target.
-    // An unproved pair remains unavailable to the VM.
+    // Optional for self-reads. Never turn a missing original into a
+    // metered denial, even if another recipient was proved earlier.
     let suffix = b".reader-permissions.bare";
     let loaded = evidence_io::read_named(2, (payer + 1) as u64, &suffix, &mut raw);
     let n = match loaded {
         Some(v) => v,
         None => {
             unavailable = true;
-            return Some(ReadAccess::Unknown);
+            return Some(access);
         }
     };
     let digest = world_snapshot::value_hash(&raw, 0, n);
@@ -4040,12 +4050,67 @@ fn foreign_balance_access(
         || !world_snapshot::verify(&world, size, schema, root, &claims, 1) {
         return None;
     }
-    let access = direct_read_access(&raw, n, target, chain);
-    if access == ReadAccess::Denied
-        && !world_snapshot::verify(&world, size, schema, root, &claims, 2) {
-        return Some(ReadAccess::Unknown);
+    let complete = world_snapshot::verify(&world, size, schema, root, &claims, 2);
+    let mut granted = [false; 128];
+    let mut i: usize = 0;
+    while i < ledger.accounts
+        decreases ledger.accounts - i
+    {
+        if i != payer {
+            let target = transfer_effects::key_at(&ledger, i);
+            let decision = direct_read_access(&raw, n, target, chain);
+            if decision == ReadAccess::Granted {
+                granted[i] = true;
+                access[i] = decision;
+            } else if complete {
+                access[i] = decision;
+            }
+        }
+        i += 1;
+    }
+    if !transfer_effects::foreign_balance_originals(&ledger, &granted, &world, size, root) {
+        return None;
     }
     Some(access)
+}
+
+fn bind_balances(
+    ledger: &transfer_effects::Ledger,
+    provisional: &transfer_effects::RouteBalances,
+    payer: usize,
+    access: &[ReadAccess; 128],
+    machine: &mut c10_run::Machine,
+) -> bool {
+    let bound = transfer_effects::bind_route_balances(&ledger, &provisional, payer, &mut machine);
+    if !bound || ledger.accounts > access.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < ledger.accounts
+        decreases ledger.accounts - i
+    {
+        if i != payer {
+            if access[i] == ReadAccess::Granted {
+                let opened = transfer_effects::bind_foreign_balances(
+                    &ledger,
+                    &provisional,
+                    i,
+                    &mut machine,
+                );
+                if !opened {
+                    return false;
+                }
+            } else if access[i] == ReadAccess::Denied {
+                let key = transfer_effects::key_at(&ledger, i);
+                let blocked = transfer_effects::deny_foreign_balances(&ledger, key, &mut machine);
+                if !blocked {
+                    return false;
+                }
+            }
+        }
+        i += 1;
+    }
+    true
 }
 
 fn execute_current_item(
@@ -4748,9 +4813,11 @@ pub fn measure_current(
         // records. Its atomic items share this one rollback point.
         let mut opening = limits;
         let opening_funds = provisional;
-        // Cache proof of the reader's identity only for this signature.
+        // Cache identity and permissions only within this signature.
         // Holdings are selected again from the live journal at each item.
         let mut reader_index: Option<usize> = None;
+        let mut reader_missing = false;
+        let mut access = [ReadAccess::Unknown; 128];
         if index != 0 {
             effect = fastpq_source::empty_transfers();
             settlement = Completion::Invocation;
@@ -5028,95 +5095,56 @@ pub fn measure_current(
                     return None;
                 }
             }
-            let mut reader_missing = false;
             if settlement == Completion::Invocation && c10_run::needs_balance(&template) {
-                if reader_index == None {
-                    reader_index = transfer_effects::current_balance_reader(
-                        &ledger,
-                        current.authority,
-                        count,
-                        &world,
-                        size,
-                        root,
-                    );
-                }
                 let payer = match reader_index {
                     Some(v) => v,
                     None => {
-                        return None;
+                        let caller = transfer_effects::current_balance_reader(
+                            &ledger,
+                            current.authority,
+                            count,
+                            &world,
+                            size,
+                            root,
+                        );
+                        let index = match caller {
+                            Some(v) => v,
+                            None => {
+                                return None;
+                            }
+                        };
+                        let chain = match root_fee_policy::current_account_context(
+                            &parameters,
+                            params_size,
+                        ) {
+                            Some(v) => v,
+                            None => {
+                                return None;
+                            }
+                        };
+                        let permissions = foreign_balance_access(
+                            &ledger,
+                            index,
+                            chain,
+                            &world,
+                            size,
+                            root,
+                            &mut raw,
+                            &mut reader_missing,
+                        );
+                        access = match permissions {
+                            Some(v) => v,
+                            None => {
+                                return None;
+                            }
+                        };
+                        reader_index = Some(index);
+                        index
                     }
                 };
-                let bound = transfer_effects::bind_route_balances(
-                    &ledger,
-                    &provisional,
-                    payer,
-                    &mut machine,
-                );
+                let bound = bind_balances(&ledger, &provisional, payer, &access, &mut machine);
                 if !bound {
                     return None;
-                }
-                if current.authority != deployer {
-                    let chain = match root_fee_policy::current_account_context(
-                        &parameters,
-                        params_size,
-                    ) {
-                        Some(v) => v,
-                        None => {
-                            return None;
-                        }
-                    };
-                    let decision = foreign_balance_access(
-                        current.authority,
-                        payer,
-                        deployer,
-                        chain,
-                        &world,
-                        size,
-                        root,
-                        &mut raw,
-                        &mut reader_missing,
-                    );
-                    match decision {
-                        Some(access) => {
-                            if access == ReadAccess::Granted {
-                                let holder = transfer_effects::current_balance_reader(
-                                    &ledger,
-                                    deployer,
-                                    count,
-                                    &world,
-                                    size,
-                                    root,
-                                );
-                                let index = match holder {
-                                    Some(v) => v,
-                                    None => {
-                                        return None;
-                                    }
-                                };
-                                let opened = transfer_effects::bind_foreign_balances(
-                                    &ledger,
-                                    &provisional,
-                                    index,
-                                    &mut machine,
-                                );
-                                if !opened {
-                                    return None;
-                                }
-                            } else if access == ReadAccess::Denied {
-                                let blocked = transfer_effects::deny_foreign_balances(
-                                    &ledger,
-                                    deployer,
-                                    &mut machine,
-                                );
-                                if !blocked {
-                                    return None;
-                                }
-                            }
-                        }
-                        None => {
-                            return None;
-                        }
-                    }
                 }
             }
             if c10_run::needs_transfer(&template) {

@@ -298,9 +298,14 @@ pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractT
 /// Verify that caller’s account and transparent Global asset originals
 /// against this parent. Initial permits self-reads without a grant.
 /// Deploying the contract confers no read rights on a different caller.
-/// For the deployer’s business and fee holdings, CanReadAllLedgerData
+/// For other holders' business and fee balances, CanReadAllLedgerData
 /// requires a null payload. CanReadAccountData must name that exact
 /// account in canonical I105 under the parent chain discriminant.
+/// A holder may be a deployer or another account in the opening.
+/// Grants belong to the signer across all targets of this signature.
+/// Each balance instruction selects its own account and definition.
+/// See ledger-cross-owners-balance-recipients and -recipients-denied
+/// for a guest that reads B, C and the signer with independent checks.
 /// Direct grants suffice for access. A denial requires a complete
 /// permission original or proved absence and an empty account-role table.
 /// See ledger-cross-owners-balance-{account,global,other-account} and

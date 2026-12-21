@@ -155,7 +155,9 @@ for suffix in '' -reverse -payer -sponsor -one -literal -denied -burn-denied \
         -business-reverse -additional -dual -dual-stale -absent \
         -sponsor-reopen -sponsor-denied -before-permission -at-permission \
         -account -global -other-account -account-dual -global-dual -other-account-dual \
-        -account-stale -account-return -account-all -account-burn-denied -other-account-additional; do
+        -account-stale -account-return -account-all -account-burn-denied -other-account-additional \
+        -recipient -recipient-global -recipient-stale -recipient-denied \
+        -recipient-return -recipients -recipients-denied; do
     python3 -B tools/check_current_owner_balance.py --case "ledger-cross-owners-balance$suffix" \
         --recorded --peer "$peer"
 done
