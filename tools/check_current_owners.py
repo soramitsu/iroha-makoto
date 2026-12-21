@@ -200,6 +200,15 @@ def load_rust(root, case):
     folder = root / "genesis-originals/account_permissions"
     key, = (p for p in folder.glob("*.key") if p.read_bytes() == second)
     extra = {directory(3) + "permissions.bare": key.with_suffix(".bare").read_bytes()}
+    if "roles.bare" in case.files:
+        roles = []
+        for path in sorted((root / "genesis-originals/roles").glob("*.key")):
+            role_id = path.read_bytes()
+            original = path.with_suffix(".bare").read_bytes()
+            if value_hash(role_id).hex() != path.stem or fields(original, 0, len(original), 3)[0] != role_id:
+                raise AssertionError("Rust role original differs from its World key")
+            roles.append(original)
+        extra["roles.bare"] = u64(len(roles)) + compact(*roles)
     return targets.load_rust(root, case, extra=extra)
 
 
@@ -401,6 +410,7 @@ def reopen(cases, h, case, folder):
 def ordinary_deploy(peer, work, cases, manifest, inputs):
     h = manifest["height"]
     names = deployment.INPUTS if h == 2 else (*deployment.INPUTS, ALIASES)
+    names += outputs.role_inputs(inputs)
     calls.compare_call(peer, work, deployment.MODE, manifest, inputs, names, int(inputs["gas-0.txt"]))
     refuse = calls.refusal_checks(peer, work, {h: (manifest, inputs)}, deployment.MODE, h)
     for key in ("network_id", "opening_root", "parent_iroha_hash"):

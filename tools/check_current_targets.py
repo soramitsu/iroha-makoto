@@ -209,7 +209,8 @@ def names(inputs, block):
         raise AssertionError("expected one or two executed targets")
     state = (name for name in ("state.bare", "1-state.bare") if name in inputs)
     second = tuple("1-" + name for name in DEPLOYMENT) if len(block.targets) == 2 else ()
-    return (*calls.PROPOSAL, *outputs.ADDITIONAL_INPUTS, *DEPLOYMENT, *second, *state, *outputs.reader_inputs(inputs))
+    return (*calls.PROPOSAL, *outputs.ADDITIONAL_INPUTS, *DEPLOYMENT, *second, *state,
+            *outputs.reader_inputs(inputs), *outputs.role_inputs(inputs))
 
 
 def captures(files, case):
@@ -227,6 +228,8 @@ def captures(files, case):
             inputs, observations = GRANT_INPUTS, GRANT_EVIDENCE
         data = {name: files[prefix + name] for name in (*inputs, "core-header.nrt", "executed.wire")
                 if h == 2 or name != "opening.nrt"}
+        if "roles.bare" in files:
+            data["roles.bare"] = files["roles.bare"]
         if h > 2:
             parent, originals = cases[h - 1]
             data["opening.nrt"] = originals["closing.nrt"]
@@ -421,11 +424,12 @@ def validate(files, case):
     return cases, rows, evidence
 
 
-def deployer_permissions(aliases=ALIASES, *, read_certified=True, query=None):
-    def grant(name, payload):
-        body = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
-        return compact(compact(name), compact(compact(body)))
+def grant(name, payload):
+    body = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    return compact(compact(name), compact(compact(body)))
 
+
+def deployer_permissions(aliases=ALIASES, *, read_certified=True, query=None):
     roles = []
     for label in aliases:
         canonical = {"label": label, "dataspace": "universal", "domain": None}
@@ -825,8 +829,8 @@ def ordinary_deployments(peer, work, cases):
 
 def ordinary_grants(peer, work, manifest, inputs):
     h = manifest["height"]
-    calls.compare_call(peer, work, calls.MODE, manifest, inputs, (*calls.PROPOSAL, *outputs.ADDITIONAL_INPUTS),
-                       int(inputs["gas-0.txt"]))
+    originals = (*calls.PROPOSAL, *outputs.ADDITIONAL_INPUTS, *outputs.role_inputs(inputs))
+    calls.compare_call(peer, work, calls.MODE, manifest, inputs, originals, int(inputs["gas-0.txt"]))
     refuse = calls.refusal_checks(peer, work, {h: (manifest, inputs)}, calls.MODE, h)
     ledger.additional_refusals(refuse, inputs, h)
     for name in calls.PROPOSAL:

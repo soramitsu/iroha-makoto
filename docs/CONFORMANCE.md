@@ -275,7 +275,10 @@ for suffix in '' -reverse -payer -sponsor -one -literal -denied -burn-denied \
         -account -global -other-account -account-dual -global-dual -other-account-dual \
         -account-stale -account-return -account-all -account-burn-denied -other-account-additional \
         -recipient -recipient-global -recipient-stale -recipient-denied \
-        -recipient-return -recipients -recipients-denied; do
+        -recipient-return -recipients -recipients-denied \
+        -role-account -role-global -role-wrong -role-assignee -role-partial \
+        -role-combined -role-pair -role-many -role-return -role-burn-denied \
+        -role-sponsor -role-switch; do
     python3 -B tools/check_current_owner_balance.py --case "ledger-cross-owners-balance$suffix" \
         --recorded --peer "$peer" || exit 1
 done
@@ -682,7 +685,19 @@ The four `-block` cases place a separately signed State-only B call before or af
 
 ### Compare balance reads across deployers
 
-Use the single-process Rust exporter built at `dde8340932f00ecca4e809947113ba30f88f47d5` as `balances`, `6eaac617dba6f89a3530f0d51b451dedf368aaeb` as `boundaries`, `9bd2a6a903f77fdc075cfecd4b8da65495793a94` as `read_grants`, `1831ce3af72ec635860e4a1c603e54c3d27cb2dc` as `business_reads` and `c996313ca44a00cbc149d41272661dd57019f5bf` as `recipient_reads`. The [balance checker](../tools/check_current_owner_balance.py) checks the signed guest's account and definition operands, computes the query charges from the encoded quantities and checks the resulting Boolean records in each address's State.
+Use the single-process Rust exporter at the revision recorded for each fixture family. Set the following shell variables to the corresponding executable paths.
+
+| Variable | Rust exporter revision |
+| --- | --- |
+| `balances` | `dde8340932f00ecca4e809947113ba30f88f47d5` |
+| `boundaries` | `6eaac617dba6f89a3530f0d51b451dedf368aaeb` |
+| `read_grants` | `9bd2a6a903f77fdc075cfecd4b8da65495793a94` |
+| `business_reads` | `1831ce3af72ec635860e4a1c603e54c3d27cb2dc` |
+| `recipient_reads` | `c996313ca44a00cbc149d41272661dd57019f5bf` |
+| `role_reads` | `44ef00678d29727e2a074a29c6f85a3e2a17c850` |
+| `role_signers` | `6ef3b4ea431dc3a96ddf963e3d4613103e1d15b4` |
+
+The [balance checker](../tools/check_current_owner_balance.py) checks the signed guest's account and definition operands, computes the query charges from the encoded quantities and checks the resulting Boolean records in each address's State.
 
 ```sh
 regenerate_balance() {
@@ -709,6 +724,13 @@ for suffix in -recipient -recipient-global -recipient-stale -recipient-denied \
         -recipient-return -recipients -recipients-denied; do
     regenerate_balance "$suffix" "$recipient_reads"
 done
+for suffix in -role-account -role-global -role-wrong -role-assignee -role-partial \
+        -role-combined -role-pair -role-many -role-return -role-burn-denied; do
+    regenerate_balance "$suffix" "$role_reads"
+done
+for suffix in -role-sponsor -role-switch; do
+    regenerate_balance "$suffix" "$role_signers"
+done
 ```
 
 A and B deploy separately at H2 and H3. Their grants at H4 and H5 leave 998,692 and 998,886 fee units respectively. At H6 each reading guest queues its deployer’s movements, queries the signer or a literal account, writes its comparison result and returns. Apply each mint, burn or transfer only after the guest returns. A later rejection restores both guests' holdings and State while retaining one automatic fee per signature.
@@ -729,8 +751,16 @@ A and B deploy separately at H2 and H3. Their grants at H4 and H5 leave 998,692 
 | `-recipient-return` | In B, A, B order, C’s second holding starts at 40. Each guest sees the previous credit. The reads observe 40, 57 and 76. B replaces false with true and its last transfer leaves C with 93. The batch costs 17,518 gas. |
 | `-recipients` | A single invocation of B reads B’s 117, C’s 59 and signer A’s 998,692 fee units. The entire batch costs 11,518 gas. |
 | `-recipient-denied`, `-recipients-denied` | A’s direct grant for B cannot authorize a read of C. An immediate read of C fails at byte 96. A successful read of B moves the denial to byte 120. Both give 182, spend 200,000 gas and roll back both contracts’ writes and movements. |
+| `-role-account`, `-role-return` | A inherits access to B for the three-definition read, or to C in B, A, B order. The batches cost 13,314 and 17,518 gas respectively. |
+| `-role-global`, `-role-pair`, `-role-many`, `-role-combined` | A reads B and C with a ledger-wide role, two separate roles, two account grants on one role, or a direct B grant plus a C role. All four cost 11,518 gas. |
+| `-role-wrong`, `-role-assignee`, `-role-partial` | A has access to C alone, B has global access, or A has access to B alone. The first two fail at byte 96 on B. The last fails at byte 120 on C. Rejection 182 discards the provisional writes and charges 200,000 gas. |
+| `-role-burn-denied` | A inherits access to B and both balance comparisons succeed. The subject lacks the burn grant. Reject with 138, charge 9,604 gas and discard the provisional ledger and State changes. |
+| `-role-sponsor` | C signs A, B. C has no direct grant row and inherits access to B. Both comparisons execute. The first is false and the second true. The 6,085 gas includes C’s first controller. |
+| `-role-switch` | C signs B and spends 2,897 gas. A then signs A, B without C’s role. A’s read of B fails at byte 96 and costs 199,999 gas. C’s earlier State write, movements and controller survive. |
 | `-before-permission`, `-at-permission` | The literal read has 1,249 or 1,250 remaining. Before one item fits, return 180. Once one item fits, check A's grants and return 182. Both faults occur at byte 96. |
 | `-sponsor`, `-sponsor-reopen`, `-sponsor-denied` | C pays 143 once to record its controller. The first success costs 6,203 gas. At H7 the guests read 993,795. A paid denial also preserves the controller and fee, with no State file to reopen. Check 200,143 gas at H6 and 199,999 at H7. |
+
+The role histories derive `roles.bare` from the Rust genesis originals, checking each key and retaining every role in World key order. The [checker](../tools/current_role_seal.py) compares the complete inventory with each closing World. It independently rebuilds the FASTPQ permission commitment from the bare role and token hashes and little-endian grant epochs. The signer's access depends on its exact assignments in the opening World. The checker also compares successful role-only reads with the direct permission file withheld. For a denial or mixed grant, withholding a required original must prevent publication.
 
 ### Regenerate the instruction and fee Worlds
 

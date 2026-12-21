@@ -125,6 +125,9 @@ pub fn current(
     world: &[u8],
     world_size: usize,
     root: [u8; 32],
+    role_data: &[u8],
+    role_size: usize,
+    entries: &mut [u8],
     params: &[u8],
     params_size: usize,
     amx: &[u8],
@@ -190,7 +193,15 @@ pub fn current(
         }
         None => {}
     }
-    let permissions = match current_permissions::permission_root(&world, world_size, root) {
+    let seal = current_permissions::permission_root(
+        &world,
+        world_size,
+        root,
+        &role_data,
+        role_size,
+        &mut entries,
+    );
+    let permissions = match seal {
         Some(v) => v,
         None => {
             return None;

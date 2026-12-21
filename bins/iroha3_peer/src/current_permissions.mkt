@@ -1,19 +1,208 @@
-pub fn permission_root(world: &[u8], used: usize, root: [u8; 32]) -> Option<[u8; 32]> {
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+use payload::Span;
+use payload::Layout;
+
+fn empty(world: &[u8], used: usize, root: [u8; 32]) -> bool {
     let roles = b"world.roles";
     let mut claim = [0u8; 96];
-    let empty = world_snapshot::table_count(&mut claim, 0, &roles, 0);
-    if !empty
-        || !world_snapshot::verify(&world, used, asset_rows::current_schema(), root, &claim, 1) {
+    let absent = world_snapshot::table_count(&mut claim, 0, &roles, 0);
+    absent && world_snapshot::verify(&world, used, asset_rows::current_schema(), root, &claim, 1)
+}
+
+pub fn load(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    out: &mut [u8],
+    missing: &mut bool,
+) -> Option<usize> {
+    if empty(&world, used, root) {
+        return Some(0);
+    }
+    let name = b"roles.bare";
+    let loaded = evidence_io::read_named(2, 0, &name, &mut out);
+    let size = match loaded {
+        Some(v) => v,
+        None => {
+            missing = true;
+            return None;
+        }
+    };
+    let seal = permission_root(&world, used, root, &out, size, &mut scratch_bytes(73728));
+    if seal == None {
         return None;
     }
-    // Rust prepaid_permission_table_seal returns zero for zero tuples.
-    Some([0u8; 32])
+    Some(size)
+}
+
+pub fn permission_root(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    data: &[u8],
+    size: usize,
+    entries: &mut [u8],
+) -> Option<[u8; 32]> {
+    if size == 0 {
+        return if empty(&world, used, root) { Some([0u8; 32]) } else { None };
+    }
+    let mut list = reader(&data, Span { start: 0, end: size });
+    let mut left = compact_record::count(&data, &mut list);
+    if !list.ok || left == 0 || left > 512 {
+        return None;
+    }
+    let mut rows = match world_snapshot::authenticated_rows(
+        &world,
+        used,
+        asset_rows::current_schema(),
+        root,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let table = b"world.roles";
+    let mut at: usize = 0;
+    while rows.start < rows.end
+        decreases rows.end - rows.start
+    {
+        let found = world_snapshot::next_row(&world, &mut rows);
+        let row = match found {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if operator_json::same(&world, row.name, &table) {
+            let original = field(&data, &mut list);
+            let mut role = reader(&data, original);
+            let id = field(&data, &mut role);
+            if left == 0
+                || row.kind != 0
+                || !list.ok
+                || !role.ok
+                || world_snapshot::value_hash(&data, id.start, id.end) != Some(row.key)
+                || world_snapshot::value_hash(&data, original.start, original.end)
+                    != Some(row.value) {
+                return None;
+            }
+            // Also verifies the ordered permission set and sparse epoch map.
+            let projected = grant_history::role_entries(&data, original, &mut entries, at);
+            at = match projected {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            left -= 1;
+        }
+    }
+    if left != 0 || !done(&list) {
+        return None;
+    }
+    fastpq_source::permission_root(&entries, at)
+}
+
+fn assignment(account: [u8; 58], data: &[u8], id: Span) -> Option<[u8; 32]> {
+    let mut prefix = [0u8; 69];
+    prefix[0] = 58;
+    let copied = world_snapshot::append_span(&mut prefix, 1, &account, Span { start: 0, end: 58 });
+    if copied != Some(59) || id.start >= id.end || id.end > data.len() {
+        return None;
+    }
+    let width = id.end - id.start;
+    let length = payload::write_length(&mut prefix, 59, Layout::Compact, width as u64);
+    let end = match length {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut stream = world_snapshot::value_begin();
+    let first = world_snapshot::value_feed(&mut stream, &prefix, 0, end);
+    let last = world_snapshot::value_feed(&mut stream, &data, id.start, id.end);
+    if !first || !last {
+        return None;
+    }
+    Some(world_snapshot::value_end(&stream, (end + width) as u64))
+}
+
+pub fn members(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    data: &[u8],
+    size: usize,
+    account: [u8; 58],
+) -> Option<[bool; 512]> {
+    let mut held = [false; 512];
+    if size == 0 {
+        return Some(held);
+    }
+    let table = b"world.account_roles";
+    let mut positions = [0u8; 49152];
+    let mut values = [0u8; 16384];
+    let mut list = reader(&data, Span { start: 0, end: size });
+    let count = compact_record::count(&data, &mut list);
+    if !list.ok || count == 0 || count > held.len() {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let original = field(&data, &mut list);
+        let mut role = reader(&data, original);
+        let id = field(&data, &mut role);
+        let key = match assignment(account, &data, id) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let added = world_snapshot::present(&mut positions, i, &table, key);
+        if !added || !role.ok || !list.ok {
+            return None;
+        }
+        i += 1;
+    }
+    let opened = world_snapshot::read_table_values(
+        &world,
+        used,
+        asset_rows::current_schema(),
+        root,
+        &positions,
+        count,
+        &mut values,
+    );
+    if !opened || !done(&list) {
+        return None;
+    }
+    let unit = world_snapshot::value_hash(&data, 0, 0);
+    i = 0;
+    while i < count
+        decreases count - i
+    {
+        let value = genesis_foundation::hash(&values, i * 32);
+        if value != [0u8; 32] {
+            if Some(value) != unit {
+                return None;
+            }
+            held[i] = true;
+        }
+        i += 1;
+    }
+    Some(held)
 }
 
 #[test]
 fn direct_grants_do_not_supply_role_tokens() {
     let direct = b"world.account_permissions";
     let roles = b"world.roles";
+    let mut entries = [0u8; 72];
     let mut names = [0u8; 386];
     let mut rows = [0u8; 192];
     let grant = world_snapshot::source_row(
@@ -58,10 +247,77 @@ fn direct_grants_do_not_supply_role_tokens() {
             None => 0,
         };
         assert size > 0;
-        let observed = permission_root(&world, size, root);
+        let observed = permission_root(&world, size, root, &rows, 0, &mut entries);
         let expected: Option<[u8; 32]> = if n == 1 { Some([0u8; 32]) } else { None };
-        let other = permission_root(&world, size, [0u8; 32]);
+        let other = permission_root(&world, size, [0u8; 32], &rows, 0, &mut entries);
         assert observed == expected && other == None;
         n += 1;
     }
+}
+
+// Rust ledger-cross-owners-balance-role-global, opening World at H2.
+// Only the two relevant World positions are retained here.
+#[test]
+fn role_projection_and_account_membership_have_different_keys() {
+    let data = b"\x01\x00\x00\x00\x00\x00\x00\x00d\x0c\x0b\x0areader_all\x26\x01\x00\x00\x00\x00\x00\x00\x00\x1d\x15\x14CanReadAllLedgerData\x06\x05\x04null\x2f\x01\x00\x00\x00\x00\x00\x00\x00\x1d\x15\x14CanReadAllLedgerData\x06\x05\x04null\x08\x01\x00\x00\x00\x00\x00\x00\x00";
+    let account = b"\x32\x00\x00\x00\x00\x00\x00\x00\x04\x01ul\x8d\x38R\x81\x0b\x15e\x3e\xcd\x93\xa4\xf0\xdf\xef\xc9\x0ed\x17\xd4\xb5\x0e\xaa\xaa\x88\xd9\xe3\xe3z\xa0\xd2wO\xc1\x22L\xcb\x39J\x82\xba\x7b\xf9\x31\x40\x7e\x8c";
+    let id = b"\x25\x8fB\xda\xb0\xdc\xaf\x7bh\x85\xe8\x92\xda\x5e\x21\x85\xad\xcd\xd2\xb8\x1d\x8c\x14\xefUQX\xf1\xca\x7fz\x37";
+    let original = b"\x96\x0d\x9f\xbb\xca\xf5\x16\x20\xd7\xe0la\x33\xe2\x14\x0b\xe1\x89\x9bU\x94\xdd\x9d\x1eF\xc5\x98\xc2\xef\xb7\x13\x89";
+    let member = b"\x2f\x03s\xb4\x3f\x22\x85\xd5\xfft\x28\xbbq\x7d\x20AR\xbb\x8fuLm\xa0\x39\xc2\xe8\xf9\xea\xf0\xe7\x07\xed";
+    let unit = b"\xa3\x36\xc0\xd6\xde\xf1\x81w\xe3\x0b\x2c\xf9\x7c\xa8\xc1\xec\x92H\x3b\x12\x14k\xc8\xfe\x5e\x1e\xd7\xeb\xack\x1d\x9f";
+    let seal = b"\xdby\xb7\x93\xd6\xdf\xe2\x14\xe5\xa3\x03\x16k\xb6\xf4\xd8\xb5\xadU\x05\xc9t\x81\xf1\xbf\x16\xfd\xc8\xa1\x1b\x8dW";
+    let roles = b"world.roles";
+    let assignments = b"world.account_roles";
+    let mut entries = [0u8; 72];
+    let mut names = [0u8; 386];
+    let mut rows = [0u8; 192];
+    let a = world_snapshot::source_row(
+        &mut names,
+        &mut rows,
+        0,
+        &roles,
+        roles.len(),
+        Some(id),
+        original,
+    );
+    let b = world_snapshot::source_row(
+        &mut names,
+        &mut rows,
+        1,
+        &assignments,
+        assignments.len(),
+        Some(member),
+        unit,
+    );
+    assert a && b;
+    let mut order = [0u8; 16];
+    let mut work = [0u8; 512];
+    let mut world = [0u8; 512];
+    let mut root = [0u8; 32];
+    let made = world_snapshot::construct(
+        asset_rows::current_schema(),
+        &names,
+        &rows,
+        2,
+        &mut order,
+        &mut work,
+        &mut world,
+        &mut root,
+    );
+    let size = match made {
+        Some(v) => v,
+        None => 0,
+    };
+    assert size > 0;
+    let projected = permission_root(&world, size, root, &data, data.len(), &mut entries);
+    let short = permission_root(&world, size, root, &data, data.len() - 1, &mut entries);
+    let missing = permission_root(&world, size, root, &data, 0, &mut entries);
+    assert projected == Some(seal) && short == None && missing == None;
+    let mut expected = [false; 512];
+    expected[0] = true;
+    let held = members(&world, size, root, &data, data.len(), account);
+    let mut other = account;
+    other[20] = 0;
+    let unassigned = members(&world, size, root, &data, data.len(), other);
+    assert held == Some(expected) && unassigned == Some([false; 512]);
 }

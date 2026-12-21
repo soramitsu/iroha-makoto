@@ -1,8 +1,39 @@
-/// Authenticate the completed current World before projecting FASTPQ's
-/// role permission commitment. The current C10 executor has no role
-/// originals. It may assert the empty tuple stream only after proving
-/// that world.roles is empty. Refuse any role row, even a role that
-/// might have no tokens. A role value hash cannot prove its token count.
-/// Direct account grants and role memberships are outside this projection.
-/// Authorization remains a separate check against the opening State.
-pub fn permission_root(world: &[u8], used: usize, root: [u8; 32]) -> Option<[u8; 32]>;
+/// Read roles.bare only for a nonempty opening world.roles. Its compact
+/// sequence contains each bare Role in World key order, at most 512 roles,
+/// 1024 total permission tuples and 1 MiB. Both opening and closing Worlds
+/// must bind the complete, unchanged inventory for current C10 operations.
+pub fn load(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    out: &mut [u8],
+    missing: &mut bool,
+) -> Option<usize>
+    uses io;
+
+/// FASTPQ commits every RoleId, Permission and grant epoch as a sorted
+/// tuple, independently of membership. Direct grants are excluded. The
+/// zero sentinel means no tuples, including roles with empty token sets.
+pub fn permission_root(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    data: &[u8],
+    size: usize,
+    entries: &mut [u8],
+) -> Option<[u8; 32]>;
+
+/// Given the inventory authenticated by load, return one membership bit
+/// per role. Each world.account_roles position hashes the compact pair of
+/// the current bare AccountId and bare RoleId. A member maps to bare unit,
+/// an absent key contributes no permission. Historical controller bytes
+/// cannot stand in for the current account. See the Rust role-assignee,
+/// role-partial and role-pair C10 histories.
+pub fn members(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    data: &[u8],
+    size: usize,
+    account: [u8; 58],
+) -> Option<[bool; 512]>;

@@ -544,6 +544,7 @@ fn execute(
     keys: &mut [u8],
     creation_bits: &mut [u8],
     tape: &mut [u8],
+    role_data: &mut [u8],
 ) -> u8
     uses io
 {
@@ -991,6 +992,20 @@ fn execute(
         ) {
             return 19;
         }
+        let mut absent_roles = false;
+        let inventory = current_permissions::load(
+            &world,
+            world_size,
+            expected_world,
+            &mut role_data,
+            &mut absent_roles,
+        );
+        let role_size = match inventory {
+            Some(v) => v,
+            None => {
+                return if absent_roles { 12u8 } else { 19u8 };
+            }
+        };
         let mut registration = deployment_wire::empty_rows();
         let mut grant = contract_grant::empty_sets();
         let mut handlers = transfer_effects::no_events();
@@ -1068,6 +1083,8 @@ fn execute(
                     &keys,
                     keys_size,
                     &ledger,
+                    &role_data,
+                    role_size,
                     &mut missing,
                     &mut scratch_bytes(1048632),
                     &mut scratch_bytes(1048624),
@@ -1563,6 +1580,9 @@ fn execute(
                         &successor,
                         size,
                         closing,
+                        &role_data,
+                        role_size,
+                        &mut scratch_bytes(73728),
                         &parameters,
                         parameters_size,
                         &amx,
@@ -1590,6 +1610,9 @@ fn execute(
                         &successor,
                         size,
                         closing,
+                        &role_data,
+                        role_size,
+                        &mut scratch_bytes(73728),
                         &parameters,
                         parameters_size,
                         &amx,
@@ -3699,6 +3722,7 @@ fn dispatch(
         &mut scratch_bytes(1048576),
         &mut scratch_bytes(2097152),
         &mut scratch_bytes(278528),
+        &mut scratch_bytes(1048576),
     );
     let closed = os_close(role_file);
     if closed == 0 { status } else { 19u8 }

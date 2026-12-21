@@ -21,6 +21,7 @@ import tempfile
 
 import check_current_contract as calls
 import check_current_outputs as outputs
+import current_role_seal
 from check_current_denied import value_hash, world_rows
 from check_current_outputs import ADDITIONAL_INCARNATION, FEE_INCARNATION, INCARNATION, u32, u64
 from tamper_replay import Block, byte_vector, compact, fields, reframe, vector
@@ -107,8 +108,9 @@ def fast_manifest(manifest, files, originals, fee_incarnation, amx, observations
     digest = calls.iroha_hash
     context = compact(bytes.fromhex(manifest["network_id"]), u64(manifest["height"]))
     marker = b"nexus.lane_lifecycle.incarnation" + u64(32)
-    if amx.count(marker) != 1 or any(name == "world.roles" for name, _ in world_rows(files["closing.nrt"])):
-        raise AssertionError("unexpected lane incarnation or nonempty role projection")
+    if amx.count(marker) != 1:
+        raise AssertionError("unexpected lane incarnation")
+    permissions = current_role_seal.permission_root(files["closing.nrt"], files.get("roles.bare", b""))
     lane = u32(1) + compact(compact(compact(u32(0)), amx.partition(marker)[2][:32]))
     count = len(manifest["fees"])
     wires = [b"\1" + originals[f"input-{i}.bare"] for i in range(count)]
@@ -169,7 +171,7 @@ def fast_manifest(manifest, files, originals, fee_incarnation, amx, observations
         ctx = digest(domain + b"context|" + fast_frame(b"ExecutionEffectContext", source))
         journal_hash = digest(domain + b"source|" + ctx + u32(len(journal)) + chain)
         leaf = compact(context, u32(i), u32(i), u32(len(journal)), *parts, journal_hash,
-                       u64(manifest["block_time_ms"] * 1_000_000), bytes(32), wire_set)
+                       u64(manifest["block_time_ms"] * 1_000_000), permissions, wire_set)
         statement = fast_frame(b"OrdinarySourceStatementLeaf", leaf)
         for name, expected, actual in zip(fast_files(i), (entry, effects, statement), observed, strict=True):
             if expected != actual:

@@ -8,6 +8,8 @@ Each contract queues its owner's movements and queries the signer or
 another authorized account before releasing that queue. Later calls see
 earlier successful movements.
 A fee first becomes visible on the next signature, including in this block.
+Read grants can be direct or inherited. A role applies only to its assignee,
+even when the assignee deployed the contract being called.
 """
 
 import json
@@ -26,6 +28,7 @@ import check_current_result as result
 import check_current_scalar as scalar
 import check_current_targets as targets
 import current_cross
+import current_role_seal
 from check_current_denied import value_hash, world_rows
 from check_current_outputs import u32, u64
 from tamper_replay import byte_vector, compact, fields, reframe, vector
@@ -60,8 +63,87 @@ GRANTED_PINS = {
 }
 BUSINESS_REVISION = "1831ce3af72ec635860e4a1c603e54c3d27cb2dc"
 RECIPIENT_REVISION = "c996313ca44a00cbc149d41272661dd57019f5bf"
+ROLE_REVISION = "44ef00678d29727e2a074a29c6f85a3e2a17c850"
+SPONSORED_ROLE_REVISION = "6ef3b4ea431dc3a96ddf963e3d4613103e1d15b4"
 PRIMARY, ADDITIONAL, FEE = range(3)
 EMPTY = "ledger-owner-empty"
+
+
+def read_permission(scope):
+    if scope == ALL_ACCOUNTS:
+        return b"CanReadAllLedgerData", None
+    if scope is not None:
+        return b"CanReadAccountData", {"account": READ_ACCOUNTS[scope]}
+    return None
+
+
+@dataclass(frozen=True)
+class ReadRole:
+    name: bytes
+    scopes: tuple[int, ...]
+    assignee: int = 0
+
+    @property
+    def role_id(self):
+        return compact(compact(self.name))
+
+
+READER_B = ReadRole(b"reader_b", (1,))
+READER_C = ReadRole(b"reader_c", (2,))
+READER_BC = ReadRole(b"reader_bc", (1, 2))
+READER_ALL = ReadRole(b"reader_all", (ALL_ACCOUNTS,))
+OTHER_READER = ReadRole(b"reader_all", (ALL_ACCOUNTS,), 1)
+SPONSOR_READER = ReadRole(b"reader_b", (1,), 2)
+# Genesis depends on both the direct grant to A and the registered roles.
+ROLE_PINS = {
+    (None, (READER_B,)): (
+        "7c758ac0b7ca356a807053cae9c392cda79f18b9bb2a8684be41a55725eb6002",
+        "18c00d84fe06f49746d71433f7dbcd4ac663591b835d82e6f4f9900a2c9c6be3",
+        "479d5f62a170149cc0e8fb84ca42819ddf9410ea264eed1981a3046b8762c5e9",
+    ),
+    (None, (READER_ALL,)): (
+        "7da9d191955d9e8fa7d626320ff071499c4ec8044ef0bd69601339227c2acaaa",
+        "9b621d9ae3707c1f0da94ff47691a9fe74e0b1595b8dab3e1dcfa478b5b0b0b9",
+        "64731308c2f824eef28c1d43c977182d2b5c8696a47ad122ff6853f6691ac4a9",
+    ),
+    (None, (READER_C,)): (
+        "d14dd8bff2dbd014d855317555cc80387879b604775b4759681abcdd9618ff98",
+        "71d7edb5a62f47f363790f204e6068fbaf79e80b57629313723e2b7961f7bc65",
+        "80e688270a0b1998bba4ae384a33633bd3e3ad56bf8a85dfdca88fa824c8197d",
+    ),
+    (None, (OTHER_READER,)): (
+        "8600755401d4180bfadd3df72547aeb51383a86218946f02cb6e26d762550e9b",
+        "e7605190a772c5b65256100542d5257eaf37c9471906d9b508fad986ac1088f3",
+        "a375554dcfe9ecc61353b3d790f71f63ebd6a22fcefc991eb96b920406aa4ddd",
+    ),
+    (1, (READER_C,)): (
+        "4d40d697a12c2db120fea6f5eb197d0f1ea7ed0227669a2786f642d896901b7e",
+        "4a99c00d7b8addf1d8e640dd9e6f2c08d8eb0d726863cc74b3a195053ac75583",
+        "c06e38d363ee15d27170386d1d4f32e8f9e28db127c73982c5cef177760d03b9",
+    ),
+    (None, (READER_C, READER_B)): (
+        "9b24e508c2177b3dca1f8962803938d1dc77b6d06b17852366857e98c75eecd2",
+        "f589d0a9f9302dd108bf0132a97d82098eccfdd77bb5117262a0710585b241d5",
+        "1d2b46dee68a4f9a5ac4eb559d4f6577eac20e033e75f8f03e9233d02f3cb12b",
+    ),
+    (None, (READER_BC,)): (
+        "6321c23a685f2f51196631b628b1361c212cc7d568c3e7c569ecffc2ea4ec1db",
+        "2eafec93de36364360d0f1ad28a09e67a740e50e2b5b2bff3c4d480a1a6d0727",
+        "180d943eb060ea5199f631b3b91896f804c31449ca628c39cf90796e948f1c69",
+    ),
+    (None, (SPONSOR_READER,)): (
+        "08d7a33c3f64e99e4bcdd1b922dc440394bae04764e610c85a0e0c551ef89bee",
+        "3107e7946923aaa5ac7361d6f8d9700267a91fd543569d0ee1ec9d829d522839",
+        "a4c9e074a92c643ebcc35747fa1e3142c1b3d0e5d701e648d56e9b2075568e59",
+    ),
+}
+
+
+def read_scopes(payer, grant, roles):
+    scopes = {scope for role in roles if role.assignee == payer for scope in role.scopes}
+    if grant is not None and payer == 0:
+        scopes.add(grant)
+    return scopes
 
 
 @dataclass(frozen=True)
@@ -98,6 +180,7 @@ SPONSOR = Reader(((FEE, 1_000_000),))
 AFTER_FIRST_USE = Reader(((FEE, 1_000_000 - 6060 - ledger.CONTROLLER_GAS - 2),))
 OPEN_PAIR = business(1000, 250)
 CREDITED_PAIR = business(117, 80, literal=True)
+ALL_READS = business(1000, 250, fee=998692), business(117, 80, fee=998886, literal=True)
 MIXED_READ = Reader(business(117, 59, fee=998692).tests, (0, 2, None))
 IMAGES = {
     (targets.PROGRAM_A, recipient(40)): "05035255620c3a2e57594af40c3fb53c96a2da2228f785f4335a347c30ff04d7",
@@ -167,18 +250,21 @@ class History(batch.History):
     readers: tuple[Reader | None, Reader] = (A, B)
     second: str = owners.DEBIT
     grant: int | None = None
+    roles: tuple[ReadRole, ...] = ()
+
+    @property
+    def files(self):
+        return (*super().files, "roles.bare") if self.roles else super().files
 
     @property
     def genesis_pins(self):
+        if self.roles:
+            return ROLE_PINS[self.grant, self.roles]
         return GRANTED_PINS[self.grant] if self.grant is not None else super().genesis_pins
 
     @property
     def read_permission(self):
-        if self.grant == ALL_ACCOUNTS:
-            return b"CanReadAllLedgerData", None
-        if self.grant is not None:
-            return b"CanReadAccountData", {"account": READ_ACCOUNTS[self.grant]}
-        return None
+        return read_permission(self.grant)
 
     @property
     def queries_recipient(self):
@@ -186,6 +272,8 @@ class History(batch.History):
 
     @property
     def revision(self):
+        if self.roles:
+            return SPONSORED_ROLE_REVISION if self.sponsored else ROLE_REVISION
         if self.queries_recipient:
             return RECIPIENT_REVISION
         if self.grant is not None:
@@ -215,7 +303,7 @@ def route_words(program):
     return 2 + sum(6 if kind == "transfer" else 4 for kind, *_ in current_cross.STEPS[program])
 
 
-def query(reader, program, target, payer, balances, present, remaining, accounts, definitions, grant):
+def query(reader, program, target, payer, balances, present, remaining, accounts, definitions, scopes):
     """Return metered VM gas, verdict, failing PC and comparison result."""
     if reader is None:
         return 1649 + 88 * present, 1, 0, not present
@@ -240,7 +328,7 @@ def query(reader, program, target, payer, balances, present, remaining, accounts
         # one item before the executor consults the signer's grants.
         if available < 1250:
             return remaining, 180, pc, False
-        if owner != payer and not (payer == 0 and grant in (owner, ALL_ACCOUNTS)):
+        if owner != payer and owner not in scopes and ALL_ACCOUNTS not in scopes:
             # A permission refusal after reservation retains the budget.
             return remaining, 182, pc, False
         holding = balances[asset][owner]
@@ -261,7 +349,7 @@ def query(reader, program, target, payer, balances, present, remaining, accounts
     return gas, 1, 0, equal
 
 
-def simulate(readers, programs, policies, h, order, payer, limit, opening, present, recorded, accounts, definitions, grant):
+def simulate(readers, programs, policies, h, order, payer, limit, opening, present, recorded, accounts, definitions, scopes):
     """Hold the current item's queue until its last read and roll back at the signature boundary."""
     provisional = opening
     pending = set(present)
@@ -269,7 +357,7 @@ def simulate(readers, programs, policies, h, order, payer, limit, opening, prese
     for i, target in enumerate(order):
         program = programs[target]
         gas, decision, pc, value = query(readers[target], program, target, payer, provisional, target in pending,
-                                         limit - used, accounts, definitions, grant)
+                                         limit - used, accounts, definitions, scopes)
         used += gas
         if decision != 1:
             if i != len(order) - 1:
@@ -293,11 +381,12 @@ def simulate(readers, programs, policies, h, order, payer, limit, opening, prese
 
 
 def scenario(suffix="", *, readers=(A, B), order=(0, 1), payer=0, limit=200000, denied=False, second=owners.DEBIT,
-             reopen=False, singleton=False, grant=None):
+             reopen=False, singleton_payer=None, grant=None, roles=()):
     # The fresh-case loader needs the number of committed originals before
     # it can open the signed chain. Derive those from the expected genesis
     # and H2-H5 charges, then replay again on authenticated accounts below.
-    fees = [998692, 998983 if denied else 998886, 1_000_000 if payer == 2 else 50]
+    sponsored = 2 in (singleton_payer, payer)
+    fees = [998692, 998983 if denied else 998886, 1_000_000 if sponsored else 50]
     balances = [[1000, 100, 50], [250, 80, 40], fees]
     present, recorded = set(), {0, 1}
     programs = targets.PROGRAM_A, second
@@ -306,18 +395,20 @@ def scenario(suffix="", *, readers=(A, B), order=(0, 1), payer=0, limit=200000, 
     def sign(h, targets_in_order, signer, budget):
         nonlocal balances, present
         tx, balances, present = simulate(readers, programs, policies, h, targets_in_order, signer, budget,
-                                         balances, present, recorded, (bytes(58),) * 3, (bytes(32),) * 3, grant)
+                                         balances, present, recorded, (bytes(58),) * 3, (bytes(32),) * 3,
+                                         read_scopes(signer, grant, roles))
         return tx
 
-    if singleton:
-        first = sign(6, (1,), 1, 200000)
+    if singleton_payer is not None:
+        first = sign(6, (1,), singleton_payer, 200000)
         last = sign(6, order, payer, 199999)
         block = Block(first.gas + last.gas, first.decisions + last.decisions, first.order + last.order,
                       first.limits + last.limits, first.fault_pc or last.fault_pc, (first, last))
     else:
         block = sign(6, order, payer, limit)
     following = sign(7, order, payer, 199999) if reopen else None
-    return History(BASE + suffix, block, sponsored=payer == 2, readers=readers, second=second, following=following, grant=grant)
+    return History(BASE + suffix, block, sponsored=sponsored, readers=readers, second=second, following=following,
+                   grant=grant, roles=roles)
 
 
 SCENARIOS = {case.guest: case for case in (
@@ -340,8 +431,7 @@ SCENARIOS = {case.guest: case for case in (
     scenario("-account-stale", readers=(OPEN_PAIR, business(100, 80, literal=True)), grant=1),
     scenario("-account-return", readers=(business(1011, 250), business(97, 56, literal=True)),
              order=(1, 0, 1), grant=1),
-    scenario("-account-all", readers=(business(1000, 250, fee=998692),
-                                      business(117, 80, fee=998886, literal=True)), grant=1),
+    scenario("-account-all", readers=ALL_READS, grant=1),
     scenario("-account-burn-denied", readers=(OPEN_PAIR, CREDITED_PAIR), grant=1, denied=True),
     scenario("-recipient", readers=(recipient(40), recipient(59, fee=50)), grant=2),
     scenario("-recipient-global", readers=(recipient(40), recipient(59, fee=50)), grant=ALL_ACCOUNTS),
@@ -350,15 +440,27 @@ SCENARIOS = {case.guest: case for case in (
     scenario("-recipient-return", readers=(recipient(57), recipient(76, fee=50)), order=(1, 0, 1), grant=2),
     scenario("-recipients", readers=(OPEN_PAIR, MIXED_READ), grant=ALL_ACCOUNTS),
     scenario("-recipients-denied", readers=(OPEN_PAIR, MIXED_READ), grant=1),
+    scenario("-role-account", readers=ALL_READS, roles=(READER_B,)),
+    scenario("-role-global", readers=(OPEN_PAIR, MIXED_READ), roles=(READER_ALL,)),
+    scenario("-role-wrong", readers=ALL_READS, roles=(READER_C,)),
+    scenario("-role-assignee", readers=ALL_READS, roles=(OTHER_READER,)),
+    scenario("-role-partial", readers=(OPEN_PAIR, MIXED_READ), roles=(READER_B,)),
+    scenario("-role-combined", readers=(OPEN_PAIR, MIXED_READ), grant=1, roles=(READER_C,)),
+    scenario("-role-pair", readers=(OPEN_PAIR, MIXED_READ), roles=(READER_C, READER_B)),
+    scenario("-role-many", readers=(OPEN_PAIR, MIXED_READ), roles=(READER_BC,)),
+    scenario("-role-return", readers=(recipient(57), recipient(76, fee=50)), order=(1, 0, 1), roles=(READER_C,)),
+    scenario("-role-burn-denied", readers=(OPEN_PAIR, CREDITED_PAIR), roles=(READER_B,), denied=True),
+    scenario("-role-sponsor", readers=(A, OWN), payer=2, roles=(SPONSOR_READER,)),
+    scenario("-role-switch", readers=(A, OWN), singleton_payer=2, roles=(SPONSOR_READER,)),
     scenario("-before-permission", readers=(A, OWN), limit=5151),
     scenario("-at-permission", readers=(A, OWN), limit=5152),
     scenario("-burn-denied", denied=True),
     scenario("-gas", limit=4188),
     scenario("-meter", limit=5020),
     scenario("-reopen", reopen=True),
-    scenario("-block", singleton=True, payer=1),
-    scenario("-block-switch", singleton=True),
-    scenario("-block-exact", singleton=True, payer=1, readers=(EXACT, B)),
+    scenario("-block", singleton_payer=1, payer=1),
+    scenario("-block-switch", singleton_payer=1),
+    scenario("-block-exact", singleton_payer=1, payer=1, readers=(EXACT, B)),
     scenario("-business", readers=(business(1000), business(1004))),
     scenario("-business-reverse", order=(1, 0, 1), payer=1, readers=(business(80), business(100))),
     scenario("-additional", readers=(business(additional=250), business(additional=267))),
@@ -402,31 +504,53 @@ def check_image(files, index, program, reader, actors, definitions):
         raise AssertionError(f"target {index}: wrong balance authority, definition or comparison")
 
 
+def check_read_account(actors, scope):
+    # The complete literal including its checksum is pinned above.
+    alphabet = ("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+                "ｲﾛﾊﾆﾎﾍﾄﾁﾘﾇﾙｦﾜｶﾖﾀﾚｿﾂﾈﾅﾗﾑｳヰﾉｵｸﾔﾏｹﾌｺｴﾃｱｻｷﾕﾒﾐｼヱﾋﾓｾｽ")
+    value = 0
+    for digit in READ_ACCOUNTS[scope][4:-6]:
+        value = 105 * value + alphabet.index(digit)
+    if vector(value.to_bytes(50, "big")) != actors[scope]:
+        raise AssertionError("scoped read names a different account")
+
+
 def foreign_reader(files, inputs, actors, payer, case):
-    """Reopen the signer's proved grant set and verify the account named by a scoped grant."""
-    if case.grant in READ_ACCOUNTS:
-        # The complete literal including its checksum is pinned above.
-        alphabet = ("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
-                    "ｲﾛﾊﾆﾎﾍﾄﾁﾘﾇﾙｦﾜｶﾖﾀﾚｿﾂﾈﾅﾗﾑｳヰﾉｵｸﾔﾏｹﾌｺｴﾃｱｻｷﾕﾒﾐｼヱﾋﾓｾｽ")
-        value = 0
-        for digit in READ_ACCOUNTS[case.grant][4:-6]:
-            value = 105 * value + alphabet.index(digit)
-        if vector(value.to_bytes(50, "big")) != actors[case.grant]:
-            raise AssertionError("scoped read names a different account")
+    """Prove the direct grants, all role definitions and exact assignments before authorizing a read."""
     raw = None
     if payer in (0, 1):
         raw = files[targets.directory(payer + 2) + "permissions.bare"]
         if raw != targets.deployer_permissions((targets.ALIASES[payer],), read_certified=payer == 0,
-                                                query=case.read_permission):
+                                                query=case.read_permission if payer == 0 else None):
             raise AssertionError("unexpected signer permissions")
         inputs[f"{payer + 1}.reader-permissions.bare"] = raw
+    # All permissions in these roles were registered at genesis height 1.
+    originals = inputs.get("roles.bare", b"")
+    records = current_role_seal.role_records(originals)
+    expected = {role.role_id: {targets.grant(*read_permission(scope)): 1 for scope in role.scopes}
+                for role in case.roles}
+    if records != expected:
+        raise AssertionError("unexpected role grants or epochs")
+    assignments = {value_hash(compact(actors[role.assignee], role.role_id)).hex(): value_hash(b"").hex()
+                   for role in case.roles}
     # C has no permission row. Absence is proved by the World itself.
     location = "world.account_permissions", value_hash(actors[payer]).hex()
     for original in ("opening.nrt", "closing.nrt"):
+        current_role_seal.permission_root(inputs[original], originals)
         rows = world_rows(inputs[original])
-        if (rows.get(location) != (value_hash(raw).hex() if raw else None)
-                or any("role" in table for table, _ in rows)):
+        observed = {key: digest for (table, key), digest in rows.items() if table == "world.account_roles"}
+        if rows.get(location) != (value_hash(raw).hex() if raw else None) or observed != assignments:
             raise AssertionError("unproven foreign balance permission set")
+    # Replay against the authenticated bytes independently of the predicted
+    # scopes used to size the capture before its signed chain was opened.
+    tokens = set(fields(raw, 8, len(raw), int.from_bytes(raw[:8], "little"))) if raw else set()
+    for role_id, grants in records.items():
+        if value_hash(compact(actors[payer], role_id)).hex() in assignments:
+            tokens.update(grants)
+    scopes = {scope for scope in (ALL_ACCOUNTS, *READ_ACCOUNTS) if targets.grant(*read_permission(scope)) in tokens}
+    for scope in scopes & READ_ACCOUNTS.keys():
+        check_read_account(actors, scope)
+    return scopes
 
 
 def validate(files, case):
@@ -440,12 +564,13 @@ def validate(files, case):
         manifest, inputs = cases[h]
         expected = before
         for tx in block.transactions:
+            scopes = set()
+            if tx.decisions == (182,) or case.grant is not None or case.roles:
+                scopes = foreign_reader(files, inputs, actors, tx.payer, case)
             observed, expected, present = simulate(case.readers, case.programs, case.policies, h, tx.order, tx.payer,
-                                                   tx.limits[0], expected, present, recorded, actors, definitions, case.grant)
+                                                   tx.limits[0], expected, present, recorded, actors, definitions, scopes)
             if observed != tx:
                 raise AssertionError(f"H{h}: balance reads differ from authenticated holdings")
-            if observed.decisions == (182,) or case.grant is not None:
-                foreign_reader(files, inputs, actors, tx.payer, case)
         row, journal, before = batch.validate_batch(files, case, h, evidence, records, actors, before, manifest, inputs)
         if case.sponsored:
             # Insertion is retained on a paid fault. Delay, duplication or
@@ -483,10 +608,50 @@ def damaged(inputs):
         yield f"substituted balance reader {i}", wire[:1] + reframe(wire[1:], compact(block[0], changed, *block[2:]))
 
 
+def damaged_roles(data):
+    count = int.from_bytes(data[:8], "little")
+    rows = fields(data, 8, len(data), count)
+    yield "empty", u64(0)
+    yield "truncated", data[:-1]
+    yield "trailing byte", data + b"\0"
+    yield "duplicate", u64(count + 1) + compact(*rows, rows[-1])
+    # Change only the height of a genuine permission, keeping the grant
+    # set and account assignment intact.
+    yield "changed grant epoch", data[:-8] + u64(2)
+    _, grants, epochs = fields(rows[0], 0, len(rows[0]), 3)
+    renamed = compact(compact(compact(b"other_reader")), grants, epochs)
+    yield "renamed", u64(count) + compact(renamed, *rows[1:])
+    if count == 2:
+        yield "omitted", u64(1) + compact(rows[0])
+        yield "reversed", u64(count) + compact(*reversed(rows))
+        # Both grants would still reach A, but they belong to different
+        # role IDs and therefore produce a different permission commitment.
+        first, second = (fields(row, 0, len(row), 3) for row in rows)
+        yield "exchanged grants", u64(count) + compact(compact(first[0], *second[1:]), compact(second[0], *first[1:]))
+
+
 def check(peer, verifier, files, work, case):
     def refusals(refuse, inputs, h):
+        block = case.blocks[h]
+        role_only = case.roles and case.grant is None and 182 not in block.decisions
+        if case.roles:
+            refuse("missing role originals", changes={"roles.bare": None}, expected=(12,))
+            for problem, changed in damaged_roles(inputs["roles.bare"]):
+                refuse(problem + " role originals", changes={"roles.bare": changed})
+        if role_only and outputs.reader_inputs(inputs):
+            # A proved inherited grant alone permits a read. Missing direct
+            # evidence still precludes a denial or a mixed authorization.
+            directory = work / f"roles-only-{h}"
+            directory.mkdir()
+            manifest = json.loads(files[targets.directory(h) + "manifest.json"])
+            names = [n for n in targets.names(inputs, block) if n not in outputs.reader_inputs(inputs)]
+            calls.compare_call(peer, directory, calls.MODE, manifest, inputs, names, block.gas)
         for name in outputs.reader_inputs(inputs):
-            refuse("missing reader permissions", changes={name: None}, expected=(12,))
+            if case.roles:
+                refuse("exchanged roles and reader permissions",
+                       changes={"roles.bare": inputs[name], name: inputs["roles.bare"]})
+            if not role_only:
+                refuse("missing reader permissions", changes={name: None}, expected=(12,))
             read_all = compact(compact(b"CanReadAllLedgerData"), compact(compact(b"null")))
             for problem, raw in (("truncated", inputs[name][:-1]), ("empty", u64(0)),
                                  ("wrong deployer", files[targets.directory(3) + "permissions.bare"]),

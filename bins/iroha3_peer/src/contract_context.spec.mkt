@@ -306,8 +306,13 @@ pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractT
 /// Each balance instruction selects its own account and definition.
 /// See ledger-cross-owners-balance-recipients and -recipients-denied
 /// for a guest that reads B, C and the signer with independent checks.
-/// Direct grants suffice for access. A denial requires a complete
-/// permission original or proved absence and an empty account-role table.
+/// Combine direct and inherited grants separately for each holder.
+/// Each role must be assigned to the signer in the parent World.
+/// A denial requires a complete direct set or proof of its absence,
+/// and all assigned roles. A proved role can authorize a read even
+/// when the direct original is unavailable. The protocol subject has
+/// its own membership and grants when settling the queued movements.
+/// See ledger-cross-owners-balance-role-{combined,pair,partial,assignee}.
 /// See ledger-cross-owners-balance-{account,global,other-account} and
 /// their -dual cases. Check every definition independently under the
 /// same query grant. This does not authorize the queued asset effects.
@@ -361,6 +366,8 @@ pub fn measure_current(
     keys: &[u8],
     keys_size: usize,
     ledger: &transfer_effects::Ledger,
+    role_data: &[u8],
+    role_size: usize,
     missing: &mut bool,
     raw: &mut [u8],
     image: &mut [u8],

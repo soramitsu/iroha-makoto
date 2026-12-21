@@ -3915,12 +3915,13 @@ fn account_read_target(data: &[u8], value: Span, chain: u16) -> Option<[u8; 50]>
 }
 
 fn direct_read_access(data: &[u8], size: usize, target: [u8; 32], chain: u16) -> ReadAccess {
-    if size > data.len() {
-        return ReadAccess::Unknown;
-    }
-    let mut set = reader(&data, Span { start: 0, end: size });
+    read_access(&data, Span { start: 0, end: size }, target, chain)
+}
+
+fn read_access(data: &[u8], permissions: Span, target: [u8; 32], chain: u16) -> ReadAccess {
+    let mut set = reader(&data, permissions);
     let mut left = compact_record::count(&data, &mut set);
-    if !set.ok || left > size {
+    if !set.ok || left > set.end - set.at {
         return ReadAccess::Unknown;
     }
     let global = b"\x14CanReadAllLedgerData";
@@ -3991,6 +3992,31 @@ fn a_scoped_read_grant_names_one_account_on_the_parent_chain() {
         && stale == ReadAccess::Unknown;
 }
 
+// Each set is an independent source of rights. A proved grant suffices,
+// while a denial needs a decision for every applicable set.
+fn merge_reads(
+    access: &mut [ReadAccess; 128],
+    ledger: &transfer_effects::Ledger,
+    payer: usize,
+    chain: u16,
+    data: &[u8],
+    permissions: Span,
+) {
+    let mut i: usize = 0;
+    while i < ledger.accounts
+        decreases ledger.accounts - i
+    {
+        if i != payer && access[i] != ReadAccess::Granted {
+            let target = transfer_effects::key_at(&ledger, i);
+            let decision = read_access(&data, permissions, target, chain);
+            if decision != ReadAccess::Denied {
+                access[i] = decision;
+            }
+        }
+        i += 1;
+    }
+}
+
 // Resolve permissions once per signature. The address being called does
 // not determine whose account a guest can read. Only the caller and the
 // parent World determine that, even for a recipient without a contract.
@@ -4001,6 +4027,8 @@ fn foreign_balance_access(
     world: &[u8],
     size: usize,
     root: [u8; 32],
+    role_data: &[u8],
+    role_size: usize,
     raw: &mut [u8],
     unavailable: &mut bool,
 ) -> Option<[ReadAccess; 128]>
@@ -4014,58 +4042,98 @@ fn foreign_balance_access(
         return Some(access);
     }
     let signer = transfer_effects::key_at(&ledger, payer);
-    let key = match deployment_wire::owner_hash(signer) {
+    let id = match account_commitment::single_id(0, &signer, 0, 32) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    let mut claims = [0u8; 192];
-    let grants = b"world.account_permissions";
-    let roles = b"world.account_roles";
-    let schema = asset_rows::current_schema();
-    let absent = world_snapshot::claim(&mut claims, 0, &grants, key, None);
-    let empty = world_snapshot::table_count(&mut claims, 1, &roles, 0);
-    if !absent || !empty {
+    let mut account = [0u8; 58];
+    let written = account_commitment::write(&mut account, 0, Layout::Compact, &id);
+    if written != Some(58) {
         return None;
     }
-    if world_snapshot::verify(&world, size, schema, root, &claims, 2) {
-        return Some([ReadAccess::Denied; 128]);
-    }
-    // Optional for self-reads. Never turn a missing original into a
-    // metered denial, even if another recipient was proved earlier.
-    let suffix = b".reader-permissions.bare";
-    let loaded = evidence_io::read_named(2, (payer + 1) as u64, &suffix, &mut raw);
-    let n = match loaded {
+    let key = match world_snapshot::value_hash(&account, 0, 58) {
         Some(v) => v,
         None => {
-            unavailable = true;
-            return Some(access);
+            return None;
         }
     };
-    let digest = world_snapshot::value_hash(&raw, 0, n);
-    let present = world_snapshot::claim(&mut claims, 0, &grants, key, digest);
-    if digest == None
-        || !present
-        || !world_snapshot::verify(&world, size, schema, root, &claims, 1) {
+    let mut claims = [0u8; 96];
+    let grants = b"world.account_permissions";
+    let schema = asset_rows::current_schema();
+    let absent = world_snapshot::claim(&mut claims, 0, &grants, key, None);
+    if !absent {
         return None;
     }
-    let complete = world_snapshot::verify(&world, size, schema, root, &claims, 2);
+    access = [ReadAccess::Denied; 128];
+    if !world_snapshot::verify(&world, size, schema, root, &claims, 1) {
+        // Self reads need no grant. An unopened direct set cannot prove
+        // denial, but an independently proved role may still grant access.
+        let suffix = b".reader-permissions.bare";
+        let loaded = evidence_io::read_named(2, (payer + 1) as u64, &suffix, &mut raw);
+        match loaded {
+            Some(n) => {
+                let digest = world_snapshot::value_hash(&raw, 0, n);
+                let present = world_snapshot::claim(&mut claims, 0, &grants, key, digest);
+                if digest == None
+                    || !present
+                    || !world_snapshot::verify(&world, size, schema, root, &claims, 1) {
+                    return None;
+                }
+                merge_reads(&mut access, &ledger, payer, chain, &raw, Span { start: 0, end: n });
+            }
+            None => {
+                unavailable = true;
+                access = [ReadAccess::Unknown; 128];
+            }
+        }
+    }
+    if role_size > 0 {
+        let held = match current_permissions::members(
+            &world,
+            size,
+            root,
+            &role_data,
+            role_size,
+            account,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let mut roles = reader(&role_data, Span { start: 0, end: role_size });
+        let count = compact_record::count(&role_data, &mut roles);
+        if !roles.ok || count > held.len() {
+            return None;
+        }
+        let mut index: usize = 0;
+        while index < count
+            decreases count - index
+        {
+            let row = field(&role_data, &mut roles);
+            if held[index] {
+                let mut role = reader(&role_data, row);
+                let id_field = field(&role_data, &mut role);
+                let permissions = field(&role_data, &mut role);
+                if !role.ok || id_field.start >= id_field.end {
+                    return None;
+                }
+                merge_reads(&mut access, &ledger, payer, chain, &role_data, permissions);
+            }
+            index += 1;
+        }
+        if !done(&roles) {
+            return None;
+        }
+    }
     let mut granted = [false; 128];
     let mut i: usize = 0;
     while i < ledger.accounts
         decreases ledger.accounts - i
     {
-        if i != payer {
-            let target = transfer_effects::key_at(&ledger, i);
-            let decision = direct_read_access(&raw, n, target, chain);
-            if decision == ReadAccess::Granted {
-                granted[i] = true;
-                access[i] = decision;
-            } else if complete {
-                access[i] = decision;
-            }
-        }
+        granted[i] = i != payer && access[i] == ReadAccess::Granted;
         i += 1;
     }
     if !transfer_effects::foreign_balance_originals(&ledger, &granted, &world, size, root) {
@@ -4198,6 +4266,8 @@ fn ledger_grants(
     world: &[u8],
     size: usize,
     root: [u8; 32],
+    role_data: &[u8],
+    role_size: usize,
     missing: &mut bool,
     raw: &mut [u8],
 ) -> Option<transfer_effects::GrantSet>
@@ -4209,12 +4279,25 @@ fn ledger_grants(
             return None;
         }
     };
-    let mut claims = [0u8; 192];
+    // A contract spends as its protocol subject, independently of which
+    // account signed the query or deployed the contract.
+    let held = match current_permissions::members(
+        &world,
+        size,
+        root,
+        &role_data,
+        role_size,
+        subject,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut claims = [0u8; 96];
     let grants = b"world.account_permissions";
-    let roles = b"world.account_roles";
     let schema = asset_rows::current_schema();
     let absent = world_snapshot::claim(&mut claims, 0, &grants, key, None);
-    let empty = world_snapshot::table_count(&mut claims, 1, &roles, 0);
     let mut rights = transfer_effects::GrantSet {
         mint: false,
         burn: false,
@@ -4223,9 +4306,9 @@ fn ledger_grants(
         additional_transfer: false,
         additional_mint: false,
         additional_burn: false,
-        complete: true,
+        complete: held == [false; 512],
     };
-    if absent && empty && world_snapshot::verify(&world, size, schema, root, &claims, 2) {
+    if absent && world_snapshot::verify(&world, size, schema, root, &claims, 1) {
         return Some(rights);
     }
     let name = b"subject-permissions.bare";
@@ -4317,11 +4400,6 @@ fn ledger_grants(
     if !done(&set) {
         return None;
     }
-    // Direct grants suffice for positive authorization. Rejecting a missing
-    // permission also requires proof that a role cannot confer it.
-    rights.complete = rights.complete
-        && empty
-        && world_snapshot::verify(&world, size, schema, root, &claims, 2);
     Some(rights)
 }
 
@@ -4594,6 +4672,8 @@ pub fn measure_current(
     keys: &[u8],
     keys_size: usize,
     ledger: &transfer_effects::Ledger,
+    role_data: &[u8],
+    role_size: usize,
     missing: &mut bool,
     raw: &mut [u8],
     image: &mut [u8],
@@ -5129,6 +5209,8 @@ pub fn measure_current(
                             &world,
                             size,
                             root,
+                            &role_data,
+                            role_size,
                             &mut raw,
                             &mut reader_missing,
                         );
@@ -5238,6 +5320,8 @@ pub fn measure_current(
                         &world,
                         size,
                         root,
+                        &role_data,
+                        role_size,
                         &mut missing,
                         &mut raw,
                     );
