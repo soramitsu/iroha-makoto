@@ -1,3 +1,5 @@
+use payload::Span;
+
 /// Read roles.bare only for a nonempty opening world.roles. Its compact
 /// sequence contains each bare Role in World key order, at most 512 roles,
 /// 1024 total permission tuples and 1 MiB. Both opening and closing Worlds
@@ -23,17 +25,28 @@ pub fn permission_root(
     entries: &mut [u8],
 ) -> Option<[u8; 32]>;
 
+/// Key of a world.account_roles assignment for the canonical subject.
+pub fn assignment(account: [u8; 58], data: &[u8], id: Span) -> Option<[u8; 32]>;
+
+/// The direct permission digest and role membership bits belong to the
+/// same World and account. A zero digest denotes an absent direct set.
+#[derive(Copy)]
+pub struct Access {
+    pub direct: [u8; 32],
+    pub held: [bool; 512],
+}
+
 /// Given the inventory authenticated by load, return one membership bit
 /// per role. Each world.account_roles position hashes the compact pair of
 /// the current bare AccountId and bare RoleId. A member maps to bare unit,
 /// an absent key contributes no permission. Historical controller bytes
 /// cannot stand in for the current account. See the Rust role-assignee,
 /// role-partial and role-pair C10 histories.
-pub fn members(
+pub fn open(
     world: &[u8],
     used: usize,
     root: [u8; 32],
     data: &[u8],
     size: usize,
     account: [u8; 58],
-) -> Option<[bool; 512]>;
+) -> Option<Access>;

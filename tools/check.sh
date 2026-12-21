@@ -164,6 +164,11 @@ for suffix in '' -reverse -payer -sponsor -one -literal -denied -burn-denied \
     python3 -B tools/check_current_owner_balance.py --case "ledger-cross-owners-balance$suffix" \
         --recorded --peer "$peer"
 done
+for suffix in '' -reverse -only -split -mint-denied -burn-denied -transfer-denied \
+        -unassigned -definition -definition-denied -late -late-denied -foreign -foreign-denied; do
+    python3 -B tools/check_current_owner_movement.py --case "ledger-cross-owners-movement$suffix" \
+        --recorded --peer "$peer"
+done
 python3 -B tools/check_current_mixed.py --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
 python3 -B tools/check_current_mixed.py --case block-mixed --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
 python3 -B tools/check_current_pair.py --recorded --peer "$peer" --bindings "$bindings/multi-bool-a1fce15b31.bin.gz"

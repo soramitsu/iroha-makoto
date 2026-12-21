@@ -417,7 +417,9 @@ def check(peer, work, label, manifest, files, evidence, execution, *, extra_inpu
         names += reader_inputs(files)
         names += tuple(name for name in ("state.bare", "subject-permissions.bare") if name in files)
         if "1-artifact.bare" in files:
-            names += tuple("1-" + name for name in (*calls.DEPLOYMENT, "subject-permissions.bare"))
+            names += tuple("1-" + name for name in calls.DEPLOYMENT)
+            if "1-subject-permissions.bare" in files:
+                names += ("1-subject-permissions.bare",)
             if "1-state.bare" in files:
                 names += ("1-state.bare",)
     mode = deployment.MODE if deploy else calls.MODE

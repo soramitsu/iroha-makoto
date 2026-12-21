@@ -282,6 +282,11 @@ for suffix in '' -reverse -payer -sponsor -one -literal -denied -burn-denied \
     python3 -B tools/check_current_owner_balance.py --case "ledger-cross-owners-balance$suffix" \
         --recorded --peer "$peer" || exit 1
 done
+for suffix in '' -reverse -only -split -mint-denied -burn-denied -transfer-denied \
+        -unassigned -definition -definition-denied -late -late-denied -foreign -foreign-denied; do
+    python3 -B tools/check_current_owner_movement.py --case "ledger-cross-owners-movement$suffix" \
+        --recorded --peer "$peer" || exit 1
+done
 ```
 
 The [range cases](../tools/check_current_state_range.py) use Rust `f97cf37652` with `--contract-typed bool`. For a fresh export select each case in the loop above and replace `--recorded` with `--regenerate --oracle "$EXAMPLE"`. The populated genesis contains both canonical Boolean keys plus a lexical neighbour. The checker removes each position separately from the inventory. The five short-budget calls followed by the separate exact-boundary case check the reservation and actual charge independently.
@@ -761,6 +766,50 @@ A and B deploy separately at H2 and H3. Their grants at H4 and H5 leave 998,692 
 | `-sponsor`, `-sponsor-reopen`, `-sponsor-denied` | C pays 143 once to record its controller. The first success costs 6,203 gas. At H7 the guests read 993,795. A paid denial also preserves the controller and fee, with no State file to reopen. Check 200,143 gas at H6 and 199,999 at H7. |
 
 The role histories derive `roles.bare` from the Rust genesis originals, checking each key and retaining every role in World key order. The [checker](../tools/current_role_seal.py) compares the complete inventory with each closing World. It independently rebuilds the FASTPQ permission commitment from the bare role and token hashes and little-endian grant epochs. The signer's access depends on its exact assignments in the opening World. The checker also compares successful role-only reads with the direct permission file withheld. For a denial or mixed grant, withholding a required original must prevent publication.
+
+### Regenerate inherited movement permissions
+
+Build the single-process Rust exporter at each revision below. Assign the executable paths to the listed shell variables. The [movement checker](../tools/check_current_owner_movement.py) authenticates each genesis, reconstructs direct grants and role memberships independently, and checks settlement against the signed blocks.
+
+| Variable | Rust exporter revision |
+| --- | --- |
+| `movement` | `7e4c5018d876516746b4dc3b7591e27aa8dd29a5` |
+| `definition_roles` | `677fbcb9d6cd6a7d393fafa02440054a22e48a0d` |
+| `later_roles` | `24d6a9103fc1c8bb0719b44dbf0c603ee5dcd15c` |
+| `foreign_roles` | `c18b8ed3ccada3b94b74f6d6e9fb549b1b232393` |
+
+```sh
+regenerate_movement() {
+    (ulimit -s hard && python3 -B tools/check_current_owner_movement.py \
+        --case "ledger-cross-owners-movement$1" --peer "$peer" \
+        --rust-verifier "$verifier" --oracle "$2" --regenerate) || exit 1
+}
+for suffix in '' -reverse -only -split -mint-denied -burn-denied -transfer-denied -unassigned; do
+    regenerate_movement "$suffix" "$movement"
+done
+for suffix in -definition -definition-denied; do
+    regenerate_movement "$suffix" "$definition_roles"
+done
+for suffix in -late -late-denied; do
+    regenerate_movement "$suffix" "$later_roles"
+done
+for suffix in -foreign -foreign-denied; do
+    regenerate_movement "$suffix" "$foreign_roles"
+done
+```
+
+To compare against Rust `d987188896`, use its integration revision `789fbd25c5a646a16ba816f6a365e06cfc112ba0` for all four exporters. It carries the same example and the two native host fixes described in [PARITY.md](PARITY.md#defects-found-in-the-rust-ivm). The 14 histories, including 10 distinct genesis files, matched the pinned exports byte for byte across 6,895 files.
+
+A and B deploy their first contracts at H2 and H3. At H4 and H5 each grants authority to its own subject. Check 96 gas per instruction, the ordered account events, the sorted direct sets and the assignment keys separately. Each role membership maps the compact pair of current AccountId and RoleId to bare unit. Assignment leaves the FASTPQ role inventory and epochs unchanged.
+
+| Suffix | Evidence to check |
+| --- | --- |
+| Empty, `-reverse` | Direct grants for the primary asset and a role for the other asset. Reversing the order of grants changes the event order. A, B costs 2,982 gas and B, A, B costs 4,403. |
+| `-only`, `-split` | All permissions arrive via one role or two roles per subject. There is no direct set to publish or reopen. |
+| `-mint-denied`, `-burn-denied`, `-transfer-denied`, `-unassigned` | Omit one right or leave B’s role assigned only to the signer. The failed operation gives 137, 138, 142 or 142. Revert the earlier guest effects and retain the fee. |
+| `-definition`, `-definition-denied` | B signs B, A. A delegates definition-wide rights. Omitting the second definition’s burn rolls back all nine preceding movements. |
+| `-late`, `-late-denied` | Grant direct rights at H4 and H5, then roles at H6 and H7. The later grants must preserve the earlier direct rows. At H8 reopen the earlier originals and test the combined rights. |
+| `-foreign`, `-foreign-denied` | A’s role also names B’s first holding for all three operations. B’s role names A’s first holding for burn. Initial allows assignment through the held role. Omit B’s own first burn in the second case. Neither A’s role nor the burn naming A lets B spend. Check 138 and rollback of the full batch. |
 
 ### Regenerate the instruction and fee Worlds
 

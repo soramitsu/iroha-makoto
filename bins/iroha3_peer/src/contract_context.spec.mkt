@@ -415,6 +415,9 @@ pub fn measure_deployment(
 /// In ledger-cross-owners H4 and H5, the two transactions have distinct
 /// deployers. Derive the first subject of each transaction at nonce zero.
 /// A holding owner can grant burn and transfer rights without mint.
+/// The first subject can receive role assignments alongside direct grants.
+/// Authenticate the signer's memberships and each delegated token. A role
+/// costs one grant instruction regardless of how many tokens it carries.
 pub fn measure_grant(
     data: &[u8],
     used: usize,
@@ -425,6 +428,8 @@ pub fn measure_grant(
     parameters: &[u8],
     params: usize,
     ledger: &transfer_effects::Ledger,
+    role_data: &[u8],
+    role_size: usize,
     rows: &mut contract_grant::Sets,
     handlers: &mut transfer_effects::HandlerEvents,
 ) -> Option<CurrentExecution>;

@@ -1,7 +1,6 @@
 use compact_record::reader;
 use compact_record::field;
 use compact_record::done;
-use payload::Span;
 use payload::Layout;
 
 fn empty(world: &[u8], used: usize, root: [u8; 32]) -> bool {
@@ -106,7 +105,7 @@ pub fn permission_root(
     fastpq_source::permission_root(&entries, at)
 }
 
-fn assignment(account: [u8; 58], data: &[u8], id: Span) -> Option<[u8; 32]> {
+pub fn assignment(account: [u8; 58], data: &[u8], id: Span) -> Option<[u8; 32]> {
     let mut prefix = [0u8; 69];
     prefix[0] = 58;
     let copied = world_snapshot::append_span(&mut prefix, 1, &account, Span { start: 0, end: 58 });
@@ -130,24 +129,34 @@ fn assignment(account: [u8; 58], data: &[u8], id: Span) -> Option<[u8; 32]> {
     Some(world_snapshot::value_end(&stream, (end + width) as u64))
 }
 
-pub fn members(
+pub fn open(
     world: &[u8],
     used: usize,
     root: [u8; 32],
     data: &[u8],
     size: usize,
     account: [u8; 58],
-) -> Option<[bool; 512]> {
+) -> Option<Access> {
     let mut held = [false; 512];
-    if size == 0 {
-        return Some(held);
-    }
+    let key = match world_snapshot::value_hash(&account, 0, account.len()) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let grants = b"world.account_permissions";
     let table = b"world.account_roles";
     let mut positions = [0u8; 49152];
     let mut values = [0u8; 16384];
     let mut list = reader(&data, Span { start: 0, end: size });
-    let count = compact_record::count(&data, &mut list);
-    if !list.ok || count == 0 || count > held.len() {
+    let mut count = 0usize;
+    if size > 0 {
+        count = compact_record::count(&data, &mut list);
+        if count == 0 {
+            return None;
+        }
+    }
+    if !list.ok || count > held.len() {
         return None;
     }
     let mut i: usize = 0;
@@ -157,17 +166,26 @@ pub fn members(
         let original = field(&data, &mut list);
         let mut role = reader(&data, original);
         let id = field(&data, &mut role);
-        let key = match assignment(account, &data, id) {
+        let member = match assignment(account, &data, id) {
             Some(v) => v,
             None => {
                 return None;
             }
         };
-        let added = world_snapshot::present(&mut positions, i, &table, key);
+        let added = world_snapshot::present(&mut positions, i, &table, member);
         if !added || !role.ok || !list.ok {
             return None;
         }
         i += 1;
+    }
+    // Authenticate both sources in one pass unless all 512 slots are roles.
+    let mut total = count;
+    if count < held.len() {
+        let added = world_snapshot::present(&mut positions, count, &grants, key);
+        if !added {
+            return None;
+        }
+        total += 1;
     }
     let opened = world_snapshot::read_table_values(
         &world,
@@ -175,7 +193,7 @@ pub fn members(
         asset_rows::current_schema(),
         root,
         &positions,
-        count,
+        total,
         &mut values,
     );
     if !opened || !done(&list) {
@@ -195,7 +213,24 @@ pub fn members(
         }
         i += 1;
     }
-    Some(held)
+    let mut slot = count;
+    if count == held.len() {
+        let added = world_snapshot::present(&mut positions, 0, &grants, key);
+        let direct = world_snapshot::read_table_values(
+            &world,
+            used,
+            asset_rows::current_schema(),
+            root,
+            &positions,
+            1,
+            &mut values,
+        );
+        if !added || !direct {
+            return None;
+        }
+        slot = 0;
+    }
+    Some(Access { direct: genesis_foundation::hash(&values, slot * 32), held: held })
 }
 
 #[test]
@@ -315,9 +350,10 @@ fn role_projection_and_account_membership_have_different_keys() {
     assert projected == Some(seal) && short == None && missing == None;
     let mut expected = [false; 512];
     expected[0] = true;
-    let held = members(&world, size, root, &data, data.len(), account);
+    let held = open(&world, size, root, &data, data.len(), account);
     let mut other = account;
     other[20] = 0;
-    let unassigned = members(&world, size, root, &data, data.len(), other);
-    assert held == Some(expected) && unassigned == Some([false; 512]);
+    let unassigned = open(&world, size, root, &data, data.len(), other);
+    assert held == Some(Access { direct: [0u8; 32], held: expected })
+        && unassigned == Some(Access { direct: [0u8; 32], held: [false; 512] });
 }

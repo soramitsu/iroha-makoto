@@ -1,3 +1,6 @@
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
 use grant_history::Status;
 use transfer_input::AssetGrant;
 use payload::Layout;
@@ -27,6 +30,7 @@ fn recipient(
     owner: [u8; 32],
     subject: &[u8; 58],
     key: [u8; 32],
+    creating_direct: bool,
     world: &[u8],
     size: usize,
     root: [u8; 32],
@@ -66,18 +70,29 @@ fn recipient(
     let account = world_snapshot::claim(&mut guards, 0, &accounts, key, value);
     let registered = world_snapshot::present(&mut guards, 1, &bindings, position);
     let instance = world_snapshot::present(&mut guards, 2, &instances, position);
-    let absent = world_snapshot::claim(&mut guards, 3, &permissions, key, None);
+    // RoleGranted never replaces the subject's direct permission set.
+    let mut count = 3usize;
+    if creating_direct {
+        let absent = world_snapshot::claim(&mut guards, 3, &permissions, key, None);
+        if !absent {
+            return false;
+        }
+        count += 1;
+    }
     value != None
         && account
         && registered
         && instance
-        && absent
-        && world_snapshot::verify(&world, size, asset_rows::current_schema(), root, &guards, 4)
+        && world_snapshot::verify(&world, size, asset_rows::current_schema(), root, &guards, count)
 }
 
 // EventBox::Data, SharedDataEvent, DataEvent::Account,
 // AccountEvent::PermissionAdded carries just this instruction's token.
 fn permission_event(subject: &[u8; 58], data: &[u8], token: Span) -> Option<[u8; 32]> {
+    account_event(&subject, &data, token, 3)
+}
+
+fn account_event(subject: &[u8; 58], data: &[u8], token: Span, tag: u32) -> Option<[u8; 32]> {
     if token.start >= token.end || token.end > data.len() {
         return None;
     }
@@ -89,7 +104,7 @@ fn permission_event(subject: &[u8; 58], data: &[u8], token: Span) -> Option<[u8;
     let payload = encoder::begin_field(&mut writer, &mut wire);
     encoder::write_tag(&mut writer, &mut wire, 2);
     let category = encoder::begin_field(&mut writer, &mut wire);
-    encoder::write_tag(&mut writer, &mut wire, 3);
+    encoder::write_tag(&mut writer, &mut wire, tag);
     let body = encoder::begin_field(&mut writer, &mut wire);
     encoder::write_field(&mut writer, &mut wire, &subject);
     let permission = encoder::begin_field(&mut writer, &mut wire);
@@ -176,7 +191,17 @@ fn stage_one(
             return false;
         }
     };
-    if !recipient(nonce, network, current.batch.authority, &subject, key, &world, size, root) {
+    if !recipient(
+        nonce,
+        network,
+        current.batch.authority,
+        &subject,
+        key,
+        true,
+        &world,
+        size,
+        root,
+    ) {
         return false;
     }
     if count == 0 || count > 7 || transfer_input::grant_token_at(&current.grant, count) != None {
@@ -222,7 +247,7 @@ fn stage_one(
 }
 
 pub fn empty_sets() -> Sets {
-    Sets { first: empty(), second: empty() }
+    Sets { first: empty(), second: empty(), role_count: 0, role_keys: [0u8; 448] }
 }
 
 pub fn stage(
@@ -238,6 +263,7 @@ pub fn stage(
     handlers: &mut transfer_effects::HandlerEvents,
 ) -> bool {
     if handlers.count != 0
+        || sets.role_count != 0
         || sets.first.size != 0
         || sets.second.size != 0
         || groups.count != groups.first.batch.count
@@ -304,6 +330,253 @@ pub fn stage(
     true
 }
 
+fn authorized_role(
+    ledger: &transfer_effects::Ledger,
+    chain: u16,
+    inventory: &[u8],
+    size: usize,
+    access: &current_permissions::Access,
+    data: &[u8],
+    requested: Span,
+) -> bool {
+    // A reserved SoraFS role requires a separate authority path.
+    let reserved = b"\x23\x22sorafs_gateway_compliance_operator";
+    if operator_json::same(&data, requested, &reserved) {
+        return false;
+    }
+    let wanted = world_snapshot::value_hash(&data, requested.start, requested.end);
+    let mut roles = reader(&inventory, Span { start: 0, end: size });
+    let count = compact_record::count(&inventory, &mut roles);
+    if wanted == None || !roles.ok || count > access.held.len() {
+        return false;
+    }
+    let mut row = 0usize;
+    while row < count
+        decreases count - row
+    {
+        let item = field(&inventory, &mut roles);
+        if !roles.ok {
+            return false;
+        }
+        if access.held[row] {
+            let mut role = reader(&inventory, item);
+            let id = field(&inventory, &mut role);
+            let permissions = field(&inventory, &mut role);
+            if !role.ok {
+                return false;
+            }
+            if world_snapshot::value_hash(&inventory, id.start, id.end) == wanted {
+                let mut set = reader(&inventory, permissions);
+                let mut left = compact_record::count(&inventory, &mut set);
+                if !set.ok || left > permissions.end - permissions.start {
+                    return false;
+                }
+                while left > 0
+                    decreases left
+                {
+                    let token = field(&inventory, &mut set);
+                    if !set.ok {
+                        return false;
+                    }
+                    // Initial accepts the exact permission through this
+                    // held role itself. Only these six asset permissions
+                    // are in scope. Resolve the holder again at use time.
+                    let scope = match supply_permission::current_scope(&inventory, token, chain) {
+                        Some(v) => v,
+                        None => {
+                            return false;
+                        }
+                    };
+                    if !transfer_effects::role_token(&ledger, scope) {
+                        return false;
+                    }
+                    left -= 1;
+                }
+                return done(&set);
+            }
+        }
+        row += 1;
+    }
+    false
+}
+
+pub fn stage_delegation(
+    data: &[u8],
+    plan: transfer_input::Delegation,
+    network: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params: usize,
+    ledger: &transfer_effects::Ledger,
+    role_data: &[u8],
+    role_size: usize,
+    sets: &mut Sets,
+    handlers: &mut transfer_effects::HandlerEvents,
+) -> bool {
+    if sets.first.size != 0
+        || sets.second.size != 0
+        || sets.role_count != 0
+        || handlers.count != 0
+        || plan.roles == 0
+        || plan.roles > plan.batch.count
+        || plan.batch.count > 14 {
+        return false;
+    }
+    let owner = plan.batch.authority;
+    let chain = match root_fee_policy::current_account_context(&parameters, params) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut subject = [0u8; 58];
+    let copied = wire_archive::copy_span(&data, plan.subject, &mut subject);
+    if copied != Some(58)
+        || !deployment_wire::verify_current_deployer(owner, 1, &world, size, root) {
+        return false;
+    }
+    let key = match world_snapshot::value_hash(&subject, 0, subject.len()) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if !recipient(
+        0,
+        network,
+        owner,
+        &subject,
+        key,
+        plan.roles != plan.batch.count,
+        &world,
+        size,
+        root,
+    ) {
+        return false;
+    }
+    let signer = match account_commitment::single_id(0, &owner, 0, 32) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut account = [0u8; 58];
+    let written = account_commitment::write(&mut account, 0, Layout::Compact, &signer);
+    if written != Some(58) {
+        return false;
+    }
+    let access = match current_permissions::open(
+        &world,
+        size,
+        root,
+        &role_data,
+        role_size,
+        account,
+    ) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let direct = transfer_input::delegated_assets(&data, &plan);
+    let mut pending = empty_sets();
+    match direct {
+        Some(grant) => {
+            let secondary = transfer_input::secondary_burn(&grant);
+            let additional = transfer_input::additional_transfer(&grant);
+            if grant.chain != chain
+                || grant.definition != ledger.definition
+                || (secondary != None && secondary != Some(ledger.fees.asset))
+                || (additional != None && additional != Some(ledger.additional_definition)) {
+                return false;
+            }
+            pending.first.key = key;
+            pending.first.size = 8;
+        }
+        None => {
+            if plan.roles != plan.batch.count {
+                return false;
+            }
+        }
+    }
+    let mut tree = handlers.tree;
+    let mut i = 0usize;
+    while i < plan.batch.count
+        decreases plan.batch.count - i
+    {
+        let event = match transfer_input::assigned_role(&plan, i) {
+            Some(id) => {
+                if !authorized_role(&ledger, chain, &role_data, role_size, &access, &data, id) {
+                    return false;
+                }
+                let position = match current_permissions::assignment(subject, &data, id) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                let at = pending.role_count * 32;
+                let saved = world_snapshot::append_span(
+                    &mut pending.role_keys,
+                    at,
+                    &position,
+                    Span { start: 0, end: 32 },
+                );
+                if saved != Some(at + 32) {
+                    return false;
+                }
+                pending.role_count += 1;
+                account_event(&subject, &data, id, 5)
+            }
+            None => {
+                let grant = match direct {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                let token = match transfer_input::grant_token_at(&grant, i - pending.role_count) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                pending.first = match add_permission(&data, token, &pending.first) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                permission_event(&subject, &data, token)
+            }
+        };
+        let hash = match event {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let emitted = iroha_merkle::append(&mut tree, &hash);
+        if !emitted {
+            return false;
+        }
+        i += 1;
+    }
+    if pending.role_count != plan.roles {
+        return false;
+    }
+    handlers.tree = tree;
+    handlers.count = plan.batch.count as u64;
+    sets = pending;
+    true
+}
+
+pub fn has_direct(sets: &Sets) -> bool {
+    sets.first.size != 0
+}
+
 pub fn append_sets(
     sets: &Sets,
     verdict: u8,
@@ -311,6 +584,46 @@ pub fn append_sets(
     before: &mut [u8],
     after: &mut [u8],
 ) -> Option<usize> {
+    if sets.role_count != 0 {
+        let direct = has_direct(&sets);
+        let count = if direct { sets.role_count + 1 } else { sets.role_count };
+        if verdict != decision_code::APPLIED
+            || sets.role_count > 14
+            || sets.second.size != 0
+            || at > before.len() / 96
+            || count > before.len() / 96 - at
+            || at > after.len() / 96
+            || count > after.len() / 96 - at {
+            return None;
+        }
+        let mut pos = at;
+        if direct {
+            let added = append(&sets.first, verdict, pos, &mut before, &mut after);
+            if added != Some(pos + 1) {
+                return None;
+            }
+            pos += 1;
+        }
+        let name = b"world.account_roles";
+        let unit = world_snapshot::value_hash(&name, 0, 0);
+        if unit == None {
+            return None;
+        }
+        let mut i = 0usize;
+        while i < sets.role_count
+            decreases sets.role_count - i
+        {
+            let key = genesis_foundation::hash(&sets.role_keys, i * 32);
+            let absent = world_snapshot::claim(&mut before, pos, &name, key, None);
+            let assigned = world_snapshot::claim(&mut after, pos, &name, key, unit);
+            if !absent || !assigned {
+                return None;
+            }
+            i += 1;
+            pos += 1;
+        }
+        return Some(pos);
+    }
     let paired = sets.second.size != 0;
     if paired
         && (sets.first.key == sets.second.key
@@ -584,4 +897,29 @@ fn an_independent_holder_grants_its_nonce_zero_subject_only_its_own_burn() {
         && !mint
         && leaf
             == Some(b"F\xd2\x08\x98\xfb\x06\xb9\x143\x82\x0c\xfcS\xfd\xedd>\xb7c\x12\xb8E\xa4\xd2\x820\xf0\x90\xf1{\xe9]");
+}
+
+// Rust H4 of ledger-cross-owners-movement-split publishes two membership
+// rows and no direct permission original, even after fee settlement.
+#[test]
+fn role_assignments_require_settlement_and_space_for_every_claim() {
+    let mut sets = empty_sets();
+    sets.role_count = 2;
+    // World digests carry the low tag bit in their final byte.
+    sets.role_keys[31] = 3;
+    sets.role_keys[63] = 5;
+    let mut before = [0u8; 192];
+    let mut after = [0u8; 192];
+    let refused = append_sets(&sets, 138, 0, &mut before, &mut after);
+    let short = append_sets(&sets, decision_code::APPLIED, 1, &mut before, &mut after);
+    assert refused == None && short == None && before == [0u8; 192] && after == [0u8; 192];
+    let applied = append_sets(&sets, decision_code::APPLIED, 0, &mut before, &mut after);
+    let original = has_direct(&sets);
+    assert applied == Some(2)
+        && !original
+        && before != after
+        && before[63] == 3
+        && after[63] == 3
+        && before[159] == 5
+        && after[159] == 5;
 }

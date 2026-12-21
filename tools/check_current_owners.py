@@ -86,6 +86,7 @@ class Owners:
     operation = "transfer"
     fault_kind = None
     read_permission = None
+    direct = (True, True)
 
     @property
     def programs(self):
@@ -118,6 +119,10 @@ class Owners:
     def policies(self):
         return (self.programs[0], DEBIT + "-denied" if 138 in self.calls.decisions else DEBIT)
 
+    def signed_grants(self, height, index, subject, permissions):
+        tokens, executable = ledger.grant_body(permissions, subject, Grant(self.policies[index]))
+        return [(2, 3, subject, token) for token in tokens], executable
+
     @property
     def oracle_args(self):
         return ("--contract-typed", "bool", self.guest)
@@ -142,14 +147,15 @@ class Owners:
         present = set()
         for i, prefix in enumerate(targets.PREFIXES):
             files.extend(prefix + "2." + name for name in targets.DEPLOY_ORIGINALS)
-            files.append(prefix + ledger.PERMISSIONS)
+            if self.direct[i]:
+                files.append(prefix + ledger.PERMISSIONS)
             files.extend(targets.state_file(i, "state-path", j) for j in range(len(self.calls.state_names[i])))
         for h in self.heights:
             if h in (2, 3):
                 source, evidence = targets.DEPLOY_INPUTS, targets.DEPLOY_EVIDENCE
                 if h == 3:
                     source = (*source, ALIASES)
-            elif h in (4, 5):
+            elif h not in self.blocks:
                 source, evidence = targets.GRANT_INPUTS, targets.GRANT_EVIDENCE
             else:
                 source, evidence = self.blocks[h].inputs, self.blocks[h].observations
@@ -241,7 +247,7 @@ def prepare(files, case, cases, owners):
             raise AssertionError("expected one registration and deployment per owner")
         program = case.programs[i]
         record = targets.signed_target(files, i, owners[i], program, case.image_hashes[program], case.policies[i],
-                                       iter(deploys), {}, 0, case.calls.state_names[i])
+                                       iter(deploys), {}, 0, case.calls.state_names[i], direct=case.direct[i])
         records.append(record)
     if records[0][0] == records[1][0] or records[0][2] == records[1][2]:
         raise AssertionError("the two instances must have distinct addresses and subjects")
@@ -260,9 +266,10 @@ def prepare(files, case, cases, owners):
 
 
 def permission_rows(records, height):
-    """The two grant transactions install independent direct permission sets."""
-    for i, (_, _, subject, _, policy, _) in enumerate(records):
-        digest = GRANT_DIGESTS[policy]
+    """Each grant publishes only its direct set. Role-only grants leave the row absent."""
+    for i, (_, _, subject, _, _, originals) in enumerate(records):
+        raw = originals.get(ledger.PERMISSIONS)
+        digest = value_hash(raw).hex() if raw is not None else None
         h = 4 + i
         yield subject, digest if height > h else None, digest if height >= h else None
 
@@ -270,25 +277,26 @@ def permission_rows(records, height):
 def validate_native(files, case, evidence, records, owners, cases, h, before):
     manifest, inputs = cases[h]
     payer, = case.payers(h)
-    _, _, subject, _, policy, originals = records[payer]
+    _, _, subject, _, _, originals = records[payer]
     if inputs["contract-keys.bare"] != cases[h + 1][1]["contract-keys.bare"]:
         raise AssertionError(f"unexpected change to State keys at H{h}")
-    deployment_events, grants = (), ()
     deploy = h in (2, 3)
     if deploy:
         permission = case.read_permission if payer == 0 else None
-        deployment_events = targets.deployment_events(files, records, manifest, inputs, owners, payer, (payer,),
-                                                      query=permission)
+        events = targets.deployment_events(files, records, manifest, inputs, owners, payer, (payer,),
+                                           query=permission)
         # A controller is persisted on each owner's first paid transaction.
         gas, count = 128 + 320 + 128 + 143, 3
     else:
         body = signed_body(inputs, manifest, payer, owners)
-        permissions = originals[ledger.PERMISSIONS]
-        grants, executable = ledger.grant_body(permissions, subject, Grant(policy))
+        # A later assignment changes membership without republishing the
+        # direct set already retained from the owner's H4 or H5 grant.
+        permissions = originals.get(ledger.PERMISSIONS) if h == 4 + payer else None
+        events, executable = case.signed_grants(h, payer, subject, permissions)
         if body[3] != executable:
             raise AssertionError(f"H{h}: grants differ from the selected owner or approved scopes")
         inputs["closing-" + ledger.PERMISSIONS] = permissions
-        count = len(grants)
+        count = len(events)
         gas = count * 96
 
     fee = gas + count + 2
@@ -304,9 +312,9 @@ def validate_native(files, case, evidence, records, owners, cases, h, before):
                          fee_holders=fee_holders, fee_balances=before[2], replayed=replay,
                          originals=cases[4][1], controllers=range(min(h - 2, 2)),
                          permission_rows=permission_rows(records, h))
-    ledger.check_events(inputs["events.nrt"], manifest, holders, sum(opening), (), grants, subject, case.operation,
+    ledger.check_events(inputs["events.nrt"], manifest, holders, sum(opening), (), (), subject, case.operation,
                         fee_holders=fee_holders, fee_supply=sum(before[2]), payers=(payer,),
-                        dual=False, deployment_events=deployment_events)
+                        dual=False, deployment_events=events)
     raw = {key: files[directory(h) + key] for key in outputs.output_files(1)}
     _, execution = outputs.verify(manifest, inputs, raw)
     row = f"{case.guest}/{h}", manifest, inputs, raw, execution
@@ -356,7 +364,7 @@ def validate_setup(files, case):
     fees = [1_000_000, 1_000_000, 1_000_000 if case.sponsored else 50]
     before = [[1000, 100, 50], [250, 80, 40], fees]
     rows = []
-    for h in (2, 3, 4, 5):
+    for h in range(2, min(case.blocks)):
         row, before = validate_native(files, case, evidence, records, owners, cases, h, before)
         rows.append((row, None))
     retained = {}
@@ -400,7 +408,12 @@ def reopen(cases, h, case, folder):
     if h in case.blocks:
         for slot, target in enumerate(case.blocks[h].targets):
             name = ("" if slot == 0 else f"{slot}-") + ledger.PERMISSIONS
-            data = (folder(4 + target) / ledger.PERMISSIONS).read_bytes()
+            path = folder(4 + target) / ledger.PERMISSIONS
+            if not case.direct[target]:
+                if path.exists() or name in inputs:
+                    raise AssertionError("role assignment unexpectedly published direct permissions")
+                continue
+            data = path.read_bytes()
             if inputs[name] != data:
                 raise AssertionError(f"target {target} lost its own grant")
             opened[name] = data
@@ -441,7 +454,7 @@ def ordinary_deploy(peer, work, cases, manifest, inputs):
 
 
 def check(peer, verifier, files, work, case, *, validator=validate, damaged=targets.redirected_transactions,
-          swap_fees=None, extra_refusals=None):
+          swap_fees=None, extra_refusals=None, grant_refusals=None):
     cases, rows, evidence = validator(files, case)
     tip = case.heights[-1]
     saved = {"unit/genesis.wire": files["genesis.wire"],
@@ -456,8 +469,8 @@ def check(peer, verifier, files, work, case, *, validator=validate, damaged=targ
         opened = reopen(cases, h, case, lambda n: work / f"published-{n}")
         if h in (2, 3):
             altered += ordinary_deploy(peer, work, cases, manifest, opened)
-        elif h in (4, 5):
-            altered += targets.ordinary_grants(peer, work, manifest, opened)
+        elif h not in case.blocks:
+            altered += targets.ordinary_grants(peer, work, manifest, opened, extra_refusals=grant_refusals)
         else:
             altered += targets.ordinary(peer, work, case.blocks[h], manifest, opened, damaged=damaged,
                                         swap_fees=(0, 2) if case.sponsored else swap_fees,

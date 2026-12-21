@@ -72,6 +72,9 @@ class History(owners.Owners):
     revision = REVISION
     following: Batch | None = None
 
+    def movement_scopes(self, target):
+        return current_cross.grants(self.policies[target])
+
     @property
     def blocks(self):
         return {6: self.calls, 7: self.following} if self.following else {6: self.calls}
@@ -151,7 +154,7 @@ def replay(case, h, tx, records, opening, payer):
     provisional = opening
     steps, subjects = [], []
     for i, target in enumerate(tx.order):
-        _, _, subject, _, policy, _ = records[target]
+        _, _, subject, _, _, _ = records[target]
         error = tx.preparation_error(i)
         if error is not None:
             return error, current_cross.Outcome(opening, opening, ()), ()
@@ -160,7 +163,7 @@ def replay(case, h, tx, records, opening, payer):
         if target not in tx.ledger_targets:
             continue
         decision, outcome = current_cross.settle(case.programs[target], h, i, provisional, 0, payer,
-                                                 scopes=current_cross.grants(policy), source=target)
+                                                 scopes=case.movement_scopes(target), source=target)
         if decision != 1:
             return decision, current_cross.Outcome(opening, opening, (), outcome.missing, target), ()
         provisional = outcome.after

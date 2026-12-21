@@ -1500,6 +1500,40 @@ fn resolve_current_owner(
     profile.owner_known || fee_only
 }
 
+pub fn resolve_current_owners(
+    ledger: &mut Ledger,
+    definition: &[u8],
+    definition_size: usize,
+    fee_definition: &[u8],
+    fee_size: usize,
+    allow_unselected: bool,
+) -> bool {
+    let mut primary = ledger.terms;
+    let mut fee = ledger.fee_terms;
+    let main_owner = resolve_current_owner(
+        &ledger,
+        &definition,
+        definition_size,
+        ledger.definition,
+        allow_unselected,
+        &mut primary,
+    );
+    let fee_owner = resolve_current_owner(
+        &ledger,
+        &fee_definition,
+        fee_size,
+        ledger.fees.asset,
+        allow_unselected,
+        &mut fee,
+    );
+    if !main_owner || !fee_owner {
+        return false;
+    }
+    ledger.terms = primary;
+    ledger.fee_terms = fee;
+    true
+}
+
 fn affordable(
     ledger: &Ledger,
     signer: [u8; 32],
@@ -2383,6 +2417,55 @@ fn admission_reserves_the_full_gas_limit_before_actual_settlement() {
     assert covered && !too_low && !short && enough;
 }
 
+pub fn role_token(ledger: &Ledger, scope: supply_permission::CurrentScope) -> bool {
+    scope.definition != [0u8; 16]
+        && (scope.definition == ledger.definition
+            || scope.definition == ledger.additional_definition
+            || (scope.definition == ledger.fees.asset && scope.kind == Kind::Burn))
+}
+
+pub fn include_grant(
+    rights: &mut GrantSet,
+    holder: [u8; 50],
+    definition: [u8; 16],
+    fee_asset: [u8; 16],
+    additional: [u8; 16],
+    scope: supply_permission::CurrentScope,
+) {
+    if scope.exact && scope.holder != holder {
+        return;
+    }
+    if scope.definition == definition {
+        match scope.kind {
+            Kind::Mint => {
+                rights.mint = true;
+            }
+            Kind::Burn => {
+                rights.burn = true;
+            }
+            Kind::Transfer => {
+                rights.transfer = true;
+            }
+        }
+    } else if additional != [0u8; 16] && scope.definition == additional {
+        match scope.kind {
+            Kind::Mint => {
+                rights.additional_mint = true;
+            }
+            Kind::Burn => {
+                rights.additional_burn = true;
+            }
+            Kind::Transfer => {
+                rights.additional_transfer = true;
+            }
+        }
+    } else if scope.definition == fee_asset && scope.kind == Kind::Burn {
+        rights.secondary_burn = true;
+    } else {
+        rights.complete = false;
+    }
+}
+
 pub fn admits_grant(ledger: &Ledger, batch: Batch) -> bool {
     batch.count > 0
         && batch.count <= 14
@@ -2443,23 +2526,15 @@ pub fn apply_current_world(
         return false;
     }
     let mut next = ledger;
-    let main_owner = resolve_current_owner(
-        &ledger,
+    let resolved = resolve_current_owners(
+        &mut next,
         &definition,
         definition_size,
-        ledger.definition,
-        measured != None,
-        &mut next.terms,
-    );
-    let fee_owner = resolve_current_owner(
-        &ledger,
         &fee_definition,
         fee_size,
-        ledger.fees.asset,
         measured != None,
-        &mut next.fee_terms,
     );
-    if !main_owner || !fee_owner {
+    if !resolved {
         return false;
     }
     let shared = ledger.definition == ledger.fees.asset;
@@ -5545,4 +5620,71 @@ fn signed_fees_reopen_each_payer_independently() {
     assert x == Some(a) && y == Some(b) && z == Some(left);
     let original = fee_balance(&ledger, 1);
     assert missing == None && unknown == None && original == Some(b);
+}
+
+// Rust ledger-cross-owners-movement-definition H4. A definition token
+// applies independently of the holder, unlike an exact asset permission.
+#[test]
+fn definition_grants_preserve_the_operation_and_require_a_canonical_id() {
+    let token = b"\x1b\x1aCanBurnAssetWithDefinition543{\"asset_definition\":\"4hAC2zJjJ4tYEMd8horLmLxRfxh9\"}";
+    let all = Span { start: 0, end: token.len() };
+    let first = supply_permission::current_scope(&token, all, 1);
+    let second = supply_permission::current_scope(&token, all, 2);
+    let literal = b"4hAC2zJjJ4tYEMd8horLmLxRfxh9";
+    let id = asset_literal::definition(&literal, Span { start: 0, end: literal.len() });
+    let mut changed = token;
+    changed[token.len() - 3] = 56;
+    let invalid = supply_permission::current_scope(&changed, all, 1);
+    let short = supply_permission::current_scope(
+        &token,
+        Span { start: 0, end: token.len() - 1 },
+        1,
+    );
+    assert first == second && invalid == None && short == None;
+    match first {
+        Some(v) => {
+            assert !v.exact && v.kind == Kind::Burn && Some(v.definition) == id;
+        }
+        None => {
+            assert false;
+        }
+    }
+}
+
+#[test]
+fn exact_foreign_grant_is_known_but_does_not_authorize_this_holder() {
+    let mut rights = GrantSet {
+        mint: false,
+        burn: false,
+        secondary_burn: false,
+        additional_transfer: false,
+        additional_mint: false,
+        additional_burn: false,
+        transfer: false,
+        complete: true,
+    };
+    let mut scope = supply_permission::CurrentScope {
+        holder: [4u8; 50],
+        exact: true,
+        kind: Kind::Burn,
+        definition: [1u8; 16],
+    };
+    let mut ledger = empty();
+    ledger.definition = [1u8; 16];
+    let primary = role_token(&ledger, scope);
+    scope.definition = [5u8; 16];
+    let absent = role_token(&ledger, scope);
+    ledger.additional_definition = scope.definition;
+    let additional = role_token(&ledger, scope);
+    assert primary && !absent && additional;
+    scope.definition = ledger.definition;
+    let original = rights;
+    include_grant(&mut rights, [3u8; 50], [1u8; 16], [2u8; 16], [5u8; 16], scope);
+    assert rights == original && rights.complete;
+    include_grant(&mut rights, [4u8; 50], [1u8; 16], [2u8; 16], [5u8; 16], scope);
+    assert rights.burn && !rights.additional_burn && !rights.transfer;
+    scope.exact = false;
+    scope.kind = Kind::Transfer;
+    include_grant(&mut rights, [3u8; 50], [1u8; 16], [2u8; 16], [5u8; 16], scope);
+    assert rights.transfer && rights.complete;
 }

@@ -1,5 +1,4 @@
 use fastpq_source::MovementKind;
-use transfer_input::AssetGrant;
 use c10_run::StateTrap;
 use transfer_input::Completion;
 use contract_effects::Refusal;
@@ -4053,21 +4052,21 @@ fn foreign_balance_access(
     if written != Some(58) {
         return None;
     }
-    let key = match world_snapshot::value_hash(&account, 0, 58) {
+    let opened = match current_permissions::open(
+        &world,
+        size,
+        root,
+        &role_data,
+        role_size,
+        account,
+    ) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    let mut claims = [0u8; 96];
-    let grants = b"world.account_permissions";
-    let schema = asset_rows::current_schema();
-    let absent = world_snapshot::claim(&mut claims, 0, &grants, key, None);
-    if !absent {
-        return None;
-    }
     access = [ReadAccess::Denied; 128];
-    if !world_snapshot::verify(&world, size, schema, root, &claims, 1) {
+    if opened.direct != [0u8; 32] {
         // Self reads need no grant. An unopened direct set cannot prove
         // denial, but an independently proved role may still grant access.
         let suffix = b".reader-permissions.bare";
@@ -4075,10 +4074,7 @@ fn foreign_balance_access(
         match loaded {
             Some(n) => {
                 let digest = world_snapshot::value_hash(&raw, 0, n);
-                let present = world_snapshot::claim(&mut claims, 0, &grants, key, digest);
-                if digest == None
-                    || !present
-                    || !world_snapshot::verify(&world, size, schema, root, &claims, 1) {
+                if digest != Some(opened.direct) {
                     return None;
                 }
                 merge_reads(&mut access, &ledger, payer, chain, &raw, Span { start: 0, end: n });
@@ -4090,19 +4086,7 @@ fn foreign_balance_access(
         }
     }
     if role_size > 0 {
-        let held = match current_permissions::members(
-            &world,
-            size,
-            root,
-            &role_data,
-            role_size,
-            account,
-        ) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
+        let held = opened.held;
         let mut roles = reader(&role_data, Span { start: 0, end: role_size });
         let count = compact_record::count(&role_data, &mut roles);
         if !roles.ok || count > held.len() {
@@ -4273,15 +4257,9 @@ fn ledger_grants(
 ) -> Option<transfer_effects::GrantSet>
     uses io
 {
-    let key = match world_snapshot::value_hash(&subject, 0, subject.len()) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    // A contract spends as its protocol subject, independently of which
-    // account signed the query or deployed the contract.
-    let held = match current_permissions::members(
+    // Movement authority belongs to the protocol subject. A signer's
+    // personal membership cannot authorize a guest movement.
+    let opened = match current_permissions::open(
         &world,
         size,
         root,
@@ -4294,10 +4272,12 @@ fn ledger_grants(
             return None;
         }
     };
-    let mut claims = [0u8; 96];
-    let grants = b"world.account_permissions";
-    let schema = asset_rows::current_schema();
-    let absent = world_snapshot::claim(&mut claims, 0, &grants, key, None);
+    let account = match account_commitment::single_id(0, &holder, 0, 32) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     let mut rights = transfer_effects::GrantSet {
         mint: false,
         burn: false,
@@ -4306,101 +4286,116 @@ fn ledger_grants(
         additional_transfer: false,
         additional_mint: false,
         additional_burn: false,
-        complete: held == [false; 512],
+        complete: true,
     };
-    if absent && world_snapshot::verify(&world, size, schema, root, &claims, 1) {
-        return Some(rights);
-    }
-    let name = b"subject-permissions.bare";
-    let loaded = evidence_io::read_target(target, &name, &mut raw);
-    let n = match loaded {
-        Some(v) => v,
-        None => {
-            missing = true;
+    if opened.direct != [0u8; 32] {
+        let name = b"subject-permissions.bare";
+        let loaded = evidence_io::read_target(target, &name, &mut raw);
+        let n = match loaded {
+            Some(v) => v,
+            None => {
+                missing = true;
+                return None;
+            }
+        };
+        if world_snapshot::value_hash(&raw, 0, n) != Some(opened.direct) {
             return None;
         }
-    };
-    let digest = world_snapshot::value_hash(&raw, 0, n);
-    let claimed = world_snapshot::claim(&mut claims, 0, &grants, key, digest);
-    if digest == None
-        || !claimed
-        || !world_snapshot::verify(&world, size, schema, root, &claims, 1) {
-        return None;
+        let merged = merge_grants(
+            &raw,
+            Span { start: 0, end: n },
+            chain,
+            account,
+            definition,
+            fee_asset,
+            additional,
+            &mut rights,
+        );
+        if !merged {
+            return None;
+        }
     }
-    let mut set = reader(&raw, Span { start: 0, end: n });
-    let mut left = compact_record::count(&raw, &mut set);
-    if !set.ok || left == 0 || left > n {
-        return None;
+    if role_size > 0 {
+        let mut roles = reader(&role_data, Span { start: 0, end: role_size });
+        let count = compact_record::count(&role_data, &mut roles);
+        if !roles.ok || count > opened.held.len() {
+            return None;
+        }
+        let mut index = 0usize;
+        while index < count
+            decreases count - index
+        {
+            let row = field(&role_data, &mut roles);
+            if opened.held[index] {
+                let mut role = reader(&role_data, row);
+                let id = field(&role_data, &mut role);
+                let set = field(&role_data, &mut role);
+                if !role.ok || id.start >= id.end {
+                    return None;
+                }
+                let merged = merge_grants(
+                    &role_data,
+                    set,
+                    chain,
+                    account,
+                    definition,
+                    fee_asset,
+                    additional,
+                    &mut rights,
+                );
+                if !merged {
+                    return None;
+                }
+            }
+            index += 1;
+        }
+        if !done(&roles) {
+            return None;
+        }
+    }
+    Some(rights)
+}
+
+fn merge_grants(
+    data: &[u8],
+    permissions: Span,
+    chain: u16,
+    holder: [u8; 50],
+    definition: [u8; 16],
+    fee_asset: [u8; 16],
+    additional: [u8; 16],
+    rights: &mut transfer_effects::GrantSet,
+) -> bool {
+    let mut set = reader(&data, permissions);
+    let mut left = compact_record::count(&data, &mut set);
+    if !set.ok || left > permissions.end - permissions.start {
+        return false;
     }
     while left > 0
         decreases left
     {
-        let row = field(&raw, &mut set);
+        let row = field(&data, &mut set);
         if !set.ok {
-            return None;
+            return false;
         }
-        if transfer_input::ledger_token(&raw, row, chain, holder, definition, AssetGrant::Mint) {
-            rights.mint = true;
-        } else if transfer_input::ledger_token(
-            &raw,
-            row,
-            chain,
-            holder,
-            definition,
-            AssetGrant::Burn,
-        ) {
-            rights.burn = true;
-        } else if transfer_input::ledger_token(
-            &raw,
-            row,
-            chain,
-            holder,
-            definition,
-            AssetGrant::Transfer,
-        ) {
-            rights.transfer = true;
-        } else if additional != [0u8; 16]
-            && transfer_input::ledger_token(
-                &raw,
-                row,
-                chain,
-                holder,
-                additional,
-                AssetGrant::Transfer,
-            ) {
-            rights.additional_transfer = true;
-        } else if additional != [0u8; 16]
-            && transfer_input::ledger_token(
-                &raw,
-                row,
-                chain,
-                holder,
-                additional,
-                AssetGrant::Mint,
-            ) {
-            rights.additional_mint = true;
-        } else if additional != [0u8; 16]
-            && transfer_input::ledger_token(
-                &raw,
-                row,
-                chain,
-                holder,
-                additional,
-                AssetGrant::Burn,
-            ) {
-            rights.additional_burn = true;
-        } else if definition != fee_asset
-            && transfer_input::ledger_token(&raw, row, chain, holder, fee_asset, AssetGrant::Burn) {
-            rights.secondary_burn = true;
-        } else {
-            rights.complete = false;
+        match supply_permission::current_scope(&data, row, chain) {
+            Some(scope) => {
+                transfer_effects::include_grant(
+                    &mut rights,
+                    holder,
+                    definition,
+                    fee_asset,
+                    additional,
+                    scope,
+                );
+            }
+            None => {
+                rights.complete = false;
+            }
         }
         left -= 1;
     }
-    if !done(&set) {
-        return None;
-    }
-    Some(rights)
+    done(&set)
 }
 
 #[derive(Copy)]
@@ -4709,6 +4704,8 @@ pub fn measure_current(
                 &parameters,
                 params_size,
                 &ledger,
+                &role_data,
+                role_size,
                 &mut grant,
                 &mut handlers,
             );
@@ -6016,6 +6013,8 @@ pub fn measure_grant(
     parameters: &[u8],
     params: usize,
     ledger: &transfer_effects::Ledger,
+    role_data: &[u8],
+    role_size: usize,
     rows: &mut contract_grant::Sets,
     handlers: &mut transfer_effects::HandlerEvents,
 ) -> Option<CurrentExecution> {
@@ -6025,44 +6024,73 @@ pub fn measure_grant(
             return None;
         }
     };
-    let groups = match transfer_input::current_grant_groups(&data, envelope, network) {
+    let current = match transfer_input::current_grants(&data, envelope, network) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    let current = groups.first;
-    let subjects = match transfer_input::second_grant(&groups) {
-        Some(v) => 2usize,
-        None => 1usize,
-    };
-    let secondary = transfer_input::secondary_burn(&current.grant);
-    let additional = transfer_input::additional_transfer(&current.grant);
-    if current.grant.definition != ledger.definition
-        || (secondary != None && secondary != Some(ledger.fees.asset))
-        || (additional != None && additional != Some(ledger.additional_definition))
-        || current.batch.count == 0
-        || current.batch.count != groups.count
-        || current.batch.count > 7 * subjects {
+    if !transfer_effects::admits_grant(&ledger, current.batch) {
         return None;
     }
     let gas = current.batch.count as u64 * transfer_input::transfer_grant_gas();
-    if !transfer_effects::admits_grant(&ledger, current.batch)
-        || execution_limit(&parameters, params, gas) != Some(gas) {
+    if execution_limit(&parameters, params, gas) != Some(gas) {
         return None;
     }
-    let staged = contract_grant::stage(
-        &data,
-        groups,
-        network,
-        &world,
-        size,
-        root,
-        &parameters,
-        params,
-        &mut rows,
-        &mut handlers,
-    );
+    let mut subjects = 1usize;
+    let mut staged = false;
+    match transfer_input::direct_groups(&data, current) {
+        Some(groups) => {
+            if transfer_input::second_grant(&groups) != None {
+                subjects = 2;
+            }
+            let grant = groups.first.grant;
+            let secondary = transfer_input::secondary_burn(&grant);
+            let additional = transfer_input::additional_transfer(&grant);
+            if grant.definition != ledger.definition
+                || (secondary != None && secondary != Some(ledger.fees.asset))
+                || (additional != None && additional != Some(ledger.additional_definition))
+                || current.batch.count != groups.count
+                || current.batch.count > 7 * subjects {
+                return None;
+            }
+            staged = contract_grant::stage(
+                &data,
+                groups,
+                network,
+                &world,
+                size,
+                root,
+                &parameters,
+                params,
+                &mut rows,
+                &mut handlers,
+            );
+        }
+        None => {
+            let plan = match transfer_input::delegation(&data, current) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            staged = contract_grant::stage_delegation(
+                &data,
+                plan,
+                network,
+                &world,
+                size,
+                root,
+                &parameters,
+                params,
+                &ledger,
+                &role_data,
+                role_size,
+                &mut rows,
+                &mut handlers,
+            );
+        }
+    }
     if !staged {
         return None;
     }

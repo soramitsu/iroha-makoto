@@ -37,9 +37,10 @@ BASE = "ledger-cross-owners-balance"
 REVISION = "dde8340932f00ecca4e809947113ba30f88f47d5"
 EXTENDED_REVISION = "6eaac617dba6f89a3530f0d51b451dedf368aaeb"
 GRANTED_REVISION = "9bd2a6a903f77fdc075cfecd4b8da65495793a94"
-# Account grants name the canonical I105 commitments of B or C from
+# Account grants name the canonical I105 commitments of A, B or C from
 # these signed genesis records. Check the decoded identifier below.
 READ_ACCOUNTS = {
+    0: "soraQﾌ8dPYｸｳ6eFﾅﾕjwtsﾛsﾐ8ﾄoﾌヱWｲｿﾉKJﾁXﾊｺヱｶﾔpﾂVｦﾋjｶvkﾛEmaDｿｹyｺﾒﾁヰJ2584Y",
     1: "soraQｹDmrjSw5ﾘヱﾂaﾑｴﾃﾂﾜﾂZAzhZRﾍwｦ3ﾁ6qﾛpuﾂhPUjV81mKVGJﾀn44ﾎDrｸｳ2WXTYB7E",
     2: "soraQｹYｾjtAxQw6naQｻヰｷvPﾗjBYbｳｱｸCBﾂNｼH3d6ﾜmﾗgfﾍﾋｵqﾉﾔﾊAﾘｺmRﾜ8ﾑﾅiS2A41BR",
 }
@@ -621,13 +622,13 @@ def damaged_roles(data):
     _, grants, epochs = fields(rows[0], 0, len(rows[0]), 3)
     renamed = compact(compact(compact(b"other_reader")), grants, epochs)
     yield "renamed", u64(count) + compact(renamed, *rows[1:])
-    if count == 2:
-        yield "omitted", u64(1) + compact(rows[0])
+    if count >= 2:
+        yield "omitted", u64(count - 1) + compact(*rows[:-1])
         yield "reversed", u64(count) + compact(*reversed(rows))
-        # Both grants would still reach A, but they belong to different
-        # role IDs and therefore produce a different permission commitment.
-        first, second = (fields(row, 0, len(row), 3) for row in rows)
-        yield "exchanged grants", u64(count) + compact(compact(first[0], *second[1:]), compact(second[0], *first[1:]))
+        # Preserve the grant sets while assigning them to different role IDs.
+        first, second = (fields(row, 0, len(row), 3) for row in rows[:2])
+        yield "exchanged grants", u64(count) + compact(
+            compact(first[0], *second[1:]), compact(second[0], *first[1:]), *rows[2:])
 
 
 def check(peer, verifier, files, work, case):

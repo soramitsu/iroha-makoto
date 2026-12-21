@@ -208,8 +208,9 @@ def names(inputs, block):
     if len(block.targets) not in (1, 2):
         raise AssertionError("expected one or two executed targets")
     state = (name for name in ("state.bare", "1-state.bare") if name in inputs)
-    second = tuple("1-" + name for name in DEPLOYMENT) if len(block.targets) == 2 else ()
-    return (*calls.PROPOSAL, *outputs.ADDITIONAL_INPUTS, *DEPLOYMENT, *second, *state,
+    originals = tuple(prefix + name for prefix in ("", "1-")[:len(block.targets)] for name in DEPLOYMENT
+                      if name != ledger.PERMISSIONS or prefix + name in inputs)
+    return (*calls.PROPOSAL, *outputs.ADDITIONAL_INPUTS, *originals, *state,
             *outputs.reader_inputs(inputs), *outputs.role_inputs(inputs))
 
 
@@ -265,7 +266,7 @@ def instructions(executable):
 
 
 def signed_target(files, i, owner, program, image_hash, policy, remaining, registered, expected_nonce,
-                  state_names=(b"balance",)):
+                  state_names=(b"balance",), *, direct=True):
     """Derive an address-specific subject and State path from its signed deployment."""
     prefix = PREFIXES[i]
     originals = {key: files[prefix + "2." + key] for key in calls.DEPLOYMENT}
@@ -293,7 +294,8 @@ def signed_target(files, i, owner, program, image_hash, policy, remaining, regis
             or not paths or len(set(paths)) != len(paths)
             or any(files[state_file(i, "state-path", j)] != p for j, p in enumerate(paths))):
         raise AssertionError("signed target does not match its nonce, image, subject or State path")
-    originals[ledger.PERMISSIONS] = files[prefix + ledger.PERMISSIONS]
+    if direct:
+        originals[ledger.PERMISSIONS] = files[prefix + ledger.PERMISSIONS]
     return target, code, subject, paths, policy, originals
 
 
@@ -362,10 +364,10 @@ def target_state(files, block, records, inputs, manifest, retained):
             ("world.contract_subject_bindings", target, originals["subject-binding.bare"]),
             ("world.contract_code", artifact, originals["code.bare"]),
             ("world.contract_manifests", artifact, originals["manifest.bare"]),
-            ("world.account_permissions", subject, originals[ledger.PERMISSIONS]),
+            ("world.account_permissions", subject, originals.get(ledger.PERMISSIONS)),
         ):
             location = table, value_hash(key).hex()
-            expected = value_hash(value).hex()
+            expected = value_hash(value).hex() if value is not None else None
             if before.get(location) != expected or after.get(location) != expected:
                 raise AssertionError(f"target {slot}: unexpected {table} proof")
         prefix = "" if slot == 0 else f"{slot}-"
@@ -730,7 +732,7 @@ def ordinary(peer, work, block, manifest, inputs, *, swap_fees=None, damaged=red
     for name in (*DEPLOYMENT, *state):
         other = "1-" + name
         for slot, key in enumerate((name, other)[:len(block.targets)]):
-            if key in calls.DEPLOYMENT or key in unused:
+            if key in calls.DEPLOYMENT or key in unused or (name == ledger.PERMISSIONS and key not in inputs):
                 continue
             refuse(f"missing {key}", changes={key: None}, expected=(12,))
             refuse(f"truncated {key}", changes={key: inputs[key][:-1]})
@@ -750,7 +752,8 @@ def ordinary(peer, work, block, manifest, inputs, *, swap_fees=None, damaged=red
                 refuse("trailing bytes " + key, changes={key: inputs[key] + b"\0"})
             if name == ledger.PERMISSIONS:
                 refuse("empty permissions " + key, changes={key: u64(0)})
-        if len(block.targets) == 2 and not {name, other} <= unused and inputs[name] != inputs[other]:
+        if (len(block.targets) == 2 and name in inputs and other in inputs
+                and not {name, other} <= unused and inputs[name] != inputs[other]):
             exchanged = {name: inputs[other], other: inputs[name]}
             refuse("exchanged " + name, changes=exchanged)
             swaps.update(exchanged)
@@ -827,7 +830,7 @@ def ordinary_deployments(peer, work, cases):
     return refuse.count
 
 
-def ordinary_grants(peer, work, manifest, inputs):
+def ordinary_grants(peer, work, manifest, inputs, *, extra_refusals=None):
     h = manifest["height"]
     originals = (*calls.PROPOSAL, *outputs.ADDITIONAL_INPUTS, *outputs.role_inputs(inputs))
     calls.compare_call(peer, work, calls.MODE, manifest, inputs, originals, int(inputs["gas-0.txt"]))
@@ -837,6 +840,8 @@ def ordinary_grants(peer, work, manifest, inputs):
         refuse(f"truncated grant {name}", changes={name: inputs[name][:-1]}, expected=(12, 19))
     for field, damaged in outputs.damaged_transactions(inputs["block.nrt"]):
         refuse(f"changed grant {field}", changes={"block.nrt": damaged})
+    if extra_refusals is not None:
+        extra_refusals(refuse, inputs, h)
     return refuse.count
 
 

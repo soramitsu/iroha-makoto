@@ -311,9 +311,42 @@ pub fn admits_deployment(ledger: &Ledger, batch: transfer_input::Batch) -> bool;
 /// fee cap. Up to seven checked direct grants per subject cost 96 each.
 pub fn admits_grant(ledger: &Ledger, batch: transfer_input::Batch) -> bool;
 
-/// Direct rights proven for the same subject, holder and definition.
-/// A missing right is conclusive only after excluding role grants and
-/// permissions outside the locally supported set.
+/// Resolve both current AccountId commitments before authorizing role
+/// delegation. A definition whose owner is outside the selected accounts
+/// can still be charged for fees, but confers no delegation rights. Recheck
+/// both openings during World settlement before committing any writes.
+pub fn resolve_current_owners(
+    ledger: &mut Ledger,
+    definition: &[u8],
+    definition_size: usize,
+    fee_definition: &[u8],
+    fee_size: usize,
+    allow_unselected: bool,
+) -> bool;
+
+/// Initial resolves the definition before permission possession can
+/// authorize a mint, a burn from another holder or a definition-wide
+/// grant. Limit role assignment to the opened business definitions and
+/// burns of the separate fee asset. A missing definition cannot be
+/// inferred from the presence of a permission.
+pub fn role_token(ledger: &Ledger, scope: supply_permission::CurrentScope) -> bool;
+
+/// Initial movement-foreign and -foreign-denied. An exact mint, transfer
+/// or burn from a held role names one holder. A valid permission for a
+/// different account contributes no right and leaves the proof complete.
+/// A WithDefinition grant applies to any holder of that definition.
+pub fn include_grant(
+    rights: &mut GrantSet,
+    holder: [u8; 50],
+    definition: [u8; 16],
+    fee_asset: [u8; 16],
+    additional: [u8; 16],
+    scope: supply_permission::CurrentScope,
+);
+
+/// Union of direct and inherited rights for one subject and holder.
+/// A missing operation is conclusive only after opening every assigned
+/// role and covering every token in the authenticated permission sets.
 #[derive(Copy)]
 pub struct GrantSet {
     pub mint: bool,

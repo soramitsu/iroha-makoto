@@ -1006,6 +1006,21 @@ fn execute(
                 return if absent_roles { 12u8 } else { 19u8 };
             }
         };
+        if role_size > 0 && contract && !deploying {
+            // The primary and fee profiles are initially parsed by a
+            // reader shared with historical controller-based holdings.
+            let resolved = transfer_effects::resolve_current_owners(
+                &mut ledger,
+                &definition,
+                definition_size,
+                &fee_definition,
+                fee_size,
+                true,
+            );
+            if !resolved {
+                return 19;
+            }
+        }
         let mut registration = deployment_wire::empty_rows();
         let mut grant = contract_grant::empty_sets();
         let mut handlers = transfer_effects::no_events();
@@ -1721,7 +1736,7 @@ fn execute(
                 Some(v) => v.state,
                 None => contract_effects::no_current_state(),
             };
-            let published = if granting {
+            let published = if granting && contract_grant::has_direct(&grant) {
                 let original = b"subject-permissions.bare";
                 let mut value = [0u8; 4096];
                 let written = contract_grant::originals(&grant, &mut value);

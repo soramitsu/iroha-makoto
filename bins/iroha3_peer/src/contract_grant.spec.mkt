@@ -26,6 +26,8 @@ pub fn empty() -> Rows;
 pub struct Sets {
     first: Rows,
     second: Rows,
+    role_keys: [u8; 448],
+    role_count: usize,
 }
 pub fn empty_sets() -> Sets;
 
@@ -48,7 +50,39 @@ pub fn stage(
     handlers: &mut transfer_effects::HandlerEvents,
 ) -> bool;
 
-/// Add one World claim per distinct subject after successful settlement.
+/// Rust ledger-cross-owners-movement H4/H5. The deployer must hold each
+/// assigned role. In Initial each canonical mint, burn or transfer
+/// permission in that role can itself be delegated by its holder, even
+/// if the asset names another account (movement-foreign). Validate the
+/// payload and chain before relying on membership. This rule does not
+/// extend to management tokens or the successor executor.
+/// The first deployed subject receives distinct RoleIds interleaved with
+/// direct grants. Emit RoleGranted (5) or PermissionAdded (3) in signed
+/// order. Reject unsupported tokens and reserved SoraFS roles.
+/// In ledger-cross-owners-movement-late, H6/H7 only assign roles. Leave
+/// any existing direct permission row unchanged. A transaction that also
+/// creates a direct set must still prove its previous absence.
+pub fn stage_delegation(
+    data: &[u8],
+    plan: transfer_input::Delegation,
+    network: [u8; 32],
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params: usize,
+    ledger: &transfer_effects::Ledger,
+    role_data: &[u8],
+    role_size: usize,
+    sets: &mut Sets,
+    handlers: &mut transfer_effects::HandlerEvents,
+) -> bool;
+
+/// Only direct grants produce a subject-permissions.bare original.
+pub fn has_direct(sets: &Sets) -> bool;
+
+/// After settlement insert one direct set per recipient that got direct
+/// grants, and one absent-to-unit account_roles row per assigned role.
 pub fn append_sets(
     sets: &Sets,
     verdict: u8,
