@@ -245,15 +245,16 @@ def events(event, owners, steps, fee_asset):
             yield event(3, 2 if mint else 3, source, amount(q))
 
 
-def journal(label, subject, owners, files, steps, fee_asset, *, intent=None):
+def journal(label, subjects, owners, files, steps, fee_asset, *, intent=None):
     """Supply changes take effect ordinals but no transfer transcript slots."""
-    legs, changes = [], {}
+    legs, signers, changes = [], [], {}
     digests = iter(POSEIDON[label] if intent is None else SIGNED_POSEIDON[intent.hex()])
-    for i, step in enumerate(steps):
+    for i, (step, subject) in enumerate(zip(steps, subjects, strict=True)):
         asset = (*ASSETS, fee_asset)[step.asset]
         key = (result.INCARNATION, result.ADDITIONAL_INCARNATION, result.FEE_INCARNATION)[step.asset]
         epoch = files[f"{label}/{key}"]
         if step.kind == "transfer":
+            signers.append(subject)
             legs.append(TransferLeg(asset, epoch, (owners[step.source], owners[step.to]), step.quantity,
                                     step.balance, step.credit, next(digests)))
         else:
@@ -262,7 +263,7 @@ def journal(label, subject, owners, files, steps, fee_asset, *, intent=None):
                                               step.balance, step.supply, delta, i)
     if next(digests, None) is not None:
         raise AssertionError("unexpected extra transfer transcript")
-    return legs, changes
+    return legs, signers, changes
 
 
 # The payer histories share grant scopes and permission sets but sign
@@ -302,6 +303,32 @@ GRANT_PINS = {
 # A signed intent has identical transfer digests across proposals even
 # when another entry changes its position and its opening balances.
 SIGNED_POSEIDON = {
+    "18add84fe379d7eb604ce58bd61d1c4c432cfa836265e4e22bdf3c8b70b8b569": (
+        "0cf540f2eb148e34e01190d48ecf92f4e9ed167296af4672e26bcecb753f862d",
+        "be96e19ca29aaf4532284077023468f6be9e9440a64450c8a82e9f8637edcd19",
+        "f0f24755da59e0a8fe3a9a7b0fa1ce5bd206273e33aacb7cfa10b515afbae103",
+        "56ec99a96ecef18e5eec7f0ff9caf414719ca5bf1375ecf3cb5c9020ab807d15",
+    ),
+    "70412e813eb82bc9bc02669b9872d73079292fe67e910dabda0570c674f1b1ff": (
+        "98332b7dbe1a9220077098acb5147fbf6f45cab0044d954995dd4d950cdb2407",
+        "48e6a79207874ce34e79919b26b1be660152fe8d89679f2a0508977f67916f2b",
+        "e44681f7c356f67196677b1cffac14b0b5aca61c24df24d1d8407d247fa1960d",
+        "5a161106a66e9ae19310b9cf560ef6c9060dd58f76eade738d997d174668b12b",
+    ),
+    "2357b922e737a3a1f6fa33c9eba3ce8dd4eb816d192b9c2419960a3daea5672f": (
+        "769fd59cd2093fa51adc11f3cf94124bda7be483f424b9f46d6a53e04bbaba0b",
+        "0255354fe306c06d902b41e99c37822352d41a49fdb1159b51b907957799fb11",
+        "40eed3ecb0899cb4582faf0e15375fe47e5ebe661699f0e257ea0fdee69b5421",
+        "391e33f43aaa687d466f7c582f6aaf9436e4be688725c70c3ba10b950f3ce719",
+        "769fd59cd2093fa51adc11f3cf94124bda7be483f424b9f46d6a53e04bbaba0b",
+        "0255354fe306c06d902b41e99c37822352d41a49fdb1159b51b907957799fb11",
+    ),
+    "f305c27b8e0cd3e5773ac9cc96b1d51f6d8d397207b83120efc74707618632a9": (
+        "d88199924c9cffaf9dddc942d920361a500a55a615570c376ed6e2bfd26ac70b",
+        "088339b430c23461a1c74619c1d47b55e770ad68c3e1b566ce0c2d2ec12f5319",
+        "d366c65df1e80d1e608e780b5930c694beec6e5d1759685f067817e89c276f0b",
+        "224a24949eea3e73def88bf9ea640d9e0653731f5cf5b266f43bac94e1244d05",
+    ),
     "b066a2eb055b79a1d426829e6abd1a405a60f2caca7e6e9e1f9b9c5d1e3426a7": (
         "8a8d4c857c2283924009dcbbedac344ad762e06428813644b167bea8adf26921",
         "b6eabf4ce153859e3201a3c7bc4212e41572d3e187fc1ba754a7b29d79a91705",

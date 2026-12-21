@@ -79,7 +79,7 @@ pub fn key_at(ledger: &Ledger, index: usize) -> [u8; 32] {
     key
 }
 
-fn account(ledger: &Ledger, key: [u8; 32]) -> Option<usize> {
+pub fn account(ledger: &Ledger, key: [u8; 32]) -> Option<usize> {
     account_authority::index(&ledger.keys, ledger.accounts, key)
 }
 
@@ -2706,6 +2706,9 @@ fn apply_block(
                 while position < effect.count
                     decreases effect.count - position
                 {
+                    // The fee payer is fixed. Each item can select a
+                    // different authenticated deployer as physical holder.
+                    let leg_holder = fastpq_source::route_holder(&effect, holder, position);
                     let movement_type = match fastpq_source::movement_kind(&effect, position) {
                         Some(v) => v,
                         None => {
@@ -2725,7 +2728,7 @@ fn apply_block(
                     };
                     let secondary = fastpq_source::secondary_burn(&effect, position);
                     if secondary
-                        && (operation != Kind::Burn || shared || holder != batch.authority) {
+                        && (operation != Kind::Burn || shared || leg_holder != batch.authority) {
                         return None;
                     }
                     let additional = fastpq_source::route_additional(&effect, position);
@@ -2748,7 +2751,7 @@ fn apply_block(
                     let leg = asset_amount_isi::Instruction {
                         kind: operation,
                         asset: transfer_input::Bucket {
-                            holder: holder,
+                            holder: leg_holder,
                             definition: if additional {
                                 ledger.additional_definition
                             } else if secondary {
@@ -2757,7 +2760,7 @@ fn apply_block(
                                 ledger.definition
                             },
                         },
-                        recipient: if operation == Kind::Transfer { target } else { holder },
+                        recipient: if operation == Kind::Transfer { target } else { leg_holder },
                         amount: value,
                     };
                     let mut profile = if additional {
@@ -2768,7 +2771,7 @@ fn apply_block(
                         ledger.terms
                     };
                     if operation == Kind::Mint
-                        && (owner_of(&profile) != Some(holder) || profile.budget != 0) {
+                        && (owner_of(&profile) != Some(leg_holder) || profile.budget != 0) {
                         return None;
                     }
                     let mut amounts = if additional {
@@ -2788,7 +2791,7 @@ fn apply_block(
                     let mut inserted = false;
                     let applied = apply_asset(
                         leg,
-                        holder,
+                        leg_holder,
                         &registrations,
                         &mut profile,
                         [0u8; 32],

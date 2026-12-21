@@ -137,6 +137,9 @@ pub struct CurrentExecution {
     /// Distinct direct addresses authenticated in first-encounter order.
     /// A deploy has no executed target. A grant names one subject.
     pub targets: usize,
+    /// A missing asset belongs to the deployer of the failed item.
+    /// This can differ from the signer even within one External.
+    pub missing_holder: [u8; 32],
     has_transfer: bool,
     transfer: fastpq_source::ContractTransfer,
     pub state: contract_effects::CurrentState,
@@ -286,6 +289,16 @@ pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractT
 /// signed limit, event and burn. During guest execution a balance query
 /// sees this transaction's opening, even after a queued supply change.
 /// Iroha 8bdcfffc2c, ledger-burn-read, H4 and H5.
+/// Rust ledger-cross-owners-batch signs direct Unit ledger writers as
+/// one External. Every switch reopens that instance's authenticated
+/// image, grants, holder and scalar journal. A revisit sees prior writes.
+/// Only the signer pays, with one gas budget and one verdict. A trap
+/// or ledger refusal rolls every provisional target back to its opening.
+/// In ledger-cross-owners-combined-gas that opening already includes
+/// B's first signed transaction. Restore its State and business holdings
+/// while retaining both charges. In -combined-missing the first batch
+/// names B in rejection 144 and A starts its own signature from the
+/// pre-batch holdings, less only the first fee.
 pub fn measure_current(
     movements: &mut call_movements::Block,
     grant: &mut contract_grant::Sets,

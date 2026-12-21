@@ -583,10 +583,10 @@ def state_refusals(files, scenario, cases, refuse, *, heights=None):
             refuse(label, source_height=height, changes={"opening.nrt": changed})
 
 
-def damaged_batch(wire, count):
+def damaged_batch(wire, count, *, transaction=0, signed_count=1):
     """Alter the signed count or last selector, keeping all outer lengths and CRC valid."""
     block, proposal, _ = calls.block_parts(wire)
-    executable = calls.transaction_body(proposal)[3]
+    executable = calls.transaction_bodies(proposal, signed_count)[transaction][3]
     items, = fields(executable, 4, len(executable), 1)
     rows = fields(items, 8, len(items), count)
     if (executable[:4] != u32(4) or items[:8] != u64(count)

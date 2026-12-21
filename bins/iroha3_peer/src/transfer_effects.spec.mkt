@@ -61,6 +61,10 @@ pub enum Original {
 /// Return a selected Ed25519 key in opening order.
 pub fn definition_owner(ledger: &Ledger) -> Option<[u8; 32]>;
 pub fn key_at(ledger: &Ledger, index: usize) -> [u8; 32];
+
+/// Resolve the physical owner of a business holding independently of
+/// the signer charged for the enclosing transaction.
+pub fn account(ledger: &Ledger, key: [u8; 32]) -> Option<usize>;
 /// Read one selected opening holding in account order. The caller checks the account index.
 pub fn selected_balance(ledger: &Ledger, index: usize) -> Option<Quantity>;
 /// Read the direct-fee holding at a selected account index.

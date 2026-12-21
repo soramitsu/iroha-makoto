@@ -4294,6 +4294,9 @@ pub fn measure_current(
     let mut active = tx;
     let mut target = 0usize;
     let mut targets = contract_effects::empty_targets();
+    // Independent signatures have separate rollback points. An address
+    // first encountered inside a Batch joins that signature's checkpoint.
+    let mut originals = contract_effects::empty_targets();
     let mut address = first_target.call.address;
     let mut literal = first_target.call.address_text;
     let mut selector = first_target.call.selector;
@@ -4485,7 +4488,6 @@ pub fn measure_current(
     while index < count
         decreases count - index
     {
-        let mut fresh = false;
         if index != 0 {
             let selected = current_entry(&proposal, &mut entries, network);
             current = match selected {
@@ -4494,10 +4496,46 @@ pub fn measure_current(
                     return None;
                 }
             };
-            // The authenticated Unit descriptor selects Anyone. The
-            // deployer remains the granted holder even when another
-            // registered signer pays for calling a public writer.
-            let different = current.authority != tx.authority;
+        }
+        if current.mixed
+            && (!transfers
+                || reads_balance
+                || !c10_run::writes_state(&template)
+                || scalar == None
+                || group != None
+                || current_map != None
+                || ledger.definition == ledger.fees.asset) {
+            return None;
+        }
+        if current.repetitions == 0
+            || (!state.active && current.repetitions != 1)
+            || (current.batched && c10_run::needs_record(template) && !state.active) {
+            return None;
+        }
+        // Each independent signature starts from the preceding retained
+        // records. Its atomic items share this one rollback point.
+        let mut opening = limits;
+        let opening_funds = provisional;
+        if index != 0 {
+            effect = fastpq_source::empty_transfers();
+            settlement = Completion::Invocation;
+            missing_definition = [0u8; 16];
+            retained_transfer = false;
+        }
+        let mut pending = current.repetitions;
+        let mut fault_item = 0usize;
+        let mut fault = transfer_input::no_fault();
+        while pending > 0
+            decreases pending
+        {
+            let first_item = pending == current.repetitions;
+            if current.mixed && !first_item {
+                let advanced = transfer_input::advance_target(&proposal, &mut current);
+                if !advanced {
+                    return None;
+                }
+            }
+            let mut fresh = false;
             if !same_current_target(&proposal, active, current) {
                 // A different instance must open its own scalar namespace.
                 // Its grants and ledger effects still use the same running
@@ -4516,7 +4554,7 @@ pub fn measure_current(
                     target,
                     address,
                     &limits,
-                    committed,
+                    committed || !first_item,
                 );
                 if !saved {
                     return None;
@@ -4596,83 +4634,71 @@ pub fn measure_current(
                     }
                 }
             }
-            if (different
-                && (!transfers
-                    || reads_balance
-                    || !c10_run::writes_state(&template)
-                    || ledger.definition == ledger.fees.asset))
-                || total > ceiling {
-                return None;
-            }
-            let admitted = admit_caller(
-                &mut movements,
-                &ledger,
-                current,
-                deployer,
-                ceiling - total,
-                &world,
-                size,
-                root,
-            );
-            allowance = match admitted {
-                Some(v) => v,
-                None => {
+            if index != 0 && first_item {
+                // The authenticated Unit descriptor selects Anyone. The
+                // deployer remains the granted holder even when another
+                // registered signer pays for calling a public writer.
+                let different = current.authority != tx.authority;
+                if (different
+                    && (!transfers
+                        || reads_balance
+                        || !c10_run::writes_state(&template)
+                        || ledger.definition == ledger.fees.asset))
+                    || total > ceiling {
                     return None;
                 }
-            };
-            effective = allowance.work;
-            executable = template;
-            let ready = prepare_current_input(
-                &mut executable,
-                &image,
-                &proposal,
-                current,
-                effective,
-            );
-            if !ready {
+                let admitted = admit_caller(
+                    &mut movements,
+                    &ledger,
+                    current,
+                    deployer,
+                    ceiling - total,
+                    &world,
+                    size,
+                    root,
+                );
+                allowance = match admitted {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                effective = allowance.work;
+                executable = template;
+                let ready = prepare_current_input(
+                    &mut executable,
+                    &image,
+                    &proposal,
+                    current,
+                    effective,
+                );
+                if !ready {
+                    return None;
+                }
+            }
+            if current.authority != deployer
+                && ((count <= 1 && !current.mixed)
+                    || !transfers
+                    || reads_balance
+                    || ledger.definition == ledger.fees.asset
+                    || !c10_run::writes_state(&template)
+                    || scalar == None
+                    || group != None) {
                 return None;
             }
-        }
-        let record = allowance.controller;
-        if current.authority != deployer
-            && (count <= 1
-                || !transfers
-                || reads_balance
-                || ledger.definition == ledger.fees.asset
-                || !c10_run::writes_state(&template)
-                || scalar == None
-                || group != None) {
-            return None;
-        }
-        if current.repetitions == 0
-            || (!state.active && current.repetitions != 1)
-            || (current.batched && c10_run::needs_record(template) && !state.active) {
-            return None;
-        }
-        // Each independent signature starts from the preceding retained
-        // records. Its atomic items share this one rollback point.
-        let mut opening = limits;
-        let opening_funds = provisional;
-        if index != 0 {
-            effect = fastpq_source::empty_transfers();
-            settlement = Completion::Invocation;
-            missing_definition = [0u8; 16];
-            retained_transfer = false;
-        }
-        let mut pending = current.repetitions;
-        let mut fault = transfer_input::no_fault();
-        while pending > 0
-            decreases pending
-        {
-            let first_item = pending == current.repetitions;
+            if first_item {
+                opening = limits;
+            }
             if index != 0 || !first_item {
                 let budget = if first_item { effective } else { machine.gas };
-                if !first_item && c10_run::needs_record(template) {
+                if !first_item && (current.mixed || c10_run::needs_record(template)) {
                     // The signature covers the whole Batch, but each call
                     // authenticates and pays for its own argument table.
-                    let advanced = transfer_input::advance_arguments(&proposal, &mut current);
-                    if !advanced {
-                        return None;
+                    if !current.mixed {
+                        let advanced = transfer_input::advance_arguments(&proposal, &mut current);
+                        if !advanced {
+                            return None;
+                        }
                     }
                     executable = template;
                     let prepared = prepare_current_input(
@@ -4687,7 +4713,7 @@ pub fn measure_current(
                     }
                 }
                 let mut next = c10_run::start(executable, budget, 0, &initial);
-                if fresh && first_item {
+                if fresh {
                     let slot = match scalar {
                         Some(v) => v,
                         None => {
@@ -4777,6 +4803,25 @@ pub fn measure_current(
                 }
                 machine = next;
             }
+            if current.mixed {
+                if first_item {
+                    // The active target may have newer writes than its
+                    // stored slot, even when there was no address switch.
+                    originals = targets;
+                }
+                if first_item || target == contract_effects::target_count(&originals) {
+                    let saved = contract_effects::save_target(
+                        &mut originals,
+                        target,
+                        address,
+                        &limits,
+                        committed,
+                    );
+                    if !saved {
+                        return None;
+                    }
+                }
+            }
             if c10_run::writes_state(&executable) {
                 let bound = c10_run::bind_current_context(
                     &mut machine,
@@ -4861,8 +4906,9 @@ pub fn measure_current(
                             return None;
                         }
                     };
+                    let mut item_subject = [0u8; 58];
                     let encoded = account_commitment::write(
-                        &mut effect.subject,
+                        &mut item_subject,
                         0,
                         Layout::Compact,
                         &subject,
@@ -4870,9 +4916,12 @@ pub fn measure_current(
                     if encoded != Some(58) {
                         return None;
                     }
+                    if effect.count == 0 {
+                        effect.subject = item_subject;
+                    }
                     let loaded = ledger_grants(
                         target,
-                        effect.subject,
+                        item_subject,
                         chain,
                         deployer,
                         ledger.definition,
@@ -5001,6 +5050,17 @@ pub fn measure_current(
                             }
                         };
                     }
+                    if current.mixed && settlement == Completion::Invocation {
+                        let attributed = fastpq_source::bind_route_authority(
+                            &mut effect,
+                            offset,
+                            deployer,
+                            item_subject,
+                        );
+                        if !attributed {
+                            return None;
+                        }
+                    }
                     if settlement == Completion::TransferMissing {
                         // The routed journal contains only the successful prefix.
                         // The next instruction identifies the absent physical row.
@@ -5026,7 +5086,7 @@ pub fn measure_current(
                         &provisional,
                         current.authority,
                         current.payload_bytes,
-                        effective - machine.gas + record,
+                        effective - machine.gas + allowance.controller,
                     ) {
                         Some(v) => v,
                         None => {
@@ -5035,13 +5095,33 @@ pub fn measure_current(
                     };
                 }
             }
+            if current.mixed && fault.kind != Trap::Clear {
+                fault_item = current.repetitions - pending;
+            }
             pending -= 1;
             if fault.kind != Trap::Clear || settlement != Completion::Invocation {
                 retained_transfer = false;
                 // Keep the authenticated opening active. A paid ledger
                 // rejection must republish its exact previous original,
                 // even if the guest had completed a provisional SET.
-                limits = opening;
+                if current.mixed && contract_effects::target_count(&originals) > 1 {
+                    // Restore the whole signature, including a revisited
+                    // address, before the next signer can open the journal.
+                    targets = originals;
+                    limits = contract_effects::empty();
+                    let configured = contract_effects::configure(
+                        &mut limits,
+                        &parameters,
+                        params_size,
+                    );
+                    let restored = contract_effects::restore_target(&targets, target, &mut limits);
+                    if !configured || !restored {
+                        return None;
+                    }
+                    committed = false;
+                } else {
+                    limits = opening;
+                }
                 pending = 0;
             }
             if state.active && settlement == Completion::Invocation {
@@ -5058,16 +5138,23 @@ pub fn measure_current(
         if machine.gas > effective || total > ceiling || effective > ceiling - total {
             return None;
         }
-        let used_here = effective - machine.gas + record;
+        let used_here = effective - machine.gas + allowance.controller;
         if transfers && count > 1 {
             if fault.kind != Trap::Clear || settlement != Completion::Invocation {
                 provisional = opening_funds;
             }
+            // A successful route anchors its physical balance to the
+            // first debit. Find::Asset identifies the failing item instead.
+            let holder = if retained_transfer {
+                fastpq_source::route_holder(&effect, deployer, 0)
+            } else {
+                deployer
+            };
             let kept = call_movements::append(
                 &mut movements,
                 index,
                 current.source,
-                deployer,
+                holder,
                 if retained_transfer { Some(effect) } else { None },
             );
             if !kept {
@@ -5101,7 +5188,8 @@ pub fn measure_current(
         let mut row = transfer_input::measured_invocation(current.source, used_here, fault);
         row.completion = settlement;
         row.missing_definition = missing_definition;
-        row.controller = record != 0;
+        row.fault_item = fault_item;
+        row.controller = allowance.controller != 0;
         match head {
             Some(v) => {
                 let mut prior = v;
@@ -5158,6 +5246,7 @@ pub fn measure_current(
     }
     Some(CurrentExecution {
         targets: target_count,
+        missing_holder: deployer,
         has_transfer: count == 1 && retained_transfer,
         transfer: effect,
         state: state,
@@ -5525,6 +5614,7 @@ pub fn measure_deployment(
     }
     Some(CurrentExecution {
         targets: 0,
+        missing_holder: [0u8; 32],
         has_transfer: false,
         transfer: fastpq_source::empty_transfers(),
         state: contract_effects::no_current_state(),
@@ -5602,6 +5692,7 @@ pub fn measure_grant(
     measured.completion = Completion::TransferGranted;
     Some(CurrentExecution {
         targets: subjects,
+        missing_holder: [0u8; 32],
         has_transfer: false,
         transfer: fastpq_source::empty_transfers(),
         state: contract_effects::no_current_state(),

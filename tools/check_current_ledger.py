@@ -561,26 +561,29 @@ class BlockEffects:
     missing: tuple[bytes | None, ...]
 
 
-def cross_effects(label, bodies, subjects, owners, files, replayed, fee_asset):
+def cross_effects(label, bodies, subjects, owners, files, replayed, fee_asset, *, batch=False):
     entries, groups = [], {}
-    many = len(bodies) > 1
+    grouped = len(bodies) > 1 or batch
     for body, outcome, subject in zip(bodies, replayed, subjects, strict=True):
         if not outcome.steps:
             entries.append(None)
             continue
         intent = calls.iroha_hash(u32(0) + compact(compact(*body)))
         before, after, steps = outcome.before, outcome.after, outcome.steps
-        legs, changes = current_cross.journal(label, subject, owners, files, steps, fee_asset,
-                                              intent=intent if many else None)
+        # A batch has one intent and ordinal sequence. Each step still
+        # belongs to the subject of the guest which produced it.
+        signers = subject if batch else (subject,) * len(steps)
+        legs, authorities, changes = current_cross.journal(label, signers, owners, files, steps, fee_asset,
+                                                           intent=intent if grouped else None)
         source = outcome.source
-        entry = transfer_journal(intent, subject, legs, after[0][source] - before[0][source], changes=changes,
+        entry = transfer_journal(intent, authorities, legs, after[0][source] - before[0][source], changes=changes,
                                  supply_delta=sum(after[0]) - sum(before[0]),
                                  secondary_burn=before[2][source] - after[2][source])
         entries.append(entry)
         if not legs or intent in groups:
             raise AssertionError(f"{label}: expected one transfer group per successful source")
         groups[intent] = entry.executed[8:]
-    if not many:
+    if not grouped:
         return entries[0]
     if label.startswith("ledger-cross-block-reverse/") and list(groups) == sorted(groups):
         raise AssertionError("reverse fixture must distinguish proposal and transcript order")
@@ -591,9 +594,10 @@ def cross_effects(label, bodies, subjects, owners, files, replayed, fee_asset):
     return BlockEffects(tuple(entries), count + b"".join(ordered), count + compact(*ordered), missing)
 
 
-def transfer_journal(intent, subject, legs, balance_delta, offset=0, *, changes=None, supply_delta=0, secondary_burn=0):
+def transfer_journal(intent, subjects, legs, balance_delta, offset=0, *, changes=None, supply_delta=0, secondary_burn=0):
     """Encode the ordered effects and the single transcript group for this transaction."""
-    authority = calls.iroha_hash(b"iroha:fastpq:v1:authority|" + subject)
+    if isinstance(subjects, bytes):
+        subjects = (subjects,) * len(legs)
     effects, transcripts = [], []
     empty = compact(bytes(32), bytes(32), u64(0), u64(0))
     changes = dict(changes or {})
@@ -602,8 +606,9 @@ def transfer_journal(intent, subject, legs, balance_delta, offset=0, *, changes=
         while offset + len(effects) in changes:
             effects.append(changes.pop(offset + len(effects)))
 
-    for leg in legs:
+    for leg, subject in zip(legs, subjects, strict=True):
         append_changes()
+        authority = calls.iroha_hash(b"iroha:fastpq:v1:authority|" + subject)
         index = offset + len(effects)
         q, debit, credit = leg.quantity, leg.debit, leg.credit
         if not 0 < q <= debit:
@@ -1220,11 +1225,11 @@ def ledger_refusals(peer, work, case, cases, refuse):
                 refuse(f"substituted {name}", source_height=h, changes={name: inputs[substitute]})
 
 
-def evidence_refusals(row, journal, evidence, case):
+def evidence_refusals(row, journal, evidence, case, *, fault_item=None):
     label, manifest, inputs, raw, execution = row
     decisions = manifest["decisions"]
     original = dict(transcripts=journal.executed if journal else u64(0),
-                    fault_pc=case.fault_pc, fault_kind=case.fault_kind)
+                    fault_pc=case.fault_pc, fault_kind=case.fault_kind, fault_item=fault_item)
     if isinstance(journal, BlockEffects):
         original["missing_holding"] = journal.missing
     payers = case.payers(manifest["height"])
@@ -1259,6 +1264,8 @@ def evidence_refusals(row, journal, evidence, case):
                 alternatives.append(("reversed transfer map", dict(transcripts=reversed_map)))
     if 180 in decisions:
         alternatives.append(("wrong out-of-gas offset", dict(fault_pc=case.fault_pc ^ 4)))
+        if fault_item is not None:
+            alternatives.append(("wrong out-of-gas target", dict(fault_item=fault_item - 1)))
     if decisions == [183]:
         alternatives.extend((
             ("wrong trap offset", dict(fault_pc=case.fault_pc ^ 4)),

@@ -13,6 +13,7 @@ pub fn empty() -> Block {
         targets: 0,
         owners: [0u8; 512],
         subjects: [0u8; 7424],
+        authorities: [0u8; 128],
         additional: [0u8; 16],
         starts: [0usize; 128],
         sizes: [0usize; 128],
@@ -72,6 +73,48 @@ fn blank() -> Facts {
     }
 }
 
+// Each nonempty row stores its subject at its first movement. A bound
+// route uses one-based owner indices only where an authority starts.
+// Zero at the start of a row selects its original single authority.
+fn save_subject(block: &mut Block, at: usize, subject: [u8; 58])
+    requires at < 128
+{
+    let mut i = 0usize;
+    while i < 58
+        decreases 58 - i
+    {
+        block.subjects[58 * at + i] = subject[i];
+        i += 1;
+    }
+}
+
+fn subject_at(block: &Block, at: usize) -> [u8; 58]
+    requires at < 128
+{
+    let mut subject = [0u8; 58];
+    let mut i = 0usize;
+    while i < 58
+        decreases 58 - i
+    {
+        subject[i] = block.subjects[58 * at + i];
+        i += 1;
+    }
+    subject
+}
+
+fn owner_number(block: &Block, key: [u8; 32]) -> u8 {
+    let mut i = 0usize;
+    while i < block.targets && i < 16
+        decreases 16 - i
+    {
+        if owner_at(&block, i) == key {
+            return (i + 1) as u8;
+        }
+        i += 1;
+    }
+    0
+}
+
 pub fn append(
     block: &mut Block,
     index: usize,
@@ -101,12 +144,14 @@ pub fn append(
     if !fastpq_source::routed(&effect) || effect.count > 32 || block.used > 128 - effect.count {
         return false;
     }
-    let mut k = 0usize;
-    while k < 58
-        decreases 58 - k
-    {
-        block.subjects[58 * index + k] = effect.subject[k];
-        k += 1;
+    let first = fastpq_source::route_holder(&effect, [0u8; 32], 0);
+    let bound = first != [0u8; 32];
+    if bound && (first != holder || fastpq_source::route_subject(&effect, 0) != effect.subject) {
+        return false;
+    }
+    if !bound {
+        let start = block.used;
+        save_subject(&mut block, start, effect.subject);
     }
     if effect.additional_asset != [0u8; 16] {
         if block.additional != [0u8; 16] && effect.additional_asset != block.additional {
@@ -119,12 +164,28 @@ pub fn append(
     put(&mut block, index * 10 + 2, effect.additional_supply_before);
     put(&mut block, index * 10 + 3, effect.additional_supply_after);
     let mut leg = blank();
+    let mut key = holder;
+    let mut subject = effect.subject;
     let mut i = 0usize;
     while i < effect.count
         decreases effect.count - i
     {
         let at = block.used + i;
         let slot = 1280 + at * 3;
+        if bound {
+            let next = fastpq_source::route_holder(&effect, [0u8; 32], i);
+            let signer = fastpq_source::route_subject(&effect, i);
+            if i == 0 || next != key || signer != subject {
+                let selected = owner_number(&block, next);
+                if next == [0u8; 32] || selected == 0 {
+                    return false;
+                }
+                key = next;
+                subject = signer;
+                block.authorities[at] = selected;
+                save_subject(&mut block, at, subject);
+            }
+        }
         let stepped = fastpq_source::route_step(&effect, holder, i, &mut leg);
         let q = match stepped {
             Some(v) => v,
@@ -154,7 +215,7 @@ pub fn append(
             };
             // A self-credit sees the post-debit value. The journal
             // records the physical row before the pair of operations.
-            other = if to == holder { leg.source_before } else { leg.destination_before };
+            other = if to == key { leg.source_before } else { leg.destination_before };
             let mut k = 0usize;
             while k < 32
                 decreases 32 - k
@@ -245,13 +306,6 @@ pub fn movement(block: &Block, index: usize, source: [u8; 32]) -> Option<Contrac
         return None;
     }
     let mut effect = fastpq_source::empty_transfers();
-    let mut k = 0usize;
-    while k < 58
-        decreases 58 - k
-    {
-        effect.subject[k] = block.subjects[index * 58 + k];
-        k += 1;
-    }
     effect.primary_supply_before = get(&block, index * 10);
     effect.primary_supply_after = get(&block, index * 10 + 1);
     effect.additional_supply_before = get(&block, index * 10 + 2);
@@ -261,6 +315,10 @@ pub fn movement(block: &Block, index: usize, source: [u8; 32]) -> Option<Contrac
     if n > 32 || block.used > 128 || start > block.used || n > block.used - start {
         return None;
     }
+    if n > 0 {
+        effect.subject = subject_at(&block, start);
+    }
+    let mut run = 0usize;
     let mut i = 0usize;
     while i < n
         decreases n - i
@@ -302,6 +360,19 @@ pub fn movement(block: &Block, index: usize, source: [u8; 32]) -> Option<Contrac
         };
         if !ok {
             return None;
+        }
+        if block.authorities[start] != 0 && (i + 1 == n || block.authorities[at + 1] != 0) {
+            let selected = block.authorities[start + run] as usize;
+            if selected == 0 || selected > block.targets || selected > 16 {
+                return None;
+            }
+            let key = owner_at(&block, selected - 1);
+            let signer = subject_at(&block, start + run);
+            let bound = fastpq_source::bind_route_authority(&mut effect, run, key, signer);
+            if !bound {
+                return None;
+            }
+            run = i + 1;
         }
         i += 1;
     }
@@ -479,4 +550,45 @@ fn count_distinct_addresses_by_deployer_and_keep_the_failed_source() {
     assert a_count == 2 && b_count == 1;
     assert left && right && first_key == Some(b) && second_key == Some(a);
     assert wrong == None && past == None;
+}
+
+#[test]
+fn a_mixed_batch_recovers_each_authority_beside_a_separate_signature() {
+    let a = [11u8; 32];
+    let b = [13u8; 32];
+    let mut first = [0u8; 58];
+    first[0] = 50;
+    first[8] = 20;
+    first[10] = 1;
+    let mut second = first;
+    second[10] = 2;
+    let q = quantity::from_u64(7);
+    let open = quantity::from_u64(90);
+    let mut single = fastpq_source::empty_transfers();
+    single.subject = second;
+    let direct = fastpq_source::push_route(&mut single, q, a, false, open, open);
+    let mut batch = fastpq_source::empty_transfers();
+    let sent = fastpq_source::push_route(&mut batch, q, b, false, open, open);
+    let x = fastpq_source::bind_route_authority(&mut batch, 0, a, first);
+    let paid = quantity::from_u64(97);
+    let kept = fastpq_source::push_route(&mut batch, q, b, false, paid, paid);
+    let back = fastpq_source::push_route(&mut batch, q, a, false, paid, quantity::from_u64(83));
+    let y = fastpq_source::bind_route_authority(&mut batch, 1, b, second);
+    assert direct && sent && x && kept && back && y;
+    let mut block = empty();
+    let left = bind_target(&mut block, 0, b);
+    let right = bind_target(&mut block, 1, a);
+    let one = append(&mut block, 0, [1u8; 32], b, Some(single));
+    let two = append(&mut block, 1, [2u8; 32], a, Some(batch));
+    let failed = append(&mut block, 2, [3u8; 32], b, None);
+    assert left && right && one && two && failed;
+    let recovered = movement(&block, 0, [1u8; 32]);
+    let mixed = movement(&block, 1, [2u8; 32]);
+    let refused = movement(&block, 2, [3u8; 32]);
+    let absent = fastpq_source::empty_transfers();
+    let key = holder(&block, 2, [3u8; 32]);
+    assert recovered == Some(single) && mixed == Some(batch) && refused == Some(absent);
+    assert key == Some(b);
+    let misattributed = append(&mut block, 3, [4u8; 32], b, Some(batch));
+    assert !misattributed;
 }

@@ -311,6 +311,9 @@ pub fn compose(block: &mut Journal, next: &Journal) -> bool;
 /// for identical code. Number targets by first appearance, never by code,
 /// selector, deploy nonce or signer. A signed failure restores that
 /// target's last retained value without discarding the other targets.
+/// Copy once at entry to a mixed signed batch. The checkpoint includes
+/// changes from earlier successful signatures (ledger-cross-owners-combined-gas).
+#[derive(Copy)]
 pub struct Targets {
     addresses: [u8; 512],
     records: Journal,

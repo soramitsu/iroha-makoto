@@ -45,6 +45,9 @@ pub fn current(
 /// Skip mint and burn positions while preserving transfer order.
 /// For routed transfers use the selected Global definition and physical
 /// recipient of each leg for both the witness delta and the Poseidon input.
+/// In Rust ledger-cross-owners-batch, the debit account and the
+/// authority digest follow each item's deployer and subject, while
+/// all transfers share the one input hash supplied by the payer.
 /// Repeated recipients produce distinct transcripts in execution order.
 /// Only transfers produce transcript entries. Intervening mints and burns
 /// update the next debit opening on their own currency. A secondary burn

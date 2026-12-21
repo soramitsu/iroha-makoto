@@ -227,6 +227,16 @@ for mode in ledger-cross-owners ledger-cross-owners-reverse ledger-cross-owners-
         ledger-cross-owners-sponsor ledger-cross-owners-sponsor-gas; do
     python3 -B tools/check_current_owners.py --case "$mode" --recorded --peer "$peer" || exit 1
 done
+for mode in ledger-cross-owners-batch ledger-cross-owners-batch-reverse \
+        ledger-cross-owners-batch-payer ledger-cross-owners-batch-gas \
+        ledger-cross-owners-batch-denied ledger-cross-owners-batch-missing \
+        ledger-cross-owners-batch-return ledger-cross-owners-batch-reopen; do
+    python3 -B tools/check_current_owner_batch.py --case "$mode" --recorded --peer "$peer" || exit 1
+done
+for mode in ledger-cross-owners-combined ledger-cross-owners-combined-gas \
+        ledger-cross-owners-combined-missing; do
+    python3 -B tools/check_current_owner_combined.py --case "$mode" --recorded --peer "$peer" || exit 1
+done
 ```
 
 The [range cases](../tools/check_current_state_range.py) use Rust `f97cf37652` with `--contract-typed bool`. For a fresh export select each case in the loop above and replace `--recorded` with `--regenerate --oracle "$EXAMPLE"`. The populated genesis contains both canonical Boolean keys plus a lexical neighbour. The checker removes each position separately from the inventory. The five short-budget calls followed by the separate exact-boundary case check the reservation and actual charge independently.
@@ -475,6 +485,49 @@ At H6 each transaction selects one address. Reopen the grant sets in order of fi
 | `-missing` | B burns its full secondary holding before trying to transfer more. A pays for B's two failed calls around a successful A call. Both results must contain the same 97-byte AssetId for B, and both fees must name A. Only A publishes State. |
 | `-sponsor` | Fund the third account C with 1,000,000 fee units. C pays for A twice around B's own call. Gas is 1,792, 1,333 and 1,737. The first fee includes 143 gas for recording C. |
 | `-sponsor-gas` | The first call traps at offset 120. The VM spends 976 of its 1,000 allowance. C pays 1,121 including 143 controller gas and the fixed charge of two. Verify the single retained controller, B's success and A's first successful insertion for 1,649 gas. Moving the controller charge to the last receipt must fail even though every closing balance would match. |
+
+### One signed batch across deployers
+
+Build the Rust exporter at `f39f599f9869816a162ca5e37949e3cf5fc733ce`. Use the same two deployments and direct grants described above. At H6 supply just one External containing the ordered ContractCall items. The original signed bytes determine a single gas limit, receipt, result and ordered group of successful transfer transcripts.
+
+```sh
+for mode in ledger-cross-owners-batch ledger-cross-owners-batch-reverse \
+        ledger-cross-owners-batch-payer ledger-cross-owners-batch-gas \
+        ledger-cross-owners-batch-denied ledger-cross-owners-batch-missing \
+        ledger-cross-owners-batch-return ledger-cross-owners-batch-reopen; do
+    (ulimit -s hard && python3 -B tools/check_current_owner_batch.py --case "$mode" \
+        --peer "$peer" --rust-verifier "$verifier" --oracle "$exporter" --regenerate) || exit 1
+done
+```
+
+| Case | What to compare |
+| --- | --- |
+| Base | A signs A, B. Ten ledger operations cost 2,982 gas. Both State values become true. |
+| `-reverse` | B signs B, A, B. Fourteen operations cost 4,403 gas. The last call sees B's provisional write and closes B false. |
+| `-payer` | B signs A, B. Compare the business balances and supplies with the base case. The single fee of 2,984 moves to B. |
+| `-gas` | B traps at byte 128. The signer pays for 2,627 gas. Neither contract publishes its provisional changes. |
+| `-denied` | B lacks a burn grant. Rejection 138 discards the successful prefix, including A's State. |
+| `-missing` | The single rejection 144 names B's depleted secondary holding. A pays the fee. |
+| `-return` | B traps at byte 104 on its second invocation after both addresses have written State. Both insertions roll back. The batch spends 3,888 gas. |
+| `-reopen` | Feed the H6 closing World and both State values into H7 in B, A order. A failed third item must retain both originals. B pays 4,066 for 4,064 gas and the fixed charge. |
+
+### A mixed batch and a separately signed call
+
+Use Rust `f55347f9516f44a12a7478bcf9280a90fc4f0154` for these three histories. At H6 compare both independently signed inputs, both fee receipts and each ordered transaction group. Each signature starts with the State and holdings retained by the previous one. Keep the opening inventory in first-appearance order across both signatures.
+
+```sh
+for mode in ledger-cross-owners-combined ledger-cross-owners-combined-gas \
+        ledger-cross-owners-combined-missing; do
+    (ulimit -s hard && python3 -B tools/check_current_owner_combined.py --case "$mode" \
+        --peer "$peer" --rust-verifier "$verifier" --oracle "$exporter" --regenerate) || exit 1
+done
+```
+
+| Case | H6 check |
+| --- | --- |
+| Base | B spends 1,333 gas on its writer, then A spends 3,070 gas on a batch calling A and B. B's second invocation replaces the first signature's insertion. |
+| `-gas` | B's second invocation traps at byte 104. Roll back only the batch and keep B's first committed write and business effects. B pays 1,335 and A pays 2,557. |
+| `-missing` | The batch fails with 144 on B's depleted secondary holding. A's separate call then succeeds. A pays 2,984 for the batch and 1,651 for the separate call. |
 
 ### Regenerate the instruction and fee Worlds
 

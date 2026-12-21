@@ -60,15 +60,26 @@ def directory(height):
 
 @dataclass(frozen=True)
 class Invocations:
-    gas: tuple[int, int, int]
-    decisions: tuple[int, int, int] = (1, 1, 1)
-    order: tuple[int, int, int] = (0, 1, 0)
-    limits: tuple[int, int, int] = (200000, 199999, 199998)
+    gas: tuple[int, ...]
+    decisions: tuple[int, ...] = (1, 1, 1)
+    order: tuple[int, ...] = (0, 1, 0)
+    limits: tuple[int, ...] = (200000, 199999, 199998)
     fault_pc: int = 0
+    fault_item = None
+    inputs = EXECUTION
+    observations = OBSERVATIONS
 
     @property
     def targets(self):
         return tuple(dict.fromkeys(self.order))
+
+    @property
+    def committed(self):
+        return tuple(t for t, code in zip(self.order, self.decisions, strict=True) if code == 1)
+
+    @property
+    def grant_reads(self):
+        return {t for t, code in zip(self.order, self.decisions, strict=True) if code != 180}
 
 
 @dataclass(frozen=True)
@@ -120,7 +131,7 @@ class Targets:
                      if key != "opening.nrt")
         present = set()
         for h, block in self.blocks.items():
-            present.update(t for t, code in zip(block.order, block.decisions) if code == 1)
+            present.update(block.committed)
             records = [PREFIXES[t] + "closing-state.bare" for t in sorted(present)]
             tip = (*EXECUTION, *outputs.output_files(3), *OBSERVATIONS, *records, "closing-keys.bare")
             files.extend(directory(h) + key for key in tip if key != "opening.nrt")
@@ -181,7 +192,8 @@ def captures(files, case):
         if prefix + "permissions.bare" in files:
             inputs, observations = DEPLOY_INPUTS, DEPLOY_EVIDENCE
         elif h in case.blocks:
-            inputs, observations = EXECUTION, OBSERVATIONS
+            block = case.blocks[h]
+            inputs, observations = block.inputs, block.observations
         else:
             inputs, observations = GRANT_INPUTS, GRANT_EVIDENCE
         data = {name: files[prefix + name] for name in (*inputs, "core-header.nrt", "executed.wire")
@@ -331,8 +343,8 @@ def target_state(files, block, records, inputs, manifest, retained):
         # The writer inserts true on absence and replaces any prior value
         # with false. A paid trap keeps the last successful record verbatim.
         value = old
-        for index, decision in zip(block.order, block.decisions, strict=True):
-            if index == target_index and decision == 1:
+        for index in block.committed:
+            if index == target_index:
                 value = scalar.balance_record(value is None)
         if value is not None:
             raw = files[directory(h) + PREFIXES[target_index] + "closing-state.bare"]
@@ -352,7 +364,8 @@ def target_state(files, block, records, inputs, manifest, retained):
         raise AssertionError("unexpected changed State paths")
     if set(inventory(files[directory(h) + "closing-keys.bare"], after)) != keys:
         raise AssertionError("retained State paths differ from the successful contract calls")
-    inputs["closing-state.bare"] = b"".join(published)
+    if published:
+        inputs["closing-state.bare"] = b"".join(published)
 
 
 def validate(files, case):
@@ -582,10 +595,16 @@ def validate_block(files, case, evidence, records, owners, manifest, inputs, bef
 
 def signed_addresses(inputs):
     _, proposal, _ = calls.block_parts(inputs["block.nrt"])
-    for entry, signed in calls.signed_transactions(proposal, 3):
+    count = int.from_bytes(proposal[1][:8], "little")
+    for entry, signed in calls.signed_transactions(proposal, count):
         executable = fields(signed[1], 0, len(signed[1]), 9)[3]
-        call, = fields(executable, 4, len(executable), 1)
-        yield entry, fields(call, 0, len(call), 4)[0]
+        items = [executable]
+        if executable[:4] == u32(4):
+            batch, = fields(executable, 4, len(executable), 1)
+            items = fields(batch, 8, len(batch), int.from_bytes(batch[:8], "little"))
+        for item in items:
+            call, = fields(item, 4, len(item), 1)
+            yield entry, fields(call, 0, len(call), 4)[0]
 
 
 def carry(directory, previous, inputs):
@@ -612,7 +631,18 @@ def carry(directory, previous, inputs):
     return reopened
 
 
-def ordinary(peer, work, block, manifest, inputs, *, swap_fees=None):
+def redirected_transactions(inputs):
+    # Preserve the frame, other signatures and original code digest. This
+    # also tests an address change when both deployments share an image.
+    wire = inputs["block.nrt"]
+    entries = list(signed_addresses(inputs))
+    for i, (entry, target) in enumerate(entries):
+        other = next(address for _, address in entries if address != target)
+        altered = wire[41:].replace(entry, entry.replace(target, other))
+        yield f"redirected transaction {i}", wire[:1] + reframe(wire[1:], altered)
+
+
+def ordinary(peer, work, block, manifest, inputs, *, swap_fees=None, damaged=redirected_transactions):
     h = manifest["height"]
     calls.compare_call(peer, work, calls.MODE, manifest, inputs, names(inputs), block.gas)
     refuse = calls.call_refusals(peer, {h: (manifest, inputs)}, work)
@@ -626,19 +656,12 @@ def ordinary(peer, work, block, manifest, inputs, *, swap_fees=None):
     keys = inventory(inputs["contract-keys.bare"])
     for cause, rows in (("missing", keys[:-1]), ("unordered", keys[::-1]), ("duplicate", [keys[0], *keys])):
         refuse(cause + " State keys", changes={"contract-keys.bare": u64(len(rows)) + compact(*rows)})
-    # Preserve the frame, other signatures and original code digest. This
-    # also tests an address change when both deployments share an image.
-    wire = inputs["block.nrt"]
-    entries = list(signed_addresses(inputs))
-    for i, (entry, target) in enumerate(entries):
-        other = next(address for _, address in entries if address != target)
-        altered = wire[41:].replace(entry, entry.replace(target, other))
-        refuse(f"redirected transaction {i}", changes={"block.nrt": wire[:1] + reframe(wire[1:], altered)})
+    for label, altered in damaged(inputs):
+        refuse(label, changes={"block.nrt": altered})
     swaps = {}
     # A call that traps in the VM never requests the guest's ledger grants.
     unused = {("" if i == 0 else "1-") + ledger.PERMISSIONS
-              for i, target in enumerate(block.targets)
-              if all(code == 180 for index, code in zip(block.order, block.decisions) if index == target)}
+              for i, target in enumerate(block.targets) if target not in block.grant_reads}
     state = ("state.bare",) if "state.bare" in inputs else ()
     for name in (*DEPLOYMENT, *state):
         other = "1-" + name

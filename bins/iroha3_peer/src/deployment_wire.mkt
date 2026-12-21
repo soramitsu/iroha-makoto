@@ -1047,6 +1047,7 @@ pub fn stage(
         second_nonce: [0u8; 32],
     };
     let receipt = transfer_input::MeasuredCall {
+        fault_item: 0,
         additional: transfer_input::empty_payments(),
         source: source,
         gas: transfer_input::deployment_gas(),

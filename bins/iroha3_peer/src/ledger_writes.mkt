@@ -731,9 +731,16 @@ pub fn derive_current(
                             if effect.count == 0 || effect.count > 32 {
                                 return None;
                             }
+                            let holder = fastpq_source::route_holder(&effect, call.owner, 0);
+                            let source_index = match transfer_effects::account(&parent, holder) {
+                                Some(v) => v,
+                                None => {
+                                    return None;
+                                }
+                            };
                             facts.source_before = match transfer_effects::selected_balance(
                                 &parent,
-                                i,
+                                source_index,
                             ) {
                                 Some(v) => v,
                                 None => zero,
@@ -820,7 +827,7 @@ pub fn derive_current(
                                 }
                                 facts.source_after = match transfer_effects::selected_balance(
                                     &next,
-                                    i,
+                                    source_index,
                                 ) {
                                     Some(v) => v,
                                     None => zero,

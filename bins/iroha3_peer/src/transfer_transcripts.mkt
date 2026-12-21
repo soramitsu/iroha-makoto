@@ -261,20 +261,8 @@ fn add_assets(
             position += 1;
         }
     }
-    let source = match account_commitment::single_id(0, &payer, 0, 32) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let mut from = [0u8; 58];
     let mut to = [0u8; 58];
     let mut asset = [0u8; 32];
-    let a = account_commitment::write(&mut from, 0, Layout::Compact, &source);
-    if a != Some(58) {
-        return None;
-    }
-    let owner = authority(&effect.subject);
     let mut leg = facts;
     let mut i = 0usize;
     while i < effect.count
@@ -283,6 +271,20 @@ fn add_assets(
         // valid_routes already checked supply continuity. Only transfers
         // contribute a transcript to the signed transaction group.
         if !routes || fastpq_source::movement_kind(&effect, i) == Some(MovementKind::Transfer) {
+            let holder = fastpq_source::route_holder(&effect, payer, i);
+            let source = match account_commitment::single_id(0, &holder, 0, 32) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let mut from = [0u8; 58];
+            let a = account_commitment::write(&mut from, 0, Layout::Compact, &source);
+            if a != Some(58) {
+                return None;
+            }
+            let subject = fastpq_source::route_subject(&effect, i);
+            let owner = authority(&subject);
             if i == 0 || routes {
                 let recipient = if routes {
                     match fastpq_source::route_recipient(&effect, i) {

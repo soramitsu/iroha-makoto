@@ -109,6 +109,16 @@ for mode in ledger-cross-owners ledger-cross-owners-reverse ledger-cross-owners-
         ledger-cross-owners-sponsor ledger-cross-owners-sponsor-gas; do
     python3 -B tools/check_current_owners.py --case "$mode" --recorded --peer "$peer"
 done
+for mode in ledger-cross-owners-batch ledger-cross-owners-batch-reverse \
+        ledger-cross-owners-batch-payer ledger-cross-owners-batch-gas \
+        ledger-cross-owners-batch-denied ledger-cross-owners-batch-missing \
+        ledger-cross-owners-batch-return ledger-cross-owners-batch-reopen; do
+    python3 -B tools/check_current_owner_batch.py --case "$mode" --recorded --peer "$peer"
+done
+for mode in ledger-cross-owners-combined ledger-cross-owners-combined-gas \
+        ledger-cross-owners-combined-missing; do
+    python3 -B tools/check_current_owner_combined.py --case "$mode" --recorded --peer "$peer"
+done
 python3 -B tools/check_current_mixed.py --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
 python3 -B tools/check_current_mixed.py --case block-mixed --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
 python3 -B tools/check_current_pair.py --recorded --peer "$peer" --bindings "$bindings/multi-bool-a1fce15b31.bin.gz"

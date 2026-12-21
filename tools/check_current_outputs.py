@@ -283,7 +283,7 @@ def merkle_root(hashes):
 
 
 def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None, fault_kind=None,
-           transcripts=u64(0), missing_holding=None):
+           transcripts=u64(0), missing_holding=None, fault_item=None):
     """Reconstruct every receipt, output, both trees and the complete executed block."""
     raw = files["block.nrt"]
     block, proposal, header = calls.block_parts(raw)
@@ -322,13 +322,22 @@ def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None, fault_ki
         active = files
         if "1-artifact.bare" in files:
             executable = fields(signed[1], 0, len(signed[1]), 9)[3]
-            call, = fields(executable, 4, len(executable), 1)
-            code = fields(call, 0, len(call), 4)[1]
-            if fields(files["artifact.bare"], 0, len(files["artifact.bare"]), 2)[1] != code:
-                active = {**files, "artifact.bare": files["1-artifact.bare"]}
-                artifact = active["artifact.bare"]
-                if fields(artifact, 0, len(artifact), 2)[1] != code:
+            items = [executable]
+            if executable[:4] == u32(4):
+                batch, = fields(executable, 4, len(executable), 1)
+                size = int.from_bytes(batch[:8], "little")
+                items = fields(batch, 8, len(batch), size)
+                if verdict in (180, 182, 183) and (fault_item is None or not 0 <= fault_item < size):
+                    raise AssertionError("missing batch fault item")
+            artifacts = [files["artifact.bare"], files["1-artifact.bare"]]
+            deployed = {fields(a, 0, len(a), 2)[1]: a for a in artifacts}
+            for j, item in enumerate(items):
+                call, = fields(item, 4, len(item), 1)
+                code = fields(call, 0, len(call), 4)[1]
+                if item[:4] != u32(1) or code not in deployed:
                     raise AssertionError(f"transaction {i}: unregistered target code")
+                if len(items) == 1 or j == fault_item:
+                    active = {**files, "artifact.bare": deployed[code]}
         output = execution_row(verdict, fee, active, index=i, fault_pc=sites[i], missing_holding=missing[i],
                                numeric_tag=numeric_tag if verdict == 183 else None,
                                fault_kind=fault_kind if verdict == 183 else None)

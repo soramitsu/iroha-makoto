@@ -1345,6 +1345,10 @@ fn execute(
                     ledger.fees,
                     meter,
                     verdict[0],
+                    match execution {
+                        Some(call) => Some(call.missing_holder),
+                        None => None,
+                    },
                     &world,
                     world_size,
                     expected_world,

@@ -114,16 +114,19 @@ class Owners:
 
     @property
     def policies(self):
-        return (self.programs[0], DEBIT + "-denied" if self.calls.decisions[1] == 138 else DEBIT)
+        return (self.programs[0], DEBIT + "-denied" if 138 in self.calls.decisions else DEBIT)
 
     @property
     def oracle_args(self):
         return ("--contract-typed", "bool", self.guest)
 
     @property
+    def revision(self):
+        return SPONSOR_REVISION if self.sponsored else REVISION
+
+    @property
     def origin(self):
-        revision = SPONSOR_REVISION if self.sponsored else REVISION
-        return {"example_revision": revision, "chain": certified.CHAIN, "issuer": certified.ISSUER,
+        return {"example_revision": self.revision, "chain": certified.CHAIN, "issuer": certified.ISSUER,
                 "example": " ".join(("makoto_certified_world_execution", *self.oracle_args)),
                 "images": list(self.programs)}
 
@@ -134,6 +137,7 @@ class Owners:
     @property
     def files(self):
         files = ["genesis.wire", result.AMX]
+        present = set()
         for prefix in targets.PREFIXES:
             files.extend(prefix + "2." + name for name in targets.DEPLOY_ORIGINALS)
             files.extend((prefix + ledger.PERMISSIONS, prefix + "state-path.bare"))
@@ -145,13 +149,18 @@ class Owners:
             elif h in (4, 5):
                 source, evidence = targets.GRANT_INPUTS, targets.GRANT_EVIDENCE
             else:
-                source, evidence = targets.EXECUTION, targets.OBSERVATIONS
-            files.extend(directory(h) + key for key in (*source, *outputs.output_files(3 if h == 6 else 1), *evidence)
+                source, evidence = self.blocks[h].inputs, self.blocks[h].observations
+            outputs_count = len(self.blocks[h].decisions) if h in self.blocks else 1
+            files.extend(directory(h) + key for key in (*source, *outputs.output_files(outputs_count), *evidence)
                          if h == 2 or key != "opening.nrt")
-        present = {t for t, code in zip(self.calls.order, self.calls.decisions) if code == 1}
-        files.extend(directory(6) + targets.PREFIXES[t] + "closing-state.bare" for t in sorted(present))
-        files.extend(directory(6) + f"missing-{i}.bare" for i, code in enumerate(self.calls.decisions) if code == 144)
-        return (*files, directory(6) + "closing-keys.bare", directory(6) + "6.wire")
+            if h in self.blocks:
+                block = self.blocks[h]
+                present.update(block.committed)
+                files.extend(directory(h) + targets.PREFIXES[t] + "closing-state.bare" for t in sorted(present))
+                files.extend(directory(h) + f"missing-{i}.bare" for i, code in enumerate(block.decisions) if code == 144)
+                files.append(directory(h) + "closing-keys.bare")
+        tip = self.heights[-1]
+        return (*files, directory(tip) + f"{tip}.wire")
 
     def unpack(self, data):
         return calls.unpack(data, self.files, origin=self.origin)
@@ -190,16 +199,22 @@ def load_rust(root, case):
     return targets.load_rust(root, case, extra=extra)
 
 
-def signed_body(inputs, manifest, payer, owners):
+def signed_bodies(inputs, manifest, payers, owners):
     _, proposal, _ = calls.block_parts(inputs["block.nrt"])
-    (_, signed), = calls.signed_transactions(proposal, 1)
-    body = fields(signed[1], 0, len(signed[1]), 9)
     accounts = json.loads(inputs["opening.json"])["accounts"]
-    public = bytes.fromhex(accounts[payer]["key"])
-    if ([result.account(actor["key"]) for actor in accounts] != owners
-            or body[0] != u32(0) + compact(bytes.fromhex(manifest["network_id"])) or body[1] != owners[payer]
-            or signed[2] != b"\0" or signed[3] != u32(0) + compact(u32(0), vector(public))):
-        raise AssertionError("wrong deployment or grant signer")
+    if [result.account(actor["key"]) for actor in accounts] != owners:
+        raise AssertionError("wrong account order")
+    for payer, (_, signed) in zip(payers, calls.signed_transactions(proposal, len(payers)), strict=True):
+        body = fields(signed[1], 0, len(signed[1]), 9)
+        public = bytes.fromhex(accounts[payer]["key"])
+        if (body[0] != u32(0) + compact(bytes.fromhex(manifest["network_id"])) or body[1] != owners[payer]
+                or signed[2] != b"\0" or signed[3] != u32(0) + compact(u32(0), vector(public))):
+            raise AssertionError("wrong signed network, account or controller")
+        yield body
+
+
+def signed_body(inputs, manifest, payer, owners):
+    body, = signed_bodies(inputs, manifest, (payer,), owners)
     return body
 
 
@@ -315,7 +330,7 @@ def controller_refusals(manifest, inputs, replay):
     reject("delayed", {**manifest, "fees": fees}, delayed, "wrong transaction decisions, limits or fees")
 
 
-def validate(files, case):
+def validate_setup(files, case):
     cases, evidence = targets.captures(files, case)
     deployment.verify_parent(cases[2][1])
     actors = json.loads(cases[2][1]["opening.json"])["accounts"]
@@ -329,8 +344,16 @@ def validate(files, case):
     for h in (2, 3, 4, 5):
         row, before = validate_native(files, case, evidence, records, owners, cases, h, before)
         rows.append((row, None))
+    retained = {}
+    for h, block in case.blocks.items():
+        manifest, inputs = cases[h]
+        targets.target_state(files, block, records, inputs, manifest, retained)
+    return cases, rows, evidence, records, owners, before
+
+
+def validate(files, case):
+    cases, rows, evidence, records, owners, before = validate_setup(files, case)
     manifest, inputs = cases[6]
-    targets.target_state(files, case.calls, records, inputs, manifest, {})
 
     def replay(proposal, originals):
         return targets.validate_block(files, case, evidence, records, owners, proposal, originals, before,
@@ -347,16 +370,20 @@ def validate(files, case):
     return cases, rows, evidence
 
 
-def reopen(inputs, h, case, folder):
+def reopen(cases, h, case, folder):
     """Use the immediately preceding published World and both retained permission sets."""
+    _, inputs = cases[h]
     if h == 2:
         return inputs
-    previous = (folder(h - 1) / "instruction-world.nrt").read_bytes()
-    if previous != inputs["opening.nrt"]:
-        raise AssertionError(f"H{h}: previous publication differs from the Rust opening")
-    opened = {**inputs, "opening.nrt": previous}
-    if h == 6:
-        for slot, target in enumerate(case.calls.targets):
+    if h - 1 in case.blocks:
+        opened = targets.carry(folder(h - 1), cases[h - 1][1], inputs)
+    else:
+        previous = (folder(h - 1) / "instruction-world.nrt").read_bytes()
+        if previous != inputs["opening.nrt"]:
+            raise AssertionError(f"H{h}: previous publication differs from the Rust opening")
+        opened = {**inputs, "opening.nrt": previous}
+    if h in case.blocks:
+        for slot, target in enumerate(case.blocks[h].targets):
             name = ("" if slot == 0 else f"{slot}-") + ledger.PERMISSIONS
             data = (folder(4 + target) / ledger.PERMISSIONS).read_bytes()
             if inputs[name] != data:
@@ -397,9 +424,12 @@ def ordinary_deploy(peer, work, cases, manifest, inputs):
     return refuse.count
 
 
-def check(peer, verifier, files, work, case):
-    cases, rows, evidence = validate(files, case)
-    saved = {"unit/genesis.wire": files["genesis.wire"], case.guest + "/6.wire": files[directory(6) + "6.wire"]}
+def check(peer, verifier, files, work, case, *, validator=validate, damaged=targets.redirected_transactions,
+          swap_fees=None):
+    cases, rows, evidence = validator(files, case)
+    tip = case.heights[-1]
+    saved = {"unit/genesis.wire": files["genesis.wire"],
+             f"{case.guest}/{tip}.wire": files[directory(tip) + f"{tip}.wire"]}
     histories = certified.certified_history(peer, verifier, work / "chain", case.guest, {case.guest: cases},
                                             saved, evidence, evidence, heights=case.heights,
                                             genesis_pins=case.genesis_pins)
@@ -407,20 +437,21 @@ def check(peer, verifier, files, work, case):
     for row, journal in rows:
         label, manifest, inputs, raw, execution = row
         h = manifest["height"]
-        opened = reopen(inputs, h, case, lambda n: work / f"published-{n}")
+        opened = reopen(cases, h, case, lambda n: work / f"published-{n}")
         if h in (2, 3):
             altered += ordinary_deploy(peer, work, cases, manifest, opened)
         elif h in (4, 5):
             altered += targets.ordinary_grants(peer, work, manifest, opened)
         else:
-            altered += targets.ordinary(peer, work, case.calls, manifest, opened,
-                                        swap_fees=(0, 2) if case.sponsored else None)
+            altered += targets.ordinary(peer, work, case.blocks[h], manifest, opened, damaged=damaged,
+                                        swap_fees=(0, 2) if case.sponsored else swap_fees)
 
         def chained(root):
-            data = reopen(inputs, h, case, lambda n: root / case.guest / str(n) / "published")
+            data = reopen(cases, h, case, lambda n: root / case.guest / str(n) / "published")
             return label, manifest, data, raw, execution
 
-        ledger.evidence_refusals(row, journal, evidence, case)
+        fault_item = case.blocks[h].fault_item if h in case.blocks else None
+        ledger.evidence_refusals(row, journal, evidence, case, fault_item=fault_item)
         outputs.check(peer, work / "outputs", *chained(work / "outputs"))
         extra, lines = result.controls(row, evidence, transfer=journal)
         outputs.check(peer, work / "result", *chained(work / "result"), extra_inputs=extra, result_lines=lines)
@@ -428,7 +459,7 @@ def check(peer, verifier, files, work, case):
         # cannot authorize publication of the current proposal.
         other = histories[f"{case.guest}/{3 if h == 2 else h - 1}"][1]
         certified.check(peer, work, chained(work), evidence, histories, other_wire=other, transfer=journal)
-    print(f"Matched {case.guest} through H6, including independent deployment nonces, grant scopes, "
+    print(f"Matched {case.guest} through H{tip}, including independent deployment nonces, grant scopes, "
           f"holdings, payers and certified results. Refused {altered} altered calls.")
 
 
