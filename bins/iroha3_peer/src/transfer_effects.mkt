@@ -2074,7 +2074,7 @@ pub fn bind_route_balances(
     true
 }
 
-pub fn bind_foreign_fee(
+pub fn bind_foreign_balances(
     ledger: &Ledger,
     provisional: &RouteBalances,
     holder: usize,
@@ -2084,8 +2084,51 @@ pub fn bind_foreign_fee(
         return false;
     }
     let key = key_at(&ledger, holder);
-    let value = balance(&provisional.fees, holder);
-    c10_run::bind_foreign_balance(&mut machine, key, ledger.fees.asset, value)
+    let fee = c10_run::bind_foreign_balance(
+        &mut machine,
+        key,
+        ledger.fees.asset,
+        balance(&provisional.fees, holder),
+    );
+    let primary = c10_run::bind_foreign_balance(
+        &mut machine,
+        key,
+        ledger.definition,
+        balance(&provisional.primary, holder),
+    );
+    if !fee || !primary {
+        return false;
+    }
+    if ledger.additional_definition != [0u8; 16] {
+        let other = c10_run::bind_foreign_balance(
+            &mut machine,
+            key,
+            ledger.additional_definition,
+            balance(&provisional.other, holder),
+        );
+        return other;
+    }
+    true
+}
+
+pub fn deny_foreign_balances(
+    ledger: &Ledger,
+    key: [u8; 32],
+    machine: &mut c10_run::Machine,
+) -> bool {
+    if ledger.definition == ledger.fees.asset {
+        return false;
+    }
+    let fee = c10_run::deny_current_balance(&mut machine, key, ledger.fees.asset);
+    let primary = c10_run::deny_current_balance(&mut machine, key, ledger.definition);
+    if !fee || !primary {
+        return false;
+    }
+    if ledger.additional_definition != [0u8; 16] {
+        let other = c10_run::deny_current_balance(&mut machine, key, ledger.additional_definition);
+        return other;
+    }
+    true
 }
 
 #[test]

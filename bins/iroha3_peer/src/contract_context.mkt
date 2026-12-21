@@ -5093,7 +5093,7 @@ pub fn measure_current(
                                         return None;
                                     }
                                 };
-                                let opened = transfer_effects::bind_foreign_fee(
+                                let opened = transfer_effects::bind_foreign_balances(
                                     &ledger,
                                     &provisional,
                                     index,
@@ -5103,10 +5103,10 @@ pub fn measure_current(
                                     return None;
                                 }
                             } else if access == ReadAccess::Denied {
-                                let blocked = c10_run::deny_current_balance(
-                                    &mut machine,
+                                let blocked = transfer_effects::deny_foreign_balances(
+                                    &ledger,
                                     deployer,
-                                    current.fee_asset,
+                                    &mut machine,
                                 );
                                 if !blocked {
                                     return None;

@@ -272,7 +272,8 @@ for suffix in '' -reverse -payer -sponsor -one -literal -denied -burn-denied \
         -gas -meter -reopen -block -block-switch -block-exact -business \
         -business-reverse -additional -dual -dual-stale -absent \
         -sponsor-reopen -sponsor-denied -before-permission -at-permission \
-        -account -global -other-account; do
+        -account -global -other-account -account-dual -global-dual -other-account-dual \
+        -account-stale -account-return -account-all -account-burn-denied -other-account-additional; do
     python3 -B tools/check_current_owner_balance.py --case "ledger-cross-owners-balance$suffix" \
         --recorded --peer "$peer" || exit 1
 done
@@ -679,7 +680,7 @@ The four `-block` cases place a separately signed State-only B call before or af
 
 ### Compare balance reads across deployers
 
-Use the single-process Rust exporter built at `dde8340932f00ecca4e809947113ba30f88f47d5` as `balances`, `6eaac617dba6f89a3530f0d51b451dedf368aaeb` as `boundaries` and `9bd2a6a903f77fdc075cfecd4b8da65495793a94` as `read_grants`. The [balance checker](../tools/check_current_owner_balance.py) checks the signed guest's account and definition operands, computes the query charges from the encoded quantities and checks the resulting Boolean records in each address's State.
+Use the single-process Rust exporter built at `dde8340932f00ecca4e809947113ba30f88f47d5` as `balances`, `6eaac617dba6f89a3530f0d51b451dedf368aaeb` as `boundaries`, `9bd2a6a903f77fdc075cfecd4b8da65495793a94` as `read_grants` and `1831ce3af72ec635860e4a1c603e54c3d27cb2dc` as `business_reads`. The [balance checker](../tools/check_current_owner_balance.py) checks the signed guest's account and definition operands, computes the query charges from the encoded quantities and checks the resulting Boolean records in each address's State.
 
 ```sh
 regenerate_balance() {
@@ -698,9 +699,13 @@ done
 for suffix in -account -global -other-account; do
     regenerate_balance "$suffix" "$read_grants"
 done
+for suffix in -account-dual -global-dual -other-account-dual -account-stale \
+        -account-return -account-all -account-burn-denied -other-account-additional; do
+    regenerate_balance "$suffix" "$business_reads"
+done
 ```
 
-A and B deploy separately at H2 and H3. Their grants at H4 and H5 leave 998,692 and 998,886 fee units respectively. Each H6 guest queues its deployer's movements, queries the signer, writes its comparison result and returns. Apply each mint, burn or transfer only after the guest returns. A later rejection restores both guests' holdings and State while retaining one automatic fee per signature.
+A and B deploy separately at H2 and H3. Their grants at H4 and H5 leave 998,692 and 998,886 fee units respectively. At H6 each reading guest queues its deployer’s movements, queries the signer or the literal deployer, writes its comparison result and returns. Apply each mint, burn or transfer only after the guest returns. A later rejection restores both guests' holdings and State while retaining one automatic fee per signature.
 
 | Case suffix | Expected result |
 | --- | --- |
@@ -711,6 +716,9 @@ A and B deploy separately at H2 and H3. Their grants at H4 and H5 leave 998,692 
 | `-literal`, `-denied`, `-burn-denied` | A literal B account works with B signing. With A signing, supply A's H2 permissions as `1.reader-permissions.bare`. Rejection 182 at byte 96 costs the full 200,000. A missing burn grant gives 138 after guest return and costs 6,060. |
 | `-gas`, `-meter` | The second read cannot reserve 1,000 with a 4,188 limit. Charge 4,020. A 5,020 limit covers the reservation but falls short of the response. Charge 5,020. Both reject with 180. |
 | `-account`, `-global`, `-other-account` | A signs the same A, B batch with B’s account literal in the second guest. Supply A’s genesis permissions. A direct grant to read B or a ledger-wide grant gives two true records for 5,942 gas. A grant to read C gives 182 at byte 96. Each variant has its own certified genesis. |
+| `-account-dual`, `-global-dual`, `-account-stale` | A reads its own 1,000 and 250. B then reads its deployer’s 117 and 80. Both direct grants permit these reads. Comparing the old 100 instead of 117 changes only B’s outcome. Each batch costs 9,604 gas. |
+| `-account-all`, `-account-return` | Reading both business holdings and the fee holding in each guest costs 13,314. In B, A, B the signer remains A. A sees 1,011 and 250. B revisits its own holdings at 97 and 56 and replaces false with true. The batch costs 14,210. |
+| `-other-account-dual`, `-other-account-additional`, `-account-burn-denied` | Reading either of B’s business holdings with a grant naming C gives 182 at byte 96. With a read grant naming B and a missing burn grant, both comparisons succeed but settlement gives 138. Restore both guests’ State and holdings. |
 | `-before-permission`, `-at-permission` | The literal read has 1,249 or 1,250 remaining. Before one item fits, return 180. Once one item fits, check A's grants and return 182. Both faults occur at byte 96. |
 | `-sponsor`, `-sponsor-reopen`, `-sponsor-denied` | C pays 143 once to record its controller. The first success costs 6,203 gas. At H7 the guests read 993,795. A paid denial also preserves the controller and fee, with no State file to reopen. Check 200,143 gas at H6 and 199,999 at H7. |
 

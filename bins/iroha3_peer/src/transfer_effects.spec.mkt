@@ -390,13 +390,25 @@ pub fn bind_route_balances(
     machine: &mut c10_run::Machine,
 ) -> bool;
 
-/// Bind the current separate fee holding of one authenticated deployer
-/// after the caller's direct read grant has been proved. Keep the signer
-/// for GET_AUTHORITY and the automatic fee. See ledger-cross-owners-balance-account.
-pub fn bind_foreign_fee(
+/// Bind the current fee and business holdings of one authenticated
+/// deployer after the caller's direct read grant has been proved.
+/// Rust ledger-cross-owners-balance-account-return reads the credit
+/// left by the preceding item, even on a return to an earlier target.
+/// GET_AUTHORITY and fee settlement still refer to the signer.
+pub fn bind_foreign_balances(
     ledger: &Ledger,
     provisional: &RouteBalances,
     holder: usize,
+    machine: &mut c10_run::Machine,
+) -> bool;
+
+/// Prove the same permission decision separately for each known pair
+/// without binding any quantities. A query for another account or an
+/// unproved definition remains unbound. See ledger-cross-owners-balance-
+/// other-account-dual and -other-account-additional.
+pub fn deny_foreign_balances(
+    ledger: &Ledger,
+    key: [u8; 32],
     machine: &mut c10_run::Machine,
 ) -> bool;
 
