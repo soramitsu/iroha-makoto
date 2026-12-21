@@ -139,6 +139,11 @@ def additional_inputs(label, height, files):
     return ADDITIONAL_INPUTS if routed else ()
 
 
+def reader_inputs(files):
+    """A foreign balance query opens the reader's grants by one-based account position."""
+    return tuple(name for name in files if name.endswith(".reader-permissions.bare"))
+
+
 def additional_asset(files, rows=None):
     """Bind the additional opening to the same parent and its own World definition."""
     if not any(name in files for name in ADDITIONAL_INPUTS):
@@ -404,6 +409,7 @@ def check(peer, work, label, manifest, files, evidence, execution, *, extra_inpu
         names += calls.DEPLOYMENT
     names += additional_inputs(label, height, files)
     if not deploy:
+        names += reader_inputs(files)
         names += tuple(name for name in ("state.bare", "subject-permissions.bare") if name in files)
         if "1-artifact.bare" in files:
             names += tuple("1-" + name for name in (*calls.DEPLOYMENT, "subject-permissions.bare"))

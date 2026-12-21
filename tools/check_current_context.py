@@ -139,6 +139,14 @@ def quantity_frame(value):
     return frame(QUANTITY, scalar.u32(len(coefficient)) + coefficient + b"\0")
 
 
+def query_gas(holder, holding):
+    """Meter the singular Asset, framed response and returned Quantity payload."""
+    asset = compact(holder, amount(holding))
+    singular = 4 + len(compact(asset))
+    response = 40 + 8 + 4 + len(compact(bytes(singular)))
+    return 1000 + 2 * (singular + response + len(quantity_frame(holding)))
+
+
 def balance_calls(probe, manifest, inputs, holder, holding, expected):
     # Each signature settles after its last item. A batch reads the same
     # holding throughout, with preceding provisional SETs visible.
@@ -147,12 +155,7 @@ def balance_calls(probe, manifest, inputs, holder, holding, expected):
     record = inputs.get("state.bare")
     for i, body in enumerate(calls.transaction_bodies(proposal, probe.count(h))):
         limit = int.from_bytes(body[6][-8:], "little")
-        # Meter the encoded singular Asset, framed response and returned
-        # Quantity TLV payload. These cases all query a present holding.
-        asset = compact(holder, amount(holding))
-        singular = 4 + len(compact(asset))
-        response = 40 + 8 + 4 + len(compact(bytes(singular)))
-        query = 1000 + 2 * (singular + response + len(quantity_frame(holding)))
+        query = query_gas(holder, holding)
         remaining = limit
         pending = record
         decision = 1

@@ -1262,10 +1262,10 @@ def evidence_refusals(row, journal, evidence, case, *, fault_item=None):
                 # The first field of each entry is a fixed-width intent.
                 reversed_map = u64(len(groups)) + b"".join(sorted(groups, reverse=True))
                 alternatives.append(("reversed transfer map", dict(transcripts=reversed_map)))
-    if 180 in decisions:
-        alternatives.append(("wrong out-of-gas offset", dict(fault_pc=case.fault_pc ^ 4)))
+    if 180 in decisions or 182 in decisions:
+        alternatives.append(("wrong VM fault offset", dict(fault_pc=case.fault_pc ^ 4)))
         if fault_item is not None:
-            alternatives.append(("wrong out-of-gas target", dict(fault_item=fault_item - 1)))
+            alternatives.append(("wrong VM fault target", dict(fault_item=fault_item - 1)))
     if decisions == [183]:
         alternatives.extend((
             ("wrong trap offset", dict(fault_pc=case.fault_pc ^ 4)),

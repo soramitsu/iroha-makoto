@@ -481,13 +481,34 @@ pub fn record_signer(
 
 pub fn append_controllers(
     block: &Block,
+    measured: &transfer_input::MeasuredCall,
     before: &mut [u8],
     after: &mut [u8],
     start: usize,
 ) -> Option<usize> {
-    if block.inserted > block.entries
-        || block.inserted > 128
-        || start > usize::MAX - block.inserted {
+    // A singleton keeps its routes directly on CurrentExecution. Only
+    // measured payments cover both that path and indexed movements.
+    let payments = transfer_input::payment_count(&measured);
+    if payments == 0 || block.inserted > payments || start > usize::MAX - block.inserted {
+        return None;
+    }
+    let mut charges = 0usize;
+    let mut at = 0usize;
+    while at < payments
+        decreases payments - at
+    {
+        let payment = match transfer_input::payment_at(&measured, at) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if payment.controller {
+            charges += 1;
+        }
+        at += 1;
+    }
+    if charges != block.inserted {
         return None;
     }
     let mut i = 0usize;
@@ -503,6 +524,35 @@ pub fn append_controllers(
         i += 1;
     }
     Some(start + i)
+}
+
+#[test]
+fn singleton_sponsor_publishes_one_controller_without_indexed_movements() {
+    let mut block = empty();
+    let mut payment = transfer_input::measured_invocation(
+        [1u8; 32],
+        6203,
+        transfer_input::no_fault(),
+    );
+    let mut before = [0u8; 96];
+    let mut after = [0u8; 96];
+    payment.controller = true;
+    let missing = append_controllers(&block, &payment, &mut before, &mut after, 0);
+    assert missing == None;
+    block.inserted = 1;
+    let key = b"\x94\x75\xc6\xcf\x0e\xda\x34\x05\x75\x28\xd8\x69\x47\x81\xec\xc9\x2a\xd6\x39\xd7\xe2\xbd\x27\x76\x1e\xd3\xef\x74\x92\x4b\xeb\x07";
+    let mut i = 0usize;
+    while i < 32
+        decreases 32 - i
+    {
+        block.controllers[i] = key[i];
+        i += 1;
+    }
+    let added = append_controllers(&block, &payment, &mut before, &mut after, 0);
+    assert block.entries == 0 && added == Some(1) && before != after;
+    payment.controller = false;
+    let unpaid = append_controllers(&block, &payment, &mut before, &mut after, 0);
+    assert unpaid == None;
 }
 
 #[test]

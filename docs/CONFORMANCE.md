@@ -268,6 +268,14 @@ for mode in ledger-cross-owners-group-block ledger-cross-owners-group-block-gas 
         ledger-cross-owners-group-block-reverse ledger-cross-owners-group-block-reverse-gas; do
     python3 -B tools/check_current_owner_group_block.py --case "$mode" --recorded --peer "$peer" || exit 1
 done
+for suffix in '' -reverse -payer -sponsor -one -literal -denied -burn-denied \
+        -gas -meter -reopen -block -block-switch -block-exact -business \
+        -business-reverse -additional -dual -dual-stale -absent \
+        -sponsor-reopen -sponsor-denied -before-permission -at-permission \
+        -account -global -other-account; do
+    python3 -B tools/check_current_owner_balance.py --case "ledger-cross-owners-balance$suffix" \
+        --recorded --peer "$peer" || exit 1
+done
 ```
 
 The [range cases](../tools/check_current_state_range.py) use Rust `f97cf37652` with `--contract-typed bool`. For a fresh export select each case in the loop above and replace `--recorded` with `--regenerate --oracle "$EXAMPLE"`. The populated genesis contains both canonical Boolean keys plus a lexical neighbour. The checker removes each position separately from the inventory. The five short-budget calls followed by the separate exact-boundary case check the reservation and actual charge independently.
@@ -668,6 +676,43 @@ The four `-block` cases place a separately signed State-only B call before or af
 | `-block-gas` | 499, 2,240 | B inserts. The batch traps in B at byte 68. |
 | `-block-reverse` | 2,241, 675 | A, B inserts. B replaces both of its records. |
 | `-block-reverse-gas` | 2,233, 499 | The batch traps in B at byte 92. B sees no prior records and inserts both. |
+
+### Compare balance reads across deployers
+
+Use the single-process Rust exporter built at `dde8340932f00ecca4e809947113ba30f88f47d5` as `balances`, `6eaac617dba6f89a3530f0d51b451dedf368aaeb` as `boundaries` and `9bd2a6a903f77fdc075cfecd4b8da65495793a94` as `read_grants`. The [balance checker](../tools/check_current_owner_balance.py) checks the signed guest's account and definition operands, computes the query charges from the encoded quantities and checks the resulting Boolean records in each address's State.
+
+```sh
+regenerate_balance() {
+    (ulimit -s hard && python3 -B tools/check_current_owner_balance.py \
+        --case "ledger-cross-owners-balance$1" --peer "$peer" \
+        --rust-verifier "$verifier" --oracle "$2" --regenerate) || exit 1
+}
+for suffix in '' -reverse -payer -sponsor -one -literal -denied -burn-denied \
+        -gas -meter -reopen -block -block-switch -block-exact -business \
+        -business-reverse -additional -dual -dual-stale -absent; do
+    regenerate_balance "$suffix" "$balances"
+done
+for suffix in -sponsor-reopen -sponsor-denied -before-permission -at-permission; do
+    regenerate_balance "$suffix" "$boundaries"
+done
+for suffix in -account -global -other-account; do
+    regenerate_balance "$suffix" "$read_grants"
+done
+```
+
+A and B deploy separately at H2 and H3. Their grants at H4 and H5 leave 998,692 and 998,886 fee units respectively. Each H6 guest queues its deployer's movements, queries the signer, writes its comparison result and returns. Apply each mint, burn or transfer only after the guest returns. A later rejection restores both guests' holdings and State while retaining one automatic fee per signature.
+
+| Case suffix | Expected result |
+| --- | --- |
+| Base, `-payer`, `-reverse`, `-one` | A signing A, B gives true, false. B signing gives false, true. Each costs 6,060 gas. B, A, B costs 9,020 because B replaces its provisional record. A writer with no read followed by B costs 4,521. |
+| `-business`, `-business-reverse`, `-additional` | A reads 1,000 before its own queue settles. B then reads 1,004. On the second definition the amounts are 250 and 267. With B signing B, A, B the primary holding changes from 100 to 80 to 97 before B reads again. |
+| `-dual`, `-dual-stale`, `-absent` | Compare both definitions in each invocation. Checking the old 250 in B changes its result to false at the same 9,856 gas. Fully debiting B's 80 units removes the second holding. A then reads zero and pays for the absence lookup. The batch costs 9,876. |
+| `-block`, `-block-switch`, `-block-exact`, `-reopen` | A separate B signature pays 2,874 before the batch. Check B's remaining 996,012 or the unchanged A holding when the signer changes. Reopening at H7 replaces both records for 6,236 gas. |
+| `-literal`, `-denied`, `-burn-denied` | A literal B account works with B signing. With A signing, supply A's H2 permissions as `1.reader-permissions.bare`. Rejection 182 at byte 96 costs the full 200,000. A missing burn grant gives 138 after guest return and costs 6,060. |
+| `-gas`, `-meter` | The second read cannot reserve 1,000 with a 4,188 limit. Charge 4,020. A 5,020 limit covers the reservation but falls short of the response. Charge 5,020. Both reject with 180. |
+| `-account`, `-global`, `-other-account` | A signs the same A, B batch with B’s account literal in the second guest. Supply A’s genesis permissions. A direct grant to read B or a ledger-wide grant gives two true records for 5,942 gas. A grant to read C gives 182 at byte 96. Each variant has its own certified genesis. |
+| `-before-permission`, `-at-permission` | The literal read has 1,249 or 1,250 remaining. Before one item fits, return 180. Once one item fits, check A's grants and return 182. Both faults occur at byte 96. |
+| `-sponsor`, `-sponsor-reopen`, `-sponsor-denied` | C pays 143 once to record its controller. The first success costs 6,203 gas. At H7 the guests read 993,795. A paid denial also preserves the controller and fee, with no State file to reopen. Check 200,143 gas at H6 and 199,999 at H7. |
 
 ### Regenerate the instruction and fee Worlds
 

@@ -209,7 +209,7 @@ def names(inputs, block):
         raise AssertionError("expected one or two executed targets")
     state = (name for name in ("state.bare", "1-state.bare") if name in inputs)
     second = tuple("1-" + name for name in DEPLOYMENT) if len(block.targets) == 2 else ()
-    return (*calls.PROPOSAL, *outputs.ADDITIONAL_INPUTS, *DEPLOYMENT, *second, *state)
+    return (*calls.PROPOSAL, *outputs.ADDITIONAL_INPUTS, *DEPLOYMENT, *second, *state, *outputs.reader_inputs(inputs))
 
 
 def captures(files, case):
@@ -421,9 +421,9 @@ def validate(files, case):
     return cases, rows, evidence
 
 
-def deployer_permissions(aliases=ALIASES, *, read_certified=True):
+def deployer_permissions(aliases=ALIASES, *, read_certified=True, query=None):
     def grant(name, payload):
-        body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        body = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
         return compact(compact(name), compact(compact(body)))
 
     roles = []
@@ -431,12 +431,14 @@ def deployer_permissions(aliases=ALIASES, *, read_certified=True):
         canonical = {"label": label, "dataspace": "universal", "domain": None}
         alias = {"canonical_name": canonical, "dataspace_id": 0}
         roles.append(grant(b"CanManageAccountAlias", {"scope": {"scope": "alias", "value": alias}}))
+    if query is not None:
+        roles.append(grant(*query))
     if read_certified:
         roles.append(grant(b"CanReadCertifiedOriginals", None))
     return u64(len(roles)) + compact(*roles)
 
 
-def deployment_events(files, records, manifest, inputs, owners, deployer, indices):
+def deployment_events(files, records, manifest, inputs, owners, deployer, indices, *, query=None):
     """Authenticate a signer's registrations and contiguous sequence of deployment nonces."""
     accounts = json.loads(inputs["opening.json"])["accounts"]
     public = bytes.fromhex(accounts[deployer]["key"])
@@ -445,7 +447,7 @@ def deployment_events(files, records, manifest, inputs, owners, deployer, indice
     aliases = [ALIASES[i] for i in indices]
     before, after = (world_rows(inputs[name]) for name in ("opening.nrt", "closing.nrt"))
     if ([result.account(row["key"]) for row in accounts] != owners
-            or permissions != deployer_permissions(aliases, read_certified=deployer == 0)
+            or permissions != deployer_permissions(aliases, read_certified=deployer == 0, query=query)
             or before.get(("world.account_permissions", value_hash(owner).hex())) != value_hash(permissions).hex()):
         raise AssertionError("wrong genesis authority or alias permissions")
     expected, events = [], []
@@ -657,9 +659,18 @@ def split_state(data, count):
 def carry(directory, previous, inputs, block):
     """Reopen a full publication by address, preserving each target's key order."""
     opening = (directory / "instruction-world.nrt").read_bytes()
-    data = (directory / "state.bare").read_bytes()
-    if opening != inputs["opening.nrt"] or data != previous["closing-state.bare"]:
+    if opening != inputs["opening.nrt"]:
         raise AssertionError("publication does not match the next authenticated opening")
+    # A rejected first batch can pay for a controller without ever
+    # inserting a State row. Reopen the fee and controller changes alone.
+    if "closing-state.bare" not in previous:
+        calls.published_state(directory, previous)
+        if any(prefix + "state.bare" in inputs for prefix in ("", "1-")):
+            raise AssertionError("unexpected State original after an empty publication")
+        return {**inputs, "opening.nrt": opening}
+    data = (directory / "state.bare").read_bytes()
+    if data != previous["closing-state.bare"]:
+        raise AssertionError("publication does not match the previous State")
     records = {}
     addresses = dict.fromkeys(address for _, address in signed_addresses(previous))
     counts = [len(block.state_names[t]) for t in block.targets]
@@ -690,7 +701,8 @@ def redirected_transactions(inputs):
         yield f"redirected transaction {i}", wire[:1] + reframe(wire[1:], altered)
 
 
-def ordinary(peer, work, block, manifest, inputs, *, swap_fees=None, damaged=redirected_transactions):
+def ordinary(peer, work, block, manifest, inputs, *, swap_fees=None, damaged=redirected_transactions,
+             extra_refusals=None):
     h = manifest["height"]
     calls.compare_call(peer, work, calls.MODE, manifest, inputs, names(inputs, block), block.gas)
     refuse = calls.call_refusals(peer, {h: (manifest, inputs)}, work)
@@ -743,6 +755,8 @@ def ordinary(peer, work, block, manifest, inputs, *, swap_fees=None, damaged=red
     if len(swaps) > 2:
         refuse("exchanged complete target evidence", changes=swaps)
     ledger.additional_refusals(refuse, inputs, h)
+    if extra_refusals is not None:
+        extra_refusals(refuse, inputs, h)
     return refuse.count
 
 

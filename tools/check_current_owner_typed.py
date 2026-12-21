@@ -178,7 +178,7 @@ def load_rust(root, case):
     return files
 
 
-def deployment_schema(files, index, *, parameterized, state_names, ledger, schema=targets.BOOLEAN):
+def deployment_schema(files, index, *, parameterized, state_names, ledger, schema=targets.BOOLEAN, wildcard=False):
     prefix = targets.PREFIXES[index]
     image = byte_vector(files[prefix + "2.code.bare"])
     at = image.index(b"CNTR")
@@ -194,6 +194,8 @@ def deployment_schema(files, index, *, parameterized, state_names, ledger, schem
         raise AssertionError(f"target {index}: wrong writer entrypoint or State declaration")
     read = u64(len(state_names)) + compact(*(compact(b"state:" + name) for name in state_names))
     write = u64(1) + compact(compact(b"*")) if ledger else read
+    if wildcard:
+        read = u64(1) + compact(compact(b"*"))
     if data[7:10] != [read, write, b"\1\1\1"]:
         raise AssertionError(f"target {index}: wrong signed State access hints")
     if not parameterized:

@@ -150,6 +150,14 @@ for mode in ledger-cross-owners-group-block ledger-cross-owners-group-block-gas 
         ledger-cross-owners-group-block-reverse ledger-cross-owners-group-block-reverse-gas; do
     python3 -B tools/check_current_owner_group_block.py --case "$mode" --recorded --peer "$peer"
 done
+for suffix in '' -reverse -payer -sponsor -one -literal -denied -burn-denied \
+        -gas -meter -reopen -block -block-switch -block-exact -business \
+        -business-reverse -additional -dual -dual-stale -absent \
+        -sponsor-reopen -sponsor-denied -before-permission -at-permission \
+        -account -global -other-account; do
+    python3 -B tools/check_current_owner_balance.py --case "ledger-cross-owners-balance$suffix" \
+        --recorded --peer "$peer"
+done
 python3 -B tools/check_current_mixed.py --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
 python3 -B tools/check_current_mixed.py --case block-mixed --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
 python3 -B tools/check_current_pair.py --recorded --peer "$peer" --bindings "$bindings/multi-bool-a1fce15b31.bin.gz"

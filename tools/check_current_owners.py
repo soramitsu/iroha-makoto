@@ -85,6 +85,7 @@ class Owners:
     dual = False
     operation = "transfer"
     fault_kind = None
+    read_permission = None
 
     @property
     def programs(self):
@@ -266,7 +267,9 @@ def validate_native(files, case, evidence, records, owners, cases, h, before):
     deployment_events, grants = (), ()
     deploy = h in (2, 3)
     if deploy:
-        deployment_events = targets.deployment_events(files, records, manifest, inputs, owners, payer, (payer,))
+        permission = case.read_permission if payer == 0 else None
+        deployment_events = targets.deployment_events(files, records, manifest, inputs, owners, payer, (payer,),
+                                                      query=permission)
         # A controller is persisted on each owner's first paid transaction.
         gas, count = 128 + 320 + 128 + 143, 3
     else:
@@ -428,7 +431,7 @@ def ordinary_deploy(peer, work, cases, manifest, inputs):
 
 
 def check(peer, verifier, files, work, case, *, validator=validate, damaged=targets.redirected_transactions,
-          swap_fees=None):
+          swap_fees=None, extra_refusals=None):
     cases, rows, evidence = validator(files, case)
     tip = case.heights[-1]
     saved = {"unit/genesis.wire": files["genesis.wire"],
@@ -447,7 +450,8 @@ def check(peer, verifier, files, work, case, *, validator=validate, damaged=targ
             altered += targets.ordinary_grants(peer, work, manifest, opened)
         else:
             altered += targets.ordinary(peer, work, case.blocks[h], manifest, opened, damaged=damaged,
-                                        swap_fees=(0, 2) if case.sponsored else swap_fees)
+                                        swap_fees=(0, 2) if case.sponsored else swap_fees,
+                                        extra_refusals=extra_refusals)
 
         def chained(root):
             data = reopen(cases, h, case, lambda n: root / case.guest / str(n) / "published")

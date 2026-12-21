@@ -83,9 +83,13 @@ pub fn record_signer(
     root: [u8; 32],
 ) -> Option<bool>;
 /// Publish each newly proved controller alongside the retained fees,
-/// independently of the contract State rollback point.
+/// independently of the contract State rollback point. The number
+/// of records must match the controller charges across signatures.
+/// A single signed batch has one payment and no movement index, even
+/// when a new sponsor pays. See ledger-cross-owners-balance-sponsor.
 pub fn append_controllers(
     block: &Block,
+    measured: &transfer_input::MeasuredCall,
     before: &mut [u8],
     after: &mut [u8],
     start: usize,

@@ -662,6 +662,7 @@ pub fn derive_current(
             let payments = transfer_input::payment_count(&call.measured);
             let recorded = call_movements::append_controllers(
                 &movements,
+                &call.measured,
                 &mut before,
                 &mut after,
                 count,

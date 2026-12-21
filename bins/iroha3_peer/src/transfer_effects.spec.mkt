@@ -279,27 +279,14 @@ pub fn apply_current_world(
 /// Rust executor.rs fee_bound_for_admission_payload and authority_fee_asset_id.
 pub fn admits_call(ledger: &Ledger, tx: transfer_input::CurrentCall) -> bool;
 
-/// Project the opening for the next signature of one fee-only caller.
-/// paid_batch bills zero instructions. The signed payload bytes and actual
-/// gas include all atomic items. Rust charges even a paid rejection once.
-/// This local projection neither issues a receipt nor mutates the ledger.
-/// A zero result removes the Global holding. On error leave it unchanged.
-pub fn advance_call_balance(
-    schedule: fee_receipt::Schedule,
-    bytes: u64,
-    gas: u64,
-    opening: &mut Option<Quantity>,
-) -> bool;
-
-/// Verify the direct caller's own Global fee holding before a deployed
-/// GET_ACCOUNT_BALANCE. Return its index, including when the holding has
-/// proven absence. Read it with fee_balance on the same immutable ledger.
-/// Rust executor.rs authorizes a registered account to read itself under
-/// Initial. FindAssetById in isi/asset.rs can project retail assessments,
-/// so the caller must already have excluded enrollment via verify_current.
-/// Authenticate only once per block. For successive signatures of this
-/// same payer, advance the proven holding with advance_call_balance.
-pub fn current_fee_reader(
+/// Under Initial, FindAssetById permits a registered caller to read its
+/// own holding. Authenticate membership independently of deployment nonce,
+/// the selected Global definitions and each opening row or its absence.
+/// supply_custody::verify_current must first exclude retail assessments.
+/// Reuse only this index for one signature, never the original quantities.
+/// See Iroha executor.rs validate_builtin_native_query_permission and
+/// ledger-cross-owners-balance-sponsor.
+pub fn current_balance_reader(
     ledger: &Ledger,
     authority: [u8; 32],
     transactions: usize,
@@ -391,6 +378,28 @@ pub struct RouteBalances {
 
 pub fn open_routes(ledger: &Ledger) -> RouteBalances;
 
+/// Bind the authenticated signer’s current holdings on a fresh VM.
+/// Preserve absence for synthetic-zero query metering. An invocation
+/// sees earlier items’ committed effects within this signature but not
+/// its own queued effects or the automatic fee. See Rust
+/// ledger-cross-owners-balance-business and -business-reverse.
+pub fn bind_route_balances(
+    ledger: &Ledger,
+    provisional: &RouteBalances,
+    payer: usize,
+    machine: &mut c10_run::Machine,
+) -> bool;
+
+/// Bind the current separate fee holding of one authenticated deployer
+/// after the caller's direct read grant has been proved. Keep the signer
+/// for GET_AUTHORITY and the automatic fee. See ledger-cross-owners-balance-account.
+pub fn bind_foreign_fee(
+    ledger: &Ledger,
+    provisional: &RouteBalances,
+    holder: usize,
+    machine: &mut c10_run::Machine,
+) -> bool;
+
 /// Rust ledger-cross-block-fee. A guest burn debits the fee holding before
 /// the automatic burn. Preserve the new opening for subsequent queries
 /// and operations. A paid failure still advances the direct charge.
@@ -400,7 +409,6 @@ pub fn advance_routes(
     payer: [u8; 32],
     bytes: u64,
     gas: u64,
-    opening: &mut Option<Quantity>,
 ) -> bool;
 
 /// Rust ledger-cross, ledger-routes and ledger-recipients. Apply mint,

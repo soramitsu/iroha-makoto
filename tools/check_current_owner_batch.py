@@ -34,6 +34,7 @@ class Batch(targets.Invocations):
     inputs = (*targets.GRANT_INPUTS, "call-limit.txt")
     observations = targets.GRANT_EVIDENCE
     ledger_targets = (0, 1)
+    vm_fault = 180
 
     @property
     def transactions(self):
@@ -155,7 +156,7 @@ def replay(case, h, tx, records, opening, payer):
         if error is not None:
             return error, current_cross.Outcome(opening, opening, ()), ()
         if i == tx.fault_item:
-            return 180, current_cross.Outcome(opening, opening, ()), ()
+            return tx.vm_fault, current_cross.Outcome(opening, opening, ()), ()
         if target not in tx.ledger_targets:
             continue
         decision, outcome = current_cross.settle(case.programs[target], h, i, provisional, 0, payer,
@@ -195,15 +196,17 @@ def reject_journal(row, evidence, journal, index, subjects):
             raise AssertionError(f"accepted {label} at the subject boundary")
 
 
-def validate_transaction(case, h, tx, index, records, before, inputs, body, payer):
+def validate_transaction(case, h, tx, index, records, before, inputs, body, payer, controller):
     gas, = tx.gas
     limit, = tx.limits
     authority, = fields(body[6], 4, len(body[6]), 1)
     _, cap = fields(authority, 0, len(authority), 2)
     items = [deployment.signed_call(records[t][0], records[t][1], tx.argument(i)) for i, t in enumerate(tx.order)]
     executable = u32(4) + compact(u64(len(items)) + compact(*items)) if tx.batched else items[0]
+    allowance = limit + controller
     if (body[3] != executable or body[7:] != [u64(0), b"\0"] or cap != b"\1" + compact(u64(limit))
-            or inputs[f"gas-{index}.txt"] != str(gas).encode() or gas > limit or before[2][payer] < limit + 2):
+            or inputs[f"gas-{index}.txt"] != str(gas).encode() or not controller <= gas <= allowance
+            or before[2][payer] < allowance + 2):
         raise AssertionError(f"transaction {index}: wrong signed calls, budget or fee")
     verdict, outcome, subjects = replay(case, h, tx, records, before, payer)
     if (verdict,) != tx.decisions:
@@ -224,8 +227,16 @@ def validate_batch(files, case, h, evidence, records, actors, before, manifest, 
     count = len(bodies)
     outcomes, groups = [], []
     opening = before
+    # A and B first signed during deployment. Any subsequent first-use
+    # controller write is paid separately from the signed VM budget.
+    recorded = {0, 1}
+    for prior in case.blocks:
+        if prior < h:
+            recorded.update(case.payers(prior))
+    controllers = ledger.controller_charges(payers, recorded)
     for i, (tx, body, payer) in enumerate(zip(block.transactions, bodies, payers, strict=True)):
-        outcome, subjects, opening = validate_transaction(case, h, tx, i, records, opening, inputs, body, payer)
+        outcome, subjects, opening = validate_transaction(case, h, tx, i, records, opening, inputs, body, payer,
+                                                         controllers[i])
         outcomes.append(outcome)
         groups.append(subjects)
 
@@ -234,7 +245,7 @@ def validate_batch(files, case, h, evidence, records, actors, before, manifest, 
     fee_holders = [compact(actor, currency, u32(0)) for actor in actors]
     ledger.check_custody(manifest, inputs, holders, before[0], (), records[0][2], case,
                          fee_holders=fee_holders, fee_balances=before[2], replayed=outcomes,
-                         controllers=(0, 1), permission_rows=owners.permission_rows(records, h))
+                         controllers=recorded, permission_rows=owners.permission_rows(records, h))
     ledger.check_events(inputs["events.nrt"], manifest, holders, sum(before[0]), (), (), records[0][2],
                         case.operation, fee_holders=fee_holders, fee_supply=sum(before[2]),
                         payers=payers, dual=False, replayed=outcomes)
@@ -248,7 +259,7 @@ def validate_batch(files, case, h, evidence, records, actors, before, manifest, 
         if tx.fault_item is not None:
             code = records[tx.order[tx.fault_item]][1]
             site = compact(code, u32(1) + compact(u32(0)), u32(1) + compact(u64(tx.fault_pc)))
-            fault = compact(u32(0), site)
+            fault = compact(u32({180: 0, 182: 20}[tx.decisions[0]]), site)
             if files[prefix + fault_name(i, count)] != fault or raw[f"output-{i}.bare"].count(fault) != 1:
                 raise AssertionError(f"transaction {i}: wrong original fault code or program counter")
     _, execution = outputs.verify(manifest, inputs, raw, fault_pc=block.fault_pc, fault_item=block.fault_item,

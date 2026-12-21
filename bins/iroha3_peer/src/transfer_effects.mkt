@@ -1944,7 +1944,7 @@ fn mint_funds_the_next_transfer_and_the_last_burn_requires_its_own_right() {
         && unknown == None;
 }
 
-pub fn current_fee_reader(
+pub fn current_balance_reader(
     ledger: &Ledger,
     authority: [u8; 32],
     transactions: usize,
@@ -1966,14 +1966,19 @@ pub fn current_fee_reader(
             return None;
         }
     };
-    // The signed caller is a registered deployer. Under the Initial
-    // executor a self-read needs no account or role permission token.
-    // Authenticate the schedule that selected this definition, the
-    // transparent Global definition and the opening row (or absence)
-    // before the VM can observe a quantity or charge for its size.
-    let mut claims = [0u8; 480];
+    // Initial validates an Account query against the signer, even when a
+    // different account deployed the code. A registered caller need not
+    // have deployed anything and its nonce is not a query privilege.
+    let account_key = match deployment_wire::owner_hash(authority) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut claims = [0u8; 864];
     let initial = asset_rows::initial_executor(&mut claims, 0);
-    let owner = deployment_wire::current_deployer(&mut claims, 1, authority);
+    let table = b"world.accounts";
+    let owner = world_snapshot::present(&mut claims, 1, &table, account_key);
     copy_claim(&mut claims, 2, &ledger.parameters_claim);
     copy_claim(&mut claims, 3, &ledger.fee_definition_claim);
     let holding = asset_rows::current_balance_claim(
@@ -1983,75 +1988,147 @@ pub fn current_fee_reader(
         authority,
         balance(&ledger.fee_holdings, payer),
     );
-    if !initial
-        || !owner
-        || !holding
-        || !world_snapshot::verify(&world, used, asset_rows::current_schema(), root, &claims, 5) {
+    if !initial || !owner || !holding {
+        return None;
+    }
+    let mut n = 5usize;
+    if ledger.definition != ledger.fees.asset {
+        if !ledger.terms.unscoped || ledger.terms.issuer_subjects.required {
+            return None;
+        }
+        copy_claim(&mut claims, n, &ledger.definition_claim);
+        let primary = asset_rows::current_balance_claim(
+            &mut claims,
+            n + 1,
+            ledger.definition,
+            authority,
+            balance(&ledger.holdings, payer),
+        );
+        if !primary {
+            return None;
+        }
+        n += 2;
+    }
+    if ledger.additional_definition != [0u8; 16] {
+        if !ledger.additional_terms.unscoped || ledger.additional_terms.issuer_subjects.required {
+            return None;
+        }
+        copy_claim(&mut claims, n, &ledger.additional_claim);
+        let other = asset_rows::current_balance_claim(
+            &mut claims,
+            n + 1,
+            ledger.additional_definition,
+            authority,
+            balance(&ledger.additional_holdings, payer),
+        );
+        if !other {
+            return None;
+        }
+        n += 2;
+    }
+    if !world_snapshot::verify(&world, used, asset_rows::current_schema(), root, &claims, n) {
         return None;
     }
     Some(payer)
 }
 
-pub fn advance_call_balance(
-    schedule: fee_receipt::Schedule,
-    bytes: u64,
-    gas: u64,
-    opening: &mut Option<Quantity>,
+// A repeated invocation reads the end of the previous invocation. The VM
+// cannot observe its own queued effects until it returns successfully.
+pub fn bind_route_balances(
+    ledger: &Ledger,
+    provisional: &RouteBalances,
+    payer: usize,
+    machine: &mut c10_run::Machine,
 ) -> bool {
-    // A ContractCall, including the repeated-call batch, has no
-    // instruction payload. Use the same counts as paid_batch and
-    // the ordinary settlement loop, once per signature.
-    let fee = match fee_receipt::charge_metered(schedule, bytes, 0, gas) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    if fee == quantity::zero() {
-        return true;
+    if payer >= ledger.accounts || payer >= 128 {
+        return false;
     }
-    let value = match opening {
-        Some(v) => v,
-        None => {
+    let shared = ledger.definition == ledger.fees.asset;
+    let fee = if shared {
+        balance(&provisional.primary, payer)
+    } else {
+        balance(&provisional.fees, payer)
+    };
+    let bound = c10_run::bind_current_balance(&mut machine, ledger.fees.asset, fee);
+    if !bound {
+        return false;
+    }
+    if !shared {
+        let primary = c10_run::add_current_balance(
+            &mut machine,
+            ledger.definition,
+            balance(&provisional.primary, payer),
+        );
+        if !primary {
             return false;
         }
-    };
-    let next = match quantity::checked_sub(value, fee) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    opening = if next == quantity::zero() { None } else { Some(next) };
+    }
+    if ledger.additional_definition != [0u8; 16] {
+        let other = c10_run::add_current_balance(
+            &mut machine,
+            ledger.additional_definition,
+            balance(&provisional.other, payer),
+        );
+        return other;
+    }
     true
+}
+
+pub fn bind_foreign_fee(
+    ledger: &Ledger,
+    provisional: &RouteBalances,
+    holder: usize,
+    machine: &mut c10_run::Machine,
+) -> bool {
+    if holder >= ledger.accounts || holder >= 128 || ledger.definition == ledger.fees.asset {
+        return false;
+    }
+    let key = key_at(&ledger, holder);
+    let value = balance(&provisional.fees, holder);
+    c10_run::bind_foreign_balance(&mut machine, key, ledger.fees.asset, value)
 }
 
 #[test]
 fn separate_calls_advance_the_payer_even_after_a_paid_fault() {
     let mut ledger = empty();
+    ledger.accounts = 2;
+    ledger.keys[0] = 1;
+    ledger.keys[32] = 2;
+    let payer = key_at(&ledger, 0);
+    let other = key_at(&ledger, 1);
     ledger.fees.base = quantity::from_u64(2);
     ledger.fees.per_gas = quantity::from_u64(1);
     ledger.fees.per_instruction = quantity::from_u64(50);
     let initial = quantity::from_u64(999276);
-    let mut funds = Some(initial);
-    let first = advance_call_balance(ledger.fees, 318, 2432, &mut funds);
-    let after_success = quantity::from_u64(996842);
-    assert first && funds == Some(after_success);
-    let failed = advance_call_balance(ledger.fees, 318, 2520, &mut funds);
-    let after_fault = quantity::from_u64(994320);
-    assert failed && funds == Some(after_fault);
-    let mut atomic = Some(initial);
-    let batch = advance_call_balance(ledger.fees, 318, 4952, &mut atomic);
-    let after_batch = quantity::from_u64(994322);
-    assert batch && atomic == Some(after_batch);
-    ledger.fees.per_byte = quantity::from_u64(1);
-    let mut last = Some(quantity::from_u64(324));
-    let short = advance_call_balance(ledger.fees, 318, 5, &mut last);
     let covered = quantity::from_u64(324);
-    assert !short && last == Some(covered);
-    let exact = advance_call_balance(ledger.fees, 318, 4, &mut last);
-    let gone = advance_call_balance(ledger.fees, 318, 4, &mut last);
-    assert exact && !gone && last == None;
+    ledger.fee_supply = quantity::from_u64(999600);
+    ledger.selected_supply = ledger.fee_supply;
+    store(&mut ledger.holdings, 0, true, initial);
+    store(&mut ledger.holdings, 1, true, covered);
+    ledger.fee_holdings = ledger.holdings;
+    let mut routes = open_routes(&ledger);
+    let first = advance_routes(&ledger, &mut routes, payer, 318, 2432);
+    let after_success = balance(&routes.primary, 0);
+    let expected = quantity::from_u64(996842);
+    assert first && after_success == Some(expected);
+    let failed = advance_routes(&ledger, &mut routes, payer, 318, 2520);
+    let after_fault = balance(&routes.primary, 0);
+    let retained = quantity::from_u64(994320);
+    assert failed && after_fault == Some(retained);
+    let mut atomic = open_routes(&ledger);
+    let batch = advance_routes(&ledger, &mut atomic, payer, 318, 4952);
+    let after_batch = balance(&atomic.primary, 0);
+    let once = quantity::from_u64(994322);
+    assert batch && after_batch == Some(once);
+    ledger.fees.per_byte = quantity::from_u64(1);
+    let short = advance_routes(&ledger, &mut routes, other, 318, 5);
+    let unchanged = balance(&routes.fees, 1);
+    assert !short && unchanged == Some(covered);
+    let exact = advance_routes(&ledger, &mut routes, other, 318, 4);
+    let gone = advance_routes(&ledger, &mut routes, other, 318, 4);
+    let exhausted = balance(&routes.primary, 1);
+    let kept = balance(&routes.fees, 0);
+    assert exact && !gone && exhausted == None && kept == Some(retained);
 }
 
 pub fn admits_call(ledger: &Ledger, tx: transfer_input::CurrentCall) -> bool {
@@ -2090,6 +2167,7 @@ fn check_balance_opening(counts: bool) {
     ledger.fee_terms.issuer_subjects.required = false;
     let id = b"\x87\x5a\x0d\xfb\x59\x98\x41\x67\x92\xb1\x6e\x30\x82\x95\x37\x2d";
     ledger.fees.asset = id;
+    ledger.definition = id;
     let original = quantity::from_u64(999276);
     let after = quantity::from_u64(996842);
     store(&mut ledger.fee_holdings, 1, true, original);
@@ -2156,23 +2234,23 @@ fn check_balance_opening(counts: bool) {
         Some(v) => v,
         None => 0,
     };
-    let self_read = current_fee_reader(&ledger, payer, 1, &world, size, root);
+    let self_read = current_balance_reader(&ledger, payer, 1, &world, size, root);
     assert size > 0 && self_read == Some(1usize);
     if counts {
-        let multiple = current_fee_reader(&ledger, payer, 2, &world, size, root);
-        let none = current_fee_reader(&ledger, payer, 0, &world, size, root);
-        let full = current_fee_reader(&ledger, payer, 128, &world, size, root);
-        let extra = current_fee_reader(&ledger, payer, 129, &world, size, root);
+        let multiple = current_balance_reader(&ledger, payer, 2, &world, size, root);
+        let none = current_balance_reader(&ledger, payer, 0, &world, size, root);
+        let full = current_balance_reader(&ledger, payer, 128, &world, size, root);
+        let extra = current_balance_reader(&ledger, payer, 129, &world, size, root);
         assert none == None && full == self_read && extra == None;
         assert multiple == self_read;
         return;
     }
-    let foreign = current_fee_reader(&ledger, [0u8; 32], 1, &world, size, root);
-    let stale = current_fee_reader(&ledger, payer, 1, &world, size, [0u8; 32]);
+    let foreign = current_balance_reader(&ledger, [0u8; 32], 1, &world, size, root);
+    let stale = current_balance_reader(&ledger, payer, 1, &world, size, [0u8; 32]);
     store(&mut ledger.fee_holdings, 1, true, after);
-    let charged = current_fee_reader(&ledger, payer, 1, &world, size, root);
+    let charged = current_balance_reader(&ledger, payer, 1, &world, size, root);
     store(&mut ledger.fee_holdings, 1, false, quantity::zero());
-    let hidden = current_fee_reader(&ledger, payer, 1, &world, size, root);
+    let hidden = current_balance_reader(&ledger, payer, 1, &world, size, root);
     assert foreign == None && stale == None;
     assert charged == None && hidden == None;
 }
@@ -5280,7 +5358,6 @@ pub fn advance_routes(
     payer: [u8; 32],
     bytes: u64,
     gas: u64,
-    opening: &mut Option<Quantity>,
 ) -> bool {
     let index = match account(&ledger, payer) {
         Some(v) => v,
@@ -5320,7 +5397,6 @@ pub fn advance_routes(
         store(&mut provisional.primary, index, present, after);
         provisional.primary_supply = total;
     }
-    opening = if present { Some(after) } else { None };
     true
 }
 

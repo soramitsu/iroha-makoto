@@ -227,8 +227,9 @@ pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractT
 /// rejection and reuse it on later calls (ledger-cross-owners-sponsor-gas).
 /// Each caller sets its own execution context and pays its own fee.
 /// Every guest AssetId and grant still names the original holder.
-/// Explicit fee-asset burns require that holder to pay. Reject changes
-/// of payer on a balance reader. See ledger-cross-payers-gas.
+/// Explicit fee-asset burns require that holder to pay. Select the
+/// balance reader anew after a signer change, even when the same code
+/// runs again. See ledger-cross-owners-balance-block-switch.
 /// In a mixed ledger block the first appearance of each address selects
 /// the next evidence index. Verify its code, signer, manifest, lifecycle,
 /// protocol subject and grants against the same parent. Each public
@@ -293,15 +294,30 @@ pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractT
 /// exposes this height at 0x10021 and the signed transaction time at 0x10022
 /// and 0xa8. All three cost 16 host gas. Rebind on every new machine,
 /// including later batch items and separately signed transactions.
-/// For GET_ACCOUNT_BALANCE, verify a single signed caller's own
-/// transparent Global fee row against this root before VM execution.
+/// GET_ACCOUNT_BALANCE uses the authority of the enclosing signature.
+/// Verify that caller’s account and transparent Global asset originals
+/// against this parent. Initial permits self-reads without a grant.
+/// Deploying the contract confers no read rights on a different caller.
+/// For the deployer’s separate fee holding, CanReadAllLedgerData
+/// requires a null payload. CanReadAccountData must name that exact
+/// account in canonical I105 under the parent chain discriminant.
+/// Direct grants suffice for access. A denial requires a complete
+/// permission original or proved absence and an empty account-role table.
+/// See ledger-cross-owners-balance-{account,global,other-account}.
+/// When present, the direct permission set is supplied as the signer’s
+/// one-based position in opening.json followed by .reader-permissions.bare.
+/// Incomplete permission evidence cannot justify a paid denial.
+/// See executor.rs validate_builtin_native_query_permission and
+/// ledger-cross-owners-balance-{literal,denied,sponsor}.
 /// Rust CoreHost (host.rs, execute_account_balance_query_on_state) reads
-/// through FindAssetById. The caller first proves that no retail records
-/// can affect this account. The opening is visible through all items of
-/// one atomic transaction, before the actual metered fee is burned.
-/// Repeated invocations signed separately by that payer observe every
-/// earlier fee, including the metered fee of a rejected transaction.
-/// See Iroha 267f6ee74d31, balance-block and balance-batch.
+/// through FindAssetById. Exclude retail assessments before measurement.
+/// Under specs/contract_deployment.md each item observes its invocation
+/// opening, including committed changes from earlier items in this batch.
+/// Preserve the difference between absence and a stored zero for charging.
+/// Settle the automatic fee only after the whole transaction. Later
+/// signatures observe every retained fee, including paid rejections.
+/// See ledger-cross-owners-balance-{business,business-reverse,dual},
+/// Iroha 267f6ee74d31, balance-block and balance-batch.
 /// The opening must cover the full signed gas limit. Set missing on input I/O failure.
 /// Clamp execution gas to the positive ivm_gas_limit_per_block or the Rust
 /// default 4,000,000 when absent, zero or another JSON type. Invalid
@@ -310,11 +326,11 @@ pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractT
 /// a single native Grant of CanTransferAsset, CanMintAssetToAccount
 /// or CanBurnAsset for the exact Global holding. Such an entry has its own
 /// signed limit, event and burn. During guest execution a balance query
-/// sees this transaction's opening, even after a queued supply change.
+/// sees this invocation's opening, even after a queued supply change.
 /// Iroha 8bdcfffc2c, ledger-burn-read, H4 and H5.
 /// Rust ledger-cross-owners-batch signs direct Unit ledger writers as
 /// one External. Every switch reopens that instance's authenticated
-/// image, grants, holder and scalar journal. A revisit sees prior writes.
+/// image, grants, holder and State journal. A revisit sees prior writes.
 /// Only the signer pays, with one gas budget and one verdict. A trap
 /// or ledger refusal rolls every provisional target back to its opening.
 /// In ledger-cross-owners-combined-gas that opening already includes
