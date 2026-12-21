@@ -104,6 +104,11 @@ for mode in ledger-cross-targets ledger-cross-targets-same ledger-cross-targets-
         ledger-cross-targets-reopen; do
     python3 -B tools/check_current_targets.py --case "$mode" --recorded --peer "$peer"
 done
+for mode in ledger-cross-owners ledger-cross-owners-reverse ledger-cross-owners-payer \
+        ledger-cross-owners-gas ledger-cross-owners-denied ledger-cross-owners-missing \
+        ledger-cross-owners-sponsor ledger-cross-owners-sponsor-gas; do
+    python3 -B tools/check_current_owners.py --case "$mode" --recorded --peer "$peer"
+done
 python3 -B tools/check_current_mixed.py --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
 python3 -B tools/check_current_mixed.py --case block-mixed --recorded --peer "$peer" --bindings "$bindings/mixed-a1fce15b31.bin.gz"
 python3 -B tools/check_current_pair.py --recorded --peer "$peer" --bindings "$bindings/multi-bool-a1fce15b31.bin.gz"

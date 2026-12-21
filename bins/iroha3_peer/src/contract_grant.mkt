@@ -1,4 +1,5 @@
 use grant_history::Status;
+use transfer_input::AssetGrant;
 use payload::Layout;
 use payload::Span;
 
@@ -526,4 +527,61 @@ fn paired_grants_preserve_distinct_subjects_and_publish_both_sets_atomically() {
     sets.second.key = sets.first.key;
     let duplicate = append_sets(&sets, 1, 0, &mut before, &mut after);
     assert duplicate == None;
+}
+
+// Rust ledger-cross-owners H3 deploys the second signer's first instance.
+// Its H5 first permission and event refer to that signer's own holding.
+#[test]
+fn an_independent_holder_grants_its_nonce_zero_subject_only_its_own_burn() {
+    let network = b"\x08\x85\x00\xb3\xd5+\xf4\xf4\x12\xdd0\x18\xcd\xdc8\xe17TR~\x9aO\x97\x05\x9c\xd4\x05|\x92\x9f\x0a\xd9";
+    let owner = b"E\x08\xa0z\xa9Ap\x7f>\xb2\xdb\x94\xc8\x89z\x80\xb2\xc1\x19tv\xb6\xde!:\xc2s\xdf}\x86\xc4\xff";
+    let other = b"\x19\x7fk#\xe1l\x852\xc6\xab\xc88\xfa\xcd^\xa7\x89\xbe\x0cv\xb2\x92\x034\x03\x9b\xfa\x8b=6\x8da";
+    let address = b"irohac1qyqqqqqqqqqqqq9xswfggf276kt2h7lc5en83snhg80l7fsmr5s98";
+    let first = deployment_wire::current_subject_address(network, owner, 0);
+    let wrong = deployment_wire::current_subject_address(network, other, 1);
+    assert first == Some(address) && wrong != Some(address);
+    let subject = b"2\x00\x00\x00\x00\x00\x00\x00\x14\x003\xe7\x5c&\xbc\x06\xbas\xe2Dy\x06\x95y\xd0d\xe1=b\x09z\x90\x98\x9fD\xa43<a\xdcS\x10#\xce)\x97\xeb.\x1b\x19\xaf!\xa3\xa8\xaf\xb3\x95\x83";
+    let identity = match authority_account::protocol_subject(&address) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let mut encoded = [0u8; 58];
+    let size = account_commitment::write(&mut encoded, 0, Layout::Compact, &identity);
+    assert size == Some(58usize) && encoded == subject;
+    let token = b"\x0d\x0cCanBurnAsset\x98\x01\x96\x01\x94\x01{\x22asset\x22:\x224duzSgjwqUaRgefhy4TQdnpTCMkF#soraQ\xef\xbd\xb9DmrjSw5\xef\xbe\x98\xe3\x83\xb1\xef\xbe\x82a\xef\xbe\x91\xef\xbd\xb4\xef\xbe\x83\xef\xbe\x82\xef\xbe\x9c\xef\xbe\x82ZAzhZR\xef\xbe\x8dw\xef\xbd\xa63\xef\xbe\x816q\xef\xbe\x9bpu\xef\xbe\x82hPUjV81mKVGJ\xef\xbe\x80n44\xef\xbe\x8eDr\xef\xbd\xb8\xef\xbd\xb32WXTYB7E\x22}";
+    let definition = b"\x05\x05\x05\x05\x05\x05@\x05\x80\x05\x05\x05\x05\x05\x05\x05";
+    let range = Span { start: 0, end: token.len() };
+    let held = transfer_input::ledger_token(
+        &token,
+        range,
+        753,
+        owner,
+        definition,
+        AssetGrant::Burn,
+    );
+    let crossed = transfer_input::ledger_token(
+        &token,
+        range,
+        753,
+        other,
+        definition,
+        AssetGrant::Burn,
+    );
+    let mint = transfer_input::ledger_token(
+        &token,
+        range,
+        753,
+        owner,
+        definition,
+        AssetGrant::Mint,
+    );
+    let leaf = permission_event(&subject, &token, range);
+    assert held
+        && !crossed
+        && !mint
+        && leaf
+            == Some(b"F\xd2\x08\x98\xfb\x06\xb9\x143\x82\x0c\xfcS\xfd\xedd>\xb7c\x12\xb8E\xa4\xd2\x820\xf0\x90\xf1{\xe9]");
 }

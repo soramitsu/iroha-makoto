@@ -764,7 +764,6 @@ fn repeated_route_rejects_a_stale_credit_before_hashing_any_prefix() {
 pub fn signed_calls(
     movements: &call_movements::Block,
     measured: &transfer_input::MeasuredCall,
-    payer: [u8; 32],
     definition: [u8; 16],
     shared: bool,
     counts: &mut [u8; 128],
@@ -800,12 +799,18 @@ pub fn signed_calls(
                     return None;
                 }
             };
+            let holder = match call_movements::holder(&movements, i, row.source) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
             let wrote = add_assets(
                 &mut groups,
                 &mut slots,
                 i,
                 row.source,
-                payer,
+                holder,
                 definition,
                 effect,
                 endpoints,

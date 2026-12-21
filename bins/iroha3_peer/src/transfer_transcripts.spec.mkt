@@ -70,11 +70,12 @@ pub fn pack(groups: &Groups, slots: &[u8], count: usize, out: &mut [u8]) -> Opti
 
 /// Rust ledger-cross-block-reverse. Record source-specific transfer counts
 /// in proposal order. Group the individual deltas by signed input hash
-/// and sort only the outer keys. Omit all failed and supply-only entries.
+/// and use that source's deployer for the AssetId, including when
+/// another caller paid for the call (ledger-cross-owners-payer).
+/// Sort only the outer keys. Omit all failed and supply-only entries.
 pub fn signed_calls(
     movements: &call_movements::Block,
     measured: &transfer_input::MeasuredCall,
-    payer: [u8; 32],
     definition: [u8; 16],
     shared: bool,
     counts: &mut [u8; 128],

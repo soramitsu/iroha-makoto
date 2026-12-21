@@ -233,6 +233,9 @@ pub fn no_events() -> HandlerEvents;
 /// authority. Apply one Global instruction batch or a sequence of
 /// measured invocations. For repeated direct-authority calls, check each
 /// signed maximum and full quote against the running payer holding.
+/// Resolve each ledger debit against the bound holder for the signed
+/// source. Charge only the external signer for execution, including
+/// when the holder changes (Rust ledger-cross-owners-payer).
 /// Burn the actual fee and emit ordered fee events even on rollback.
 /// A measurement covers exactly one source in signed proposal order
 /// (Rust 9eee2b778e, block-calls and block-rollback). The caller proves the account and custody rows

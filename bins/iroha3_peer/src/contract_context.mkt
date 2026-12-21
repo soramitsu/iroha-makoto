@@ -3825,7 +3825,7 @@ fn ledger_grants(
     target: usize,
     subject: [u8; 58],
     chain: u16,
-    payer: [u8; 32],
+    holder: [u8; 32],
     definition: [u8; 16],
     fee_asset: [u8; 16],
     additional: [u8; 16],
@@ -3890,13 +3890,13 @@ fn ledger_grants(
         if !set.ok {
             return None;
         }
-        if transfer_input::ledger_token(&raw, row, chain, payer, definition, AssetGrant::Mint) {
+        if transfer_input::ledger_token(&raw, row, chain, holder, definition, AssetGrant::Mint) {
             rights.mint = true;
         } else if transfer_input::ledger_token(
             &raw,
             row,
             chain,
-            payer,
+            holder,
             definition,
             AssetGrant::Burn,
         ) {
@@ -3905,7 +3905,7 @@ fn ledger_grants(
             &raw,
             row,
             chain,
-            payer,
+            holder,
             definition,
             AssetGrant::Transfer,
         ) {
@@ -3915,19 +3915,33 @@ fn ledger_grants(
                 &raw,
                 row,
                 chain,
-                payer,
+                holder,
                 additional,
                 AssetGrant::Transfer,
             ) {
             rights.additional_transfer = true;
         } else if additional != [0u8; 16]
-            && transfer_input::ledger_token(&raw, row, chain, payer, additional, AssetGrant::Mint) {
+            && transfer_input::ledger_token(
+                &raw,
+                row,
+                chain,
+                holder,
+                additional,
+                AssetGrant::Mint,
+            ) {
             rights.additional_mint = true;
         } else if additional != [0u8; 16]
-            && transfer_input::ledger_token(&raw, row, chain, payer, additional, AssetGrant::Burn) {
+            && transfer_input::ledger_token(
+                &raw,
+                row,
+                chain,
+                holder,
+                additional,
+                AssetGrant::Burn,
+            ) {
             rights.additional_burn = true;
         } else if definition != fee_asset
-            && transfer_input::ledger_token(&raw, row, chain, payer, fee_asset, AssetGrant::Burn) {
+            && transfer_input::ledger_token(&raw, row, chain, holder, fee_asset, AssetGrant::Burn) {
             rights.secondary_burn = true;
         } else {
             rights.complete = false;
@@ -3946,6 +3960,70 @@ fn ledger_grants(
 }
 
 #[derive(Copy)]
+struct CallBudget {
+    work: u64,
+    controller: u64,
+}
+
+// Account commitment §7.1, write 3. The controller consumes block gas
+// in addition to the caller's signed work allowance.
+fn invocation_budget(limit: u64, left: u64, insert: bool) -> Option<CallBudget> {
+    let cost = if insert { transfer_input::CONTROLLER_GAS } else { 0u64 };
+    if cost > left {
+        return None;
+    }
+    let remaining = left - cost;
+    let work = if limit < remaining { limit } else { remaining };
+    Some(CallBudget { work: work, controller: cost })
+}
+
+fn admit_caller(
+    movements: &mut call_movements::Block,
+    ledger: &transfer_effects::Ledger,
+    current: transfer_input::CurrentCall,
+    deployer: [u8; 32],
+    left: u64,
+    world: &[u8],
+    size: usize,
+    root: [u8; 32],
+) -> Option<CallBudget> {
+    // load_target has already proved the deployer's controller. For an
+    // independent signer, open its record or retain its first insertion
+    // outside the guest rollback point, even for the first signature.
+    let mut insert = false;
+    if current.authority != deployer {
+        let charged = call_movements::record_signer(
+            &mut movements,
+            current.authority,
+            &world,
+            size,
+            root,
+        );
+        insert = match charged {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+    }
+    if !transfer_effects::admits_recorded_call(&ledger, current, insert) {
+        return None;
+    }
+    invocation_budget(current.gas, left, insert)
+}
+
+#[test]
+fn a_new_controller_reserves_block_gas_only_once() {
+    let first = invocation_budget(1000, 2000, true);
+    let tight = invocation_budget(1000, 1142, true);
+    let short = invocation_budget(1000, 142, true);
+    let reuse = invocation_budget(1000, 1000, false);
+    assert first == Some(CallBudget { work: 1000, controller: 143 });
+    assert tight == Some(CallBudget { work: 999, controller: 143 });
+    assert short == None && reuse == Some(CallBudget { work: 1000, controller: 0 });
+}
+
+#[derive(Copy)]
 struct CurrentTarget {
     call: Call,
     template: c10_run::Executable,
@@ -3956,7 +4034,6 @@ struct CurrentTarget {
 // when two addresses share the same registered code or the same signer.
 fn load_target(
     target: usize,
-    deployer: [u8; 32],
     tx: transfer_input::CurrentCall,
     proposal: &[u8],
     world: &[u8],
@@ -3991,49 +4068,6 @@ fn load_target(
     if copied != Some(60) {
         return None;
     }
-    let id = match account_commitment::single_id(0, &deployer, 0, 32) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let mut bytes = [0u8; 58];
-    let width = account_commitment::write(&mut bytes, 0, Layout::Compact, &id);
-    if width != Some(58) {
-        return None;
-    }
-    let account = match world_snapshot::value_hash(&bytes, 0, 58) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let call = Call {
-        account: account,
-        caller: deployer,
-        address: address,
-        address_text: literal,
-        registered: tx.code,
-        selector: selector,
-        name_len: n,
-        argument: [0u8; 89],
-        argument_size: 0,
-        review: BooleanReview { name: [0u8; 64], size: 0, value: false },
-        gas: tx.gas,
-        creation_time_ms: 0,
-    };
-    let binding = b"subject-binding.bare";
-    let loaded = evidence_io::read_target(target, &binding, &mut raw);
-    let binding_size = match loaded {
-        Some(v) => v,
-        None => {
-            missing = true;
-            return None;
-        }
-    };
-    if !direct_binding(true, call, &raw, binding_size, &world, size, root) {
-        return None;
-    }
     let artifact = b"artifact.bare";
     let fetched = evidence_io::read_target(target, &artifact, &mut raw);
     let ka = match fetched {
@@ -4043,7 +4077,7 @@ fn load_target(
             return None;
         }
     };
-    let key = match artifact_key(&raw, ka, call.registered) {
+    let key = match artifact_key(&raw, ka, tx.code) {
         Some(v) => v,
         None => {
             return None;
@@ -4095,9 +4129,6 @@ fn load_target(
             return None;
         }
     };
-    if !world_matches(true, call, &world, size, root, key, code_pin, manifest_pin) {
-        return None;
-    }
     let mut frame = [0u8; 65535];
     let signing = b"signing.nrt";
     let got_frame = evidence_io::read_target(target, &signing, &mut frame);
@@ -4114,7 +4145,30 @@ fn load_target(
             return None;
         }
     };
-    if signer.key != deployer {
+    // The artifact and subject must agree on the deployer. The
+    // transaction signature authenticates the caller separately.
+    let deployer = signer.key;
+    let account = match deployment_wire::owner_hash(deployer) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let call = Call {
+        account: account,
+        caller: deployer,
+        address: address,
+        address_text: literal,
+        registered: tx.code,
+        selector: selector,
+        name_len: n,
+        argument: [0u8; 89],
+        argument_size: 0,
+        review: BooleanReview { name: [0u8; 64], size: 0, value: false },
+        gas: tx.gas,
+        creation_time_ms: 0,
+    };
+    if !world_matches(true, call, &world, size, root, key, code_pin, manifest_pin) {
         return None;
     }
     let declared = match deployment_wire::transaction_selector(&raw, Span { start: 0, end: nm }) {
@@ -4142,6 +4196,19 @@ fn load_target(
             return None;
         }
     };
+    let binding = b"subject-binding.bare";
+    let loaded = evidence_io::read_target(target, &binding, &mut raw);
+    let binding_size = match loaded {
+        Some(v) => v,
+        None => {
+            missing = true;
+            return None;
+        }
+    };
+    if !direct_binding(true, call, &raw, binding_size, &world, size, root)
+        || !deployment_wire::recorded(deployer, &world, size, root) {
+        return None;
+    }
     Some(CurrentTarget { call: call, template: executable })
 }
 
@@ -4202,13 +4269,8 @@ pub fn measure_current(
             return plan;
         }
     };
-    if !transfer_effects::admits_call(&ledger, tx)
-        || !deployment_wire::recorded(tx.authority, &world, size, root) {
-        return None;
-    }
     let opened = load_target(
         0,
-        tx.authority,
         tx,
         &proposal,
         &world,
@@ -4224,6 +4286,11 @@ pub fn measure_current(
             return None;
         }
     };
+    let mut deployer = first_target.call.caller;
+    let bound = call_movements::bind_target(&mut movements, 0, deployer);
+    if !bound {
+        return None;
+    }
     let mut active = tx;
     let mut target = 0usize;
     let mut targets = contract_effects::empty_targets();
@@ -4266,7 +4333,23 @@ pub fn measure_current(
             return None;
         }
     };
-    let mut effective = if tx.gas < ceiling { tx.gas } else { ceiling };
+    let first_budget = admit_caller(
+        &mut movements,
+        &ledger,
+        tx,
+        deployer,
+        ceiling,
+        &world,
+        size,
+        root,
+    );
+    let mut allowance = match first_budget {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut effective = allowance.work;
     // Keep the admitted template unprepared. Reusing another signature's
     // plan would also reuse its input table and its preparation cost.
     let mut template = executable;
@@ -4402,7 +4485,6 @@ pub fn measure_current(
     while index < count
         decreases count - index
     {
-        let mut record = 0u64;
         let mut fresh = false;
         if index != 0 {
             let selected = current_entry(&proposal, &mut entries, network);
@@ -4457,7 +4539,6 @@ pub fn measure_current(
                 };
                 let opened = load_target(
                     target,
-                    tx.authority,
                     current,
                     &proposal,
                     &world,
@@ -4473,6 +4554,11 @@ pub fn measure_current(
                         return None;
                     }
                 };
+                deployer = next.call.caller;
+                let bound = call_movements::bind_target(&mut movements, target, deployer);
+                if !bound {
+                    return None;
+                }
                 active = current;
                 template = next.template;
                 if next.call.address != address
@@ -4518,29 +4604,23 @@ pub fn measure_current(
                 || total > ceiling {
                 return None;
             }
-            if different {
-                let charged = call_movements::record_signer(
-                    &mut movements,
-                    current.authority,
-                    &world,
-                    size,
-                    root,
-                );
-                if charged == None {
+            let admitted = admit_caller(
+                &mut movements,
+                &ledger,
+                current,
+                deployer,
+                ceiling - total,
+                &world,
+                size,
+                root,
+            );
+            allowance = match admitted {
+                Some(v) => v,
+                None => {
                     return None;
                 }
-                if charged == Some(true) {
-                    record = transfer_input::CONTROLLER_GAS;
-                }
-            }
-            // Write 3 consumes block gas before invocation. It does not
-            // reduce the signed work allowance. See account_id_commitment 7.1.
-            if record > ceiling - total
-                || !transfer_effects::admits_recorded_call(&ledger, current, record != 0) {
-                return None;
-            }
-            let remaining = ceiling - total - record;
-            effective = if current.gas < remaining { current.gas } else { remaining };
+            };
+            effective = allowance.work;
             executable = template;
             let ready = prepare_current_input(
                 &mut executable,
@@ -4552,6 +4632,17 @@ pub fn measure_current(
             if !ready {
                 return None;
             }
+        }
+        let record = allowance.controller;
+        if current.authority != deployer
+            && (count <= 1
+                || !transfers
+                || reads_balance
+                || ledger.definition == ledger.fees.asset
+                || !c10_run::writes_state(&template)
+                || scalar == None
+                || group != None) {
+            return None;
         }
         if current.repetitions == 0
             || (!state.active && current.repetitions != 1)
@@ -4717,8 +4808,8 @@ pub fn measure_current(
                 if !bound {
                     return None;
                 }
-                if current.authority != tx.authority {
-                    let selected = c10_run::bind_current_holder(&mut machine, tx.authority);
+                if current.authority != deployer {
+                    let selected = c10_run::bind_current_holder(&mut machine, deployer);
                     if !selected {
                         return None;
                     }
@@ -4783,7 +4874,7 @@ pub fn measure_current(
                         target,
                         effect.subject,
                         chain,
-                        tx.authority,
+                        deployer,
                         ledger.definition,
                         ledger.fees.asset,
                         ledger.additional_definition,
@@ -4820,7 +4911,7 @@ pub fn measure_current(
                         let checked = transfer_effects::routed_settlement(
                             &ledger,
                             &mut provisional,
-                            tx.authority,
+                            deployer,
                             &machine,
                             rights,
                             &mut effect,
@@ -4976,7 +5067,7 @@ pub fn measure_current(
                 &mut movements,
                 index,
                 current.source,
-                tx.authority,
+                deployer,
                 if retained_transfer { Some(effect) } else { None },
             );
             if !kept {
@@ -5248,6 +5339,7 @@ pub fn measure_deployment(
     data: &[u8],
     used: usize,
     network: [u8; 32],
+    height: u64,
     time: u64,
     world: &[u8],
     size: usize,
@@ -5259,9 +5351,13 @@ pub fn measure_deployment(
     granted: usize,
     rows: &mut deployment_wire::CurrentRows,
     handlers: &mut transfer_effects::HandlerEvents,
+    missing: &mut bool,
     raw: &mut [u8],
     image: &mut [u8],
 ) -> Option<CurrentExecution> {
+    if height < 2 {
+        return None;
+    }
     let envelope = match current_envelope(&data, used) {
         Some(v) => v,
         None => {
@@ -5343,6 +5439,21 @@ pub fn measure_deployment(
         };
         second = Some(next);
     }
+    // The first successor proves an empty registry. A later deployer
+    // must open the prior aliases, even at its own deployment nonce zero.
+    let mut aliases = [0u8; 16384];
+    let mut aliases_size = 8usize;
+    if height > 2 {
+        let name = b"contract-aliases.bare";
+        let loaded = evidence_io::read_named(2, 0, &name, &mut aliases);
+        aliases_size = match loaded {
+            Some(v) => v,
+            None => {
+                missing = true;
+                return None;
+            }
+        };
+    }
     let staged = deployment_wire::current_registrations(
         &data,
         item,
@@ -5355,6 +5466,8 @@ pub fn measure_deployment(
         params,
         &permissions,
         granted,
+        &aliases,
+        aliases_size,
         &world,
         size,
         root,

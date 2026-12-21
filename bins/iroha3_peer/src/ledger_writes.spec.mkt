@@ -78,9 +78,12 @@ pub fn derive(
 pub fn field_names(before: &[u8], count: usize, names: &mut [u8]) -> bool;
 
 /// For an admitted current proposal, prove the default accounts, asset
-/// metadata absence, original balances and fees. A direct C10 deployer
-/// instead opens its exact account details and deployment counter once
-/// for all called addresses, including addresses sharing a code hash. The caller verifies the executor,
+/// metadata absence, original balances and fees. Open the account
+/// details and controller of each direct deployer. Its counter must
+/// cover its distinct addresses, including addresses sharing a code hash.
+/// A different owner can deploy or grant in a subsequent block. Check
+/// prior deployers even if their targets are idle (ledger-cross-owners,
+/// ledger-cross-owners-denied). The caller verifies the executor,
 /// custody and physical key list with supply_custody::verify_current at this
 /// root before measuring any guest, including one using STATE_COUNT. Derive
 /// the net balance and definition changes of one Global instruction batch.

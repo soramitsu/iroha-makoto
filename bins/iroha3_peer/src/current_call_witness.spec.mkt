@@ -1,7 +1,8 @@
-/// Current ordinary blocks with multiple signed calls. The deployer
-/// signs first. A later signer of an Anyone ledger call pays its own
-/// fee, while the subject continues spending the granted holdings.
-/// See ledger-cross-payers-three. A refusal contributes its own fee. The closing World authenticates the lane, fee incarnation,
+/// A public ledger call spends the holdings named by its bound subject.
+/// The signer of each original pays for its own execution. The first payer
+/// anchors the aggregate fee check, even if another deployer owns the
+/// first target. See Rust ledger-cross-owners-payer and ledger-cross-payers-three.
+/// A refusal contributes its own fee. The closing World authenticates the lane, fee incarnation,
 /// permissions and protocol records. Each original contributes one
 /// FastPQ source in signed order. Rollback removes all contract writes
 /// for the failed original and retains its fee. Recompute each direct

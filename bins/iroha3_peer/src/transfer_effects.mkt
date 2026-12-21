@@ -2484,9 +2484,6 @@ fn apply_block(
             || routed_count as u64 != count.value) {
         return None;
     }
-    // The first signed call authenticated the deployment and the
-    // subject's grants. A later fee payer does not acquire these assets.
-    let mut holder = [0u8; 32];
     let mut staged = ledger.holdings;
     let mut total = ledger.selected_supply;
     ledger.mint_targets = [false; 128];
@@ -2525,11 +2522,7 @@ fn apply_block(
             }
         };
         let shared = ledger.definition == ledger.fees.asset;
-        if i == 0 || routed_count == 0 {
-            holder = batch.authority;
-        } else if shared && holder != batch.authority {
-            return None;
-        }
+        let mut holder = batch.authority;
         let granted = transfer_input::granted_asset(&batch);
         let other_grant = transfer_input::granted_additional_transfer(&batch);
         if other_grant != None && (!current || other_grant != Some(ledger.additional_definition)) {
@@ -2676,6 +2669,15 @@ fn apply_block(
                 }
             };
             if payment.source != tx.source {
+                return None;
+            }
+            holder = match call_movements::holder(&movements, i, tx.source) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if shared && holder != batch.authority {
                 return None;
             }
             let row = match call_movements::movement(&movements, i, tx.source) {

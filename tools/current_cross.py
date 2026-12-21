@@ -11,7 +11,7 @@ from tamper_replay import compact
 
 
 # Operation, definition, account index and quantity in guest order. A supply
-# change affects the signer. A transfer names its recipient (including self).
+# change affects the selected holder. A transfer names its recipient (including self).
 MAIN = (
     ("mint", 0, 0, 30), ("transfer", 0, 1, 17), ("mint", 1, 0, 43), ("transfer", 1, 2, 19),
     ("burn", 0, 0, 9), ("transfer", 0, 2, 11), ("transfer", 1, 1, 5), ("burn", 1, 0, 7),
@@ -22,6 +22,12 @@ FEE_STEPS = (
     ("mint", 1, 0, 43), ("transfer", 1, 2, 19), ("burn", 0, 0, 9), ("transfer", 0, 2, 11),
 )
 STEPS = {
+    "ledger-owner-debit": (
+        ("transfer", 0, 0, 11), ("burn", 0, 1, 9), ("transfer", 1, 2, 17), ("burn", 1, 1, 7),
+    ),
+    "ledger-owner-drain": (
+        ("transfer", 0, 0, 11), ("burn", 0, 1, 9), ("burn", 1, 1, 80), ("transfer", 1, 2, 17),
+    ),
     "ledger-cross-fee": (*FEE_STEPS, ("burn", 2, 0, 13), ("burn", 1, 0, 7)),
     "ledger-cross-fee-denied": (*FEE_STEPS, ("burn", 2, 0, 13), ("burn", 1, 0, 7)),
     "ledger-cross-fee-short": (*FEE_STEPS, ("burn", 2, 0, 497500), ("burn", 1, 0, 7)),
@@ -107,6 +113,9 @@ ASSETS = PRIMARY, ADDITIONAL
 
 
 def grants(name):
+    if name in ("ledger-owner-debit", "ledger-owner-debit-denied"):
+        return tuple((kind, asset) for asset in (0, 1) for kind in ("burn", "transfer")
+                     if not (name == "ledger-owner-debit-denied" and asset == 1 and kind == "burn"))
     name = payer_program(name)
     name = BLOCKS.get(name, name)
     if name == "ledger-cross-batch-denied":
@@ -129,6 +138,7 @@ class Step:
     balance: int
     supply: int
     credit: int
+    source: int = 0
 
 
 class Outcome(NamedTuple):
@@ -136,9 +146,10 @@ class Outcome(NamedTuple):
     after: list[list[int]]
     steps: tuple[Step, ...]
     missing: bytes | None = None
+    source: int = 0
 
 
-def settle(name, height, index, before, fee, payer, *, scopes=None):
+def settle(name, height, index, before, fee, payer, *, scopes=None, source=0):
     """Keep each provisional holding through the automatic fee check."""
     if height < 4:
         return 1, Outcome(before, before, ())
@@ -159,7 +170,7 @@ def settle(name, height, index, before, fee, payer, *, scopes=None):
             verdict = 180
             break
         row = after[asset]
-        balance, supply = row[0], sum(row)
+        balance, supply = row[source], sum(row)
         if (kind, asset) not in scopes:
             verdict = DENIED[kind]
             break
@@ -170,8 +181,8 @@ def settle(name, height, index, before, fee, payer, *, scopes=None):
         if kind != "mint" and q > balance:
             verdict = 130 if kind == "burn" else 0
             break
-        row[0] += q if kind == "mint" else -q
-        steps.append(Step(kind, asset, to, q, balance, supply, row[to]))
+        row[source] += q if kind == "mint" else -q
+        steps.append(Step(kind, asset, to, q, balance, supply, row[to], source))
         if kind == "transfer":
             row[to] += q
     if name == "ledger-cross-block-fee-short" and index == 1 and (verdict != 1 or after[2][payer] >= fee):
@@ -179,8 +190,8 @@ def settle(name, height, index, before, fee, payer, *, scopes=None):
     if verdict == 1 and after[2][payer] < fee:
         verdict = 130
     if verdict == 1:
-        return verdict, Outcome(before, after, tuple(steps))
-    return verdict, Outcome(before, before, (), missing)
+        return verdict, Outcome(before, after, tuple(steps), source=source)
+    return verdict, Outcome(before, before, (), missing, source)
 
 
 def replay(name, manifest, business, fees, payers):
@@ -201,9 +212,9 @@ def replay(name, manifest, business, fees, payers):
     return entries
 
 
-def custody(inputs, owners, height, replayed, check_asset, originals):
+def custody(inputs, owners, replayed, check_asset, originals, *, deployment):
     before, after = replayed[0].before, replayed[-1].after
-    if height > 2:
+    if not deployment:
         opening = json.loads(inputs["additional-opening.json"])
         if (additional_asset(inputs) != ADDITIONAL or opening["max_scale"] != 28
                 or [row["balance"] for row in opening["accounts"]] != list(map(str, before[1]))):
@@ -212,16 +223,16 @@ def custody(inputs, owners, height, replayed, check_asset, originals):
     # rows must already bind the two originals supplied for the grant.
     for index, key in enumerate(("definition.bare", "additional-definition.bare")):
         holders = [compact(owner, ASSETS[index], u32(0)) for owner in owners]
-        raw = (inputs if height > 2 else originals)[key]
+        raw = (originals if deployment else inputs)[key]
         check_asset(raw, holders, before[index], after[index], owned=True)
 
 
 def events(event, owners, steps, fee_asset):
     for step in steps:
         asset, q = (*ASSETS, fee_asset)[step.asset], step.quantity
-        source, target = (compact(owners[i], asset, u32(0)) for i in (0, step.to))
+        source, target = (compact(owners[i], asset, u32(0)) for i in (step.source, step.to))
         if step.kind == "transfer":
-            if not step.credit and step.to:
+            if not step.credit and step.to != step.source:
                 yield event(3, 0, target, amount(0))
             yield event(3, 3, source, amount(q))
             yield event(3, 2, target, amount(q))
@@ -243,11 +254,12 @@ def journal(label, subject, owners, files, steps, fee_asset, *, intent=None):
         key = (result.INCARNATION, result.ADDITIONAL_INCARNATION, result.FEE_INCARNATION)[step.asset]
         epoch = files[f"{label}/{key}"]
         if step.kind == "transfer":
-            legs.append(TransferLeg(asset, epoch, (owners[0], owners[step.to]), step.quantity,
+            legs.append(TransferLeg(asset, epoch, (owners[step.source], owners[step.to]), step.quantity,
                                     step.balance, step.credit, next(digests)))
         else:
             delta = step.quantity if step.kind == "mint" else -step.quantity
-            changes[i] = result.supply_effect(subject, owners[0], asset, epoch, step.balance, step.supply, delta, i)
+            changes[i] = result.supply_effect(subject, owners[step.source], asset, epoch,
+                                              step.balance, step.supply, delta, i)
     if next(digests, None) is not None:
         raise AssertionError("unexpected extra transfer transcript")
     return legs, changes
@@ -290,6 +302,58 @@ GRANT_PINS = {
 # A signed intent has identical transfer digests across proposals even
 # when another entry changes its position and its opening balances.
 SIGNED_POSEIDON = {
+    "b066a2eb055b79a1d426829e6abd1a405a60f2caca7e6e9e1f9b9c5d1e3426a7": (
+        "8a8d4c857c2283924009dcbbedac344ad762e06428813644b167bea8adf26921",
+        "b6eabf4ce153859e3201a3c7bc4212e41572d3e187fc1ba754a7b29d79a91705",
+    ),
+    "bb9c2bf46cb8a01aa0085aee27db49d92d9eac6c46497c4bd8b616a3df045dbb": (
+        "20bbc26331e798cab861e4967284fbf35854c8e9ea4949b362e7f70f25afbe23",
+        "62b0929d9b3d1d3586d42ebd1829779294ea4b3ffbbb3f48c611937bc5b46a07",
+    ),
+    "c82913a376bba0f7f76d2da03068c4ba13b81138df5a0e8bb4ac5ca046b543d3": (
+        "cce04ca99ac4650c22b60ad592171085b155dc6ee776c8c1d6d8f2d8ce315e25",
+        "a2e47c8b07f2e9f4e8c66b2139d64af5428ee6c721183d1a19b3fc6677d1f709",
+    ),
+    "74aeb7834cebea7df086454fdee70b757b26c649affc41a5b26cb622bb670fdd": (
+        "daf137987d8e29c6846ecd4f1507bde12bbef6e54839b44b1e35441b8eb53815",
+        "14a91071585f66ee8ddbb7515ec39444e90874086520f8b2487dfc2bfc982903",
+    ),
+    "55c9a3904319c342fd111e8b9078129b0f7940d8678b435c6ee74de65a0ab927": (
+        "6c22615de98c8ec70045ee48a0124df527f1e40218adf9a0eb594d126d0d702d",
+        "fb745fe4b3d640bd8010239a7864e84ec1afe9d614b0b8cbe0e28f6697745e19",
+    ),
+    "93e39122c6cee0fbc260351864df3f8ae0a87a3c2f2d66fc5217405904976a07": (
+        "8022cca8062ed5de1f8922451720dbe4d39ca1421f28f2800bb987c10ad0e719",
+        "e5007808505c95e60d83cd3b3dd74817ed84b9f0c0839318585659b0d9ae4719",
+    ),
+    "aaa5fadf29da0f1d78216472d3c29fe068779079d59d3b72b70110190046b3d3": (
+        "69fb665a6647f29de2ada7759641a5b2e10e68a65fa433be424fa1e470263f1f",
+        "bf09371d8aa1405c9ebdc234ecb361481ce5f71d4ed353252c3f50b0d33b9609",
+    ),
+    "1c33a0fe36e8a279d82f1f86b8d4e6695b68b3024de384493b9d5d26b8fa1e07": (
+        "8788951fbaf3d871b6279dbbfe06ecad815c694b0113b1b6252f1aa7e6d0aa13",
+        "0b14634d37abb9e9f212e4bf271b8974da229bd29475b54c394f58e62199fe15",
+    ),
+    "4d37ff86998e82e77b21fa838a55ec742f456118f8874a3906274b83981e3307": (
+        "102e3e7d480e41da87687bd9873003e52a865c3a81190e6cc98e3168c147970d",
+        "c65ab50485149f2ad8f5a03c84310f9bf8fae67d0eb2b51d1949e9078038e61b",
+    ),
+    "86b4bc878f7a23f45a763aca3c174627ce9330bd763d60634056254e63a7b871": (
+        "f4b4435908348707a0abde4561f116c435c1d67c589a6d51c6c3724a574ba40f",
+        "c5f4b68887aadb2c73d0be2d3f83cab26df21b41e280f92f6409e961a710c12d",
+    ),
+    "23a7809092ccd594fbef0ce92e9b51416603df4f1cbbf7ae1405e2a2e16147d9": (
+        "05c150b1b1d899a486602f9343c5e8e8b7ce5025139baa76447e3f00ef44442f",
+        "5395f3c7f946775b2ab454e32286b46dc225ed3219ac112090ab70961ede3b2b",
+    ),
+    "413180876ed78b218e32b0f1879e2c2ec42e99f003e86c560fc8da6b6a28ce09": (
+        "79279877b1b540aaf480a3d3e04b136543519b6c66a9fe99a22b69161a773a21",
+        "8a12835a41b6c0e3e6b6878d6d44a2fc430b98a0ce7652a47abd7632e0937905",
+    ),
+    "b2102d87db6a520a851500d397bc568a94a516c415a3143280cea207fb03cf59": (
+        "0413f886d2542a42033fb3cc231d11c21c08d225fa9f4460b54253550a794217",
+        "8a5347c23312e92f342c04929db681853abcbcf853b0903db22b2ded47ed7817",
+    ),
     "311b3d63056c293d9c69f2f940b2de188643f4131e462d50f8bd13953dd59bbf": (
         "90c43e0e2535b6b9e412c61d754429622e88fa8639976c2703c181bd801bce29",
         "fd815fca4b2b72d570ac1a18f3e7ecc5718110794709d74f156ca9282dfbf805",

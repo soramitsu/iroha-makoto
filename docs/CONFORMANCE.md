@@ -222,6 +222,11 @@ for mode in ledger-cross-targets ledger-cross-targets-same ledger-cross-targets-
         ledger-cross-targets-reopen; do
     python3 -B tools/check_current_targets.py --case "$mode" --recorded --peer "$peer" || exit 1
 done
+for mode in ledger-cross-owners ledger-cross-owners-reverse ledger-cross-owners-payer \
+        ledger-cross-owners-gas ledger-cross-owners-denied ledger-cross-owners-missing \
+        ledger-cross-owners-sponsor ledger-cross-owners-sponsor-gas; do
+    python3 -B tools/check_current_owners.py --case "$mode" --recorded --peer "$peer" || exit 1
+done
 ```
 
 The [range cases](../tools/check_current_state_range.py) use Rust `f97cf37652` with `--contract-typed bool`. For a fresh export select each case in the loop above and replace `--recorded` with `--regenerate --oracle "$EXAMPLE"`. The populated genesis contains both canonical Boolean keys plus a lexical neighbour. The checker removes each position separately from the inventory. The five short-budget calls followed by the separate exact-boundary case check the reservation and actual charge independently.
@@ -440,6 +445,36 @@ Each H4 transaction has one signature and one target. In A, B, A the calls cost 
 In `-reopen`, H4 calls A, B, B and closes with A true and B false. Use the published State in reversed address order for H5. B, A, B costs 1,927, 876 and 1,927 gas. A encounters an out-of-gas trap at offset 104 after a provisional replacement. Its fee is 878. Both addresses retain their H4 values, so the State inventory and values stay unchanged while the ledger changes. Compare the two original records again in the new publication order.
 
 For each address check the code, binding, manifest, provenance and direct grants against the parent. Refuse a redirected signature, exchanged bindings, the other target's code or a damaged inventory before publishing.
+
+### Interleaved contracts with different deployers
+
+Set `exporter` to the Rust example built at `2fdcf7a0fe4a839acc671a676cd042c3ecdbc389`. For the two cases with a third payer set `sponsor_exporter` to the same example built at `4642764801b00c411dac54ecfd083e1cfbba51e7`. The [comparison](../tools/check_current_owners.py) runs each of five certified successors against the preceding publication. To reuse the corresponding export substitute `--fixtures "$directory"` for `--oracle "$driver"`.
+
+```sh
+for mode in ledger-cross-owners ledger-cross-owners-reverse ledger-cross-owners-payer \
+        ledger-cross-owners-gas ledger-cross-owners-denied ledger-cross-owners-missing \
+        ledger-cross-owners-sponsor ledger-cross-owners-sponsor-gas; do
+    driver="$exporter"
+    case "$mode" in *-sponsor|*-sponsor-gas) driver="$sponsor_exporter" ;; esac
+    (ulimit -s hard && python3 -B tools/check_current_owners.py --case "$mode" \
+        --peer "$peer" --rust-verifier "$verifier" --oracle "$driver" --regenerate) || exit 1
+done
+```
+
+A deploys at H2 and B at H3. Both use nonce zero and each pays 724 for 719 gas, three instructions and the fixed charge. Compare the entire H3 `contract-aliases.bare` from Rust with A's binding and the parent World. Reusing the name, omitting a binding or repeating the same address must fail the check. Each owner signs its own grants. At H4 A grants mint, transfer and burn on both business assets. At H5 B grants transfer and burn on both. The grants cost 96 gas each.
+
+At H6 each transaction selects one address. Reopen the grant sets in order of first use. Follow the holder named by the deployment when reconstructing each AssetId, permission and transfer journal. Track fee balances by signer. A sends assets to B, and B can spend them in the same block. B sends 11 primary units to A, burns 9 primary units, sends 17 secondary units to the third account and burns 7 secondary units.
+
+| Case | H6 check |
+| --- | --- |
+| Base | A, B, A costs 1,649, 1,333 and 1,737 gas. A finishes false and B true. |
+| `-reverse` | B, A, B costs 1,333, 1,649 and 1,421 gas. B's second signature reopens its own State. |
+| `-payer` | B, A, B pay for A, B, A. The fee balances for A and B change from 995,302 and 997,551 in the base case to 997,357 and 995,496. The business balances and State match the base case. |
+| `-gas` | B exhausts its limit at offset 128 and pays 980. A's earlier changes survive and its second call succeeds. |
+| `-denied` | B has only three grants. Its missing burn permission causes rejection 138. Check both business holdings and supplies after rollback. |
+| `-missing` | B burns its full secondary holding before trying to transfer more. A pays for B's two failed calls around a successful A call. Both results must contain the same 97-byte AssetId for B, and both fees must name A. Only A publishes State. |
+| `-sponsor` | Fund the third account C with 1,000,000 fee units. C pays for A twice around B's own call. Gas is 1,792, 1,333 and 1,737. The first fee includes 143 gas for recording C. |
+| `-sponsor-gas` | The first call traps at offset 120. The VM spends 976 of its 1,000 allowance. C pays 1,121 including 143 controller gas and the fixed charge of two. Verify the single retained controller, B's success and A's first successful insertion for 1,649 gas. Moving the controller charge to the last receipt must fail even though every closing balance would match. |
 
 ### Regenerate the instruction and fee Worlds
 

@@ -141,6 +141,8 @@ pub struct CurrentExecution {
     transfer: fastpq_source::ContractTransfer,
     pub state: contract_effects::CurrentState,
     pub measured: transfer_input::MeasuredCall,
+    /// First payer for fee reconciliation, or the signer of a grant
+    /// or deployment. Each ledger target proves its own deployer.
     pub owner: [u8; 32],
     pub gas: u64,
 }
@@ -207,17 +209,24 @@ pub fn movement(execution: &CurrentExecution) -> Option<fastpq_source::ContractT
 /// The argument record is mandatory exactly for a parameterized entry.
 /// Bind its type, schema and gas allowance
 /// before the guest runs. An invalid record is an admission failure.
-/// Replay up to 128 independently signed invocations of one
-/// scalar or grouped writer. The first signer must be the deployer.
-/// For a Unit ledger writer with Anyone authorization and a separate
-/// fee definition, another ordinary registered signer can pay for a
-/// later invocation. Its context and fee quote use that signer. Each
-/// guest AssetId and each grant still name the original holder. Reject
-/// a change of payer on a balance reader. See ledger-cross-payers-gas.
+/// Replay up to 128 independently signed calls. A single invocation
+/// requires the deployer's signature. With two or more signatures an
+/// Anyone Unit ledger writer can use a different payer and a separate
+/// fee currency. Any signer, including the first, can require a
+/// controller insertion. Prove absence and reserve its 143 gas from
+/// the block before metering the guest. Keep this record on paid
+/// rejection and reuse it on later calls (ledger-cross-owners-sponsor-gas).
+/// Each caller sets its own execution context and pays its own fee.
+/// Every guest AssetId and grant still names the original holder.
+/// Explicit fee-asset burns require that holder to pay. Reject changes
+/// of payer on a balance reader. See ledger-cross-payers-gas.
 /// In a mixed ledger block the first appearance of each address selects
 /// the next evidence index. Verify its code, signer, manifest, lifecycle,
 /// protocol subject and grants against the same parent. Each target
-/// is a direct scalar writer with the same deployer. Keep its original
+/// is a direct scalar writer. Derive its deployer from the signed
+/// manifest and require the exact binding and controller in World.
+/// Asset operations use that deployer even when the two callers swap
+/// targets (Rust ledger-cross-owners-payer). Keep its original
 /// World proof and its latest successful value across switches. The
 /// block gas, signer balances and issued quantities follow proposal
 /// order across all targets. See Rust ledger-cross-targets-reverse,
@@ -307,10 +316,14 @@ pub fn measure_current(
 /// same transaction emits seven. A single deployment emits four.
 /// A proved alias denial emits no deployment events and retains only the
 /// initial controller write, direct fee effects and schedule advance.
+/// H2 requires an empty registry. At H3 and later open the complete
+/// contract-aliases.bare inventory to exclude a prior binding by another
+/// address. A new signer uses its own controller and nonce zero.
 pub fn measure_deployment(
     data: &[u8],
     used: usize,
     network: [u8; 32],
+    height: u64,
     time: u64,
     world: &[u8],
     size: usize,
@@ -322,15 +335,20 @@ pub fn measure_deployment(
     granted: usize,
     rows: &mut deployment_wire::CurrentRows,
     handlers: &mut transfer_effects::HandlerEvents,
+    missing: &mut bool,
     raw: &mut [u8],
     image: &mut [u8],
-) -> Option<CurrentExecution>;
+) -> Option<CurrentExecution>
+    uses io;
 
 /// Authenticate the full signed group of direct grants to the first
 /// one or two deployed subjects. Each may receive up to seven distinct
 /// grants. The definitions and source account must match the opening
 /// Global holdings. Charge 96 gas per instruction and one fee for the
 /// entire transaction. The controller exists after deployment.
+/// In ledger-cross-owners H4 and H5, the two transactions have distinct
+/// deployers. Derive the first subject of each transaction at nonce zero.
+/// A holding owner can grant burn and transfer rights without mint.
 pub fn measure_grant(
     data: &[u8],
     used: usize,

@@ -48,6 +48,7 @@ ROUTE_REVISION = "1623ab78524468957d11cd382fb878502dbc6168"
 DEPLETION_REVISION = "7a791a2b90dac8fc8fed2e0c0ff2e4d5b411f5ca"
 CREATION_REVISION = "e30b2f1acbcdd626da92350f6239f257f6c7c596"
 PERMISSIONS = "subject-permissions.bare"
+CONTROLLER_GAS = 64 + len(ed25519_controller(bytes(32)))
 # Operation, singleton permission original and signed H3 entry.
 GRANTS = {
     "transfer": (b"CanTransferAsset",
@@ -481,21 +482,28 @@ SCENARIOS.update({case.guest: case for case in (
     signed_block("ledger-cross-block-missing", (1017, 1105), (1, 144)),
 )})
 
+
+def controller_charges(payers, recorded):
+    """Account ID commitment §7.1 adds first-use gas even on a paid refusal."""
+    seen = set(recorded)
+    charges = []
+    for payer in payers:
+        charges.append(0 if payer in seen else CONTROLLER_GAS)
+        seen.add(payer)
+    return tuple(charges)
+
+
 def payer_block(name, payers):
     source = SCENARIOS[current_cross.payer_program(name)]
     grant_call, block_call = source.invocations
-    # Under account_id_commitment §7.1 the signed limit applies to VM
-    # work. A first controller insert adds to the receipt and block gas.
-    # H2 already recorded the deployer's controller.
-    recorded = {0}
+    # Only VM gas counts against the signed limit. The receipt and
+    # block include any controller record absent after deployment.
+    records = controller_charges(payers, (0,))
     charges = []
-    for gas, limit, payer in zip(block_call.gas, block_call.limit, payers, strict=True):
+    for gas, limit, record in zip(block_call.gas, block_call.limit, records, strict=True):
         if gas > limit:
             raise AssertionError(f"{name}: VM exceeded its signed limit")
-        if payer not in recorded:
-            gas += 64 + len(ed25519_controller(bytes(32)))
-            recorded.add(payer)
-        charges.append(gas)
+        charges.append(gas + record)
     return replace(source, guest=name, bundle=calls.BUNDLE.with_name(f"{name}.zip"),
                    invocations=(grant_call, replace(block_call, gas=tuple(charges))),
                    state_probe=name, typed_args=(name,), exporter_revision=PAYER_REVISION)
@@ -564,9 +572,10 @@ def cross_effects(label, bodies, subjects, owners, files, replayed, fee_asset):
         before, after, steps = outcome.before, outcome.after, outcome.steps
         legs, changes = current_cross.journal(label, subject, owners, files, steps, fee_asset,
                                               intent=intent if many else None)
-        entry = transfer_journal(intent, subject, legs, after[0][0] - before[0][0], changes=changes,
+        source = outcome.source
+        entry = transfer_journal(intent, subject, legs, after[0][source] - before[0][source], changes=changes,
                                  supply_delta=sum(after[0]) - sum(before[0]),
-                                 secondary_burn=before[2][0] - after[2][0])
+                                 secondary_burn=before[2][source] - after[2][source])
         entries.append(entry)
         if not legs or intent in groups:
             raise AssertionError(f"{label}: expected one transfer group per successful source")
@@ -577,7 +586,8 @@ def cross_effects(label, bodies, subjects, owners, files, replayed, fee_asset):
         raise AssertionError("reverse fixture must distinguish proposal and transcript order")
     ordered = [groups[intent] for intent in sorted(groups)]
     count = u64(len(ordered))
-    missing = tuple(compact(owners[0], entry.missing, u32(0)) if entry.missing else None for entry in replayed)
+    missing = tuple(compact(owners[entry.source], entry.missing, u32(0)) if entry.missing else None
+                    for entry in replayed)
     return BlockEffects(tuple(entries), count + b"".join(ordered), count + compact(*ordered), missing)
 
 
@@ -833,7 +843,8 @@ def check_events(raw, manifest, holders, supply, movement, permission, subject, 
 
 
 def check_custody(manifest, inputs, holders, balances, movement, subject, case,
-                  *, fee_holders, fee_balances, replayed=None, originals=None, other_grants=()):
+                  *, fee_holders, fee_balances, replayed=None, originals=None, other_grants=(),
+                  controllers=None, permission_rows=None):
     """Check each holding and definition, fee burn and grants in both World snapshots."""
     h = manifest["height"]
     asset = fields(holders[0], 0, len(holders[0]), 3)[1]
@@ -845,7 +856,8 @@ def check_custody(manifest, inputs, holders, balances, movement, subject, case,
             or compact(*(bytes([v]) for v in bytes.fromhex(opening["definition"]))) != asset):
         raise AssertionError(f"height {h}: wrong custody or fee-asset inputs")
     same_asset = holders == fee_holders
-    if same_asset != (h == 2 or not case.separate):
+    deploy = outputs.is_deployment(h, inputs)
+    if same_asset != (deploy or not case.separate):
         raise AssertionError(f"height {h}: unexpected fee currency")
     if same_asset and (balances != fee_balances or inputs["definition.bare"] != inputs["fee-definition.bare"]):
         raise AssertionError(f"height {h}: inconsistent shared fee asset")
@@ -887,7 +899,7 @@ def check_custody(manifest, inputs, holders, balances, movement, subject, case,
         if (definition[11] != amount(sum(before))
                 or [compact(owner, definition[0], u32(0)) for owner in owners] != keys):
             raise AssertionError(f"height {h}: wrong holdings or definition supply")
-        mint_grant = h == 3 and keys == holders and "mint" in case.grant_operations
+        mint_grant = h == 3 and not deploy and keys == holders and "mint" in case.grant_operations
         if (owned or mint_grant) and definition[10] != owners[0]:
             raise AssertionError("mint grantor does not own this definition")
         changed = compact(*definition[:11], amount(sum(after)), definition[12])
@@ -896,19 +908,22 @@ def check_custody(manifest, inputs, holders, balances, movement, subject, case,
             check_row("world.assets", holder, value_hash(amount(old)).hex() if old else None,
                       value_hash(amount(new)).hex() if new else None)
 
-    # H2 and H3 use the deployer. The H4 block must retain a new
-    # controller even if its first call rolled back all guest writes.
+    # First use persists even if the guest's writes roll back.
+    if controllers is None:
+        controllers = (0,) if h > 2 else ()
     for index, row in enumerate(accounts):
         controller = value_hash(ed25519_controller(bytes.fromhex(row["key"]))).hex()
-        before = controller if index == 0 and h > 2 else None
+        before = controller if index in controllers else None
         after = controller if index in case.payers(h) else before
         check_row("world.account_controllers", owners[index], before, after)
-    for recipient, digest in ((subject, case.grant_digest), *other_grants):
-        check_row("world.account_permissions", recipient, digest if h >= 4 else None,
-                  digest if h >= 3 else None)
+    if permission_rows is None:
+        permission_rows = [(recipient, digest if h >= 4 else None, digest if h >= 3 else None)
+                           for recipient, digest in ((subject, case.grant_digest), *other_grants)]
+    for recipient, before, after in permission_rows:
+        check_row("world.account_permissions", recipient, before, after)
     if case.cross:
-        current_cross.custody(inputs, owners, h, replayed, check_asset, originals)
-        if h > 2:
+        current_cross.custody(inputs, owners, replayed, check_asset, originals, deployment=deploy)
+        if not deploy:
             if balances != replayed[0].before[0] or asset != current_routes.PRIMARY:
                 raise AssertionError("wrong primary business opening")
             closing = replayed[-1].after[0]
@@ -916,7 +931,7 @@ def check_custody(manifest, inputs, holders, balances, movement, subject, case,
         projected = current_routes.custody(case, manifest, inputs, owners, balances, movement, check_row)
         if h > 2:
             closing = projected
-    if not case.cross or h == 2:
+    if not case.cross or deploy:
         check_asset(inputs["definition.bare"], holders, balances, closing)
     if not same_asset:
         check_asset(inputs["fee-definition.bare"], fee_holders, fee_balances, fee_closing)
@@ -1212,12 +1227,15 @@ def evidence_refusals(row, journal, evidence, case):
                     fault_pc=case.fault_pc, fault_kind=case.fault_kind)
     if isinstance(journal, BlockEffects):
         original["missing_holding"] = journal.missing
-    if case.guest in PAYERS and manifest["height"] == 4:
+    payers = case.payers(manifest["height"])
+    if len(set(payers)) > 1:
         # Change only the payer. The signed intent and charged amount
         # remain exact. Both the receipt and fee effect must disagree.
-        first, second = (fields(data, 0, len(data), 12) for data in (raw["receipt-0.bare"], raw["receipt-1.bare"]))
+        other = next(i for i, payer in enumerate(payers) if payer != payers[0])
+        key = f"receipt-{other}.bare"
+        first, second = (fields(data, 0, len(data), 12) for data in (raw["receipt-0.bare"], raw[key]))
         second[5] = first[5]
-        altered = {**raw, "receipt-1.bare": compact(*second)}
+        altered = {**raw, key: compact(*second)}
         try:
             outputs.verify(manifest, inputs, altered, **original)
         except AssertionError:
@@ -1253,14 +1271,13 @@ def evidence_refusals(row, journal, evidence, case):
         if isinstance(journal, BlockEffects):
             # The first transfer of the failing call spent the primary.
             # A stale leg index must not identify it as the depleted asset.
-            owner = account(json.loads(inputs["opening.json"])["accounts"][0]["key"])
-            primary = compact(owner, current_routes.PRIMARY, u32(0))
-            stale = tuple(primary if code == 144 else None for code in decisions)
+            owners = [account(row["key"]) for row in json.loads(inputs["opening.json"])["accounts"]]
+            stale = tuple(compact(fields(key, 0, len(key), 3)[0], current_routes.PRIMARY, u32(0))
+                          if key else None for key in journal.missing)
             alternatives.append(("wrong missing definition", dict(missing_holding=stale)))
-            if case.guest in PAYERS:
-                payer = account(json.loads(inputs["opening.json"])["accounts"][1]["key"])
-                other = compact(payer, current_cross.ADDITIONAL, u32(0))
-                stale = tuple(other if code == 144 else None for code in decisions)
+            stale = tuple(compact(owners[payer], current_cross.ADDITIONAL, u32(0)) if key else None
+                          for payer, key in zip(payers, journal.missing, strict=True))
+            if stale != journal.missing:
                 alternatives.append(("missing payer instead of guest source", dict(missing_holding=stale)))
     for i, decision in enumerate(decisions):
         if decision == 1:
@@ -1337,7 +1354,7 @@ def payer_refusals(files, case):
 
     # Change the gas and fee together. Both errors leave VM execution
     # unchanged. A charged rejection still records the first controller.
-    cost = 64 + len(ed25519_controller(bytes(32)))
+    cost = CONTROLLER_GAS
     adjustments = [(1, -cost)]
     if case.guest == "ledger-cross-payers-reuse":
         adjustments.append((2, cost))

@@ -1174,7 +1174,7 @@ fn deployer_value(value: u8) -> Option<[u8; 32]> {
     }
 }
 
-fn matches_deployer(hash: [u8; 32], targets: usize) -> bool {
+pub fn matches_deployer(hash: [u8; 32], targets: usize) -> bool {
     if hash == [0u8; 32] || targets == 0 || targets > 16 {
         return false;
     }
@@ -1256,7 +1256,7 @@ fn deployment_count_uses_decimal_json_and_bounds_the_local_search() {
     assert matched && !excess && zero == None && large == None;
 }
 
-fn owner_hash(key: [u8; 32]) -> Option<[u8; 32]> {
+pub fn owner_hash(key: [u8; 32]) -> Option<[u8; 32]> {
     let id = match account_commitment::single_id(0, &key, 0, 32) {
         Some(v) => v,
         None => {
@@ -1384,6 +1384,7 @@ pub fn current_registration(
     root: [u8; 32],
     rows: &mut CurrentRows,
 ) -> bool {
+    let empty = [0u8; 8];
     let ok = current_registrations(
         &data,
         item,
@@ -1396,6 +1397,8 @@ pub fn current_registration(
         params,
         &permissions,
         granted,
+        &empty,
+        empty.len(),
         &world,
         used,
         root,
@@ -1407,27 +1410,118 @@ pub fn current_registration(
 // Only the four-instruction form reuses the first signed registration.
 // Each commit still binds its own address, alias and protocol account.
 fn same_part(data: &[u8], a: Span, b: Span) -> bool {
+    equal_part(&data, a, &data, b)
+}
+
+fn equal_part(data: &[u8], a: Span, other: &[u8], b: Span) -> bool {
     if a.end > data.len()
-        || b.end > data.len()
+        || b.end > other.len()
         || a.start >= a.end
         || b.start >= b.end
         || a.end - a.start != b.end - b.start {
         return false;
-    }
-    if a.start == b.start {
-        return true;
     }
     let n = a.end - a.start;
     let mut i: usize = 0;
     while i < n
         decreases n - i
     {
-        if data[a.start + i] != data[b.start + i] {
+        if data[a.start + i] != other[b.start + i] {
             return false;
         }
         i += 1;
     }
     true
+}
+
+// Rust World::contract_aliases is derived from contract_alias_bindings.
+// Proving that an address is fresh cannot rule out its alias being held
+// by a different address. Open every binding and check both projections.
+fn alias_claims(
+    data: &[u8],
+    first: Span,
+    second: Option<Span>,
+    originals: &[u8],
+    size: usize,
+    claims: &mut [u8],
+) -> Option<usize> {
+    let mut records = reader(&originals, all(size));
+    let n = count(&originals, &mut records);
+    if !records.ok || n > 16 {
+        return None;
+    }
+    let aliases = b"world.contract_alias_bindings";
+    let covered = world_snapshot::table_count(&mut claims, 0, &aliases, n as u32);
+    if !covered {
+        return None;
+    }
+    let mut addresses = [0usize; 16];
+    let mut starts = [0usize; 16];
+    let mut ends = [0usize; 16];
+    let mut i = 0usize;
+    while i < n
+        decreases n - i
+    {
+        let address = field(&originals, &mut records);
+        let value = field(&originals, &mut records);
+        if !records.ok
+            || address.end - address.start != 61
+            || !contract_leaf::address(&originals, address.start, address.end) {
+            return None;
+        }
+        let mut binding = reader(&originals, value);
+        let alias = field(&originals, &mut binding);
+        let expiry = field(&originals, &mut binding);
+        let grace = field(&originals, &mut binding);
+        let time = field(&originals, &mut binding);
+        if !done(&binding)
+            || !contract_leaf::alias(&originals, alias.start, alias.end)
+            || compact_record::word(&originals, expiry, 1) != Some(0)
+            || compact_record::word(&originals, grace, 1) != Some(0)
+            || compact_record::word(&originals, time, 8) == None
+            || equal_part(&originals, alias, &data, first) {
+            return None;
+        }
+        match second {
+            Some(next) => {
+                if equal_part(&originals, alias, &data, next) {
+                    return None;
+                }
+            }
+            None => {}
+        }
+        // A repeated membership proof cannot stand in for an omitted row.
+        let mut j = 0usize;
+        while j < i
+            decreases i - j
+        {
+            let prior = Span { start: addresses[j], end: addresses[j] + 61 };
+            let name = Span { start: starts[j], end: ends[j] };
+            if same_part(&originals, prior, address) || same_part(&originals, name, alias) {
+                return None;
+            }
+            j += 1;
+        }
+        addresses[i] = address.start;
+        starts[i] = alias.start;
+        ends[i] = alias.end;
+        let key = match world_snapshot::value_hash(&originals, address.start, address.end) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let digest = world_snapshot::value_hash(&originals, value.start, value.end);
+        let claimed = world_snapshot::claim(&mut claims, i + 1, &aliases, key, digest);
+        if digest == None || !claimed {
+            return None;
+        }
+        i += 1;
+    }
+    if !done(&records) {
+        return None;
+    }
+    Some(n + 1)
 }
 
 // The owner and its fee controller are shared by the entire transaction.
@@ -1559,6 +1653,8 @@ pub fn current_registrations(
     params: usize,
     permissions: &[u8],
     granted: usize,
+    originals: &[u8],
+    originals_size: usize,
     world: &[u8],
     used: usize,
     root: [u8; 32],
@@ -1602,21 +1698,47 @@ pub fn current_registrations(
             return false;
         }
     };
-    let code = b"world.contract_code";
-    let manifests = b"world.contract_manifests";
-    let subjects = b"world.contract_subject_bindings";
-    let instances = b"world.contract_instances";
-    let aliases = b"world.contract_alias_bindings";
+    let other_alias = match second {
+        Some(v) => Some(v.alias),
+        None => None,
+    };
+    // Cardinality, up to sixteen originals, the signer's permissions and
+    // (on a denial) an empty role-assignment table.
+    let mut guards = [0u8; 1824];
+    let opened = alias_claims(
+        &data,
+        item.alias,
+        other_alias,
+        &originals,
+        originals_size,
+        &mut guards,
+    );
+    let mut checks = match opened {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if checks == 1 {
+        // Keep the initial empty-registry proof. Later registrations
+        // prove absence at each inserted position in the before rows.
+        let code = b"world.contract_code";
+        let manifests = b"world.contract_manifests";
+        let subjects = b"world.contract_subject_bindings";
+        let instances = b"world.contract_instances";
+        let a = world_snapshot::table_count(&mut guards, 1, &code, 0);
+        let b = world_snapshot::table_count(&mut guards, 2, &manifests, 0);
+        let c = world_snapshot::table_count(&mut guards, 3, &subjects, 0);
+        let d = world_snapshot::table_count(&mut guards, 4, &instances, 0);
+        if !a || !b || !c || !d {
+            return false;
+        }
+        checks = 5;
+    }
     let grants = b"world.account_permissions";
-    let mut guards = [0u8; 672];
-    let a = world_snapshot::table_count(&mut guards, 0, &code, 0);
-    let b = world_snapshot::table_count(&mut guards, 1, &manifests, 0);
-    let c = world_snapshot::table_count(&mut guards, 2, &subjects, 0);
-    let d = world_snapshot::table_count(&mut guards, 3, &instances, 0);
-    let e = world_snapshot::table_count(&mut guards, 4, &aliases, 0);
     let granted_hash = world_snapshot::value_hash(&permissions, 0, granted);
-    let f = world_snapshot::claim(&mut guards, 5, &grants, owner, granted_hash);
-    let mut checks = 6usize;
+    let f = world_snapshot::claim(&mut guards, checks, &grants, owner, granted_hash);
+    checks += 1;
     if !authorized {
         let roles = b"world.account_roles";
         let empty = world_snapshot::table_count(&mut guards, checks, &roles, 0);
@@ -1626,12 +1748,7 @@ pub fn current_registrations(
         checks += 1;
     }
     let schema = asset_rows::current_schema();
-    if !a
-        || !b
-        || !c
-        || !d
-        || !e
-        || !f
+    if !f
         || granted_hash == None
         || !world_snapshot::verify(&world, used, schema, root, &guards, checks) {
         return false;
@@ -1788,4 +1905,55 @@ fn two_deployments_share_the_deployer_and_optionally_the_registration() {
     assert short == None && before[1535] == 21 && after[1535] == 22;
     let separate = append_current(&rows, applied, 2, &mut before, &mut after);
     assert separate == Some(16usize) && before[1535] == 3 && after[1535] == 4;
+}
+
+// The two originals and World positions from Rust ledger-cross-targets H2.
+#[test]
+fn a_later_deployer_must_open_unique_aliases_before_choosing_a_new_name() {
+    let originals = b"\x02\x00\x00\x00\x00\x00\x00\x00=<irohac1qyqqqqqqqqqqqqy5jqah79hl28rr5pf765v87w5yx7xsapg3lg7dr%\x17\x16state_probe::universal\x01\x00\x01\x00\x08\xee\x03\x00\x00\x00\x00\x00\x00=<irohac1qyqqqqqqqqqqqqyfk66h3pcnxx4cpzf9m5qs6umzszux9kg7nnjga'\x19\x18state_probe_b::universal\x01\x00\x01\x00\x08\xee\x03\x00\x00\x00\x00\x00\x00";
+    let names = b"\x16state_probe::universal\x18state_probe_b::universal\x18state_probe_c::universal";
+    let first = Span { start: 0, end: 23 };
+    let second = Span { start: 23, end: 48 };
+    let unused = Span { start: 48, end: 73 };
+    let mut claims = [0u8; 288];
+    let ok = alias_claims(&names, unused, None, &originals, 210, &mut claims);
+    let tag = b"world.contract_alias_bindings";
+    let mut expected = [0u8; 288];
+    let table = world_snapshot::table_count(&mut expected, 0, &tag, 2);
+    let a = world_snapshot::claim(
+        &mut expected,
+        1,
+        &tag,
+        b"!Xc\xa0\xef\x9f\xa4|\xc1\xe3\xbd\x8a*\xcf\x80\xf6\xf5ye\x80\x1d\xe5#\xb9]\x0e\xf6\x14\x22\x5cm\xff",
+        Some(b"\xd81\x0a\x9f\x1d&r\xbe&P\x04\xca\xcc\xd7u\x1c\x07\x91\xb9seo\xe0\xa0\xac\xfe\xd7\x8b8\xda/C"),
+    );
+    let b = world_snapshot::claim(
+        &mut expected,
+        2,
+        &tag,
+        b"[\xd5\x95\xe7X\xe6\xe0\xb6&\xe4$\xdc\x06g\xae\xcf\x13d\xee\x0d\xd0\xf1\x8d\xd0\xe3\xa7~V+\x9d\xd4\xa7",
+        Some(b"k\xee\xcc\xb1\x06lK\xef\x14@.,\xf3\x0c\xfcaF\xad\x09**;\xfflY`p\xde\xf63\xdb\xf1"),
+    );
+    assert table && a && b && ok == Some(3usize) && claims == expected;
+    let taken = alias_claims(&names, first, None, &originals, 210, &mut claims);
+    let paired = alias_claims(&names, unused, Some(second), &originals, 210, &mut claims);
+    let short = alias_claims(&names, unused, None, &originals, 209, &mut claims);
+    assert taken == None && paired == None && short == None;
+    // Copy only the address, then only the binding. Neither a duplicate
+    // key nor two distinct addresses holding one name cover the table.
+    let mut changed = originals;
+    let a = world_snapshot::append_span(&mut changed, 109, &originals, Span { start: 9, end: 70 });
+    let repeated_key = alias_claims(&names, unused, None, &changed, 210, &mut claims);
+    changed = originals;
+    let b = world_snapshot::append_span(
+        &mut changed,
+        170,
+        &originals,
+        Span { start: 70, end: 108 },
+    );
+    let repeated_name = alias_claims(&names, unused, None, &changed, 208, &mut claims);
+    assert a == Some(170usize)
+        && b == Some(208usize)
+        && repeated_key == None
+        && repeated_name == None;
 }

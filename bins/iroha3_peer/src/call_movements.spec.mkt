@@ -16,6 +16,9 @@ pub struct Block {
     settled: usize,
     used: usize,
     sources: [u8; 4096],
+    holders: [u8; 4096],
+    targets: usize,
+    owners: [u8; 512],
     subjects: [u8; 7424],
     additional: [u8; 16],
     starts: [usize; 128],
@@ -30,6 +33,20 @@ pub struct Block {
 
 pub fn empty() -> Block;
 pub fn count(block: &Block) -> usize;
+/// Bind each distinct address in first-use order. A return to an address
+/// must reopen the same owner. Each owner needs its own deployment nonce
+/// covering all its active addresses. See ledger-cross-owners-reverse.
+pub fn bind_target(block: &mut Block, index: usize, owner: [u8; 32]) -> bool;
+pub fn owned(block: &Block, key: [u8; 32]) -> usize;
+/// The subject's authenticated holder survives a paid refusal. The
+/// external signer can pay for another account's writer, including the
+/// first one in the block. See Rust ledger-cross-owners-payer.
+pub fn holder(block: &Block, index: usize, source: [u8; 32]) -> Option<[u8; 32]>;
+/// After signed_calls authenticates every source in proposal order,
+/// use the same holder sequence for native missing-asset failures.
+/// Rust ledger-cross-owners-missing uses the second deployer's AssetId
+/// at positions zero and two, both paid by the first deployer.
+pub fn result_holders(block: &Block) -> [u8; 4096];
 /// Call only after rollback has been decided. Do not publish a partially
 /// filled block on error. Even a refused call retains its external hash.
 pub fn append(

@@ -226,6 +226,12 @@ fn manifest(
         };
         let mut journal = fastpq_source::begin(source);
         if routed {
+            let holder = match call_movements::holder(&movements, i, meter.source) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
             let endpoints = match call_movements::facts(&movements, i) {
                 Some(v) => v,
                 None => {
@@ -284,7 +290,7 @@ fn manifest(
                             decreases effect.count - k
                         {
                             if fastpq_source::secondary_burn(&effect, k) {
-                                if different {
+                                if holder != batch.authority {
                                     return None;
                                 }
                                 let q = match fastpq_source::transfer_amount(&effect, k) {
@@ -334,7 +340,7 @@ fn manifest(
                 asset,
                 incarnation,
                 batch.authority,
-                payer,
+                holder,
                 amount,
                 endpoints,
             ) {
@@ -343,7 +349,7 @@ fn manifest(
                     return None;
                 }
             };
-            // The aggregate holding proof is for the deployer. Keep it
+            // The aggregate fee proof is for the first signer. Keep it
             // in place across calls charged to another account.
             if !different {
                 running.fee_after = endpoints.fee_after;

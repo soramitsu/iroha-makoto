@@ -340,7 +340,7 @@ def check(peer, work, row, evidence, histories, *, other_wire=None, transfer=Non
                   option_args=("--certified", checkpoint))
     folder = work / label / "inputs"
     refused = work / label / "refused"
-    mode = deployment.MODE if height == 2 else calls.MODE
+    mode = deployment.MODE if outputs.is_deployment(height, row[2]) else calls.MODE
 
     def reject(case, carrier, parent=checkpoint):
         (folder / name).write_bytes(carrier)

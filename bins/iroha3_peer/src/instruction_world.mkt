@@ -1002,9 +1002,11 @@ fn execute(
         if contract {
             // A certified parent has a separate application header and consensus
             // header. Time and ancestry come from the pinned application hash.
-            if (deploying
-                && (height != 2 || expected_hash != network || ledger.parent_hash != expected_hash))
-                || (!deploying && height <= 2) {
+            if height < 2
+                || (height == 2
+                    && (!deploying
+                        || expected_hash != network
+                        || ledger.parent_hash != expected_hash)) {
                 return 19;
             }
             let previous_file = b"parent.wire";
@@ -1032,6 +1034,7 @@ fn execute(
                     &proposal,
                     used,
                     network,
+                    height,
                     identity.creation_time_ms,
                     &world,
                     world_size,
@@ -1043,6 +1046,7 @@ fn execute(
                     granted,
                     &mut registration,
                     &mut handlers,
+                    &mut missing,
                     &mut scratch_bytes(1048632),
                     &mut scratch_bytes(1048624),
                 );
@@ -1358,19 +1362,12 @@ fn execute(
                 }
                 one
             } else if call_movements::count(&movements) != 0 {
-                let payer = match execution {
-                    Some(v) => v.owner,
-                    None => {
-                        return 19;
-                    }
-                };
                 // The predecessor has already been authenticated. Its
                 // buffer is free until the result preimage is assembled.
                 let mut counts = [0u8; 128];
                 let packed = transfer_transcripts::signed_calls(
                     &movements,
                     &meter,
-                    payer,
                     ledger.definition,
                     ledger.definition == ledger.fees.asset,
                     &mut counts,
@@ -1383,6 +1380,7 @@ fn execute(
                         return 19;
                     }
                 };
+                let holders = call_movements::result_holders(&movements);
                 let many = ordinary_executed_block::write_current_many_with_transfers(
                     &proposal,
                     used,
@@ -1400,6 +1398,7 @@ fn execute(
                     &parent_wire,
                     n,
                     &counts,
+                    &holders,
                 );
                 many
             } else {

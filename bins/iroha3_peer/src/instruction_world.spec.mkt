@@ -14,8 +14,10 @@ pub enum Phase {
 /// committed account IDs, a separate authority witness and the authenticated
 /// Global ledger and fee originals. Historical readers never select this phase.
 /// CurrentContract executes a signed deployed C10 Unit, Bool or Int call,
-/// or a sequence of up to 128 signed direct calls to the same grouped
-/// writer. Preserve signed order through execution, settlement, receipts,
+/// or a sequence of up to 128 signed direct calls to a grouped writer
+/// or to scalar ledger writers across up to sixteen addresses. Authenticate
+/// each deployer independently from each caller (ledger-cross-owners-payer).
+/// Preserve signed order through execution, settlement, receipts,
 /// FASTPQ sources and both transaction roots. A paid failure discards
 /// only its transaction's writes. Advance the native consensus schedule
 /// and append the authenticated time event once per block. A bound scalar writer exports
@@ -29,6 +31,8 @@ pub enum Phase {
 /// have settled. A refusal retains both original business definitions.
 /// CurrentDeployment handles first Universal public registration, including
 /// a paid alias denial with rollback of every provisional registration row.
+/// For a new deployer after height two, prove every prior address and alias
+/// in contract-aliases.bare under the same authenticated parent World.
 /// An optional --outputs after OUTPUT_DIR on either contract phase prints
 /// the original Global fee receipt, Network output, input and output roots
 /// and pre-certificate executed block derived from this execution. Validate

@@ -9,6 +9,9 @@ pub fn empty() -> Block {
         settled: 0,
         used: 0,
         sources: [0u8; 4096],
+        holders: [0u8; 4096],
+        targets: 0,
+        owners: [0u8; 512],
         subjects: [0u8; 7424],
         additional: [0u8; 16],
         starts: [0usize; 128],
@@ -84,6 +87,7 @@ pub fn append(
         decreases 32 - j
     {
         block.sources[32 * index + j] = source[j];
+        block.holders[32 * index + j] = holder[j];
         j += 1;
     }
     block.starts[index] = block.used;
@@ -168,18 +172,77 @@ pub fn append(
     true
 }
 
-pub fn movement(block: &Block, index: usize, source: [u8; 32]) -> Option<ContractTransfer> {
+fn owner_at(block: &Block, index: usize) -> [u8; 32]
+    requires index < 16
+{
+    let mut key = [0u8; 32];
+    let mut i = 0usize;
+    while i < 32
+        decreases 32 - i
+    {
+        key[i] = block.owners[32 * index + i];
+        i += 1;
+    }
+    key
+}
+
+pub fn bind_target(block: &mut Block, index: usize, owner: [u8; 32]) -> bool {
+    if index >= 16 || index > block.targets {
+        return false;
+    }
+    if index < block.targets {
+        return owner_at(&block, index) == owner;
+    }
+    let mut i = 0usize;
+    while i < 32
+        decreases 32 - i
+    {
+        block.owners[32 * index + i] = owner[i];
+        i += 1;
+    }
+    block.targets += 1;
+    true
+}
+
+pub fn owned(block: &Block, key: [u8; 32]) -> usize {
+    let mut total = 0usize;
+    let mut i = 0usize;
+    while i < block.targets && i < 16
+        decreases 16 - i
+    {
+        if owner_at(&block, i) == key {
+            total += 1;
+        }
+        i += 1;
+    }
+    total
+}
+
+pub fn result_holders(block: &Block) -> [u8; 4096] {
+    block.holders
+}
+
+pub fn holder(block: &Block, index: usize, source: [u8; 32]) -> Option<[u8; 32]> {
     if index >= block.entries || index >= 128 {
         return None;
     }
+    let mut key = [0u8; 32];
     let mut j = 0usize;
     while j < 32
         decreases 32 - j
     {
+        key[j] = block.holders[index * 32 + j];
         if source[j] != block.sources[index * 32 + j] {
             return None;
         }
         j += 1;
+    }
+    Some(key)
+}
+
+pub fn movement(block: &Block, index: usize, source: [u8; 32]) -> Option<ContractTransfer> {
+    if holder(&block, index, source) == None {
+        return None;
     }
     let mut effect = fastpq_source::empty_transfers();
     let mut k = 0usize;
@@ -391,4 +454,29 @@ fn signed_sources_keep_distinct_contract_authorities_across_a_rejection() {
     let none = fastpq_source::empty_transfers();
     assert route && a && b && c && left == Some(first) && right == Some(other);
     assert empty_row == Some(none);
+}
+
+#[test]
+fn count_distinct_addresses_by_deployer_and_keep_the_failed_source() {
+    let mut block = empty();
+    let a = [1u8; 32];
+    let b = [2u8; 32];
+    let gap = bind_target(&mut block, 1, b);
+    let first = bind_target(&mut block, 0, a);
+    let second = bind_target(&mut block, 1, b);
+    let third = bind_target(&mut block, 2, a);
+    let changed = bind_target(&mut block, 0, b);
+    let reused = bind_target(&mut block, 0, a);
+    let left = append(&mut block, 0, [3u8; 32], b, None);
+    let right = append(&mut block, 1, [4u8; 32], a, None);
+    assert !gap && first && second && third && !changed && reused;
+    let a_count = owned(&block, a);
+    let b_count = owned(&block, b);
+    let first_key = holder(&block, 0, [3u8; 32]);
+    let second_key = holder(&block, 1, [4u8; 32]);
+    let wrong = holder(&block, 1, [3u8; 32]);
+    let past = holder(&block, 2, [0u8; 32]);
+    assert a_count == 2 && b_count == 1;
+    assert left && right && first_key == Some(b) && second_key == Some(a);
+    assert wrong == None && past == None;
 }

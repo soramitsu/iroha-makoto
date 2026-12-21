@@ -73,6 +73,13 @@ pub fn publish(
 /// deployment. The sole metadata key records deployment nonce one.
 pub fn current_deployer(claims: &mut [u8], at: usize, key: [u8; 32]) -> bool;
 
+/// Check an already authenticated World account value against the direct
+/// deployment nonce profile. Count addresses separately for each deployer.
+pub fn matches_deployer(hash: [u8; 32], targets: usize) -> bool;
+
+/// World account key, including the compact account commitment's length.
+pub fn owner_hash(key: [u8; 32]) -> Option<[u8; 32]>;
+
 /// Calls bind a registered Ed25519 deployer to the predecessor World.
 /// CommitContractDeployment advances the reserved contract_deploy_nonce
 /// once per successful deployment (Iroha specs/torii_contracts_api.md).
@@ -133,7 +140,14 @@ pub fn current_registration(
 /// using current_subject_address with nonces zero and one in commit order.
 /// Require both distinct alias grants in the same World permission set and
 /// bind both aliases to the exact block time. A pair requires both grants.
-/// With no second commit this is the single-deployment rule above.
+/// In ledger-cross-owners the second signer deploys at its own nonce zero
+/// in H3. Rust CommitContractDeployment consults the reverse alias index
+/// derived from world.contract_alias_bindings. Check its complete opening
+/// from a little-endian u64 count followed by compact address and binding
+/// fields for each entry. Support up to sixteen unleased bindings and
+/// reject duplicate aliases, duplicate addresses and any already bound
+/// name. Prove absence of the exact new artifacts, accounts, controller,
+/// bindings and instances. The empty opening still requires empty tables.
 pub fn current_registrations(
     data: &[u8],
     item: Deployment,
@@ -146,6 +160,8 @@ pub fn current_registrations(
     params: usize,
     permissions: &[u8],
     granted: usize,
+    originals: &[u8],
+    originals_size: usize,
     world: &[u8],
     used: usize,
     root: [u8; 32],

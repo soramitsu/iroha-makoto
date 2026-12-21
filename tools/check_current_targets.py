@@ -146,8 +146,9 @@ SCENARIOS = {case.guest: case for case in (
 )}
 
 
-def load_rust(root, case):
+def load_rust(root, case, *, extra=None):
     data = deployment.opening_files(root)
+    data.update(extra or {})
     for name in case.files:
         if name not in data:
             data[name] = (root / name).read_bytes()
@@ -177,15 +178,19 @@ def captures(files, case):
     for h in case.heights:
         prefix = directory(h)
         label = f"{case.guest}/{h}"
-        inputs, observations = {2: (DEPLOY_INPUTS, DEPLOY_EVIDENCE),
-                                3: (GRANT_INPUTS, GRANT_EVIDENCE)}.get(h, (EXECUTION, OBSERVATIONS))
+        if prefix + "permissions.bare" in files:
+            inputs, observations = DEPLOY_INPUTS, DEPLOY_EVIDENCE
+        elif h in case.blocks:
+            inputs, observations = EXECUTION, OBSERVATIONS
+        else:
+            inputs, observations = GRANT_INPUTS, GRANT_EVIDENCE
         data = {name: files[prefix + name] for name in (*inputs, "core-header.nrt", "executed.wire")
                 if h == 2 or name != "opening.nrt"}
         if h > 2:
             parent, originals = cases[h - 1]
             data["opening.nrt"] = originals["closing.nrt"]
         evidence.update({f"{label}/{key}": files[prefix + key] for key in observations})
-        if h > 4 and data["contract-keys.bare"] != files[directory(h - 1) + "closing-keys.bare"]:
+        if h - 1 in case.blocks and data["contract-keys.bare"] != files[directory(h - 1) + "closing-keys.bare"]:
             raise AssertionError("opening key inventory differs from previous publication")
         manifest = json.loads(data["manifest.json"])
         _, _, header = calls.block_parts(data["block.nrt"])
@@ -215,6 +220,36 @@ def instructions(executable):
     return fields(sequence, 8, len(sequence), int.from_bytes(sequence[:8], "little"))
 
 
+def signed_target(files, i, owner, program, image_hash, policy, remaining, registered, expected_nonce):
+    """Derive an address-specific subject and State path from its signed deployment."""
+    prefix = PREFIXES[i]
+    originals = {key: files[prefix + "2." + key] for key in calls.DEPLOYMENT}
+    image = originals["code.bare"][8:]
+    code = calls.deployment_hash({**originals, program + ".to": image}, guest=program,
+                                 source=None, image_hash=image_hash)
+    if code not in registered:
+        artifact, raw = deployment.unpack_instruction(next(remaining), b"RegisterSmartContractBytes", 2)
+        key, manifest = deployment.unpack_instruction(next(remaining), b"RegisterSmartContractCode", 2)
+        if artifact != key:
+            raise AssertionError("registration does not select the original artifact")
+        registered[code] = artifact, raw, manifest
+    if registered[code] != (originals["artifact.bare"], originals["code.bare"], originals["manifest.bare"]):
+        raise AssertionError("sidecars differ from signed code or manifest")
+    commit = deployment.unpack_instruction(next(remaining), b"CommitContractDeployment", 6)
+    nonce, target, digest, alias, expiry, previous = commit
+    address, = fields(target, 0, len(target), 1)
+    name = ALIASES[i].encode()
+    binding = deployment.derive_binding(address, owner, code)
+    subject, _ = fields(binding, 0, len(binding), 2)
+    key = compact(b"sc/" + calls.iroha_hash(address).hex().encode() + b"/balance")
+    if (nonce != u64(expected_nonce) or len(address) != 60 or digest != code or expiry != b"\0" or previous != b"\0"
+            or alias != compact(name + b"::universal") or originals["subject-binding.bare"] != binding
+            or files[prefix + "state-path.bare"] != key):
+        raise AssertionError("signed target does not match its nonce, image, subject or State path")
+    originals[ledger.PERMISSIONS] = files[prefix + ledger.PERMISSIONS]
+    return target, code, subject, key, policy, originals
+
+
 def prepare(files, cases, case, owner):
     """Reconstruct A and B from signed deployment and grant instructions in nonce order."""
     deployment_manifest, body = deployment.verify_parent(cases[2][1])
@@ -235,36 +270,14 @@ def prepare(files, cases, case, owner):
     records = []
     registered = {}
     remaining = iter(deploys)
-    for i, prefix in enumerate(PREFIXES):
-        originals = {key: files[prefix + "2." + key] for key in calls.DEPLOYMENT}
-        program = case.programs[i]
-        image = originals["code.bare"][8:]
-        code = calls.deployment_hash({**originals, program + ".to": image}, guest=program,
-                                     source=None, image_hash=ledger.SCENARIOS[program].image_hash)
-        if code not in registered:
-            artifact, raw = deployment.unpack_instruction(next(remaining), b"RegisterSmartContractBytes", 2)
-            key, manifest = deployment.unpack_instruction(next(remaining), b"RegisterSmartContractCode", 2)
-            if artifact != key:
-                raise AssertionError("registration does not select the original artifact")
-            registered[code] = artifact, raw, manifest
-        if registered[code] != (originals["artifact.bare"], originals["code.bare"], originals["manifest.bare"]):
-            raise AssertionError("sidecars differ from signed code or manifest")
-        commit = deployment.unpack_instruction(next(remaining), b"CommitContractDeployment", 6)
-        nonce, target, digest, alias, expiry, previous = commit
-        address, = fields(target, 0, len(target), 1)
-        name = ALIASES[i].encode()
-        binding = deployment.derive_binding(address, owner, code)
-        subject, _ = fields(binding, 0, len(binding), 2)
-        key = compact(b"sc/" + calls.iroha_hash(address).hex().encode() + b"/balance")
-        if (nonce != u64(i) or len(address) != 60 or digest != code or expiry != b"\0" or previous != b"\0"
-                or alias != compact(name + b"::universal") or originals["subject-binding.bare"] != binding
-                or files[prefix + "state-path.bare"] != key):
-            raise AssertionError("signed target does not match its nonce, image, subject or State path")
+    for i, program in enumerate(case.programs):
         policy = "ledger-cross-burn-denied" if i == 1 and case.first.decisions[1] == 138 else program
-        originals[ledger.PERMISSIONS] = files[prefix + ledger.PERMISSIONS]
+        record = signed_target(files, i, owner, program, ledger.SCENARIOS[program].image_hash, policy,
+                               remaining, registered, i)
+        _, _, subject, _, _, originals = record
         _, grant = ledger.grant_body(originals[ledger.PERMISSIONS], subject, ledger.SCENARIOS[policy])
         expected_grants.extend(instructions(grant))
-        records.append((target, code, subject, key, policy, originals))
+        records.append(record)
     if records[0][0] == records[1][0] or records[0][2] == records[1][2]:
         raise AssertionError("the two instances must have distinct addresses and subjects")
     n = len(expected_grants)
@@ -362,33 +375,33 @@ def validate(files, case):
     return cases, rows, evidence
 
 
-def deployer_permissions():
+def deployer_permissions(aliases=ALIASES, *, read_certified=True):
     def grant(name, payload):
         body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         return compact(compact(name), compact(compact(body)))
 
     roles = []
-    for label in ALIASES:
+    for label in aliases:
         canonical = {"label": label, "dataspace": "universal", "domain": None}
         alias = {"canonical_name": canonical, "dataspace_id": 0}
         roles.append(grant(b"CanManageAccountAlias", {"scope": {"scope": "alias", "value": alias}}))
-    roles.append(grant(b"CanReadCertifiedOriginals", None))
+    if read_certified:
+        roles.append(grant(b"CanReadCertifiedOriginals", None))
     return u64(len(roles)) + compact(*roles)
 
 
-def validate_deployments(files, case, evidence, records, owners, cases):
-    """Derive registration, instance, controller and fee effects from the signed batch."""
-    manifest, inputs = cases[2]
+def deployment_events(files, records, manifest, inputs, owners, deployer, indices):
+    """Authenticate a signer's registrations and contiguous sequence of deployment nonces."""
     accounts = json.loads(inputs["opening.json"])["accounts"]
-    public = bytes.fromhex(accounts[0]["key"])
-    owner = owners[0]
+    public = bytes.fromhex(accounts[deployer]["key"])
+    owner = owners[deployer]
     permissions = inputs["permissions.bare"]
+    aliases = [ALIASES[i] for i in indices]
     before, after = (world_rows(inputs[name]) for name in ("opening.nrt", "closing.nrt"))
-    if ([result.account(row["key"]) for row in accounts] != owners or permissions != deployer_permissions()
-            or before.get(("world.account_permissions", value_hash(owner).hex())) != value_hash(permissions).hex()
-            or inputs["contract-keys.bare"] != cases[3][1]["contract-keys.bare"]):
-        raise AssertionError("wrong genesis authority, aliases or State inventory")
-
+    if ([result.account(row["key"]) for row in accounts] != owners
+            or permissions != deployer_permissions(aliases, read_certified=deployer == 0)
+            or before.get(("world.account_permissions", value_hash(owner).hex())) != value_hash(permissions).hex()):
+        raise AssertionError("wrong genesis authority or alias permissions")
     expected, events = [], []
 
     def claim(table, key, value, old=None):
@@ -402,10 +415,11 @@ def validate_deployments(files, case, evidence, records, owners, cases):
     empty = compact(u64(0), b"\0", b"\0", u64(0))
     name = compact(b"contract_deploy_nonce")
     # The exporter captures both accounts after the entire transaction.
-    metadata = u64(1) + compact(compact(name, compact(compact(str(len(records)).encode()))))
+    metadata = u64(1) + compact(compact(name, compact(compact(str(len(indices)).encode()))))
     account = compact(metadata, b"\0", b"\0", u64(0))
     registered = set()
-    for i, (target, code, subject, _, _, originals) in enumerate(records):
+    for nonce_index, i in enumerate(indices, 1):
+        target, code, subject, _, _, originals = records[i]
         artifact = originals["artifact.bare"]
         if artifact not in registered:
             provenance = fields(originals["manifest.bare"], 0, len(originals["manifest.bare"]), 15)[-1]
@@ -421,7 +435,7 @@ def validate_deployments(files, case, evidence, records, owners, cases):
         binding = originals["subject-binding.bare"]
         _, lifecycle = fields(binding, 0, len(binding), 2)
         alias = compact(compact(ALIASES[i].encode() + b"::universal"), b"\0", b"\0", u64(manifest["block_time_ms"]))
-        nonce = compact(compact(str(i + 1).encode()))
+        nonce = compact(compact(str(nonce_index).encode()))
         events.extend(((2, 0, compact(subject) + empty), (12, 2, target, code, owner, lifecycle),
                        (2, 7, owner, name, nonce)))
         claim("world.accounts", subject, empty)
@@ -438,6 +452,15 @@ def validate_deployments(files, case, evidence, records, owners, cases):
             != sorted(expected, key=lambda row: (row["field"], row["key"]))):
         raise AssertionError("deployment changes differ from the signed batch")
 
+    return events
+
+
+def validate_deployments(files, case, evidence, records, owners, cases):
+    """Derive registration, instance, controller and fee effects from the signed batch."""
+    manifest, inputs = cases[2]
+    if inputs["contract-keys.bare"] != cases[3][1]["contract-keys.bare"]:
+        raise AssertionError("deployment changed State inventory")
+    events = deployment_events(files, records, manifest, inputs, owners, 0, (0, 1))
     _, fee_asset = outputs.asset_ids(inputs)
     fee_holders = [compact(account, fee_asset, u32(0)) for account in owners]
     fees = [1_000_000, 1_000, 50]
@@ -487,7 +510,8 @@ def validate_grants(files, case, evidence, records, owners, manifest, inputs, af
     return row
 
 
-def validate_block(files, case, evidence, records, owners, manifest, inputs, before):
+def validate_block(files, case, evidence, records, owners, manifest, inputs, before, *,
+                   sources=(0, 0), controllers=None, permission_rows=None):
     h = manifest["height"]
     label = f"{case.guest}/{h}"
     block = case.blocks[h]
@@ -505,43 +529,52 @@ def validate_block(files, case, evidence, records, owners, manifest, inputs, bef
     holders = [compact(owner, primary, u32(0)) for owner in owners]
     fee_holders = [compact(owner, fee_asset, u32(0)) for owner in owners]
     balances, _, fee_balances = before
+    profile = case.profile
+    payers = profile.payers(h)
+    record_gas = ledger.controller_charges(payers, (0,) if controllers is None else controllers)
     bodies, subjects, replayed = [], [], []
     for i, (_, signed) in enumerate(calls.signed_transactions(proposal, 3)):
         t = block.order[i]
+        payer = payers[i]
+        # The quote reserves the controller write separately from the
+        # VM allowance. The receipt includes both, even on a paid trap.
+        allowance = block.limits[i] + record_gas[i]
         target, code, subject, _, policy, _ = records[t]
         body = fields(signed[1], 0, len(signed[1]), 9)
         executable = deployment.signed_call(target, code, b"\0")
-        if (signed[2] != b"\0" or signed[3] != u32(0) + compact(u32(0), vector(bytes.fromhex(actors[0]["key"])))
+        if (signed[2] != b"\0" or signed[3] != u32(0) + compact(u32(0), vector(bytes.fromhex(actors[payer]["key"])))
                 or body[0] != u32(0) + compact(bytes.fromhex(manifest["network_id"]))
-                or body[1] != owners[0] or body[3] != executable or body[7:] != [u64(0), b"\0"]
+                or body[1] != owners[payer] or body[3] != executable or body[7:] != [u64(0), b"\0"]
                 or not body[6].endswith(b"\1\x08" + u64(block.limits[i]))
-                or inputs[f"gas-{i}.txt"] != str(block.gas[i]).encode() or block.gas[i] > block.limits[i]):
+                or inputs[f"gas-{i}.txt"] != str(block.gas[i]).encode()
+                or not record_gas[i] <= block.gas[i] <= allowance):
             raise AssertionError(f"{label}/{i}: wrong signed caller, executable or gas")
         fee = block.gas[i] + 2
         if block.limits[i] == 1000:
             # The VM traps before releasing any queued effects.
             verdict, outcome = 180, current_cross.Outcome(before, before, ())
         else:
-            verdict, outcome = current_cross.settle(case.programs[t], h, i, before, fee, 0,
-                                                     scopes=current_cross.grants(policy))
-        if verdict != block.decisions[i] or before[2][0] < block.limits[i] + 2:
+            verdict, outcome = current_cross.settle(case.programs[t], h, i, before, fee, payer,
+                                                     scopes=current_cross.grants(policy), source=sources[t])
+        if verdict != block.decisions[i] or before[2][payer] < allowance + 2:
             raise AssertionError(f"{label}/{i}: wrong settlement or fee quote")
         remaining = outcome.after[2].copy()
-        remaining[0] -= fee
+        remaining[payer] -= fee
         before = [*outcome.after[:2], remaining]
         subjects.append(subject)
         bodies.append(body)
         replayed.append(outcome)
 
-    profile = case.profile
     ledger.check_custody(manifest, inputs, holders, balances, (), records[0][2], profile,
-                         fee_holders=fee_holders, fee_balances=fee_balances, replayed=replayed)
+                         fee_holders=fee_holders, fee_balances=fee_balances, replayed=replayed,
+                         controllers=controllers, permission_rows=permission_rows)
     ledger.check_events(inputs["events.nrt"], manifest, holders, sum(balances), (), (), records[0][2],
                         profile.operation, fee_holders=fee_holders, fee_supply=sum(fee_balances),
-                        payers=profile.payers(h), dual=False, replayed=replayed)
+                        payers=payers, dual=False, replayed=replayed)
     journal = ledger.cross_effects(label, bodies, subjects, owners, evidence, replayed, fee_asset)
     raw = {key: files[directory(h) + key] for key in outputs.output_files(3)}
-    _, execution = outputs.verify(manifest, inputs, raw, fault_pc=block.fault_pc, transcripts=journal.executed)
+    _, execution = outputs.verify(manifest, inputs, raw, fault_pc=block.fault_pc, transcripts=journal.executed,
+                                  missing_holding=journal.missing)
     row = label, manifest, inputs, raw, execution
     result.controls(row, evidence, transfer=journal)
     return row, journal, before
@@ -579,10 +612,17 @@ def carry(directory, previous, inputs):
     return reopened
 
 
-def ordinary(peer, work, block, manifest, inputs):
+def ordinary(peer, work, block, manifest, inputs, *, swap_fees=None):
     h = manifest["height"]
     calls.compare_call(peer, work, calls.MODE, manifest, inputs, names(inputs), block.gas)
     refuse = calls.call_refusals(peer, {h: (manifest, inputs)}, work)
+    if swap_fees is not None:
+        # Keep the opening fee supply unchanged and change only who holds it.
+        first, second = swap_fees
+        balances = json.loads(inputs["fee-holdings.json"])
+        balances[first], balances[second] = balances[second], balances[first]
+        altered = json.dumps(balances, separators=(",", ":")).encode()
+        refuse("exchanged owner and payer fees", changes={"fee-holdings.json": altered})
     keys = inventory(inputs["contract-keys.bare"])
     for cause, rows in (("missing", keys[:-1]), ("unordered", keys[::-1]), ("duplicate", [keys[0], *keys])):
         refuse(cause + " State keys", changes={"contract-keys.bare": u64(len(rows)) + compact(*rows)})
@@ -689,10 +729,11 @@ def ordinary_deployments(peer, work, cases):
 
 
 def ordinary_grants(peer, work, manifest, inputs):
+    h = manifest["height"]
     calls.compare_call(peer, work, calls.MODE, manifest, inputs, (*calls.PROPOSAL, *outputs.ADDITIONAL_INPUTS),
                        int(inputs["gas-0.txt"]))
-    refuse = calls.refusal_checks(peer, work, {3: (manifest, inputs)}, calls.MODE, 3)
-    ledger.additional_refusals(refuse, inputs, 3)
+    refuse = calls.refusal_checks(peer, work, {h: (manifest, inputs)}, calls.MODE, h)
+    ledger.additional_refusals(refuse, inputs, h)
     for name in calls.PROPOSAL:
         refuse(f"truncated grant {name}", changes={name: inputs[name][:-1]}, expected=(12, 19))
     for field, damaged in outputs.damaged_transactions(inputs["block.nrt"]):

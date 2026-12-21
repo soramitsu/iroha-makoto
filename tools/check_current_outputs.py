@@ -127,9 +127,13 @@ def asset_ids(files):
     return ids
 
 
+def is_deployment(height, files):
+    return height == 2 or "permissions.bare" in files
+
+
 def additional_inputs(label, height, files):
     """Only the routed two-asset guests select a third definition after deployment."""
-    routed = height >= 3 and label.startswith(("ledger-routes", "ledger-cross"))
+    routed = not is_deployment(height, files) and label.startswith(("ledger-routes", "ledger-cross"))
     if any((name in files) != routed for name in ADDITIONAL_INPUTS):
         raise AssertionError(f"{label}: missing or unexpected additional asset inputs")
     return ADDITIONAL_INPUTS if routed else ()
@@ -165,7 +169,7 @@ def additional_asset(files, rows=None):
     return asset
 
 
-def receipt(manifest, fee_asset, signed, intent, gas, index=0):
+def receipt(manifest, fee_asset, signed, intent, gas, index=0, *, deploy=False):
     height = manifest["height"]
     body = fields(signed[1], 0, len(signed[1]), 9)
     # FeePaymentIntent::Authority contains one Nexus limit and an optional gas cap.
@@ -180,10 +184,10 @@ def receipt(manifest, fee_asset, signed, intent, gas, index=0):
     if body[3][:4] == u32(0):
         instructions, = fields(body[3], 4, len(body[3]), 1)
         count = int.from_bytes(instructions[:8], "little")
-        if not 1 <= count <= 14 or (height == 2 and count not in (3, 4, 6)):
+        if not 1 <= count <= 14 or (deploy and count not in (3, 4, 6)):
             raise AssertionError("unexpected instruction count")
         items = fields(instructions, 8, len(instructions), count)
-        if height != 2 and (gas != 96 * count or any(
+        if not deploy and (gas != 96 * count or any(
                 fields(item, 0, len(item), 2)[0] != b"\x0biroha.grant" for item in items)):
             raise AssertionError("unexpected native grant batch or gas")
     fee = gas + count + 2
@@ -306,7 +310,8 @@ def verify(manifest, files, evidence, *, fault_pc=36, numeric_tag=None, fault_ki
     intents, rows = [], []
     for i, (entry, signed) in enumerate(calls.signed_transactions(proposal, count)):
         intent = calls.iroha_hash(u32(0) + compact(signed[1]))
-        fee = receipt(manifest, fee_asset, signed, intent, int(files[f"gas-{i}.txt"]), i)
+        fee = receipt(manifest, fee_asset, signed, intent, int(files[f"gas-{i}.txt"]), i,
+                      deploy=is_deployment(height, files))
         # Only a typed rejection carries these details. Adjacent signed
         # transactions can succeed while this one rolls its writes back.
         verdict = manifest["decisions"][i]
@@ -378,8 +383,10 @@ def line(kind, index, data, sized=True):
 def check(peer, work, label, manifest, files, evidence, execution, *, extra_inputs=None,
           result_lines=(), option_args=()):
     height = manifest["height"]
-    deploy = height == 2
+    deploy = is_deployment(height, files)
     names = deployment.INPUTS if deploy else calls.PROPOSAL
+    if deploy and height > 2:
+        names += ("contract-aliases.bare",)
     if not deploy and "closing-subject-permissions.bare" not in files:
         names += calls.DEPLOYMENT
     names += additional_inputs(label, height, files)
