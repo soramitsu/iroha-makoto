@@ -500,7 +500,7 @@ The repository check builds the peer from the selected library commits under `ta
 
 The first command writes the checked executable to `bins/iroha3_peer/target/debug/iroha3_peer` with runtime safety checks at each fault site. The second runs the tests and examples in the interpreter and compares each result with native execution.
 
-Before committing, run [`tools/check.sh` with the validator revisions](../../README.md#build) to check both node packages independently of local library changes. [Toolchain notes](../../docs/PARITY.md#toolchain)
+Before committing, run [`tools/check.sh`](../../README.md#build) to check both node packages independently of local library changes. [Toolchain notes](../../docs/PARITY.md#toolchain)
 
 ## Bootstrap
 

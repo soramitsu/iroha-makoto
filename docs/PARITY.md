@@ -114,7 +114,7 @@ A second Global currency can now move independently of the network fee currency.
 
 The earlier merged validator build used compiler `cf62f80` and the library revisions recorded at node revision `0a87384`. The checked peer matched all 192 recorded Rust receipts across the [4→7→4 rotation](../README.md#reproduce-the-192-block-rust-replay). It also matched the three-block history below, including checkpoint recovery and all three invalid histories. The [delegation comparisons](../tools/check_separate_assets.py) reproduced the Rust World, execution result and Kura bytes for seven transfer blocks and six mint and burn blocks. The peer refused altered transfer grants before publication.
 
-On 8 December 2026 the checked observer build passed all 652 native comparisons using the 76 library revisions and source digests in `libraries/sources.toml`. Offline replay used the three-block first-release fixture in Rust revision `f852713cfd6939f2358b1f01ffc2a8550804ef40`. Makoto and Rust’s `SumeragiFinalityVerifier` agreed on both successor receipts and the accepted prefix when either successor was truncated or height 3 appeared in position 2. The exported height-2 checkpoint matched Rust’s core hash, execution result and Iroha header hash. The peer resumed from it and reproduced the height-3 receipt. [Offline replay check](../tools/check_first_release_replay.py)
+On 8 December 2026 the checked observer build passed all 652 native comparisons using the 76 library revisions and source digests in `libraries/sources.toml` at node revision `6a9eedc`. Offline replay used the three-block first-release fixture in Rust revision `f852713cfd6939f2358b1f01ffc2a8550804ef40`. Makoto and Rust’s `SumeragiFinalityVerifier` agreed on both successor receipts and the accepted prefix when either successor was truncated or height 3 appeared in position 2. The exported height-2 checkpoint matched Rust’s core hash, execution result and Iroha header hash. The peer resumed from it and reproduced the height-3 receipt. [Offline replay check](../tools/check_first_release_replay.py)
 
 The stock Rust Kura writer and Makoto shadow follower also agreed at heights 1–3. The follower rejected 20 invalid histories and ignored an unpublished tail. The peer recovered both certified payloads across disconnect, catch-up and offline restart using the Rust loopback adapter. [Shadow comparison](../../iroha/tests/interop/makoto/check_shadow.py) · [Peer comparison](../../iroha/tests/interop/makoto/check_peer.py)
 
@@ -479,7 +479,7 @@ The original checked peer was `74cbc71` with the observer compiler. Native A and
 
 #### Reproduction
 
-Stage blst C as in the [build instructions](../README.md#build). Use the same library overrides as the regular check, changing `blst=0122778` to `blst=898f962` and `iroha_sumeragi=4b26968` to `iroha_sumeragi=4f2a310`. Build the private compiler separately and export `KAMOTSU` for the check.
+Stage blst C as in the [build instructions](../README.md#build). Run the regular check with `--revision blst=898f962 --revision iroha_sumeragi=4f2a310`. Build the private compiler separately and export `KAMOTSU` for the check.
 
 ```sh
 compiler=.toolchain/validator-src-1196350

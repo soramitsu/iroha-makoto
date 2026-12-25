@@ -37,8 +37,8 @@ sha256 = "af7fcb380515a6ec599e9a3c12c4bcfb6b53ad26b919cc28bdf21bcfb5844f7a"
 
 [libraries.blake2]
 url = "https://github.com/soramitsu/makoto-blake2.git"
-revision = "ec88ab5c80d3daf0c2450969368d87bb595628af"
-sha256 = "445046c02db18a3a6204981fdde05119fd985d7baf1d923a14aa0383a9c5016e"
+revision = "557f16a1bbeef72fe4e1814fb6ad072eac353389"
+sha256 = "04d34fdeb3926989e1d0a38edb5fdee76633567dc27466d6545ee03f03a25f89"
 
 [libraries.blake3]
 url = "https://github.com/soramitsu/makoto-blake3.git"
@@ -47,8 +47,8 @@ sha256 = "e57ce838f52f70cc865431bee2d826000658940b7bbf7f68abf13444ed0e4cfd"
 
 [libraries.blst]
 url = "https://github.com/soramitsu/makoto-blst.git"
-revision = "2fafedcf296156b1cc3b31f0ba975b59bccaf204"
-sha256 = "eab7771b29988079031cb66198211aa050654c66a9df4c77036d180d50c44ff0"
+revision = "0122778ecb378f1ef9b5597281a11d6bfa7cdfba"
+sha256 = "1653d967e2a6b608562a2dd508e02f6d6da4ad9dfcd1c44fbdc1204a67397271"
 
 [libraries.byteorder]
 url = "https://github.com/soramitsu/makoto-byteorder.git"
@@ -82,8 +82,8 @@ sha256 = "1a7427322abf3307d3e42ad12e714b4e568d074f2c9af470bf08c742f1b726de"
 
 [libraries.curve25519_dalek]
 url = "https://github.com/soramitsu/makoto-curve25519-dalek.git"
-revision = "d25ceed13a938848ddbde5884249312abff654f8"
-sha256 = "881d23dfd532838bd25f2ad7e7aa4de682f27887450da483201309f580eaa1a2"
+revision = "7b12d7a10fddfc177f70c34133dc1d40820a32ba"
+sha256 = "de50587ccfba7c5397b5f768cac1250f8a48acf3e884e21c1be82a49de922195"
 
 [libraries.ed25519]
 url = "https://github.com/soramitsu/makoto-ed25519.git"
@@ -147,8 +147,8 @@ sha256 = "b0b1f2b1daa2a262e765c70617c43f83085088e873de8098c5a7dc5132253588"
 
 [libraries.iroha_core]
 url = "https://github.com/soramitsu/makoto-iroha-core.git"
-revision = "02a08d346800caef174c5d00247bea0838043ca9"
-sha256 = "3b920f7055178b6a24329da630e310e3433fe748e3815bfd76ffcf3241055e94"
+revision = "dd031ee181f6c463e04dc4389d8770400713205d"
+sha256 = "cbc34032e91193432c754b2522381eca7e65d7af0f52c9a5452c2d7f79636c4f"
 
 [libraries.iroha_core_zk]
 url = "https://github.com/soramitsu/makoto-iroha-core-zk.git"
@@ -157,28 +157,28 @@ sha256 = "bcdabf7aeb08b07397c0d47399ee682ec1a24961957e50fa26593d1049b6a88b"
 
 [libraries.iroha_crypto]
 url = "https://github.com/soramitsu/makoto-iroha-crypto.git"
-revision = "cf22f54103d16ae5d9b9f913fe38d6985ac69496"
-sha256 = "2df5e8d66f7d76fbe7a9c00107fbee0e8d0317e167b0eacd58367ce75589314a"
+revision = "77c213a162ffc574a04315a370ba54b8966b989b"
+sha256 = "1c76e396e449baadf7849e9d2317680716813e5f83f1e3625e871464662df4e7"
 
 [libraries.iroha_data_model]
 url = "https://github.com/soramitsu/makoto-iroha-data-model.git"
-revision = "9df9eeff835d764fe486936a7a5cbdba5379d8f2"
-sha256 = "8b7191bc7688728613e7fa341ea0ce1b4ea9ee95a565f9cb1a347236bbe8d384"
+revision = "72cf8d9c9e9cfec87d51cafd02bca68da0a6d3fd"
+sha256 = "4326bd4b29b47cc42b7fdbdd682b2b8ac42ef4d39100d5192fce944afcd7bd25"
 
 [libraries.iroha_executor_data_model]
 url = "https://github.com/soramitsu/makoto-iroha-executor-data-model.git"
-revision = "333c5ed07dfe7c4c8f6635ded7948b6864aedf88"
-sha256 = "7e72ce0dafc09c2d0aac13409e61bd9ac9d4008ff1e12edd6c0a7b9ee6db27ae"
+revision = "bed3a4fc23efa21f40afee59873874e98a48c8cd"
+sha256 = "8866cffaf90852b431e75fba9ed64fb4cbbd11001e1ea8099e17f1bc671ef6d6"
 
 [libraries.iroha_genesis]
 url = "https://github.com/soramitsu/makoto-iroha-genesis.git"
-revision = "314036fdb7d18620fec699a55a9b55e75c882335"
-sha256 = "4f2bb32f0b64e42eac555031272a016c1a828dbbbc6a84b817b56bdd8fcdeba6"
+revision = "cc8985227e8295238524aa067507d36183a92084"
+sha256 = "05792d0d3461848c73fb1850865dccdf24c1ff47095c815a1c87ea31ef44dc12"
 
 [libraries.iroha_model_base]
 url = "https://github.com/soramitsu/makoto-iroha-model-base.git"
-revision = "2d90d6f885cb0bf2f65d71aab0eb43b18065ad1f"
-sha256 = "64d8cd2e47d8d70570529bae3660836e2fa4aa5af20bdca2ce978036fbfab50c"
+revision = "d809d445dae52676d08a2fd3fad8fc6b2a1fdf3d"
+sha256 = "817ba721cbae9b44a606bafa86acae32b9a03df4960721283b7f53f2c23e257c"
 
 [libraries.iroha_observer_store]
 url = "https://github.com/soramitsu/makoto-iroha-observer-store.git"
@@ -187,8 +187,8 @@ sha256 = "dd3422c3e3a0b4a9763ce835b53be729e22208f55c4bab52118a1a0a5ae77592"
 
 [libraries.iroha_p2p]
 url = "https://github.com/soramitsu/makoto-iroha-p2p.git"
-revision = "28192e819a70b9110727980a43ec40088229dff1"
-sha256 = "8f51f95722051cc33d9705a02132be49ea082ddb3c29660b8fbb18fb34d40d21"
+revision = "42a8b8b056b68a157ca03fc9cfa46cc4a61dd61a"
+sha256 = "c316c6e3866e31a4a4c62812e211db2a9a36d53c7b14de6c7bc91798d9521a3b"
 
 [libraries.iroha_pasta]
 url = "https://github.com/soramitsu/makoto-iroha-pasta.git"
@@ -202,8 +202,8 @@ sha256 = "d2dada0831a1b54b545792626da765338713636e085cdb1e284078d3cac52c9f"
 
 [libraries.iroha_primitives]
 url = "https://github.com/soramitsu/makoto-iroha-primitives.git"
-revision = "47c9baa90c94490ac7276e393f71faedc3d44327"
-sha256 = "b31639b4944c001b8e403ab94b2716934a5f7215d9d3e1fcd0de52fefff64107"
+revision = "a72b58aab735a0c88a215a96f7a538944c41e9f7"
+sha256 = "6c5a566e22f41e2bf1f13d61be076778fbf36e490b204068b632935d50f59b1d"
 
 [libraries.iroha_sccp]
 url = "https://github.com/soramitsu/makoto-iroha-sccp.git"
@@ -212,8 +212,8 @@ sha256 = "f1642597059d74a88ba626bb9797a49066ac7132d42f832ea56bf5f4cbfa19f7"
 
 [libraries.iroha_sumeragi]
 url = "https://github.com/soramitsu/makoto-iroha-sumeragi.git"
-revision = "769c74fca856823069dba688df5ababaf9d7b9eb"
-sha256 = "498ab78afd40912922d3271c2fd5cde5100d7e626cdce041c61c590be5f17580"
+revision = "4b26968b9248e60d4b54d19fcde80e2855ba7a31"
+sha256 = "e3abda6acfabd1a44c1f8a6eeed17b88aed4d09b687460e3495a09b880c02a2b"
 
 [libraries.iroha_torii_shared]
 url = "https://github.com/soramitsu/makoto-iroha-torii-shared.git"
@@ -232,18 +232,18 @@ sha256 = "f96942320f614215d2a1c2326170424c1ab24831f05d6c55bc22ac3b05e8d68e"
 
 [libraries.ivm]
 url = "https://github.com/soramitsu/makoto-ivm.git"
-revision = "2833405785d0719776111cd226dec294ad9a9de2"
-sha256 = "05ab676a4f3bd8b8c26491482e300407a641044ebeff4af8ebb6d0ea21154e4e"
+revision = "02ce804e013d1b8224a970ad1bae44ccdb08b5e3"
+sha256 = "af5207d2d27f955767e55f24849231e18ed035a117b1c30d7f30819d941b9825"
 
 [libraries.ivm_abi]
 url = "https://github.com/soramitsu/makoto-ivm-abi.git"
-revision = "d565acf95910d3fc637ad64bab42ef798d81e31f"
-sha256 = "cb6a77a54e0bbc7abe692c5c2a426725841fc430e45f9a1ec9db0f8b3ab16a8c"
+revision = "d5c5d9c69fe5f6d6a1b181f6ff25aae7ec414fee"
+sha256 = "6ec36c789ecc27bc3e41de9334ce7997ebe502e8aeb005eefdd09fec314c445c"
 
 [libraries.ivm_artifact_admission]
 url = "https://github.com/soramitsu/makoto-ivm-artifact-admission.git"
-revision = "effe08b9dad647b713ec7da586071cdf013b7d11"
-sha256 = "f3bfdc47cee2d9f8ed73304fa1bbbb1ab54e52e49e53e5ab478dd24c0baa4534"
+revision = "765e7a563e1d67b5cca3467b2d1140d99d13ecef"
+sha256 = "5e953506040b7a7dbe3dbe0bb55917570aa8db71c9f2b1499c7e090c22f9195e"
 
 [libraries.k256]
 url = "https://github.com/soramitsu/makoto-k256.git"

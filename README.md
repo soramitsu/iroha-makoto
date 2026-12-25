@@ -26,7 +26,7 @@ Earlier network trials demonstrated nonvoting observation, five consecutive ordi
 | --- | --- |
 | [`bins/iroha3_peer`](bins/iroha3_peer/README.md) | The nonvoting network peer. It grows into the `iroha3d` daemon. |
 | [`bins/iroha3_shadow`](bins/iroha3_shadow/README.md) | A read-only follower of a Rust Kura store, used as a local diagnostic. |
-| [`libraries/sources.toml`](libraries/sources.toml) | Published library revisions and source digests. The validator build also uses the revisions listed below. |
+| [`libraries/sources.toml`](libraries/sources.toml) | Published library revisions and source digests used by both node packages. |
 | [`docs/PARITY.md`](docs/PARITY.md) | Component status against the Rust node and the performance ledger. |
 
 Protocol libraries are separate repositories named `soramitsu/makoto-<library>`, for example [makoto-iroha-sumeragi](https://github.com/soramitsu/makoto-iroha-sumeragi) and [makoto-ivm](https://github.com/soramitsu/makoto-ivm). This repository assembles them into executables. The cross-implementation checks that start Rust validators live in the Rust repository under `tests/interop/makoto`.
@@ -39,7 +39,7 @@ Use arm64 macOS with the Xcode command-line tools, Rust, Python 3.11 or newer, G
 python3 libraries/checkout.py
 ```
 
-The validator needs atomic file exchange, a Unix millisecond clock and `os_bls_partial`. The coordinator supplies the unpublished revisions for these APIs. Ensure the private clone at `.toolchain/makoto` contains signed compiler revision `cf62f80` and the library checkouts contain the commits listed in the check command below. [Toolchain notes](docs/PARITY.md#toolchain)
+The validator needs atomic file exchange, a Unix millisecond clock and `os_bls_partial`. The coordinator supplies the unpublished compiler revision for these APIs. Ensure the private clone at `.toolchain/makoto` contains signed compiler revision `cf62f80`. [Toolchain notes](docs/PARITY.md#toolchain)
 
 Build the compiler from its archived sources.
 
@@ -62,16 +62,10 @@ cp .toolchain/blst-c/bindings/blst.h .toolchain/blst-c/bindings/blst_aux.h "$MAK
 cp .toolchain/blst-c/libblst.a "$MAKOTO_BLST_PREFIX/lib/"
 ```
 
-Run the complete check before committing. It stages the selected commits under `target/check`, verifies the source digests of the libraries that use the catalog pins, checks formatting, builds both node packages and runs the peer suite. Local edits in `libraries/` do not affect the staged build.
+Run the complete check before committing. It stages the pinned library commits under `target/check`, verifies their source digests, checks formatting, builds both node packages and runs the peer suite. Local edits in `libraries/` do not affect the staged build. Use `--revision NAME=REV` to check another committed revision of a library instead of its pin.
 
 ```sh
-tools/check.sh --revision blake2=557f16a --revision blst=0122778 --revision curve25519_dalek=7b12d7a \
-    --revision iroha_core=dd031ee --revision iroha_crypto=77c213a \
-    --revision iroha_data_model=72cf8d9 --revision iroha_executor_data_model=bed3a4f \
-    --revision iroha_genesis=cc89852 --revision iroha_model_base=d809d44 \
-    --revision iroha_p2p=42a8b8b --revision iroha_primitives=a72b58a \
-    --revision iroha_sumeragi=4b26968 --revision ivm=02ce804 \
-    --revision ivm_abi=d5c5d9c --revision ivm_artifact_admission=765e7a5
+tools/check.sh
 ```
 
 The checked peer executable is `target/check/bins/iroha3_peer/target/debug/iroha3_peer`. For a build using your working directories, see the [peer build instructions](bins/iroha3_peer/README.md#build).
